@@ -85,7 +85,10 @@ def provenance_values_match(snap: Dict[str, Any], *, soul_path: str = _DEFAULT_S
         return True
     if not provenance.get("tradable_rows_canon"):
         return True
-    expected = expected_input_digest(snap, soul_path=soul_path)
+    try:
+        expected = expected_input_digest(snap, soul_path=soul_path)
+    except Exception:
+        return False
     if expected is None:
         return False
     stamped = provenance.get("input_digest")
