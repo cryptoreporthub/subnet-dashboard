@@ -309,8 +309,17 @@ def _atomic_write_json(path: str, payload: Dict[str, Any]) -> None:
 
 def publish_complete_snapshot(payload: Dict[str, Any], path: Optional[str] = None) -> Dict[str, Any]:
     """Publish only complete snapshots; atomic durable write."""
+    from internal.council.seed_digest_verify import shipped_canon_fields_ok
+
     snap_path = path or SCORE_SNAPSHOTS_PATH
     stamped = stamp_scorer_fields(payload)
+    if not shipped_canon_fields_ok(stamped):
+        return {
+            "published": False,
+            "skipped_older": False,
+            "refused": "incomplete",
+            "timing": {"publish_wall_seconds": 0.0},
+        }
     if not is_complete_snapshot(stamped):
         return {
             "published": False,

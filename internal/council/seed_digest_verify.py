@@ -61,8 +61,12 @@ def expected_input_digest(
     provenance = snap.get("provenance")
     if not isinstance(provenance, dict):
         return None
-    rows = provenance.get("tradable_rows_canon")
-    if not isinstance(rows, list) or not rows:
+    if "tradable_rows_canon" not in provenance:
+        return None
+    rows = provenance["tradable_rows_canon"]
+    if rows is None:
+        return None
+    if not isinstance(rows, list):
         return None
     generation = provenance.get("membership_generation")
     if not isinstance(generation, str) or not generation:
@@ -70,20 +74,37 @@ def expected_input_digest(
     scorer_digest = snap.get("scorer_digest")
     if not isinstance(scorer_digest, str):
         return None
-    stamped_weights = provenance.get("scoring_weights_canon")
-    if isinstance(stamped_weights, dict):
+    if "scoring_weights_canon" not in provenance:
+        stamped_weights = None
+    else:
+        stamped_weights = provenance["scoring_weights_canon"]
+    if stamped_weights is None:
+        weights = scoring_weights_for_rows(rows, soul_path=soul_path)
+    elif isinstance(stamped_weights, dict):
         weights = stamped_weights
     else:
-        weights = scoring_weights_for_rows(rows, soul_path=soul_path)
+        return None
     return compute_input_digest(generation, scorer_digest, rows, weights)
 
 
+def shipped_canon_fields_ok(snap: Dict[str, Any]) -> bool:
+    """Write boundary: non-empty ``tradable_rows_canon`` and dict ``scoring_weights_canon``."""
+    provenance = snap.get("provenance")
+    if not isinstance(provenance, dict):
+        return False
+    rows = provenance.get("tradable_rows_canon")
+    if not isinstance(rows, list) or len(rows) == 0:
+        return False
+    weights = provenance.get("scoring_weights_canon")
+    return isinstance(weights, dict)
+
+
 def provenance_values_match(snap: Dict[str, Any], *, soul_path: str = _DEFAULT_SOUL) -> bool:
-    """When ``tradable_rows_canon`` is present, ``input_digest`` must match recomputation."""
+    """When ``tradable_rows_canon`` is absent or None, skip verify; else recompute ``input_digest``."""
     provenance = snap.get("provenance")
     if not isinstance(provenance, dict):
         return True
-    if not provenance.get("tradable_rows_canon"):
+    if "tradable_rows_canon" not in provenance or provenance.get("tradable_rows_canon") is None:
         return True
     try:
         expected = expected_input_digest(snap, soul_path=soul_path)
@@ -93,10 +114,3 @@ def provenance_values_match(snap: Dict[str, Any], *, soul_path: str = _DEFAULT_S
         return False
     stamped = provenance.get("input_digest")
     return isinstance(stamped, str) and stamped == expected
-
-
-def scorer_identity_values_match(snap: Dict[str, Any], *, soul_path: str = _DEFAULT_SOUL) -> bool:
-    """Label + value binding: current scorer digest and honest ``input_digest`` when canon present."""
-    if snap.get("scorer_digest") != current_scorer_digest():
-        return False
-    return provenance_values_match(snap, soul_path=soul_path)
