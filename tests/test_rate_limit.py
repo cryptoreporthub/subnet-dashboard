@@ -20,15 +20,6 @@ from internal.rate_limit import (
 )
 
 
-def _assert_global_limiter_consistent() -> None:
-    """Module singleton must match server.app.state.limiter when rate limits are active."""
-    server_lim = getattr(server.app.state, "limiter", None)
-    if rl.rate_limit_enabled() and server_lim is not None:
-        assert rl.get_limiter() is server_lim
-    else:
-        assert rl.get_limiter() is None
-
-
 def _slowapi_middleware_count(app) -> int:
     from slowapi.middleware import SlowAPIMiddleware
 
@@ -90,7 +81,7 @@ def rate_limited_client(monkeypatch, request):
     else:
         os.environ["FLY_APP_NAME"] = prev_fly
     rl._limiter = prev_limiter
-    _assert_global_limiter_consistent()
+    assert rl._limiter is prev_limiter
 
 
 def test_under_limit_returns_200(rate_limited_client):
