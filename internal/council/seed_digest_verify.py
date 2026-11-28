@@ -70,7 +70,11 @@ def expected_input_digest(
     scorer_digest = snap.get("scorer_digest")
     if not isinstance(scorer_digest, str):
         return None
-    weights = scoring_weights_for_rows(rows, soul_path=soul_path)
+    stamped_weights = provenance.get("scoring_weights_canon")
+    if isinstance(stamped_weights, dict):
+        weights = stamped_weights
+    else:
+        weights = scoring_weights_for_rows(rows, soul_path=soul_path)
     return compute_input_digest(generation, scorer_digest, rows, weights)
 
 

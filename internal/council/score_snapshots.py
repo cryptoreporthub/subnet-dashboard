@@ -1177,6 +1177,7 @@ def write_full_universe_snapshot(
 
             tradable_rows = list(inputs.get("tradable_rows") or [])
             rows_canon = canonical_tradable_rows(tradable_rows)
+            scoring_weights = ctx.get("weights") if isinstance(ctx.get("weights"), dict) else {}
             candidate["provenance"] = {
                 "membership_generation": receipt.get("generation"),
                 "membership_block_hash": receipt.get("block_hash"),
@@ -1184,11 +1185,12 @@ def write_full_universe_snapshot(
                 "membership_resolved_at": receipt.get("resolved_at"),
                 "weights_digest": weights_digest,
                 "tradable_rows_canon": rows_canon,
+                "scoring_weights_canon": scoring_weights,
                 "input_digest": compute_input_digest(
                     str(receipt.get("generation")),
                     current_scorer_digest(),
                     rows_canon,
-                    ctx.get("weights") or {},
+                    scoring_weights,
                 ),
             }
             publish_result = publish_complete_snapshot(candidate)

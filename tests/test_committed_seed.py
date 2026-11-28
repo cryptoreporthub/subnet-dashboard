@@ -65,6 +65,7 @@ def test_committed_seed_input_digest_matches_compute():
     seed = _seed()
     prov = seed.get("provenance") or {}
     assert prov.get("tradable_rows_canon"), "seed missing tradable_rows_canon — rebuild from chain"
+    assert isinstance(prov.get("scoring_weights_canon"), dict), "seed missing scoring_weights_canon"
     assert prov.get("weights_digest") == current_weights_digest(str(SOUL))
     expected = expected_input_digest(seed, soul_path=str(SOUL))
     assert expected is not None
