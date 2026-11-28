@@ -154,7 +154,11 @@ def scorer_fields_match(snap: Dict[str, Any]) -> bool:
     revision = snap.get("scorer_revision")
     if type(revision) is not int or revision != SCORER_REVISION:
         return False
-    return snap.get("scorer_digest") == current_scorer_digest()
+    if snap.get("scorer_digest") != current_scorer_digest():
+        return False
+    from internal.council.seed_digest_verify import provenance_values_match
+
+    return provenance_values_match(snap)
 
 
 def scorer_identity_file_list() -> Tuple[str, ...]:

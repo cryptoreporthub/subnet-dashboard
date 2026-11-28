@@ -1173,16 +1173,21 @@ def write_full_universe_snapshot(
                 "day_expected_count": len(expected),
                 "day_succeeded_count": len(list(inputs.get("day_succeeded") or [])),
             }
+            from internal.council.seed_digest_verify import canonical_tradable_rows
+
+            tradable_rows = list(inputs.get("tradable_rows") or [])
+            rows_canon = canonical_tradable_rows(tradable_rows)
             candidate["provenance"] = {
                 "membership_generation": receipt.get("generation"),
                 "membership_block_hash": receipt.get("block_hash"),
                 "membership_rpc": receipt.get("rpc"),
                 "membership_resolved_at": receipt.get("resolved_at"),
                 "weights_digest": weights_digest,
+                "tradable_rows_canon": rows_canon,
                 "input_digest": compute_input_digest(
                     str(receipt.get("generation")),
                     current_scorer_digest(),
-                    list(inputs.get("tradable_rows") or []),
+                    rows_canon,
                     ctx.get("weights") or {},
                 ),
             }

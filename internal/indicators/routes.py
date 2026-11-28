@@ -6,6 +6,7 @@ import logging
 from typing import Any, Dict, List
 
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 
 from internal.indicators.convergence import build_indicators_convergence, indicators_convergence_error_payload
 
@@ -24,4 +25,7 @@ async def api_indicators_convergence():
         return build_indicators_convergence(subnets)
     except Exception as exc:
         logger.error("Error fetching indicators convergence: %s", exc)
-        return indicators_convergence_error_payload(exc)
+        return JSONResponse(
+            content=indicators_convergence_error_payload(exc),
+            headers={"Cache-Control": "no-store"},
+        )

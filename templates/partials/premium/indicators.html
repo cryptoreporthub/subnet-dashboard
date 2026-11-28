@@ -6,6 +6,7 @@
   {% if ti_rows %}
   {% set visible_rows = ti_rows[:6] %}
   {% set all_degraded = visible_rows|length > 0 and (visible_rows|selectattr('degraded')|list|length == visible_rows|length) %}
+  <div class="ti-panel-body">
   <div class="picks">
     {% for row in visible_rows %}
     {% set os = row.oversold if row.oversold is mapping else {} %}
@@ -53,7 +54,10 @@
   {% if all_degraded %}
   <p class="section-sub section-sub--compact ti-degraded-banner">Oscillator panel awaiting price history — no live convergence yet.</p>
   {% endif %}
+  </div>
   {% else %}
+  <div class="ti-panel-body">
   <div class="card card-muted"><p class="empty">Technical indicators warming up — oscillator panel populates after price snapshots and candle history accumulate.</p></div>
+  </div>
   {% endif %}
 </section>

@@ -211,10 +211,13 @@ def test_build_indicators_convergence_sorts_with_null_emission(monkeypatch):
 
 
 def test_root_safe_convergence_matches_error_payload(monkeypatch):
-    import internal.indicators.convergence as conv
+    import internal.analytics.root_context as root_ctx
 
-    monkeypatch.setattr(conv, "build_indicators_convergence", lambda subnets: (_ for _ in ()).throw(ValueError("secret-path")))
-    from internal.analytics.root_context import _safe_indicators_convergence
+    monkeypatch.setattr(
+        root_ctx,
+        "build_indicators_convergence",
+        lambda subnets: (_ for _ in ()).throw(ValueError("secret-path")),
+    )
 
     body = _safe_indicators_convergence([])
     assert body == indicators_convergence_error_payload(ValueError("secret-path"))
@@ -265,6 +268,69 @@ def test_server_rendered_indicators_degraded_skip_neutral_badge():
     assert "Awaiting price history" in html
     assert "Signal heat" not in html
     assert "NEUTRAL" not in html
+
+
+def test_build_indicators_convergence_empty_universe_reason():
+    payload = build_indicators_convergence([])
+    assert payload["reason"] == "no_subnets"
+    assert payload["data_available"] is False
+
+
+def test_spark_closes_rejects_non_finite_and_short_series():
+    from internal.indicators.convergence import _spark_closes_from_hist
+
+    assert _spark_closes_from_hist({"closes": [1.0, float("nan")], "source": "ohlcv"}, degraded=False) == []
+    assert _spark_closes_from_hist({"closes": [1.0, None, "bad"], "source": "ohlcv"}, degraded=False) == []
+    assert _spark_closes_from_hist({"closes": "123", "source": "ohlcv"}, degraded=False) == []
+
+
+def test_api_indicators_convergence_survives_nan_close(client, monkeypatch):
+    import internal.indicators.convergence as conv
+    import server
+
+    subnets = [{"netuid": 1, "name": "SN1", "emission": 1.0}]
+    monkeypatch.setattr(server, "_get_subnets_with_source", lambda: (subnets, "registry"))
+    monkeypatch.setattr(
+        conv,
+        "_get_price_history",
+        lambda n, sn: {"closes": [1.0, float("nan")], "source": "ohlcv"},
+    )
+    monkeypatch.setattr(
+        conv,
+        "_compute_technical_indicators",
+        lambda sn, **kw: {"degraded": False, "rsi": {"rsi": 50.0, "signal": "neutral"}},
+    )
+    monkeypatch.setattr(conv, "_detect_oversold_convergence", lambda ind: {"convergent": False, "count": 0, "total": 7})
+    monkeypatch.setattr(conv, "_detect_overbought_convergence", lambda ind: {"convergent": False, "count": 0, "total": 7})
+    resp = client.get("/api/indicators-convergence")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert isinstance(body.get("subnets"), list)
+
+
+def test_api_indicators_convergence_error_has_no_store(client, monkeypatch):
+    import internal.indicators.convergence as conv
+    import server
+
+    monkeypatch.setattr(server, "_get_subnets_with_source", lambda: (_ for _ in ()).throw(RuntimeError("simulated")))
+    monkeypatch.setattr(conv, "build_indicators_convergence", lambda subnets: (_ for _ in ()).throw(RuntimeError("simulated")))
+    resp = client.get("/api/indicators-convergence")
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "no-store"
+    assert resp.json()["error"] == "indicators_convergence_unavailable"
+
+
+def test_indicators_template_uses_single_hydrate_wrapper():
+    html = templates.get_template("partials/premium/indicators.html").render(ti_rows=[])
+    assert html.count("ti-panel-body") == 1
+
+
+def test_cockpit_hydrate_render_indicators_uses_panel_body():
+    text = (pytest.importorskip("pathlib").Path(__file__).resolve().parents[1] / "static/js/cockpit_hydrate.js").read_text(
+        encoding="utf-8"
+    )
+    assert "'.ti-panel-body'" in text
+    assert "function renderIndicators" in text
 
 
 def test_technical_indicators_live_payload_schema(monkeypatch):

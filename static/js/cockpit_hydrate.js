@@ -4391,8 +4391,8 @@
     if (!rows || !rows.length) {
       replaceSectionContent(
         'section-indicators',
-        '<div class="card card-muted"><p class="empty">Technical indicators warming up — oscillator panel populates after price snapshots and candle history accumulate.</p></div>',
-        '.picks, .card-muted'
+        '<div class="ti-panel-body"><div class="card card-muted"><p class="empty">Technical indicators warming up — oscillator panel populates after price snapshots and candle history accumulate.</p></div></div>',
+        '.ti-panel-body'
       );
       return;
     }
@@ -4442,8 +4442,8 @@
       : '';
     replaceSectionContent(
       'section-indicators',
-      '<div class="picks">' + cards + '</div>' + banner,
-      '.picks, .card-muted, .ti-degraded-banner'
+      '<div class="ti-panel-body"><div class="picks">' + cards + '</div>' + banner + '</div>',
+      '.ti-panel-body'
     );
   }
 

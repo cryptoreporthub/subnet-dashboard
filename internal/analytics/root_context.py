@@ -16,6 +16,10 @@ from internal.analytics.phase_b_hooks import refresh_agent_b_trails
 from internal.analytics.pump_summary import summarize_pump
 from internal.analytics.scenario_state import load_scenario_snapshot
 from internal.analytics.scenario_summary import summarize_scenario
+from internal.indicators.convergence import (
+    build_indicators_convergence,
+    indicators_convergence_error_payload,
+)
 from internal.indicators.price_fetcher import gecko_cache_entry_usable
 
 logger = logging.getLogger(__name__)
@@ -103,12 +107,8 @@ def spark_closes_cached_only(sn: Dict[str, Any]) -> List[float]:
 
 def _safe_indicators_convergence(subnets: List[Dict[str, Any]]) -> Dict[str, Any]:
     try:
-        from internal.indicators.convergence import build_indicators_convergence
-
         return build_indicators_convergence(subnets)
     except Exception as exc:
-        from internal.indicators.convergence import indicators_convergence_error_payload
-
         logger.warning("Could not load indicators convergence for root: %s", exc)
         return indicators_convergence_error_payload(exc)
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional
 
 from internal.council.state_vector import (
@@ -19,9 +20,12 @@ def _rank_metric(sn: Dict[str, Any], key: str) -> float:
     if raw is None:
         return 0.0
     try:
-        return float(raw)
+        val = float(raw)
     except (TypeError, ValueError):
         return 0.0
+    if not math.isfinite(val):
+        return 0.0
+    return val
 
 
 def _spark_closes_from_hist(hist: Optional[Dict[str, Any]], *, degraded: bool) -> List[float]:
@@ -30,14 +34,21 @@ def _spark_closes_from_hist(hist: Optional[Dict[str, Any]], *, degraded: bool) -
     if not isinstance(hist, dict):
         return []
     sparks = hist.get("closes") or []
-    if hist.get("source") in ("synthetic", "unavailable") or len(sparks) < 2:
+    if hist.get("source") in ("synthetic", "unavailable"):
+        return []
+    if not isinstance(sparks, (list, tuple)):
         return []
     out: List[float] = []
     for c in sparks[-24:]:
         try:
-            out.append(float(c))
+            val = float(c)
         except (TypeError, ValueError):
             continue
+        if not math.isfinite(val):
+            continue
+        out.append(val)
+    if len(out) < 2:
+        return []
     return out
 
 
@@ -74,10 +85,16 @@ def build_indicators_convergence(subnets: List[Dict[str, Any]]) -> Dict[str, Any
             row["overbought"] = _detect_overbought_convergence(indicators)
         rows.append(row)
     has_real = any(not r.get("degraded") for r in rows)
+    if not subnets:
+        reason = "no_subnets"
+    elif not has_real:
+        reason = "no_ohlcv"
+    else:
+        reason = None
     return {
         "data_available": has_real,
         "source": "state_vector" if has_real else "none",
-        "reason": None if has_real else "no_ohlcv",
+        "reason": reason,
         "subnets": rows,
     }
 
