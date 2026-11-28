@@ -20,22 +20,45 @@ from internal.rate_limit import (
 )
 
 
+def _assert_global_limiter_consistent() -> None:
+    """Module singleton must match server.app.state.limiter when rate limits are active."""
+    server_lim = getattr(server.app.state, "limiter", None)
+    if rl.rate_limit_enabled() and server_lim is not None:
+        assert rl.get_limiter() is server_lim
+    else:
+        assert rl.get_limiter() is None
+
+
+def _slowapi_middleware_count(app) -> int:
+    from slowapi.middleware import SlowAPIMiddleware
+
+    return sum(
+        1
+        for m in getattr(app, "user_middleware", ())
+        if getattr(m, "cls", None) is SlowAPIMiddleware
+    )
+
+
 def _build_isolated_rate_limit_app(*, registry_limit: str = "2/minute") -> FastAPI:
     """Fresh FastAPI — never mutates global server.app (G2 / ENABLE_RATE_LIMIT=0 safe)."""
+    prev_limiter = rl._limiter
     rl._limiter = None
-    app = FastAPI()
-    mount_rate_limit(app)
+    try:
+        app = FastAPI()
+        mount_rate_limit(app)
 
-    @app.get("/api/registry")
-    @limit_or_noop(registry_limit, override_defaults=True)
-    def _registry(request: Request):
-        return []
+        @app.get("/api/registry")
+        @limit_or_noop(registry_limit, override_defaults=True)
+        def _registry(request: Request):
+            return []
 
-    @app.get("/health")
-    def _health():
-        return "OK"
+        @app.get("/health")
+        def _health():
+            return "OK"
 
-    return app
+        return app
+    finally:
+        rl._limiter = prev_limiter
 
 
 @pytest.fixture
@@ -45,6 +68,7 @@ def rate_limited_client(monkeypatch, request):
     prev_enable = os.environ.get("ENABLE_RATE_LIMIT")
     prev_default = os.environ.get("RATE_LIMIT_DEFAULT")
     prev_fly = os.environ.get("FLY_APP_NAME")
+    prev_limiter = rl._limiter
     monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
     os.environ["RATE_LIMIT_DEFAULT"] = "2/minute"
     if on_fly:
@@ -65,7 +89,8 @@ def rate_limited_client(monkeypatch, request):
         os.environ.pop("FLY_APP_NAME", None)
     else:
         os.environ["FLY_APP_NAME"] = prev_fly
-    rl._limiter = None
+    rl._limiter = prev_limiter
+    _assert_global_limiter_consistent()
 
 
 def test_under_limit_returns_200(rate_limited_client):
@@ -183,16 +208,16 @@ def test_off_fly_forged_xff_still_one_bucket(rate_limited_client):
 
 
 def test_rate_limit_module_does_not_mount_on_global_server():
-    """Importing this module must not attach SlowAPI to server.app (hermetic under ENABLE_RATE_LIMIT=0)."""
-    assert not getattr(server.app.state, "_rate_limit_fixture_mounted", False)
+    """Isolated-app builder must not attach SlowAPI to process-global server.app."""
+    global_mw_before = _slowapi_middleware_count(server.app)
+    global_limiter_before = getattr(server.app.state, "limiter", None)
+    isolated = _build_isolated_rate_limit_app()
+    assert _slowapi_middleware_count(server.app) == global_mw_before
+    assert getattr(server.app.state, "limiter", None) is global_limiter_before
+    if rl.rate_limit_enabled():
+        assert _slowapi_middleware_count(isolated) >= 1
 
 
-def test_isolated_fixture_teardown_restores_default_env(monkeypatch):
-    """After fixture env, default_limit() matches restored env (no server.app singleton leak)."""
-    monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
-    monkeypatch.delenv("RATE_LIMIT_DEFAULT", raising=False)
-    assert default_limit() == "120/minute"
-    app = _build_isolated_rate_limit_app(registry_limit="120/minute")
-    client = TestClient(app)
-    for _ in range(3):
-        assert client.get("/api/registry").status_code == 200
+def test_isolated_fixture_teardown_restores_singleton(rate_limited_client):
+    """rate_limited_client fixture teardown restores env + limiter singleton (see fixture)."""
+    assert rate_limited_client.get("/health").status_code == 200

@@ -339,9 +339,10 @@ fall back to the last ``X-Forwarded-For`` hop (issue body suggestion). That hop 
 client-spoofable on 6PN; we use the TCP socket peer instead (fail-closed bucket).
 
 **Fly private network (6PN / `.internal`):** traffic between Fly apps can skip the public
-edge proxy; callers may supply their own ``Fly-Client-IP``. Acceptable while no other app
-in the org calls this web service on the private network — revisit before opening 6PN
-callers.
+edge proxy, so ``Fly-Client-IP`` may be absent and limits key on the TCP peer (see
+``internal/rate_limit.client_ip``). Callers may also send a forged ``Fly-Client-IP`` on 6PN
+until you run the post-deploy probe below — treat bucket integrity as **unverified** on
+private callers until then. Revisit before opening 6PN access.
 
 **Shield / limits off Fly:** when ``FLY_APP_NAME`` is unset, Shield and the rate limiter key
 on the ASGI TCP peer (`socket_peer_host` / logged socket ``event["ip"]``) and **never** parse

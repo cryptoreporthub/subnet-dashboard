@@ -61,15 +61,16 @@ def client_ip_from_headers(headers: Mapping[str, str], fallback: str) -> str:
 def client_ip(request) -> str:
     """slowapi key_func: Fly-Client-IP on Fly, else request.client; never X-Forwarded-For.
 
-    On Fly, missing ``Fly-Client-IP`` means the request did not arrive through Fly's edge
-    proxy as expected (e.g. another CDN in front). We deliberately do **not** parse
-    ``X-Forwarded-For`` (client-spoofable; see #1633 /tl).
+    On Fly we key on ``Fly-Client-IP`` when present (including orange-cloud CDN in front —
+    Fly still sets the header, usually to the proxy edge, not the browser; see ``DEPLOY.md``).
+    When the header is **absent** (e.g. private 6PN without the public edge), we use the TCP
+    peer and deliberately do **not** parse ``X-Forwarded-For`` (client-spoofable; #1633).
 
-    **Assumption (not verified in this repo):** direct traffic to Fly's proxy yields a
-    ``Fly-Client-IP`` header added by Fly Proxy and not spoofable by the client. Fly docs
-    describe the header as added by Fly Proxy
-    (https://fly.io/docs/networking/request-headers/). Run the DEPLOY.md pre-enable probe
-    before relying on client-supplied ``Fly-Client-IP`` being ignored.
+    **Assumption (not verified in this repo):** traffic through Fly's **public** edge yields
+    a ``Fly-Client-IP`` value set by Fly Proxy such that client-forged values do not split
+    rate-limit buckets. Fly docs describe the header as added by Fly Proxy
+    (https://fly.io/docs/networking/request-headers/). Run the DEPLOY.md post-deploy probe
+    before treating edge overwrite as proven.
     """
     return client_ip_from_headers(request.headers, socket_peer_host(request))
 

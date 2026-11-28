@@ -9,7 +9,7 @@ Fly edge must use ``Fly-Client-IP`` for per-client keys on Fly.
 
 from __future__ import annotations
 
-# ponytail: uvicorn default is 127.0.0.1; env FORWARDED_ALLOW_IPS on Fly overrides — document in DEPLOY.md
+# ponytail: pinned here; run_web_with_guard pops FORWARDED_ALLOW_IPS from env before uvicorn.run
 UVICORN_FORWARDED_ALLOW_IPS: str = "127.0.0.1"
 
 UVICORN_WEB_KWARGS = {
