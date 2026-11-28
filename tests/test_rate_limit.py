@@ -81,7 +81,6 @@ def rate_limited_client(monkeypatch, request):
     else:
         os.environ["FLY_APP_NAME"] = prev_fly
     rl._limiter = prev_limiter
-    assert rl._limiter is prev_limiter
 
 
 def test_under_limit_returns_200(rate_limited_client):
@@ -98,6 +97,16 @@ def test_over_limit_returns_429(rate_limited_client):
     for _ in range(2):
         rate_limited_client.get("/api/registry")
     assert rate_limited_client.get("/api/registry").status_code == 429
+
+
+def test_over_limit_429_cache_control_no_store(rate_limited_client):
+    for _ in range(2):
+        rate_limited_client.get("/api/registry")
+    response = rate_limited_client.get("/api/registry")
+    assert response.status_code == 429
+    cc = (response.headers.get("cache-control") or "").lower()
+    assert "no-store" in cc
+    assert "public" not in cc
 
 
 @pytest.mark.parametrize("rate_limited_client", [True], indirect=True)
@@ -148,6 +157,18 @@ def test_socket_peer_host_empty_client_host_is_unknown():
     assert socket_peer_host(_Req()) == "unknown"
 
 
+def test_fly_client_ip_last_non_empty_getlist_value(monkeypatch):
+    monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
+
+    class _MultiFly:
+        def getlist(self, name):
+            if str(name).lower() == "fly-client-ip":
+                return ["10.0.0.1", "203.0.113.99"]
+            return []
+
+    assert client_ip_from_headers(_MultiFly(), "127.0.0.1") == "203.0.113.99"
+
+
 def test_fly_client_ip_plain_dict_canonical_header(monkeypatch):
     monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
     assert client_ip_from_headers({"Fly-Client-IP": "203.0.113.55"}, "10.0.0.1") == "203.0.113.55"
@@ -196,6 +217,21 @@ def test_off_fly_forged_xff_still_one_bucket(rate_limited_client):
         rate_limited_client.get("/api/registry", headers={"X-Forwarded-For": "198.51.100.99"}).status_code
         == 429
     )
+
+
+def test_build_isolated_rate_limit_app_restores_module_limiter(monkeypatch):
+    """_build_isolated_rate_limit_app must restore rl._limiter in finally (F1 sentinel)."""
+    monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
+    sentinel = object()
+    prior = rl._limiter
+    rl._limiter = sentinel
+    try:
+        app = _build_isolated_rate_limit_app()
+        assert rl._limiter is sentinel
+        TestClient(app).get("/health")
+        assert rl._limiter is sentinel
+    finally:
+        rl._limiter = prior
 
 
 def test_rate_limit_module_does_not_mount_on_global_server():

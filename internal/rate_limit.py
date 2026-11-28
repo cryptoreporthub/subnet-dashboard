@@ -21,16 +21,27 @@ def on_fly() -> bool:
 
 
 def _header_ci(headers: Mapping[str, str], name: str) -> str:
-    """Case-insensitive single-header lookup (Starlette Headers or plain dict)."""
+    """Case-insensitive header lookup; last non-empty value (matches Fly edge / getlist)."""
     lname = name.lower()
+    if hasattr(headers, "getlist"):
+        values = headers.getlist(lname)
+        if not values and hasattr(headers, "getlist"):
+            for k in getattr(headers, "keys", lambda: [])():
+                if str(k).lower() == lname:
+                    values = headers.getlist(k)
+                    break
+        for val in reversed(values):
+            if val is not None and str(val).strip():
+                return str(val).strip()
     if hasattr(headers, "get"):
         val = headers.get(lname)
+        if val is None and hasattr(headers, "items"):
+            for k, v in headers.items():
+                if str(k).lower() == lname:
+                    val = v
+                    break
         if val is not None and str(val).strip():
             return str(val).strip()
-    if hasattr(headers, "items"):
-        for k, v in headers.items():
-            if str(k).lower() == lname and v is not None and str(v).strip():
-                return str(v).strip()
     return ""
 
 
@@ -52,8 +63,6 @@ def client_ip_from_headers(headers: Mapping[str, str], fallback: str) -> str:
         fly_ip = _header_ci(headers, "fly-client-ip")
         if fly_ip:
             return fly_ip
-        fb = (fallback or "").strip()
-        return fb if fb else "unknown"
     fb = (fallback or "").strip()
     return fb if fb else "unknown"
 
@@ -131,7 +140,13 @@ def mount_rate_limit(app) -> None:
     limiter = get_limiter()
     assert limiter is not None
     app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+    def _rate_limit_exceeded_no_store(request, exc: RateLimitExceeded):
+        response = _rate_limit_exceeded_handler(request, exc)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_no_store)
     app.add_middleware(SlowAPIMiddleware)
 
     @app.middleware("http")
