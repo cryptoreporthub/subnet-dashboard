@@ -10,7 +10,14 @@ from fastapi.testclient import TestClient
 
 import internal.rate_limit as rl
 import server
-from internal.rate_limit import client_ip, default_limit, limit_or_noop, mount_rate_limit
+from internal.rate_limit import (
+    client_ip,
+    client_ip_from_headers,
+    default_limit,
+    limit_or_noop,
+    mount_rate_limit,
+    socket_peer_host,
+)
 
 
 def _build_isolated_rate_limit_app(*, registry_limit: str = "2/minute") -> FastAPI:
@@ -109,6 +116,30 @@ def test_fly_missing_fly_header_xff_does_not_split_bucket(rate_limited_client):
     for i in range(2):
         rate_limited_client.get("/api/registry", headers={"X-Forwarded-For": f"10.0.0.{i}"})
     assert rate_limited_client.get("/api/registry", headers={"X-Forwarded-For": "10.0.0.99"}).status_code == 429
+
+
+def test_socket_peer_host_none_client_host_not_literal_none():
+    class _Req:
+        scope = {"client": (None, 0)}
+
+    assert socket_peer_host(_Req()) == "unknown"
+
+
+def test_socket_peer_host_empty_client_host_is_unknown():
+    class _Req:
+        scope = {"client": ("", 12345)}
+
+    assert socket_peer_host(_Req()) == "unknown"
+
+
+def test_fly_client_ip_plain_dict_canonical_header(monkeypatch):
+    monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
+    assert client_ip_from_headers({"Fly-Client-IP": "203.0.113.55"}, "10.0.0.1") == "203.0.113.55"
+
+
+def test_fly_client_ip_plain_dict_mixed_case_header(monkeypatch):
+    monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
+    assert client_ip_from_headers({"fly-CLIENT-ip": "203.0.113.56"}, "10.0.0.1") == "203.0.113.56"
 
 
 def test_fly_missing_header_ignores_xff_for_key(monkeypatch):

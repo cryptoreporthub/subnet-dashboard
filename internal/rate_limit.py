@@ -20,23 +20,42 @@ def on_fly() -> bool:
     return bool(os.environ.get("FLY_APP_NAME", "").strip())
 
 
+def _header_ci(headers: Mapping[str, str], name: str) -> str:
+    """Case-insensitive single-header lookup (Starlette Headers or plain dict)."""
+    lname = name.lower()
+    if hasattr(headers, "get"):
+        val = headers.get(lname)
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    if hasattr(headers, "items"):
+        for k, v in headers.items():
+            if str(k).lower() == lname and v is not None and str(v).strip():
+                return str(v).strip()
+    return ""
+
+
 def socket_peer_host(request) -> str:
     """ASGI TCP peer; must not pass through uvicorn ProxyHeadersMiddleware (proxy_headers=False)."""
     client = request.scope.get("client")
-    if client:
-        return str(client[0])
-    return "unknown"
+    if not client or len(client) < 1:
+        return "unknown"
+    host = client[0]
+    if host is None:
+        return "unknown"
+    host_s = str(host).strip()
+    return host_s if host_s else "unknown"
 
 
 def client_ip_from_headers(headers: Mapping[str, str], fallback: str) -> str:
     """Shared key for shield telemetry: Fly-Client-IP on Fly; never X-Forwarded-For."""
     if on_fly():
-        # Starlette Headers and shield._headers() both resolve case-insensitively.
-        fly_ip = (headers.get("fly-client-ip") or "").strip()
+        fly_ip = _header_ci(headers, "fly-client-ip")
         if fly_ip:
             return fly_ip
-        return fallback or "unknown"
-    return fallback or "unknown"
+        fb = (fallback or "").strip()
+        return fb if fb else "unknown"
+    fb = (fallback or "").strip()
+    return fb if fb else "unknown"
 
 
 def client_ip(request) -> str:
