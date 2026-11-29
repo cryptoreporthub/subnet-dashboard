@@ -88,12 +88,12 @@ def _lookup_payload_cache(path: str, query: str = "") -> Optional[Dict[str, Any]
             payload = _LAST_GOOD_PAYLOADS.get(norm)
             if payload is not None:
                 hit_key = norm
-        if payload is None:
-            for cache_key, val in _LAST_GOOD_PAYLOADS.items():
-                if cache_key == norm or cache_key.startswith(f"{norm}?"):
-                    hit_key = cache_key
-                    payload = val
-                    break
+            if payload is None:
+                for cache_key, val in _LAST_GOOD_PAYLOADS.items():
+                    if cache_key == norm or cache_key.startswith(f"{norm}?"):
+                        hit_key = cache_key
+                        payload = val
+                        break
         if not isinstance(payload, dict):
             return None
         if hit_key in _LAST_GOOD_PAYLOADS:
@@ -758,21 +758,31 @@ async def _fetch_worker_http(
                 _record_probe_error(last_exc)
                 break
             try:
-                if len(resp.content) <= _PAYLOAD_CACHE_MAX_ENTRY_BYTES:
-                    data = resp.json()
-                    if isinstance(data, dict) and _is_web_misroute(data, norm_path):
-                        logger.debug("worker HTTP misroute (web) %s", url)
-                        last_exc = httpx.HTTPStatusError(
-                            "web misroute",
-                            request=resp.request,
-                            response=resp,
-                        )
-                        _record_probe_error(last_exc)
-                        continue
-                    if isinstance(data, dict) and _mindmap_path(norm_path):
-                        _store_mindmap_cache(data)
-                    if isinstance(data, dict) and 200 <= resp.status_code < 300:
-                        _store_payload_cache(norm_path, query, data)
+                small_body = len(resp.content) <= _PAYLOAD_CACHE_MAX_ENTRY_BYTES
+                data: Optional[Dict[str, Any]] = None
+                if small_body:
+                    parsed = resp.json()
+                    data = parsed if isinstance(parsed, dict) else None
+                elif _mindmap_path(norm_path) or "/api/ops/" in norm_path:
+                    parsed = resp.json()
+                    data = parsed if isinstance(parsed, dict) else None
+                if isinstance(data, dict) and _is_web_misroute(data, norm_path):
+                    logger.debug("worker HTTP misroute (web) %s", url)
+                    last_exc = httpx.HTTPStatusError(
+                        "web misroute",
+                        request=resp.request,
+                        response=resp,
+                    )
+                    _record_probe_error(last_exc)
+                    continue
+                if isinstance(data, dict) and _mindmap_path(norm_path):
+                    _store_mindmap_cache(data)
+                if (
+                    small_body
+                    and isinstance(data, dict)
+                    and 200 <= resp.status_code < 300
+                ):
+                    _store_payload_cache(norm_path, query, data)
             except Exception:
                 pass
             _record_good_base(base)

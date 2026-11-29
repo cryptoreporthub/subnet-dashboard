@@ -971,6 +971,21 @@ def _split_lock_cache_lookup_canary(wp, path: str, query: str = "") -> Optional[
     return dict(payload)
 
 
+def test_degraded_cache_exact_query_no_cross_topic_hit(monkeypatch):
+    import internal.worker_proxy as wp
+
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "topic=alpha",
+        {"status": "success", "messages": [{"topic": "alpha"}]},
+    )
+    assert wp._cached_payload_response("/api/message-intel/messages", "topic=gamma") is None
+    hit = wp._cached_payload_response("/api/message-intel/messages", "topic=alpha")
+    import json
+
+    assert json.loads(hit.body)["messages"][0]["topic"] == "alpha"
+
+
 def test_split_lock_cache_lookup_canary_keyerror_on_eviction(monkeypatch):
     import internal.worker_proxy as wp
 
