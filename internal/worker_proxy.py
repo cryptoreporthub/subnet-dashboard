@@ -20,7 +20,9 @@ logger = logging.getLogger(__name__)
 
 _LAST_GOOD_BASE: Optional[str] = None
 _LAST_PROBE_ERROR: Optional[str] = None
-_LAST_FAIL_MONO: float = 0.0
+# ponytail: closed breaker must not use 0.0 — early monotonic() values falsely read as "open".
+_CIRCUIT_CLOSED_MONO = float("-inf")
+_LAST_FAIL_MONO: float = _CIRCUIT_CLOSED_MONO
 _LAST_GOOD_MINDMAP: Optional[Dict[str, Any]] = None
 _PAYLOAD_CACHE_MAX_ENTRIES = 64
 _PAYLOAD_CACHE_MAX_ENTRY_BYTES = 256 * 1024
@@ -106,6 +108,8 @@ def _circuit_open_seconds() -> float:
 
 
 def _circuit_open() -> bool:
+    if _LAST_FAIL_MONO <= _CIRCUIT_CLOSED_MONO:
+        return False
     return (time.monotonic() - _LAST_FAIL_MONO) < _circuit_open_seconds()
 
 
@@ -116,7 +120,7 @@ def _mark_proxy_failure() -> None:
 
 def _mark_proxy_success() -> None:
     global _LAST_FAIL_MONO, _LAST_PROBE_ERROR
-    _LAST_FAIL_MONO = 0.0
+    _LAST_FAIL_MONO = _CIRCUIT_CLOSED_MONO
     _LAST_PROBE_ERROR = None
 
 
@@ -974,7 +978,7 @@ async def proxy_get_to_worker(request: Request) -> Response:
     else:
         timeout = _proxy_timeout()
     try:
-        resp = await _fetch_worker_http(path, query=query, timeout=timeout, fast_path=True)
+        resp = await _fetch_worker_http(path, query=query, timeout=timeout, fast_path=fast)
         body = resp.content
         if _daily_pick_path(path) and resp.status_code < 400:
             body = _maybe_web_spotlight_daily_pick(body)

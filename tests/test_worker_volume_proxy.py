@@ -444,10 +444,18 @@ def test_proxy_mindmap_degraded_on_failure(monkeypatch):
 def test_proxy_circuit_opens_after_failure(monkeypatch):
     import internal.worker_proxy as wp
 
-    monkeypatch.setattr(wp, "_LAST_FAIL_MONO", 0.0)
     wp._mark_proxy_failure()
     assert wp._circuit_open() is True
     wp._mark_proxy_success()
+    assert wp._circuit_open() is False
+
+
+def test_circuit_stays_closed_after_success_when_monotonic_is_small(monkeypatch):
+    import internal.worker_proxy as wp
+
+    monkeypatch.setattr(wp.time, "monotonic", lambda: 5.0)
+    wp._mark_proxy_success()
+    assert wp._LAST_FAIL_MONO == wp._CIRCUIT_CLOSED_MONO
     assert wp._circuit_open() is False
 
 
@@ -518,7 +526,7 @@ def test_learning_proxy_route_uses_learning_timeout(monkeypatch):
         "root_path": "",
     }
     monkeypatch.setattr(wp, "_fetch_worker_http", _fetch)
-    monkeypatch.setattr(wp, "_LAST_FAIL_MONO", 0.0)
+    wp._mark_proxy_success()
     response = asyncio.run(wp.proxy_get_to_worker(Request(scope)))
 
     assert response.status_code == 200
@@ -551,7 +559,7 @@ def test_prediction_proxy_logs_upstream_422(monkeypatch, caplog):
         "root_path": "",
     }
     monkeypatch.setattr(wp, "_fetch_worker_http", _fetch)
-    monkeypatch.setattr(wp, "_LAST_FAIL_MONO", 0.0)
+    wp._mark_proxy_success()
     with caplog.at_level(logging.INFO, logger="internal.worker_proxy"):
         response = asyncio.run(wp.proxy_get_to_worker(Request(scope)))
 
