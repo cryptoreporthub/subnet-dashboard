@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import os
-from typing import Callable, Optional, TypeVar
+from typing import Callable, Mapping, Optional, TypeVar
 
 from slowapi import Limiter
-from slowapi.util import get_remote_address
 
 _STRICT_LIMIT = "30/minute"
 _EXEMPT_EXACT = frozenset({"/health", "/api/health", "/api/ops/live", "/metrics", "/version"})
@@ -17,12 +16,72 @@ _limiter: Optional[Limiter] = None
 F = TypeVar("F", bound=Callable)
 
 
-def _fly_client_ip(request) -> str:
-    """Trust Fly's X-Forwarded-For first hop when present."""
-    forwarded = request.headers.get("X-Forwarded-For", "").strip()
-    if forwarded:
-        return forwarded.split(",")[0].strip() or get_remote_address(request)
-    return get_remote_address(request)
+def on_fly() -> bool:
+    return bool(os.environ.get("FLY_APP_NAME", "").strip())
+
+
+def _header_ci(headers: Mapping[str, str], name: str) -> str:
+    """Case-insensitive header lookup; last non-empty value (matches Fly edge / getlist)."""
+    lname = name.lower()
+    if hasattr(headers, "getlist"):
+        values = headers.getlist(lname)
+        if not values and hasattr(headers, "getlist"):
+            for k in getattr(headers, "keys", lambda: [])():
+                if str(k).lower() == lname:
+                    values = headers.getlist(k)
+                    break
+        for val in reversed(values):
+            if val is not None and str(val).strip():
+                return str(val).strip()
+    if hasattr(headers, "get"):
+        val = headers.get(lname)
+        if val is None and hasattr(headers, "items"):
+            for k, v in headers.items():
+                if str(k).lower() == lname:
+                    val = v
+                    break
+        if val is not None and str(val).strip():
+            return str(val).strip()
+    return ""
+
+
+def socket_peer_host(request) -> str:
+    """ASGI TCP peer; must not pass through uvicorn ProxyHeadersMiddleware (proxy_headers=False)."""
+    client = request.scope.get("client")
+    if not client or len(client) < 1:
+        return "unknown"
+    host = client[0]
+    if host is None:
+        return "unknown"
+    host_s = str(host).strip()
+    return host_s if host_s else "unknown"
+
+
+def client_ip_from_headers(headers: Mapping[str, str], fallback: str) -> str:
+    """Shared key for shield telemetry: Fly-Client-IP on Fly; never X-Forwarded-For."""
+    if on_fly():
+        fly_ip = _header_ci(headers, "fly-client-ip")
+        if fly_ip:
+            return fly_ip
+    fb = (fallback or "").strip()
+    return fb if fb else "unknown"
+
+
+def client_ip(request) -> str:
+    """slowapi key_func: Fly-Client-IP on Fly, else request.client; never X-Forwarded-For.
+
+    On Fly we key on ``Fly-Client-IP`` when present (including orange-cloud CDN in front —
+    Fly still sets the header, usually to the proxy edge, not the browser; see ``DEPLOY.md``).
+    When the header is **absent** (e.g. private 6PN without the public edge), we use the TCP
+    peer and deliberately do **not** parse ``X-Forwarded-For`` (client-spoofable; #1633).
+
+    **Assumption (not verified in this repo):** traffic through Fly's **public** edge yields
+    a ``Fly-Client-IP`` value set by Fly Proxy such that client-forged values do not split
+    rate-limit buckets. Fly docs describe the header as added by Fly Proxy
+    (https://fly.io/docs/networking/request-headers/). Run the DEPLOY.md post-deploy probe
+    before treating edge overwrite as proven.
+    """
+    return client_ip_from_headers(request.headers, socket_peer_host(request))
 
 
 def rate_limit_enabled() -> bool:
@@ -51,7 +110,7 @@ def get_limiter() -> Optional[Limiter]:
         return None
     if _limiter is None:
         _limiter = Limiter(
-            key_func=_fly_client_ip,
+            key_func=client_ip,
             default_limits=[default_limit()],
         )
     return _limiter
@@ -81,7 +140,13 @@ def mount_rate_limit(app) -> None:
     limiter = get_limiter()
     assert limiter is not None
     app.state.limiter = limiter
-    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+    def _rate_limit_exceeded_no_store(request, exc: RateLimitExceeded):
+        response = _rate_limit_exceeded_handler(request, exc)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_no_store)
     app.add_middleware(SlowAPIMiddleware)
 
     @app.middleware("http")
