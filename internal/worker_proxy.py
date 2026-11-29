@@ -77,22 +77,33 @@ def _evict_payload_cache_locked() -> None:
         del _LAST_GOOD_PAYLOADS[oldest]
 
 
-def get_last_good_payload(path: str) -> Optional[Dict[str, Any]]:
-    """Return a copy of the last successful worker-proxy payload for ``path`` (bare path key)."""
-    norm = _normalize_proxy_path(str(path))
+def _lookup_payload_cache(path: str, query: str = "") -> Optional[Dict[str, Any]]:
+    """Lookup + LRU promote under one lock hold (degraded path must not race eviction)."""
+    norm = _normalize_proxy_path(path)
+    key = _cache_key(norm, query)
     with _PAYLOAD_CACHE_LOCK:
-        hit_key = norm
-        payload = _LAST_GOOD_PAYLOADS.get(norm)
+        hit_key = key
+        payload = _LAST_GOOD_PAYLOADS.get(key)
+        if payload is None and not query:
+            payload = _LAST_GOOD_PAYLOADS.get(norm)
+            if payload is not None:
+                hit_key = norm
         if payload is None:
-            for key, val in _LAST_GOOD_PAYLOADS.items():
-                if key == norm or key.startswith(f"{norm}?"):
-                    hit_key = key
+            for cache_key, val in _LAST_GOOD_PAYLOADS.items():
+                if cache_key == norm or cache_key.startswith(f"{norm}?"):
+                    hit_key = cache_key
                     payload = val
                     break
-        if isinstance(payload, dict):
+        if not isinstance(payload, dict):
+            return None
+        if hit_key in _LAST_GOOD_PAYLOADS:
             _LAST_GOOD_PAYLOADS.move_to_end(hit_key)
-            return dict(payload)
-    return None
+        return dict(payload)
+
+
+def get_last_good_payload(path: str) -> Optional[Dict[str, Any]]:
+    """Return a copy of the last successful worker-proxy payload for ``path`` (bare path key)."""
+    return _lookup_payload_cache(str(path), "")
 _DISCOVER_STARTED: bool = False
 
 
@@ -474,18 +485,9 @@ def _store_payload_cache(norm_path: str, query: str, payload: Dict[str, Any]) ->
 
 def _cached_payload_response(path: str, query: str = "") -> Optional[JSONResponse]:
     norm = _normalize_proxy_path(path)
-    key = _cache_key(norm, query)
-    hit_key = key
-    with _PAYLOAD_CACHE_LOCK:
-        payload = _LAST_GOOD_PAYLOADS.get(key)
-        if payload is None and not query:
-            payload = _LAST_GOOD_PAYLOADS.get(norm)
-            if payload is not None:
-                hit_key = norm
+    payload = _lookup_payload_cache(path, query)
     if not payload:
         return None
-    with _PAYLOAD_CACHE_LOCK:
-        _LAST_GOOD_PAYLOADS.move_to_end(hit_key)
     content = dict(payload)
     content["status"] = "cached"
     content["detail"] = "Serving last-good worker payload while the volume reconnects."
@@ -908,6 +910,8 @@ def _maybe_web_spotlight_daily_pick(raw: bytes) -> bytes:
 
     if is_worker_mode():
         return raw
+    if len(raw) > _PAYLOAD_CACHE_MAX_ENTRY_BYTES:
+        return raw
     import json
 
     try:
@@ -980,7 +984,11 @@ async def proxy_get_to_worker(request: Request) -> Response:
     try:
         resp = await _fetch_worker_http(path, query=query, timeout=timeout, fast_path=fast)
         body = resp.content
-        if _daily_pick_path(path) and resp.status_code < 400:
+        if (
+            _daily_pick_path(path)
+            and resp.status_code < 400
+            and len(body) <= _PAYLOAD_CACHE_MAX_ENTRY_BYTES
+        ):
             body = _maybe_web_spotlight_daily_pick(body)
         headers = _response_headers_from_worker(resp)
         media_type = headers.get("content-type") or resp.headers.get("content-type") or "application/json"

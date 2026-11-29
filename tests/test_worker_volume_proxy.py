@@ -952,6 +952,86 @@ def test_query_cache_preserves_repeated_param_order_and_enforces_count_and_byte_
     assert body.get("freshness", {}).get("authoritative") is False
 
 
+def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
+    import threading
+
+    import internal.worker_proxy as wp
+
+    monkeypatch.setattr(wp, "_PAYLOAD_CACHE_MAX_ENTRIES", 1)
+    errors: list[BaseException] = []
+
+    def reader() -> None:
+        try:
+            for _ in range(100):
+                wp._cached_payload_response("/api/message-intel/messages", "limit=1")
+        except BaseException as exc:
+            errors.append(exc)
+
+    def writer() -> None:
+        for i in range(100):
+            wp._store_payload_cache(
+                "/api/message-intel/messages",
+                f"limit={i + 2}",
+                {"status": "success", "messages": [{"id": i}]},
+            )
+
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "limit=1",
+        {"status": "success", "messages": [{"id": "a"}]},
+    )
+    threads = [threading.Thread(target=reader), threading.Thread(target=writer)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=5)
+    assert not errors
+
+
+def test_payload_cache_aggregate_byte_cap_eviction(monkeypatch):
+    import internal.worker_proxy as wp
+
+    monkeypatch.setattr(wp, "_PAYLOAD_CACHE_MAX_TOTAL_BYTES", 400)
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "a=1",
+        {"status": "success", "messages": [{"blob": "x" * 280}]},
+    )
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "b=1",
+        {"status": "success", "messages": [{"blob": "y" * 136}]},
+    )
+    with wp._PAYLOAD_CACHE_LOCK:
+        total = sum(wp._PAYLOAD_CACHE_SIZES.values())
+        assert total <= wp._PAYLOAD_CACHE_MAX_TOTAL_BYTES
+        assert len(wp._LAST_GOOD_PAYLOADS) == 1
+
+
+def test_daily_pick_oversized_body_skips_spotlight_and_cache(monkeypatch):
+    import internal.worker_proxy as wp
+    import server
+
+    _split_web_proxy_env(monkeypatch)
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: ["http://worker.internal:8081"])
+    oversized = b'{"status":"ok","candidate":{"subnet":{"netuid":1}},"pad":"' + b"x" * (307 * 1024) + b'"}'
+    assert len(oversized) > wp._PAYLOAD_CACHE_MAX_ENTRY_BYTES
+
+    async def _handler(method, url, **kwargs):
+        return httpx.Response(
+            200,
+            content=oversized,
+            headers={"content-type": "application/json"},
+            request=httpx.Request(method, url),
+        )
+
+    with _patch_worker_async_client(_handler):
+        client = TestClient(server.app)
+        r = client.get("/api/daily-pick")
+    assert r.status_code == 200
+    assert "/api/daily-pick" not in wp._LAST_GOOD_PAYLOADS
+
+
 def test_payload_cache_lru_recency_evicts_least_recently_used(monkeypatch):
     import internal.worker_proxy as wp
 
