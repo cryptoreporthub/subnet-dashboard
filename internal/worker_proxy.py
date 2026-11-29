@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import json
 import logging
 import os
+import threading
 import time
+from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Union
 
 import httpx
@@ -19,13 +22,70 @@ _LAST_GOOD_BASE: Optional[str] = None
 _LAST_PROBE_ERROR: Optional[str] = None
 _LAST_FAIL_MONO: float = 0.0
 _LAST_GOOD_MINDMAP: Optional[Dict[str, Any]] = None
-_LAST_GOOD_PAYLOADS: Dict[str, Dict[str, Any]] = {}
+_PAYLOAD_CACHE_MAX_ENTRIES = 64
+_PAYLOAD_CACHE_MAX_ENTRY_BYTES = 256 * 1024
+_PAYLOAD_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024
+_PAYLOAD_CACHE_LOCK = threading.Lock()
+_PAYLOAD_CACHE_SIZES: Dict[str, int] = {}
+_LAST_GOOD_PAYLOADS: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
+
+_HOP_BY_HOP = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "transfer-encoding",
+        "te",
+        "trailers",
+        "upgrade",
+        "proxy-authenticate",
+        "proxy-authorization",
+    }
+)
+_FORWARD_RESPONSE_HEADERS = frozenset(
+    {"retry-after", "cache-control", "www-authenticate", "allow", "content-type"}
+)
+_POST_HEADER_ALLOWLIST = frozenset(
+    {"authorization", "x-write-api-token", "content-type", "accept"}
+)
+
+
+def _normalize_proxy_path(path: str) -> str:
+    if path != "/" and path.endswith("/"):
+        return path.rstrip("/")
+    return path
+
+
+def _cache_key(norm_path: str, query: str) -> str:
+    return f"{norm_path}?{query}" if query else norm_path
+
+
+def _payload_byte_size(payload: Dict[str, Any]) -> int:
+    return len(json.dumps(payload, separators=(",", ":"), default=str).encode("utf-8"))
+
+
+def _evict_payload_cache_locked() -> None:
+    while len(_LAST_GOOD_PAYLOADS) > _PAYLOAD_CACHE_MAX_ENTRIES:
+        oldest = next(iter(_LAST_GOOD_PAYLOADS))
+        del _LAST_GOOD_PAYLOADS[oldest]
+        _PAYLOAD_CACHE_SIZES.pop(oldest, None)
+    total = sum(_PAYLOAD_CACHE_SIZES.values())
+    while total > _PAYLOAD_CACHE_MAX_TOTAL_BYTES and _LAST_GOOD_PAYLOADS:
+        oldest = next(iter(_LAST_GOOD_PAYLOADS))
+        total -= _PAYLOAD_CACHE_SIZES.pop(oldest, 0)
+        del _LAST_GOOD_PAYLOADS[oldest]
 
 
 def get_last_good_payload(path: str) -> Optional[Dict[str, Any]]:
-    """Return a copy of the last successful worker-proxy payload for ``path``."""
-    payload = _LAST_GOOD_PAYLOADS.get(str(path))
-    return dict(payload) if isinstance(payload, dict) else None
+    """Return a copy of the last successful worker-proxy payload for ``path`` (bare path key)."""
+    norm = _normalize_proxy_path(str(path))
+    with _PAYLOAD_CACHE_LOCK:
+        payload = _LAST_GOOD_PAYLOADS.get(norm)
+        if payload is None:
+            for key, val in _LAST_GOOD_PAYLOADS.items():
+                if key == norm or key.startswith(f"{norm}?"):
+                    payload = val
+                    break
+        return dict(payload) if isinstance(payload, dict) else None
 _DISCOVER_STARTED: bool = False
 
 
@@ -132,13 +192,24 @@ def _internal_transport() -> httpx.AsyncHTTPTransport:
     return httpx.AsyncHTTPTransport(local_address="::")
 
 
-def _requests_json_sync(url: str, *, timeout: float) -> Dict[str, Any]:
-    import requests
+def _response_headers_from_worker(resp: httpx.Response) -> Dict[str, str]:
+    out: Dict[str, str] = {}
+    for key, value in resp.headers.items():
+        lowered = key.lower()
+        if lowered in _HOP_BY_HOP:
+            continue
+        if lowered in _FORWARD_RESPONSE_HEADERS:
+            out[key] = value
+    return out
 
-    resp = requests.get(url, headers={"X-Worker-Proxy": "1"}, timeout=timeout)
-    resp.raise_for_status()
-    data = resp.json()
-    return data if isinstance(data, dict) else {}
+
+def _filter_post_request_headers(headers: Dict[str, str]) -> Dict[str, str]:
+    filtered: Dict[str, str] = {}
+    for key, value in headers.items():
+        if key.lower() in _POST_HEADER_ALLOWLIST:
+            filtered[key] = value
+    filtered["X-Worker-Proxy"] = "1"
+    return filtered
 
 
 async def _httpx_get(
@@ -182,14 +253,13 @@ async def _httpx_get(
 
 
 async def _httpx_post(url: str, *, timeout: float, content: bytes, headers: Dict[str, str]) -> httpx.Response:
-    last_exc: Optional[BaseException] = None
-    first = True
-    hdrs = dict(headers)
-    hdrs.setdefault("X-Worker-Proxy", "1")
+    hdrs = _filter_post_request_headers(headers)
     on_fly = bool(os.environ.get("FLY_APP_NAME", "").strip())
     transports: List[Optional[httpx.AsyncHTTPTransport]] = (
-        [_internal_transport(), None] if on_fly else [None, _internal_transport()]
+        [_internal_transport()] if on_fly else [None]
     )
+    last_exc: Optional[BaseException] = None
+    first = True
     for transport in transports:
         try:
             client_kw: Dict[str, Any] = {"timeout": timeout}
@@ -197,10 +267,13 @@ async def _httpx_post(url: str, *, timeout: float, content: bytes, headers: Dict
                 client_kw["transport"] = transport
             async with httpx.AsyncClient(**client_kw) as client:
                 return await client.post(url, content=content, headers=hdrs)
-        except Exception as exc:
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             last_exc = exc
             _record_probe_error(exc, overwrite=first)
             first = False
+            continue
+        except Exception as exc:
+            raise exc
     if last_exc is not None:
         raise last_exc
     raise OSError("httpx post failed")
@@ -304,6 +377,7 @@ def should_proxy_path(path: str) -> bool:
 
     if not needs_worker_volume_proxy():
         return False
+    path = _normalize_proxy_path(path)
     if path == "/api/pump-alerts":
         return True
     if path == "/api/pump-ladder/state" or path.startswith("/api/pump-ladder/"):
@@ -336,6 +410,9 @@ def should_proxy_write_path(method: str, path: str) -> bool:
         return False
     if method != "POST":
         return False
+    path = _normalize_proxy_path(path)
+    if path in ("/api/predictions/resolver/run", "/api/learning/trigger"):
+        return True
     return path == "/api/pump-ladder/scan" or path.startswith("/api/pump-ladder/")
 
 
@@ -363,21 +440,40 @@ def _store_mindmap_cache(payload: Dict[str, Any]) -> None:
         _LAST_GOOD_MINDMAP = dict(payload)
 
 
-def _store_payload_cache(path: str, payload: Dict[str, Any]) -> None:
+def _store_payload_cache(norm_path: str, query: str, payload: Dict[str, Any]) -> None:
     status = str(payload.get("status") or "").lower()
-    if path == "/api/daily-pick":
-        if status in {"success", "ok", "cached"} and (
+    eligible = False
+    if norm_path == "/api/daily-pick":
+        eligible = status in {"success", "ok", "cached"} and (
             payload.get("pick") or payload.get("candidate")
-        ):
-            _LAST_GOOD_PAYLOADS[path] = dict(payload)
+        )
+    elif norm_path == "/api/pump-alerts" or norm_path.startswith("/api/message-intel"):
+        eligible = status in {"success", "ok"}
+    if not eligible:
         return
-    if path == "/api/pump-alerts" or path.startswith("/api/message-intel"):
-        if status in {"success", "ok"}:
-            _LAST_GOOD_PAYLOADS[path] = dict(payload)
+    key = _cache_key(norm_path, query)
+    stored = dict(payload)
+    size = _payload_byte_size(stored)
+    if size > _PAYLOAD_CACHE_MAX_ENTRY_BYTES:
+        return
+    with _PAYLOAD_CACHE_LOCK:
+        if key in _LAST_GOOD_PAYLOADS:
+            _LAST_GOOD_PAYLOADS.move_to_end(key)
+        _LAST_GOOD_PAYLOADS[key] = stored
+        _PAYLOAD_CACHE_SIZES[key] = size
+        _LAST_GOOD_PAYLOADS.move_to_end(key)
+        _evict_payload_cache_locked()
 
 
-def _cached_payload_response(path: str) -> Optional[JSONResponse]:
-    payload = _LAST_GOOD_PAYLOADS.get(path)
+def _cached_payload_response(path: str, query: str = "") -> Optional[JSONResponse]:
+    norm = _normalize_proxy_path(path)
+    key = _cache_key(norm, query)
+    with _PAYLOAD_CACHE_LOCK:
+        payload = _LAST_GOOD_PAYLOADS.get(key)
+        if payload is None and not query:
+            payload = _LAST_GOOD_PAYLOADS.get(norm)
+    if not payload:
+        return None
     if not payload:
         return None
     content = dict(payload)
@@ -436,12 +532,13 @@ def _mindmap_degraded_response(path: str) -> JSONResponse:
     )
 
 
-def _proxy_degraded_response(path: str) -> Optional[JSONResponse]:
+def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONResponse]:
     from internal.ops.bot_policy import bot_contract
 
-    if _mindmap_path(path):
-        return _mindmap_degraded_response(path)
-    cached = _cached_payload_response(path)
+    norm = _normalize_proxy_path(path)
+    if _mindmap_path(norm):
+        return _mindmap_degraded_response(norm)
+    cached = _cached_payload_response(norm, query)
     if cached is not None:
         return cached
     if path == "/api/learning/health":
@@ -612,22 +709,25 @@ async def _fetch_worker_http(
     fast_path: bool = False,
 ) -> httpx.Response:
     """GET worker internal HTTP — same AsyncClient path as volume proxy middleware."""
+    norm_path = _normalize_proxy_path(path)
     if timeout is None:
         timeout = _mindmap_proxy_timeout() if fast_path else _proxy_timeout()
-    # Prefer pinned good base first; walk candidates for fast failures.
-    # Allow one timeout failover (flycast→6PN) then stop — never 3×8s storms.
     bases = worker_internal_bases()
     if _LAST_GOOD_BASE and _LAST_GOOD_BASE in bases:
         bases = [_LAST_GOOD_BASE] + [b for b in bases if b != _LAST_GOOD_BASE]
     last_exc: Optional[BaseException] = None
     saw_timeout = False
     for base in bases:
-        url = f"{base}{path}"
+        url = f"{base}{norm_path}"
         if query:
             url = f"{url}?{query}"
         try:
             resp = await _httpx_get(url, timeout=timeout, single_transport=True)
-            if resp.status_code in (404, 502, 503):
+            if 400 <= resp.status_code < 500:
+                _record_good_base(base)
+                _mark_proxy_success()
+                return resp
+            if resp.status_code in (502, 503):
                 logger.debug("worker HTTP %s status %s", url, resp.status_code)
                 last_exc = httpx.HTTPStatusError(
                     f"status {resp.status_code}",
@@ -636,10 +736,18 @@ async def _fetch_worker_http(
                 )
                 _record_probe_error(last_exc)
                 continue
-            resp.raise_for_status()
+            if resp.status_code >= 500:
+                logger.debug("worker HTTP %s status %s", url, resp.status_code)
+                last_exc = httpx.HTTPStatusError(
+                    f"status {resp.status_code}",
+                    request=resp.request,
+                    response=resp,
+                )
+                _record_probe_error(last_exc)
+                break
             try:
                 data = resp.json()
-                if isinstance(data, dict) and _is_web_misroute(data, path):
+                if isinstance(data, dict) and _is_web_misroute(data, norm_path):
                     logger.debug("worker HTTP misroute (web) %s", url)
                     last_exc = httpx.HTTPStatusError(
                         "web misroute",
@@ -648,10 +756,10 @@ async def _fetch_worker_http(
                     )
                     _record_probe_error(last_exc)
                     continue
-                if isinstance(data, dict) and _mindmap_path(path):
+                if isinstance(data, dict) and _mindmap_path(norm_path):
                     _store_mindmap_cache(data)
-                if isinstance(data, dict):
-                    _store_payload_cache(path, data)
+                if isinstance(data, dict) and 200 <= resp.status_code < 300:
+                    _store_payload_cache(norm_path, query, data)
             except Exception:
                 pass
             _record_good_base(base)
@@ -660,8 +768,13 @@ async def _fetch_worker_http(
         except httpx.HTTPStatusError as exc:
             last_exc = exc
             _record_probe_error(exc)
-            if exc.response.status_code in (404, 502, 503):
-                logger.debug("worker HTTP %s status %s", url, exc.response.status_code)
+            status = exc.response.status_code
+            if 400 <= status < 500:
+                _record_good_base(base)
+                _mark_proxy_success()
+                return exc.response
+            if status in (502, 503):
+                logger.debug("worker HTTP %s status %s", url, status)
                 continue
             logger.debug("worker HTTP %s failed: %s", url, exc)
             break
@@ -674,7 +787,6 @@ async def _fetch_worker_http(
             saw_timeout = True
             continue
         except (httpx.ConnectError, httpx.NetworkError, OSError) as exc:
-            # Connection refused / DNS miss are fast — try next candidate.
             last_exc = exc
             _record_probe_error(exc)
             logger.debug("worker HTTP %s connect failed: %s", url, exc)
@@ -803,7 +915,7 @@ def _maybe_web_spotlight_daily_pick(raw: bytes) -> bytes:
 
         out = enrich_daily_pick_spotlight_for_web(data)
         if isinstance(out, dict):
-            _store_payload_cache("/api/daily-pick", out)
+            _store_payload_cache("/api/daily-pick", "", out)
             return json.dumps(out).encode("utf-8")
     except Exception as exc:
         logger.debug("daily-pick web spotlight skipped: %s", exc)
@@ -811,7 +923,7 @@ def _maybe_web_spotlight_daily_pick(raw: bytes) -> bytes:
 
 
 async def proxy_get_to_worker(request: Request) -> Response:
-    path = request.url.path
+    path = _normalize_proxy_path(request.url.path)
     query = request.url.query
     is_prediction_path = path == "/api/predictions" or path.startswith("/api/predictions/")
 
@@ -834,10 +946,14 @@ async def proxy_get_to_worker(request: Request) -> Response:
 
     fast = _mindmap_path(path)
     if _circuit_open():
-        degraded = _proxy_degraded_response(path)
+        degraded = _proxy_degraded_response(path, query)
         if degraded is not None:
-            if _daily_pick_path(path) and "/api/daily-pick" not in _LAST_GOOD_PAYLOADS:
-                pass
+            if _daily_pick_path(path):
+                with _PAYLOAD_CACHE_LOCK:
+                    has_cache = "/api/daily-pick" in _LAST_GOOD_PAYLOADS
+                if has_cache:
+                    _log_prediction_proxy(degraded.status_code)
+                    return degraded
             else:
                 _log_prediction_proxy(degraded.status_code)
                 return degraded
@@ -852,14 +968,20 @@ async def proxy_get_to_worker(request: Request) -> Response:
     try:
         resp = await _fetch_worker_http(path, query=query, timeout=timeout, fast_path=True)
         body = resp.content
-        if _daily_pick_path(path):
+        if _daily_pick_path(path) and resp.status_code < 400:
             body = _maybe_web_spotlight_daily_pick(body)
-        media_type = resp.headers.get("content-type") or "application/json"
+        headers = _response_headers_from_worker(resp)
+        media_type = headers.get("content-type") or resp.headers.get("content-type") or "application/json"
         _log_prediction_proxy(resp.status_code)
-        return Response(content=body, status_code=resp.status_code, media_type=media_type)
+        return Response(
+            content=body,
+            status_code=resp.status_code,
+            media_type=media_type,
+            headers={k: v for k, v in headers.items() if k.lower() != "content-type"},
+        )
     except Exception as exc:
         logger.warning("worker volume proxy failed %s: %s", path, exc)
-        degraded = _proxy_degraded_response(path)
+        degraded = _proxy_degraded_response(path, query)
         if degraded is not None:
             _log_prediction_proxy(degraded.status_code)
             return degraded
@@ -875,7 +997,7 @@ async def proxy_get_to_worker(request: Request) -> Response:
 
 
 async def proxy_post_to_worker(request: Request) -> Response:
-    path = request.url.path
+    path = _normalize_proxy_path(request.url.path)
     query = request.url.query
     timeout = float(os.environ.get("WORKER_PROXY_POST_TIMEOUT_SECONDS", "120"))
     body = await request.body()
@@ -889,11 +1011,27 @@ async def proxy_post_to_worker(request: Request) -> Response:
             url = f"{url}?{query}"
         try:
             resp = await _httpx_post(url, timeout=timeout, content=body, headers=headers)
-            media_type = resp.headers.get("content-type") or "application/json"
-            return Response(content=resp.content, status_code=resp.status_code, media_type=media_type)
+            if resp.status_code < 500:
+                _record_good_base(base)
+                _mark_proxy_success()
+            out_headers = _response_headers_from_worker(resp)
+            media_type = out_headers.get("content-type") or resp.headers.get("content-type") or "application/json"
+            return Response(
+                content=resp.content,
+                status_code=resp.status_code,
+                media_type=media_type,
+                headers={k: v for k, v in out_headers.items() if k.lower() != "content-type"},
+            )
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            last_exc = exc
+            logger.debug("worker HTTP POST %s connect failed: %s", url, exc)
+            continue
         except Exception as exc:
             last_exc = exc
             logger.debug("worker HTTP POST %s failed: %s", url, exc)
+            break
+    if last_exc is not None:
+        _mark_proxy_failure()
     logger.warning("worker volume proxy POST failed %s: %s", path, last_exc)
     return JSONResponse(
         status_code=503,

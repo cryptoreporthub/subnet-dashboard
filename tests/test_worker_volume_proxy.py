@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from collections import OrderedDict
 from unittest.mock import patch
+
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -63,6 +68,9 @@ def test_should_proxy_learning_health(monkeypatch):
     assert should_proxy_path("/api/daily-pick") is True
     assert should_proxy_path("/api/pump-ladder/state") is True
     assert should_proxy_write_path("POST", "/api/pump-ladder/scan") is True
+    assert should_proxy_write_path("POST", "/api/predictions/resolver/run") is True
+    assert should_proxy_write_path("POST", "/api/predictions/resolver/run/") is True
+    assert should_proxy_write_path("POST", "/api/learning/trigger") is True
     assert should_proxy_write_path("GET", "/api/pump-ladder/scan") is False
     assert should_proxy_path("/api/predictions") is True
     assert should_proxy_path("/api/predictions/resolved") is True
@@ -245,7 +253,9 @@ def test_payload_cache_served_for_pump_and_message_intel(monkeypatch):
     monkeypatch.setattr(
         wp,
         "_LAST_GOOD_PAYLOADS",
-        {"/api/pump-alerts": {"status": "success", "count": 2, "alerts": [{"netuid": 1}]}},
+        OrderedDict(
+            {"/api/pump-alerts": {"status": "success", "count": 2, "alerts": [{"netuid": 1}]}}
+        ),
     )
     response = wp._proxy_degraded_response("/api/pump-alerts")
     data = response.body
@@ -291,13 +301,15 @@ def test_daily_pick_cache_served_when_degraded(monkeypatch):
     monkeypatch.setattr(
         wp,
         "_LAST_GOOD_PAYLOADS",
-        {
-            "/api/daily-pick": {
-                "status": "ok",
-                "action": "HOLD",
-                "candidate": {"subnet": {"netuid": 4, "name": "Targon"}},
+        OrderedDict(
+            {
+                "/api/daily-pick": {
+                    "status": "ok",
+                    "action": "HOLD",
+                    "candidate": {"subnet": {"netuid": 4, "name": "Targon"}},
+                }
             }
-        },
+        ),
     )
     response = wp._proxy_degraded_response("/api/daily-pick")
     import json
@@ -313,6 +325,7 @@ def test_daily_pick_cache_stores_candidate_payload(monkeypatch):
     wp._LAST_GOOD_PAYLOADS.clear()
     wp._store_payload_cache(
         "/api/daily-pick",
+        "",
         {
             "status": "ok",
             "action": "HOLD",
@@ -320,7 +333,7 @@ def test_daily_pick_cache_stores_candidate_payload(monkeypatch):
         },
     )
     assert wp._LAST_GOOD_PAYLOADS["/api/daily-pick"]["candidate"]["subnet"]["netuid"] == 8
-    wp._store_payload_cache("/api/daily-pick", {"status": "degraded", "pick": None})
+    wp._store_payload_cache("/api/daily-pick", "", {"status": "degraded", "pick": None})
     assert wp._LAST_GOOD_PAYLOADS["/api/daily-pick"]["candidate"]["subnet"]["netuid"] == 8
 
 
@@ -615,3 +628,338 @@ def test_worker_proxy_middleware(monkeypatch):
         r = client.get("/api/pump-alerts")
     assert r.status_code == 200
     assert r.json().get("count") == 1
+
+
+def _split_web_proxy_env(monkeypatch, tmp_path=None) -> None:
+    monkeypatch.setenv("RUN_MODE", "web")
+    monkeypatch.setenv("WORKER_SPLIT_V2", "on")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path) if tmp_path else "/nonexistent")
+
+
+def test_4xx_passes_through_and_recovers_open_breaker(monkeypatch):
+    import internal.worker_proxy as wp
+
+    _split_web_proxy_env(monkeypatch)
+    bases = ["http://worker-a.internal:8081", "http://worker-b.internal:8081"]
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: list(bases))
+    calls: list[str] = []
+
+    wp._mark_proxy_success()
+
+    async def _fake_get_503(url, **_kwargs):
+        calls.append(url)
+        return httpx.Response(503, json={"status": "error"}, request=httpx.Request("GET", url))
+
+    with patch.object(wp, "_httpx_get", side_effect=_fake_get_503):
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(
+                wp._fetch_worker_http(
+                    "/api/predictions/resolved",
+                    query="resolve=true",
+                )
+            )
+    assert wp._circuit_open() is True
+
+    calls.clear()
+
+    async def _fake_get_400(url, **_kwargs):
+        calls.append(url)
+        return httpx.Response(400, content=b'{"detail":"bad"}', request=httpx.Request("GET", url))
+
+    with patch.object(wp, "_httpx_get", side_effect=_fake_get_400):
+        resp = asyncio.run(
+            wp._fetch_worker_http(
+                "/api/predictions/resolved",
+                query="resolve=true",
+            )
+        )
+    assert resp.status_code == 400
+    assert wp._circuit_open() is False
+
+    calls.clear()
+
+    async def _fake_get_404(url, **_kwargs):
+        calls.append(url)
+        return httpx.Response(404, content=b'{"detail":"nf"}', request=httpx.Request("GET", url))
+
+    with patch.object(wp, "_httpx_get", side_effect=_fake_get_404):
+        resp2 = asyncio.run(wp._fetch_worker_http("/api/missing", query=""))
+    assert resp2.status_code == 404
+    assert len(calls) == 1
+
+
+def test_post_lost_response_does_not_double_execute_side_effect(monkeypatch):
+    import internal.worker_proxy as wp
+
+    _split_web_proxy_env(monkeypatch)
+    monkeypatch.setattr(
+        wp,
+        "worker_internal_bases",
+        lambda: ["http://worker-a.internal:8081", "http://worker-b.internal:8081"],
+    )
+    side_effects = {"count": 0}
+
+    async def _fake_post(url, **_kwargs):
+        side_effects["count"] += 1
+        if "worker-a" in url:
+            raise httpx.ReadTimeout("lost response", request=httpx.Request("POST", url))
+        return httpx.Response(200, json={"status": "ok"}, request=httpx.Request("POST", url))
+
+    with patch.object(wp, "_httpx_post", side_effect=_fake_post):
+        with pytest.raises(httpx.ReadTimeout):
+            asyncio.run(
+                wp._httpx_post(
+                    "http://worker-a.internal:8081/api/pump-ladder/scan",
+                    timeout=1.0,
+                    content=b"{}",
+                    headers={},
+                )
+            )
+        assert side_effects["count"] == 1
+
+    wp._mark_proxy_failure()
+    side_effects["count"] = 0
+
+    async def _fake_post_failover(url, **_kwargs):
+        side_effects["count"] += 1
+        if "worker-a" in url:
+            raise httpx.ConnectError("refused", request=httpx.Request("POST", url))
+        return httpx.Response(200, json={"status": "ok"}, request=httpx.Request("POST", url))
+
+    from starlette.requests import Request
+
+    body = b"{}"
+
+    async def _receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/pump-ladder/scan",
+        "query_string": b"",
+        "headers": [(b"content-type", b"application/json")],
+        "scheme": "http",
+        "server": ("test", 80),
+        "client": ("test", 1),
+    }
+    with patch.object(wp, "_httpx_post", side_effect=_fake_post_failover):
+        resp = asyncio.run(wp.proxy_post_to_worker(Request(scope, receive=_receive)))
+    assert resp.status_code == 200
+    assert side_effects["count"] == 2
+    assert wp._circuit_open() is False
+
+
+def test_post_resolver_routes_normalized_url_and_header_allowlist(monkeypatch):
+    import internal.worker_proxy as wp
+
+    _split_web_proxy_env(monkeypatch)
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: ["http://worker.internal:8081"])
+    captured: list[dict] = []
+
+    async def _fake_post(url, *, timeout, content, headers):
+        captured.append({"url": url, "headers": dict(headers), "body": content})
+        return httpx.Response(200, json={"status": "ok"}, request=httpx.Request("POST", url))
+
+    from starlette.requests import Request
+
+    async def _receive():
+        return {"type": "http.request", "body": b"{}", "more_body": False}
+
+    async def _hit(path: str):
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": path,
+            "query_string": b"",
+            "headers": [
+                (b"authorization", b"Bearer secret"),
+                (b"cookie", b"session=abc"),
+                (b"x-forwarded-for", b"203.0.113.1"),
+                (b"content-type", b"application/json"),
+            ],
+            "scheme": "http",
+            "server": ("test", 80),
+            "client": ("test", 1),
+        }
+        with patch.object(wp, "_httpx_post", side_effect=_fake_post):
+            return await wp.proxy_post_to_worker(Request(scope, receive=_receive))
+
+    asyncio.run(_hit("/api/predictions/resolver/run/"))
+    asyncio.run(_hit("/api/predictions/resolver/run"))
+    asyncio.run(_hit("/api/learning/trigger"))
+    assert len(captured) == 3
+    for row in captured:
+        assert row["url"].endswith("/api/predictions/resolver/run") or row["url"].endswith(
+            "/api/learning/trigger"
+        )
+        assert "//" not in row["url"].split(":8081", 1)[-1]
+        hdrs = {k.lower(): v for k, v in wp._filter_post_request_headers(row["headers"]).items()}
+        assert hdrs.get("authorization") == "Bearer secret"
+        assert hdrs.get("x-worker-proxy") == "1"
+        assert "cookie" not in hdrs
+        assert "x-forwarded-for" not in hdrs
+
+
+def test_response_headers_preserved_for_401_405_429_and_hop_by_hop_stripped(monkeypatch):
+    import internal.worker_proxy as wp
+
+    _split_web_proxy_env(monkeypatch)
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: ["http://worker.internal:8081"])
+    cases = {
+        401: {"WWW-Authenticate": 'Bearer realm="worker"', "Connection": "close"},
+        405: {"Allow": "POST", "Connection": "keep-alive"},
+        429: {"Retry-After": "30", "Cache-Control": "no-store", "Connection": "close"},
+    }
+
+    wp._mark_proxy_failure()
+    for status, extra in cases.items():
+
+        async def _one(status=status, extra=extra):
+            with patch.object(
+                wp,
+                "_httpx_get",
+                return_value=httpx.Response(
+                    status,
+                    content=b"{}",
+                    headers={"content-type": "application/json", **extra},
+                    request=httpx.Request("GET", "http://worker/internal"),
+                ),
+            ):
+                return await wp._fetch_worker_http("/api/predictions", query="")
+
+        resp = asyncio.run(_one())
+        assert resp.status_code == status
+        out = wp._response_headers_from_worker(resp)
+        assert "connection" not in {k.lower() for k in out}
+        if status == 401:
+            assert any(k.lower() == "www-authenticate" for k in out)
+        if status == 405:
+            assert any(k.lower() == "allow" for k in out)
+        if status == 429:
+            assert any(k.lower() == "retry-after" for k in out)
+            assert any("no-store" in out.get(k, "") for k in out if k.lower() == "cache-control")
+        assert wp._circuit_open() is False
+
+
+def test_query_cache_preserves_repeated_param_order_and_enforces_count_and_byte_caps(monkeypatch):
+    import internal.worker_proxy as wp
+
+    wp._LAST_GOOD_PAYLOADS.clear()
+    wp._PAYLOAD_CACHE_SIZES.clear()
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "topic=alpha&topic=beta",
+        {"status": "success", "messages": [{"topic": "alpha"}]},
+    )
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "topic=beta&topic=alpha",
+        {"status": "success", "messages": [{"topic": "beta"}]},
+    )
+    with wp._PAYLOAD_CACHE_LOCK:
+        assert (
+            wp._LAST_GOOD_PAYLOADS["/api/message-intel/messages?topic=alpha&topic=beta"]["messages"][
+                0
+            ]["topic"]
+            == "alpha"
+        )
+        assert (
+            wp._LAST_GOOD_PAYLOADS["/api/message-intel/messages?topic=beta&topic=alpha"]["messages"][
+                0
+            ]["topic"]
+            == "beta"
+        )
+
+    for i in range(70):
+        wp._store_payload_cache(f"/api/cache-fill/{i}", "", {"status": "success", "i": i})
+    with wp._PAYLOAD_CACHE_LOCK:
+        assert len(wp._LAST_GOOD_PAYLOADS) <= wp._PAYLOAD_CACHE_MAX_ENTRIES
+
+    huge = {"status": "success", "blob": "x" * (300 * 1024)}
+    before = len(wp._LAST_GOOD_PAYLOADS)
+    wp._store_payload_cache("/api/pump-alerts", "", huge)
+    with wp._PAYLOAD_CACHE_LOCK:
+        assert len(wp._LAST_GOOD_PAYLOADS) == before
+
+    wp._LAST_GOOD_PAYLOADS.clear()
+    wp._PAYLOAD_CACHE_SIZES.clear()
+    wp._store_payload_cache("/api/pump-alerts", "", {"status": "success", "count": 1, "alerts": []})
+    degraded = wp._cached_payload_response("/api/pump-alerts")
+    import json
+
+    body = json.loads(degraded.body)
+    assert body["status"] == "cached"
+    assert body.get("freshness", {}).get("authoritative") is False
+
+
+def test_worker_only_routes_behavioral_proxy_contract(monkeypatch):
+    import internal.worker_proxy as wp
+
+    _split_web_proxy_env(monkeypatch)
+    monkeypatch.setenv("BACKGROUND_ON_WEB", "off")
+    monkeypatch.setenv("WRITE_API_TOKEN", "contract-token")
+    hits: list[tuple[str, str]] = []
+
+    from starlette.responses import JSONResponse
+
+    async def _fake_get(request):
+        hits.append(("GET", request.url.path))
+        return JSONResponse({"status": "success", "probe": True})
+
+    async def _fake_post(request):
+        hits.append(("POST", request.url.path))
+        return JSONResponse({"status": "success", "probe": True})
+
+    import server
+
+    with (
+        patch("internal.worker_proxy.proxy_get_to_worker", _fake_get),
+        patch("internal.worker_proxy.proxy_post_to_worker", _fake_post),
+    ):
+        client = TestClient(server.app)
+        auth = {"Authorization": "Bearer contract-token"}
+        assert client.post("/api/learning/trigger", headers=auth).status_code == 200
+        assert client.post("/api/predictions/resolver/run", headers=auth).status_code == 200
+        assert ("POST", "/api/learning/trigger") in hits
+        assert ("POST", "/api/predictions/resolver/run") in hits
+
+    monkeypatch.setenv("DISABLE_WORKER_PROXY", "1")
+    hits.clear()
+    client = TestClient(server.app)
+    r = client.post("/api/learning/trigger", headers={"Authorization": "Bearer contract-token"})
+    assert r.status_code == 503
+    assert hits == []
+    assert not hasattr(wp, "_requests_json_sync")
+
+
+def test_both_bypass_switches_disable_proxy_completely(monkeypatch):
+    import internal.worker_proxy as wp
+
+    hits: list[str] = []
+
+    async def _fake_proxy(_request):
+        hits.append("proxy")
+        from starlette.responses import JSONResponse
+
+        return JSONResponse({"status": "proxied"})
+
+    monkeypatch.setenv("RUN_MODE", "web")
+    monkeypatch.setenv("WORKER_SPLIT_V2", "off")
+    monkeypatch.setenv("DATA_DIR", "/nonexistent")
+    monkeypatch.setenv("DISABLE_WORKER_PROXY", "1")
+
+    import server
+
+    with patch.object(wp, "proxy_get_to_worker", _fake_proxy):
+        client = TestClient(server.app)
+        r = client.get("/api/pump-alerts")
+    assert r.status_code != 200 or r.json().get("status") != "proxied"
+    assert hits == []
+    wp._mark_proxy_failure()
+    monkeypatch.setenv("WORKER_SPLIT_V2", "on")
+    with patch.object(wp, "proxy_get_to_worker", _fake_proxy):
+        client = TestClient(server.app)
+        client.get("/api/pump-alerts")
+    assert hits == []
+    assert wp._circuit_open() is True
