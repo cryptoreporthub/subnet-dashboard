@@ -79,13 +79,18 @@ def get_last_good_payload(path: str) -> Optional[Dict[str, Any]]:
     """Return a copy of the last successful worker-proxy payload for ``path`` (bare path key)."""
     norm = _normalize_proxy_path(str(path))
     with _PAYLOAD_CACHE_LOCK:
+        hit_key = norm
         payload = _LAST_GOOD_PAYLOADS.get(norm)
         if payload is None:
             for key, val in _LAST_GOOD_PAYLOADS.items():
                 if key == norm or key.startswith(f"{norm}?"):
+                    hit_key = key
                     payload = val
                     break
-        return dict(payload) if isinstance(payload, dict) else None
+        if isinstance(payload, dict):
+            _LAST_GOOD_PAYLOADS.move_to_end(hit_key)
+            return dict(payload)
+    return None
 _DISCOVER_STARTED: bool = False
 
 
@@ -457,8 +462,6 @@ def _store_payload_cache(norm_path: str, query: str, payload: Dict[str, Any]) ->
     if size > _PAYLOAD_CACHE_MAX_ENTRY_BYTES:
         return
     with _PAYLOAD_CACHE_LOCK:
-        if key in _LAST_GOOD_PAYLOADS:
-            _LAST_GOOD_PAYLOADS.move_to_end(key)
         _LAST_GOOD_PAYLOADS[key] = stored
         _PAYLOAD_CACHE_SIZES[key] = size
         _LAST_GOOD_PAYLOADS.move_to_end(key)
@@ -468,18 +471,21 @@ def _store_payload_cache(norm_path: str, query: str, payload: Dict[str, Any]) ->
 def _cached_payload_response(path: str, query: str = "") -> Optional[JSONResponse]:
     norm = _normalize_proxy_path(path)
     key = _cache_key(norm, query)
+    hit_key = key
     with _PAYLOAD_CACHE_LOCK:
         payload = _LAST_GOOD_PAYLOADS.get(key)
         if payload is None and not query:
             payload = _LAST_GOOD_PAYLOADS.get(norm)
+            if payload is not None:
+                hit_key = norm
     if not payload:
         return None
-    if not payload:
-        return None
+    with _PAYLOAD_CACHE_LOCK:
+        _LAST_GOOD_PAYLOADS.move_to_end(hit_key)
     content = dict(payload)
     content["status"] = "cached"
     content["detail"] = "Serving last-good worker payload while the volume reconnects."
-    content["path"] = path
+    content["path"] = norm
     from internal.ops.bot_policy import bot_contract
 
     content.update(
@@ -541,7 +547,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
     cached = _cached_payload_response(norm, query)
     if cached is not None:
         return cached
-    if path == "/api/learning/health":
+    if norm == "/api/learning/health":
         return JSONResponse(
             status_code=200,
             content={
@@ -558,7 +564,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
                 ),
             },
         )
-    if path == "/api/data-freshness":
+    if norm == "/api/data-freshness":
         return JSONResponse(
             status_code=200,
             content={
@@ -573,7 +579,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
                 ),
             },
         )
-    if path == "/api/learning/stats" or path == "/api/learning-metrics":
+    if norm == "/api/learning/stats" or norm == "/api/learning-metrics":
         from internal.judges.weights import DEFAULT_JUDGE_WEIGHTS
 
         return JSONResponse(
@@ -601,7 +607,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
                 ),
             },
         )
-    if path == "/api/daily-pick":
+    if norm == "/api/daily-pick":
         return JSONResponse(
             status_code=200,
             content={
@@ -617,7 +623,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
                 ),
             },
         )
-    if path == "/api/pump-alerts":
+    if norm == "/api/pump-alerts":
         from internal.pump.desk_payload import attach_pump_freshness
 
         pump_payload = attach_pump_freshness(
@@ -641,7 +647,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
             status_code=200,
             content=pump_payload,
         )
-    if path.startswith("/api/message-intel"):
+    if norm.startswith("/api/message-intel"):
         return JSONResponse(
             status_code=200,
             content={
@@ -658,7 +664,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
                 ),
             },
         )
-    if path == "/api/council/weights":
+    if norm == "/api/council/weights":
         return JSONResponse(
             status_code=200,
             content={
@@ -667,7 +673,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
                 "detail": "Worker volume temporarily unavailable",
             },
         )
-    if path == "/api/predictions" or path.startswith("/api/predictions/"):
+    if norm == "/api/predictions" or norm.startswith("/api/predictions/"):
         return JSONResponse(
             status_code=200,
             content={
@@ -683,7 +689,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
                 ),
             },
         )
-    if path == "/api/dev-radar":
+    if norm == "/api/dev-radar":
         return JSONResponse(
             status_code=200,
             content={
@@ -746,20 +752,21 @@ async def _fetch_worker_http(
                 _record_probe_error(last_exc)
                 break
             try:
-                data = resp.json()
-                if isinstance(data, dict) and _is_web_misroute(data, norm_path):
-                    logger.debug("worker HTTP misroute (web) %s", url)
-                    last_exc = httpx.HTTPStatusError(
-                        "web misroute",
-                        request=resp.request,
-                        response=resp,
-                    )
-                    _record_probe_error(last_exc)
-                    continue
-                if isinstance(data, dict) and _mindmap_path(norm_path):
-                    _store_mindmap_cache(data)
-                if isinstance(data, dict) and 200 <= resp.status_code < 300:
-                    _store_payload_cache(norm_path, query, data)
+                if len(resp.content) <= _PAYLOAD_CACHE_MAX_ENTRY_BYTES:
+                    data = resp.json()
+                    if isinstance(data, dict) and _is_web_misroute(data, norm_path):
+                        logger.debug("worker HTTP misroute (web) %s", url)
+                        last_exc = httpx.HTTPStatusError(
+                            "web misroute",
+                            request=resp.request,
+                            response=resp,
+                        )
+                        _record_probe_error(last_exc)
+                        continue
+                    if isinstance(data, dict) and _mindmap_path(norm_path):
+                        _store_mindmap_cache(data)
+                    if isinstance(data, dict) and 200 <= resp.status_code < 300:
+                        _store_payload_cache(norm_path, query, data)
             except Exception:
                 pass
             _record_good_base(base)
@@ -949,8 +956,9 @@ async def proxy_get_to_worker(request: Request) -> Response:
         degraded = _proxy_degraded_response(path, query)
         if degraded is not None:
             if _daily_pick_path(path):
+                dp_key = _cache_key(path, query)
                 with _PAYLOAD_CACHE_LOCK:
-                    has_cache = "/api/daily-pick" in _LAST_GOOD_PAYLOADS
+                    has_cache = dp_key in _LAST_GOOD_PAYLOADS
                 if has_cache:
                     _log_prediction_proxy(degraded.status_code)
                     return degraded
