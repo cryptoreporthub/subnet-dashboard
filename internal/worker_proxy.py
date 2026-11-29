@@ -88,12 +88,6 @@ def _lookup_payload_cache(path: str, query: str = "") -> Optional[Dict[str, Any]
             payload = _LAST_GOOD_PAYLOADS.get(norm)
             if payload is not None:
                 hit_key = norm
-            if payload is None:
-                for cache_key, val in _LAST_GOOD_PAYLOADS.items():
-                    if cache_key == norm or cache_key.startswith(f"{norm}?"):
-                        hit_key = cache_key
-                        payload = val
-                        break
         if not isinstance(payload, dict):
             return None
         if hit_key in _LAST_GOOD_PAYLOADS:
@@ -292,8 +286,6 @@ async def _httpx_post(url: str, *, timeout: float, content: bytes, headers: Dict
             _record_probe_error(exc, overwrite=first)
             first = False
             continue
-        except Exception as exc:
-            raise exc
     if last_exc is not None:
         raise last_exc
     raise OSError("httpx post failed")
@@ -758,7 +750,8 @@ async def _fetch_worker_http(
                 _record_probe_error(last_exc)
                 break
             try:
-                small_body = len(resp.content) <= _PAYLOAD_CACHE_MAX_ENTRY_BYTES
+                raw = getattr(resp, "content", b"") or b""
+                small_body = len(raw) <= _PAYLOAD_CACHE_MAX_ENTRY_BYTES
                 data: Optional[Dict[str, Any]] = None
                 if small_body:
                     parsed = resp.json()
@@ -908,6 +901,8 @@ def fetch_worker_json_sync(path: str, *, timeout: Optional[float] = None) -> Dic
             timeout=peer_timeout,
             fast_path=True,
         )
+        if resp.status_code >= 400:
+            resp.raise_for_status()
         data = resp.json()
         return data if isinstance(data, dict) else {}
 

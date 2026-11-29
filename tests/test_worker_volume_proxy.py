@@ -986,6 +986,27 @@ def test_degraded_cache_exact_query_no_cross_topic_hit(monkeypatch):
     assert json.loads(hit.body)["messages"][0]["topic"] == "alpha"
 
 
+def test_empty_query_cache_misses_query_only_entries(monkeypatch):
+    import internal.worker_proxy as wp
+
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "topic=alpha",
+        {"status": "success", "messages": [{"topic": "alpha"}]},
+    )
+    assert wp._lookup_payload_cache("/api/message-intel/messages", "") is None
+    assert wp._cached_payload_response("/api/message-intel/messages", "") is None
+
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "",
+        {"status": "success", "messages": [{"topic": "bare"}]},
+    )
+    bare = wp._lookup_payload_cache("/api/message-intel/messages", "")
+    assert bare is not None
+    assert bare["messages"][0]["topic"] == "bare"
+
+
 def test_split_lock_cache_lookup_canary_keyerror_on_eviction(monkeypatch):
     import internal.worker_proxy as wp
 
@@ -1003,6 +1024,7 @@ def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
     import internal.worker_proxy as wp
     from starlette.responses import JSONResponse
 
+    unified_lookup = wp._lookup_payload_cache
     monkeypatch.setattr(wp, "_PAYLOAD_CACHE_MAX_ENTRIES", 1)
     wp._store_payload_cache(
         "/api/message-intel/messages",
@@ -1010,7 +1032,22 @@ def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
         {"status": "success", "messages": [{"id": "a"}]},
     )
 
-    payload = wp._lookup_payload_cache("/api/message-intel/messages", "limit=1")
+    def _split_lock_lookup(path: str, query: str = "") -> Optional[dict]:
+        return _split_lock_cache_lookup_canary(wp, path, query)
+
+    monkeypatch.setattr(wp, "_lookup_payload_cache", _split_lock_lookup)
+    with pytest.raises(KeyError):
+        wp._cached_payload_response("/api/message-intel/messages", "limit=1")
+    monkeypatch.setattr(wp, "_lookup_payload_cache", unified_lookup)
+    wp._LAST_GOOD_PAYLOADS.clear()
+    wp._PAYLOAD_CACHE_SIZES.clear()
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "limit=1",
+        {"status": "success", "messages": [{"id": "a"}]},
+    )
+
+    payload = unified_lookup("/api/message-intel/messages", "limit=1")
     assert payload is not None
     assert payload["messages"][0]["id"] == "a"
 
@@ -1022,7 +1059,7 @@ def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
     with wp._PAYLOAD_CACHE_LOCK:
         assert "/api/message-intel/messages?limit=1" not in wp._LAST_GOOD_PAYLOADS
 
-    promoted = wp._lookup_payload_cache("/api/message-intel/messages", "limit=2")
+    promoted = unified_lookup("/api/message-intel/messages", "limit=2")
     assert promoted is not None
 
     resp = wp._cached_payload_response("/api/message-intel/messages", "limit=2")
