@@ -467,6 +467,10 @@ def _store_payload_cache(norm_path: str, query: str, payload: Dict[str, Any]) ->
     stored = dict(payload)
     size = _payload_byte_size(stored)
     if size > _PAYLOAD_CACHE_MAX_ENTRY_BYTES:
+        with _PAYLOAD_CACHE_LOCK:
+            if key in _LAST_GOOD_PAYLOADS:
+                del _LAST_GOOD_PAYLOADS[key]
+                _PAYLOAD_CACHE_SIZES.pop(key, None)
         return
     with _PAYLOAD_CACHE_LOCK:
         _LAST_GOOD_PAYLOADS[key] = stored
@@ -899,7 +903,6 @@ def fetch_worker_json_sync(path: str, *, timeout: Optional[float] = None) -> Dic
         resp = await _fetch_worker_http(
             path,
             timeout=peer_timeout,
-            fast_path=True,
         )
         if resp.status_code >= 400:
             resp.raise_for_status()
@@ -909,7 +912,7 @@ def fetch_worker_json_sync(path: str, *, timeout: Optional[float] = None) -> Dic
     return _run_coro_sync(_load())
 
 
-def _maybe_web_spotlight_daily_pick(raw: bytes) -> bytes:
+def _maybe_web_spotlight_daily_pick(raw: bytes, query: str = "") -> bytes:
     """Apply hero spotlight on web using the warm SimiVision weighing cache."""
     from internal.run_mode import is_worker_mode
 
@@ -935,7 +938,7 @@ def _maybe_web_spotlight_daily_pick(raw: bytes) -> bytes:
 
         out = enrich_daily_pick_spotlight_for_web(data)
         if isinstance(out, dict):
-            _store_payload_cache("/api/daily-pick", "", out)
+            _store_payload_cache("/api/daily-pick", query, out)
             return json.dumps(out).encode("utf-8")
     except Exception as exc:
         logger.debug("daily-pick web spotlight skipped: %s", exc)
@@ -987,14 +990,14 @@ async def proxy_get_to_worker(request: Request) -> Response:
     else:
         timeout = _proxy_timeout()
     try:
-        resp = await _fetch_worker_http(path, query=query, timeout=timeout, fast_path=fast)
+        resp = await _fetch_worker_http(path, query=query, timeout=timeout)
         body = resp.content
         if (
             _daily_pick_path(path)
             and resp.status_code < 400
             and len(body) <= _PAYLOAD_CACHE_MAX_ENTRY_BYTES
         ):
-            body = _maybe_web_spotlight_daily_pick(body)
+            body = _maybe_web_spotlight_daily_pick(body, query)
         headers = _response_headers_from_worker(resp)
         media_type = headers.get("content-type") or resp.headers.get("content-type") or "application/json"
         _log_prediction_proxy(resp.status_code)

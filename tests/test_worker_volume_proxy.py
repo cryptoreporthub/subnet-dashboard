@@ -319,6 +319,37 @@ def test_daily_pick_cache_served_when_degraded(monkeypatch):
     assert data["candidate"]["subnet"]["netuid"] == 4
 
 
+def test_daily_pick_spotlight_cache_uses_request_query_key(monkeypatch):
+    import internal.worker_proxy as wp
+
+    raw = b'{"status":"ok","candidate":{"subnet":{"netuid":9}}}'
+    enriched = b'{"status":"ok","candidate":{"subnet":{"netuid":9}},"spotlight":true}'
+    with patch(
+        "internal.learning.dpick_spotlight.enrich_daily_pick_spotlight_for_web",
+        return_value={"status": "ok", "candidate": {"subnet": {"netuid": 9}}, "spotlight": True},
+    ):
+        wp._maybe_web_spotlight_daily_pick(raw, "debug=1")
+    assert "/api/daily-pick?debug=1" in wp._LAST_GOOD_PAYLOADS
+    hit = wp._cached_payload_response("/api/daily-pick", "debug=1")
+    import json
+
+    assert json.loads(hit.body)["spotlight"] is True
+
+
+def test_oversized_payload_store_drops_stale_key(monkeypatch):
+    import internal.worker_proxy as wp
+
+    wp._store_payload_cache(
+        "/api/pump-alerts",
+        "",
+        {"status": "success", "count": 1, "alerts": []},
+    )
+    huge = {"status": "success", "blob": "x" * (300 * 1024)}
+    wp._store_payload_cache("/api/pump-alerts", "", huge)
+    with wp._PAYLOAD_CACHE_LOCK:
+        assert "/api/pump-alerts" not in wp._LAST_GOOD_PAYLOADS
+
+
 def test_daily_pick_cache_stores_candidate_payload(monkeypatch):
     import internal.worker_proxy as wp
 
@@ -599,14 +630,14 @@ def test_fetch_worker_http_single_base_only(monkeypatch):
     assert limited == [bases[0]]
 
 
-def test_proxy_mindmap_fast_path_on_fetch(monkeypatch):
+def test_proxy_mindmap_uses_shorter_timeout_on_fetch(monkeypatch):
     monkeypatch.setenv("RUN_MODE", "web")
     monkeypatch.setenv("WORKER_SPLIT_V2", "on")
     monkeypatch.setenv("DATA_DIR", "/nonexistent")
-    calls: list[bool] = []
+    calls: list[float] = []
 
     async def _track_fetch(path, *, query="", timeout=None, fast_path=False):
-        calls.append(fast_path)
+        calls.append(float(timeout.read))
         raise OSError("worker down")
 
     with patch("internal.worker_proxy._fetch_worker_http", _track_fetch):
@@ -615,7 +646,7 @@ def test_proxy_mindmap_fast_path_on_fetch(monkeypatch):
         client = TestClient(app)
         r = client.get("/api/mindmap/graph")
     assert r.status_code == 200
-    assert calls == [True]
+    assert calls == [4.0]
     assert r.json().get("status") == "degraded"
 
 
