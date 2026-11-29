@@ -1040,35 +1040,40 @@ def _run_payload_cache_eviction_race(
     path: str = "/api/message-intel/messages",
     query: str = "limit=1",
     writer_evicted=None,
-) -> tuple[list[BaseException], Optional[dict]]:
+) -> tuple[list[BaseException], object]:
     import threading
 
-    reader_errors: list[BaseException] = []
+    thread_errors: list[BaseException] = []
     reader_result: dict[str, object] = {}
 
     def _reader() -> None:
         try:
             reader_result["payload"] = lookup(path, query)
         except BaseException as exc:
-            reader_errors.append(exc)
+            thread_errors.append(exc)
 
     def _writer() -> None:
-        assert reader_after_get.wait(timeout=2.0)
-        wp._store_payload_cache(
-            path,
-            "limit=2",
-            {"status": "success", "messages": [{"id": "b"}]},
-        )
-        if writer_evicted is not None:
-            writer_evicted.set()
+        try:
+            if not reader_after_get.wait(timeout=2.0):
+                raise TimeoutError("reader never reached cache get under lock")
+            wp._store_payload_cache(
+                path,
+                "limit=2",
+                {"status": "success", "messages": [{"id": "b"}]},
+            )
+            if writer_evicted is not None:
+                writer_evicted.set()
+        except BaseException as exc:
+            thread_errors.append(exc)
 
     threads = [threading.Thread(target=_reader), threading.Thread(target=_writer)]
     for t in threads:
         t.start()
     for t in threads:
         t.join(timeout=3.0)
-    payload = reader_result.get("payload")
-    return reader_errors, payload if isinstance(payload, dict) else None
+        if t.is_alive():
+            thread_errors.append(TimeoutError(f"{t.name} did not finish eviction race"))
+    return thread_errors, reader_result.get("payload")
 
 
 def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
@@ -1100,7 +1105,7 @@ def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
             wp._LAST_GOOD_PAYLOADS.move_to_end(key)
         return dict(payload)
 
-    reader_errors, _ = _run_payload_cache_eviction_race(
+    thread_errors, _ = _run_payload_cache_eviction_race(
         wp,
         lookup=_split_lock_lookup,
         reader_after_get=reader_after_get,
@@ -1108,7 +1113,8 @@ def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
         path=path,
         query=query,
     )
-    assert any(isinstance(e, KeyError) for e in reader_errors), reader_errors
+    assert not [e for e in thread_errors if not isinstance(e, KeyError)], thread_errors
+    assert any(isinstance(e, KeyError) for e in thread_errors), thread_errors
 
     _seed_single_entry_cache(wp, monkeypatch)
     reader_after_get = threading.Event()
@@ -1134,16 +1140,17 @@ def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
     def _prod_lookup(path_arg: str, query_arg: str = "") -> Optional[dict]:
         return wp._lookup_payload_cache(path_arg, query_arg)
 
-    reader_errors, payload = _run_payload_cache_eviction_race(
+    thread_errors, payload = _run_payload_cache_eviction_race(
         wp,
         lookup=_prod_lookup,
         reader_after_get=reader_after_get,
         path=path,
         query=query,
     )
-    assert not reader_errors, reader_errors
-    if payload is not None:
-        assert payload["messages"][0]["id"] == "a"
+    assert not thread_errors, thread_errors
+    assert reader_after_get.is_set(), "cache get under lock never synchronized writer"
+    assert isinstance(payload, dict), payload
+    assert payload["messages"][0]["id"] == "a"
 
 
 def test_payload_cache_aggregate_byte_cap_eviction(monkeypatch):
