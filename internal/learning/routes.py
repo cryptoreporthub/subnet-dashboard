@@ -1254,35 +1254,28 @@ async def api_predictions():
         return {"predictions": [], "resolved": [], "stats": {}, "error": str(exc)}
 
 
-@limit_or_noop(strict_limit(), override_defaults=True)
-async def _enforce_predictions_resolved_resolve_limit(request: Request) -> None:
-    """Rate-limit anchor for ``GET /api/predictions/resolved?resolve=true`` only.
-
-    Called only after ``_require_resolver_on_this_process()`` so web-off polls get 503
-    without burning the 30/min bucket. ``GET /api/resolve-predictions`` is decorator-limited
-    before its 503 guard (no prod callers; tests use auth).
-    """
+_RESOLVED_READ_ONLY_FALSE = frozenset({"false", "0", "no", "off", "f", "n", ""})
 
 
 @learning_router.get("/api/predictions/resolved")
-async def api_predictions_resolved(request: Request, resolve: bool = Query(default=False)):
-    """Return resolved predictions. Read-only unless ``resolve=true``."""
-    if resolve:
-        _require_resolver_on_this_process()
-        await _enforce_predictions_resolved_resolve_limit(request)
+async def api_predictions_resolved(request: Request):
+    """Return resolved predictions (read-only). Use POST /api/predictions/resolver/run to resolve."""
+    for raw in request.query_params.getlist("resolve"):
+        if str(raw).strip().lower() not in _RESOLVED_READ_ONLY_FALSE:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "GET /api/predictions/resolved is read-only; "
+                    "use POST /api/predictions/resolver/run to trigger resolution."
+                ),
+            )
     try:
-        if resolve:
-            from internal.subnets.feed import load_pick_subnets
-
-            subnets = load_pick_subnets()
-            result = resolver.resolve_due_predictions(subnets)
-        else:
-            result = resolver.get_resolved_predictions()
+        result = resolver.get_resolved_predictions()
         return {
             "status": "ok",
             "resolved": result.get("resolved", []),
             "stats": result.get("stats", {}),
-            "triggered_resolution": resolve,
+            "triggered_resolution": False,
         }
     except Exception as exc:
         logger.error("Error resolving predictions: %s", exc)
@@ -1840,30 +1833,6 @@ async def api_weights():
     except Exception as exc:
         logger.warning("api_weights failed: %s", exc)
         return {"status": "error", "error": str(exc)}
-
-
-@learning_router.get("/api/resolve-predictions")
-@limit_or_noop(strict_limit(), override_defaults=True)
-async def api_resolve_predictions(request: Request):
-    """Trigger prediction resolution for any due predictions."""
-    _require_resolver_on_this_process()
-    try:
-        weights_before = load_weights()
-        subnets = _subnets_for_tracker()
-        result = resolver.resolve_due_predictions(subnets)
-        return {
-            "status": "success",
-            "data": result,
-            "expert_weights_before": weights_before,
-            "expert_weights": load_weights(),
-        }
-    except Exception as exc:
-        logger.warning("resolve_due_predictions failed: %s", exc)
-        return {
-            "status": "stub",
-            "data": {"resolved_now": [], "resolved": [], "pending": [], "stats": {}},
-            "error": str(exc),
-        }
 
 
 @learning_router.get("/api/rotation-tokens")
