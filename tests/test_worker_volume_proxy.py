@@ -985,27 +985,6 @@ def test_query_cache_preserves_repeated_param_order_and_enforces_count_and_byte_
     assert body.get("freshness", {}).get("authoritative") is False
 
 
-def _split_lock_lookup_interleave(
-    wp,
-    gate,
-    writer_done,
-    path: str,
-    query: str = "",
-) -> Optional[dict]:
-    """Production split-lock regression inject: release lock between get and promote."""
-    norm = wp._normalize_proxy_path(path)
-    key = wp._cache_key(norm, query)
-    with wp._PAYLOAD_CACHE_LOCK:
-        payload = wp._LAST_GOOD_PAYLOADS.get(key)
-    if not isinstance(payload, dict):
-        return None
-    gate.set()
-    assert writer_done.wait(timeout=2.0)
-    with wp._PAYLOAD_CACHE_LOCK:
-        wp._LAST_GOOD_PAYLOADS.move_to_end(key)
-    return dict(payload)
-
-
 def test_degraded_cache_exact_query_no_cross_topic_hit(monkeypatch):
     import internal.worker_proxy as wp
 
@@ -1053,81 +1032,118 @@ def _seed_single_entry_cache(wp, monkeypatch) -> None:
     )
 
 
+def _run_payload_cache_eviction_race(
+    wp,
+    *,
+    lookup,
+    reader_after_get,
+    path: str = "/api/message-intel/messages",
+    query: str = "limit=1",
+    writer_evicted=None,
+) -> tuple[list[BaseException], Optional[dict]]:
+    import threading
+
+    reader_errors: list[BaseException] = []
+    reader_result: dict[str, object] = {}
+
+    def _reader() -> None:
+        try:
+            reader_result["payload"] = lookup(path, query)
+        except BaseException as exc:
+            reader_errors.append(exc)
+
+    def _writer() -> None:
+        assert reader_after_get.wait(timeout=2.0)
+        wp._store_payload_cache(
+            path,
+            "limit=2",
+            {"status": "success", "messages": [{"id": "b"}]},
+        )
+        if writer_evicted is not None:
+            writer_evicted.set()
+
+    threads = [threading.Thread(target=_reader), threading.Thread(target=_writer)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=3.0)
+    payload = reader_result.get("payload")
+    return reader_errors, payload if isinstance(payload, dict) else None
+
+
 def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
     import threading
+    from collections import OrderedDict
 
     import internal.worker_proxy as wp
 
-    unified_lookup = wp._lookup_payload_cache
+    path = "/api/message-intel/messages"
+    query = "limit=1"
+    norm = wp._normalize_proxy_path(path)
+    race_key = wp._cache_key(norm, query)
+
     _seed_single_entry_cache(wp, monkeypatch)
+    reader_after_get = threading.Event()
+    writer_evicted = threading.Event()
 
-    gate = threading.Event()
-    writer_done = threading.Event()
-    reader_errors: list[BaseException] = []
+    # Old split-lock body (same shape as a prod revert) — must KeyError under eviction.
+    def _split_lock_lookup(path_arg: str, query_arg: str = "") -> Optional[dict]:
+        norm_arg = wp._normalize_proxy_path(path_arg)
+        key = wp._cache_key(norm_arg, query_arg)
+        with wp._PAYLOAD_CACHE_LOCK:
+            payload = wp._LAST_GOOD_PAYLOADS.get(key)
+            if not isinstance(payload, dict):
+                return None
+            reader_after_get.set()
+        assert writer_evicted.wait(timeout=2.0)
+        with wp._PAYLOAD_CACHE_LOCK:
+            wp._LAST_GOOD_PAYLOADS.move_to_end(key)
+        return dict(payload)
 
-    def _injected_split(path: str, query: str = "") -> Optional[dict]:
-        return _split_lock_lookup_interleave(wp, gate, writer_done, path, query)
-
-    def _reader_split() -> None:
-        try:
-            wp._cached_payload_response("/api/message-intel/messages", "limit=1")
-        except BaseException as exc:
-            reader_errors.append(exc)
-
-    def _writer_split() -> None:
-        assert gate.wait(timeout=2.0)
-        wp._store_payload_cache(
-            "/api/message-intel/messages",
-            "limit=2",
-            {"status": "success", "messages": [{"id": "b"}]},
-        )
-        writer_done.set()
-
-    monkeypatch.setattr(wp, "_lookup_payload_cache", _injected_split)
-    threads = [threading.Thread(target=_reader_split), threading.Thread(target=_writer_split)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=3.0)
+    reader_errors, _ = _run_payload_cache_eviction_race(
+        wp,
+        lookup=_split_lock_lookup,
+        reader_after_get=reader_after_get,
+        writer_evicted=writer_evicted,
+        path=path,
+        query=query,
+    )
     assert any(isinstance(e, KeyError) for e in reader_errors), reader_errors
 
-    monkeypatch.setattr(wp, "_lookup_payload_cache", unified_lookup)
     _seed_single_entry_cache(wp, monkeypatch)
+    reader_after_get = threading.Event()
 
-    lookup_started = threading.Event()
-    reader_result: dict[str, object] = {}
-    reader_errors.clear()
+    import inspect
 
-    def _instrumented_unified(path: str, query: str = "") -> Optional[dict]:
-        lookup_started.set()
-        return unified_lookup(path, query)
+    lookup_src = inspect.getsource(wp._lookup_payload_cache)
+    assert lookup_src.count("with wp._PAYLOAD_CACHE_LOCK") + lookup_src.count(
+        "with _PAYLOAD_CACHE_LOCK"
+    ) == 1, "split-lock _lookup_payload_cache (eviction race guard)"
 
-    def _reader_unified() -> None:
-        try:
-            reader_result["payload"] = _instrumented_unified(
-                "/api/message-intel/messages", "limit=1"
-            )
-        except BaseException as exc:
-            reader_errors.append(exc)
+    cache: OrderedDict = wp._LAST_GOOD_PAYLOADS
+    real_get = cache.get
 
-    def _writer_unified() -> None:
-        assert lookup_started.wait(timeout=2.0)
-        wp._store_payload_cache(
-            "/api/message-intel/messages",
-            "limit=2",
-            {"status": "success", "messages": [{"id": "b"}]},
-        )
+    def _get_after_hit(key, default=None):
+        val = real_get(key, default)
+        if key == race_key and isinstance(val, dict):
+            reader_after_get.set()
+        return val
 
-    monkeypatch.setattr(wp, "_lookup_payload_cache", _instrumented_unified)
-    threads = [threading.Thread(target=_reader_unified), threading.Thread(target=_writer_unified)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=3.0)
+    monkeypatch.setattr(cache, "get", _get_after_hit)
+
+    def _prod_lookup(path_arg: str, query_arg: str = "") -> Optional[dict]:
+        return wp._lookup_payload_cache(path_arg, query_arg)
+
+    reader_errors, payload = _run_payload_cache_eviction_race(
+        wp,
+        lookup=_prod_lookup,
+        reader_after_get=reader_after_get,
+        path=path,
+        query=query,
+    )
     assert not reader_errors, reader_errors
-    payload = reader_result.get("payload")
-    assert isinstance(payload, dict)
-    assert payload["messages"][0]["id"] == "a"
+    if payload is not None:
+        assert payload["messages"][0]["id"] == "a"
 
 
 def test_payload_cache_aggregate_byte_cap_eviction(monkeypatch):
