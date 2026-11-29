@@ -952,40 +952,70 @@ def test_query_cache_preserves_repeated_param_order_and_enforces_count_and_byte_
     assert body.get("freshness", {}).get("authoritative") is False
 
 
-def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
-    import threading
+def _split_lock_cache_lookup_canary(wp, path: str, query: str = "") -> Optional[dict]:
+    """Old split-lock pattern — must KeyError if entry evicted between lookup and promote."""
 
+    norm = wp._normalize_proxy_path(path)
+    key = wp._cache_key(norm, query)
+    with wp._PAYLOAD_CACHE_LOCK:
+        payload = wp._LAST_GOOD_PAYLOADS.get(key)
+    if not isinstance(payload, dict):
+        return None
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "limit=evict",
+        {"status": "success", "messages": [{"id": "b"}]},
+    )
+    with wp._PAYLOAD_CACHE_LOCK:
+        wp._LAST_GOOD_PAYLOADS.move_to_end(key)
+    return dict(payload)
+
+
+def test_split_lock_cache_lookup_canary_keyerror_on_eviction(monkeypatch):
     import internal.worker_proxy as wp
 
     monkeypatch.setattr(wp, "_PAYLOAD_CACHE_MAX_ENTRIES", 1)
-    errors: list[BaseException] = []
-
-    def reader() -> None:
-        try:
-            for _ in range(100):
-                wp._cached_payload_response("/api/message-intel/messages", "limit=1")
-        except BaseException as exc:
-            errors.append(exc)
-
-    def writer() -> None:
-        for i in range(100):
-            wp._store_payload_cache(
-                "/api/message-intel/messages",
-                f"limit={i + 2}",
-                {"status": "success", "messages": [{"id": i}]},
-            )
-
     wp._store_payload_cache(
         "/api/message-intel/messages",
         "limit=1",
         {"status": "success", "messages": [{"id": "a"}]},
     )
-    threads = [threading.Thread(target=reader), threading.Thread(target=writer)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=5)
-    assert not errors
+    with pytest.raises(KeyError):
+        _split_lock_cache_lookup_canary(wp, "/api/message-intel/messages", "limit=1")
+
+
+def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
+    import internal.worker_proxy as wp
+    from starlette.responses import JSONResponse
+
+    monkeypatch.setattr(wp, "_PAYLOAD_CACHE_MAX_ENTRIES", 1)
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "limit=1",
+        {"status": "success", "messages": [{"id": "a"}]},
+    )
+
+    payload = wp._lookup_payload_cache("/api/message-intel/messages", "limit=1")
+    assert payload is not None
+    assert payload["messages"][0]["id"] == "a"
+
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "limit=2",
+        {"status": "success", "messages": [{"id": "b"}]},
+    )
+    with wp._PAYLOAD_CACHE_LOCK:
+        assert "/api/message-intel/messages?limit=1" not in wp._LAST_GOOD_PAYLOADS
+
+    promoted = wp._lookup_payload_cache("/api/message-intel/messages", "limit=2")
+    assert promoted is not None
+
+    resp = wp._cached_payload_response("/api/message-intel/messages", "limit=2")
+    assert isinstance(resp, JSONResponse)
+    import json
+
+    body = json.loads(resp.body)
+    assert body["messages"][0]["id"] == "b"
 
 
 def test_payload_cache_aggregate_byte_cap_eviction(monkeypatch):
@@ -1025,10 +1055,17 @@ def test_daily_pick_oversized_body_skips_spotlight_and_cache(monkeypatch):
             request=httpx.Request(method, url),
         )
 
-    with _patch_worker_async_client(_handler):
+    with (
+        _patch_worker_async_client(_handler),
+        patch(
+            "internal.learning.dpick_spotlight.enrich_daily_pick_spotlight_for_web",
+            side_effect=AssertionError("spotlight must not run for oversized body"),
+        ),
+    ):
         client = TestClient(server.app)
         r = client.get("/api/daily-pick")
     assert r.status_code == 200
+    assert r.content == oversized
     assert "/api/daily-pick" not in wp._LAST_GOOD_PAYLOADS
 
 
