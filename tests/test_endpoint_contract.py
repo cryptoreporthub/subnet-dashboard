@@ -193,7 +193,6 @@ CONTRACT = [
     # SimiVision chat (slice 13)
     ("POST", "/api/simivision/chat", {"message": "contract-test ping"}),
     # Resolve + rotation tokens (slice 14a)
-    ("GET", "/api/resolve-predictions", None),
     ("GET", "/api/rotation-tokens", None),
     # Signal pipeline (Phase L slice 1)
     ("GET", "/api/signals", None),

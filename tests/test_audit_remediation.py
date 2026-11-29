@@ -27,7 +27,7 @@ import server as server_mod
 from datastore import learning_engine
 from internal.council.weights import load_weights
 from internal.learning import predictions_store
-from internal.write_auth import _PUBLIC_WRITE_EXACT
+from internal.write_auth import _PUBLIC_WRITE_EXACT, _path_protected
 from server import app
 
 _WRITE_HTTP_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -257,21 +257,22 @@ def test_write_auth_open_when_token_unset(monkeypatch):
     assert r.status_code == 200
 
 
-def test_resolve_true_requires_token_when_enabled(monkeypatch, tmp_path):
+def test_resolve_true_returns_400_read_only_when_enabled(monkeypatch, tmp_path):
     monkeypatch.setenv("WRITE_API_TOKEN", "resolve-token")
     _isolate_learning_writes(tmp_path, monkeypatch)
     calls = _block_weight_mutations(monkeypatch)
     with TestClient(app) as client:
-        denied = client.get("/api/predictions/resolved?resolve=true")
-        assert denied.status_code == 401
+        r = client.get("/api/predictions/resolved?resolve=true")
+        assert r.status_code == 400
+        assert "POST /api/predictions/resolver/run" in r.json()["detail"]
         assert calls["resolve"] == 0
         assert calls["nudge"] == 0
-        ok = client.get(
+        with_token = client.get(
             "/api/predictions/resolved?resolve=true",
             headers={"Authorization": "Bearer resolve-token"},
         )
-    assert ok.status_code == 200
-    assert calls["resolve"] == 1
+    assert with_token.status_code == 400
+    assert calls["resolve"] == 0
 
 
 def test_write_auth_default_deny_admin_posts(monkeypatch, tmp_path):
@@ -367,13 +368,14 @@ def test_feedback_routes_require_token_when_enabled(monkeypatch, tmp_path):
         "resolve=TRUE",
     ],
 )
-def test_resolve_truthy_spellings_require_token_when_enabled(monkeypatch, query, tmp_path):
+def test_resolve_truthy_spellings_return_400_read_only(monkeypatch, query, tmp_path):
     monkeypatch.setenv("WRITE_API_TOKEN", "resolve-token")
     _isolate_learning_writes(tmp_path, monkeypatch)
     calls = _block_weight_mutations(monkeypatch)
     with TestClient(app) as client:
-        denied = client.get(f"/api/predictions/resolved?{query}")
-    assert denied.status_code == 401
+        r = client.get(f"/api/predictions/resolved?{query}")
+    assert r.status_code == 400
+    assert "POST /api/predictions/resolver/run" in r.json()["detail"]
     assert calls["resolve"] == 0
     assert calls["nudge"] == 0
 
@@ -393,19 +395,15 @@ def test_predictions_resolved_no_param_public_when_token_enabled(monkeypatch):
     assert r.status_code == 200
 
 
-def test_resolve_predictions_requires_token_when_enabled(monkeypatch, tmp_path):
+def test_resolve_predictions_route_removed_404(monkeypatch, tmp_path):
     monkeypatch.setenv("WRITE_API_TOKEN", "resolve-token")
     _isolate_learning_writes(tmp_path, monkeypatch)
     calls = _block_weight_mutations(monkeypatch)
     headers = {"Authorization": "Bearer resolve-token"}
     with TestClient(app) as client:
-        denied = client.get("/api/resolve-predictions")
-        assert denied.status_code == 401
-        assert calls["resolve"] == 0
-        assert calls["nudge"] == 0
-        ok = client.get("/api/resolve-predictions", headers=headers)
-    assert ok.status_code == 200
-    assert calls["resolve"] == 1
+        assert client.get("/api/resolve-predictions").status_code == 404
+        assert client.get("/api/resolve-predictions", headers=headers).status_code == 404
+    assert calls["resolve"] == 0
 
 
 def test_anonymous_feedback_post_does_not_change_weights(monkeypatch, tmp_path):
@@ -450,42 +448,46 @@ def test_feedback_routes_denied_never_nudge(monkeypatch, tmp_path):
 def test_write_auth_accepts_x_write_api_token_header(monkeypatch, tmp_path):
     monkeypatch.setenv("WRITE_API_TOKEN", "header-token")
     _isolate_learning_writes(tmp_path, monkeypatch)
+    monkeypatch.setenv("RUN_MODE", "worker")
     calls = _block_weight_mutations(monkeypatch)
     with TestClient(app) as client:
-        r = client.get(
-            "/api/resolve-predictions",
+        r = client.post(
+            "/api/learning/trigger",
+            json={},
             headers={"X-Write-Api-Token": "header-token"},
         )
     assert r.status_code == 200
     assert calls["resolve"] == 1
 
 
-def test_write_auth_resolve_predictions_trailing_slash_requires_token(monkeypatch):
+def test_write_auth_resolve_predictions_trailing_slash_removed_404(monkeypatch):
     monkeypatch.setenv("WRITE_API_TOKEN", "slash-token")
     calls = _block_weight_mutations(monkeypatch)
     with TestClient(app) as client:
         r = client.get("/api/resolve-predictions/", follow_redirects=False)
-    assert r.status_code == 401
+    assert r.status_code == 404
     assert calls["resolve"] == 0
 
 
-def test_write_auth_resolve_predictions_head_requires_token(monkeypatch):
+def test_write_auth_resolve_predictions_head_removed_404(monkeypatch):
     monkeypatch.setenv("WRITE_API_TOKEN", "head-token")
     calls = _block_weight_mutations(monkeypatch)
     with TestClient(app) as client:
         r = client.head("/api/resolve-predictions")
-    assert r.status_code == 401
+    assert r.status_code == 404
     assert calls["resolve"] == 0
 
 
-def test_write_auth_protected_under_root_path_prefix(monkeypatch):
+def test_write_auth_get_resolve_routes_not_protected(monkeypatch):
     monkeypatch.setenv("WRITE_API_TOKEN", "root-token")
     calls = _block_weight_mutations(monkeypatch)
+    assert _path_protected("GET", "/api/resolve-predictions", "") is False
+    assert _path_protected("GET", "/api/predictions/resolved", "resolve=true") is False
     with TestClient(app, root_path="/mcp") as client:
         r = client.get("/mcp/api/resolve-predictions")
         r2 = client.get("/mcp/api/predictions/resolved?resolve=true")
-    assert r.status_code == 401
-    assert r2.status_code == 401
+    assert r.status_code == 404
+    assert r2.status_code == 400
     assert calls["resolve"] == 0
 
 
@@ -510,9 +512,9 @@ def test_write_auth_non_ascii_bearer_returns_401_not_500(monkeypatch):
     scope = {
         "type": "http",
         "http_version": "1.1",
-        "method": "GET",
-        "path": "/api/resolve-predictions",
-        "raw_path": b"/api/resolve-predictions",
+        "method": "POST",
+        "path": "/api/learning/trigger",
+        "raw_path": b"/api/learning/trigger",
         "query_string": b"",
         "headers": [(b"authorization", "Bearer café".encode("utf-8"))],
         "scheme": "http",

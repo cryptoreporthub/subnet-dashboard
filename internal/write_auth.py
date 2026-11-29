@@ -10,7 +10,6 @@ from __future__ import annotations
 import hmac
 import os
 from typing import Optional
-from urllib.parse import parse_qs
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -25,9 +24,6 @@ _PUBLIC_WRITE_EXACT = frozenset(
         "/api/investigate/ask",
     }
 )
-
-_RESOLVE_FALSE = frozenset({"false", "0", "no", "off", "f", "n", ""})
-
 
 def write_token() -> str:
     return os.environ.get("WRITE_API_TOKEN", "").strip()
@@ -48,30 +44,12 @@ def _is_public_write(path: str) -> bool:
     return path in _PUBLIC_WRITE_EXACT
 
 
-def _resolve_query_protected(query: str) -> bool:
-    """True when ``resolve`` is present and not a clear false value (case-insensitive)."""
-    if not query:
-        return False
-    parsed = parse_qs(query, keep_blank_values=True)
-    if "resolve" not in parsed:
-        return False
-    for raw in parsed["resolve"]:
-        if str(raw).strip().lower() in _RESOLVE_FALSE:
-            continue
-        return True
-    return False
-
-
-def _path_protected(method: str, path: str, query: str) -> bool:
+def _path_protected(method: str, path: str, query: str = "") -> bool:
     """True when this request must present a valid write token."""
+    del query  # reserved for shield.py 3-arg call sites
     path = _normalize_path(path)
     if method in _WRITE_METHODS:
         return not _is_public_write(path)
-    read_method = method if method != "HEAD" else "GET"
-    if read_method == "GET" and path == "/api/resolve-predictions":
-        return True
-    if read_method == "GET" and path == "/api/predictions/resolved":
-        return _resolve_query_protected(query)
     return False
 
 
