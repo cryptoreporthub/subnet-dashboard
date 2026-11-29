@@ -828,6 +828,7 @@ def test_post_resolver_routes_normalized_url_and_header_allowlist(monkeypatch):
         "Authorization": "Bearer secret",
         "Cookie": "session=abc",
         "X-Forwarded-For": "203.0.113.1",
+        "Fly-Client-IP": "203.0.113.77",
         "Content-Type": "application/json",
     }
     with _patch_worker_async_client(_handler):
@@ -846,6 +847,7 @@ def test_post_resolver_routes_normalized_url_and_header_allowlist(monkeypatch):
         assert "//" not in row["url"].split(":8081", 1)[-1]
         hdrs = {k.lower(): v for k, v in row["headers"].items()}
         assert hdrs.get("authorization") == "Bearer secret"
+        assert hdrs.get("fly-client-ip") == "203.0.113.77"
         assert hdrs.get("x-worker-proxy") == "1"
         assert "cookie" not in hdrs
         assert "x-forwarded-for" not in hdrs

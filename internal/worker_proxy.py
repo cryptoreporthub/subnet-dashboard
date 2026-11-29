@@ -47,7 +47,13 @@ _FORWARD_RESPONSE_HEADERS = frozenset(
     {"retry-after", "cache-control", "www-authenticate", "allow", "content-type"}
 )
 _POST_HEADER_ALLOWLIST = frozenset(
-    {"authorization", "x-write-api-token", "content-type", "accept"}
+    {
+        "authorization",
+        "x-write-api-token",
+        "content-type",
+        "accept",
+        "fly-client-ip",
+    }
 )
 
 
