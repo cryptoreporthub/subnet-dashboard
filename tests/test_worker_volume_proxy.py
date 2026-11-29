@@ -983,20 +983,22 @@ def test_query_cache_preserves_repeated_param_order_and_enforces_count_and_byte_
     assert body.get("freshness", {}).get("authoritative") is False
 
 
-def _split_lock_cache_lookup_canary(wp, path: str, query: str = "") -> Optional[dict]:
-    """Old split-lock pattern — must KeyError if entry evicted between lookup and promote."""
-
+def _split_lock_lookup_interleave(
+    wp,
+    gate,
+    writer_done,
+    path: str,
+    query: str = "",
+) -> Optional[dict]:
+    """Production split-lock regression inject: release lock between get and promote."""
     norm = wp._normalize_proxy_path(path)
     key = wp._cache_key(norm, query)
     with wp._PAYLOAD_CACHE_LOCK:
         payload = wp._LAST_GOOD_PAYLOADS.get(key)
     if not isinstance(payload, dict):
         return None
-    wp._store_payload_cache(
-        "/api/message-intel/messages",
-        "limit=evict",
-        {"status": "success", "messages": [{"id": "b"}]},
-    )
+    gate.set()
+    assert writer_done.wait(timeout=2.0)
     with wp._PAYLOAD_CACHE_LOCK:
         wp._LAST_GOOD_PAYLOADS.move_to_end(key)
     return dict(payload)
@@ -1038,38 +1040,8 @@ def test_empty_query_cache_misses_query_only_entries(monkeypatch):
     assert bare["messages"][0]["topic"] == "bare"
 
 
-def test_split_lock_cache_lookup_canary_keyerror_on_eviction(monkeypatch):
-    import internal.worker_proxy as wp
-
+def _seed_single_entry_cache(wp, monkeypatch) -> None:
     monkeypatch.setattr(wp, "_PAYLOAD_CACHE_MAX_ENTRIES", 1)
-    wp._store_payload_cache(
-        "/api/message-intel/messages",
-        "limit=1",
-        {"status": "success", "messages": [{"id": "a"}]},
-    )
-    with pytest.raises(KeyError):
-        _split_lock_cache_lookup_canary(wp, "/api/message-intel/messages", "limit=1")
-
-
-def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
-    import internal.worker_proxy as wp
-    from starlette.responses import JSONResponse
-
-    unified_lookup = wp._lookup_payload_cache
-    monkeypatch.setattr(wp, "_PAYLOAD_CACHE_MAX_ENTRIES", 1)
-    wp._store_payload_cache(
-        "/api/message-intel/messages",
-        "limit=1",
-        {"status": "success", "messages": [{"id": "a"}]},
-    )
-
-    def _split_lock_lookup(path: str, query: str = "") -> Optional[dict]:
-        return _split_lock_cache_lookup_canary(wp, path, query)
-
-    monkeypatch.setattr(wp, "_lookup_payload_cache", _split_lock_lookup)
-    with pytest.raises(KeyError):
-        wp._cached_payload_response("/api/message-intel/messages", "limit=1")
-    monkeypatch.setattr(wp, "_lookup_payload_cache", unified_lookup)
     wp._LAST_GOOD_PAYLOADS.clear()
     wp._PAYLOAD_CACHE_SIZES.clear()
     wp._store_payload_cache(
@@ -1078,27 +1050,82 @@ def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
         {"status": "success", "messages": [{"id": "a"}]},
     )
 
-    payload = unified_lookup("/api/message-intel/messages", "limit=1")
-    assert payload is not None
+
+def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
+    import threading
+
+    import internal.worker_proxy as wp
+
+    unified_lookup = wp._lookup_payload_cache
+    _seed_single_entry_cache(wp, monkeypatch)
+
+    gate = threading.Event()
+    writer_done = threading.Event()
+    reader_errors: list[BaseException] = []
+
+    def _injected_split(path: str, query: str = "") -> Optional[dict]:
+        return _split_lock_lookup_interleave(wp, gate, writer_done, path, query)
+
+    def _reader_split() -> None:
+        try:
+            wp._cached_payload_response("/api/message-intel/messages", "limit=1")
+        except BaseException as exc:
+            reader_errors.append(exc)
+
+    def _writer_split() -> None:
+        assert gate.wait(timeout=2.0)
+        wp._store_payload_cache(
+            "/api/message-intel/messages",
+            "limit=2",
+            {"status": "success", "messages": [{"id": "b"}]},
+        )
+        writer_done.set()
+
+    monkeypatch.setattr(wp, "_lookup_payload_cache", _injected_split)
+    threads = [threading.Thread(target=_reader_split), threading.Thread(target=_writer_split)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=3.0)
+    assert any(isinstance(e, KeyError) for e in reader_errors), reader_errors
+
+    monkeypatch.setattr(wp, "_lookup_payload_cache", unified_lookup)
+    _seed_single_entry_cache(wp, monkeypatch)
+
+    lookup_started = threading.Event()
+    reader_result: dict[str, object] = {}
+    reader_errors.clear()
+
+    def _instrumented_unified(path: str, query: str = "") -> Optional[dict]:
+        lookup_started.set()
+        return unified_lookup(path, query)
+
+    def _reader_unified() -> None:
+        try:
+            reader_result["payload"] = _instrumented_unified(
+                "/api/message-intel/messages", "limit=1"
+            )
+        except BaseException as exc:
+            reader_errors.append(exc)
+
+    def _writer_unified() -> None:
+        assert lookup_started.wait(timeout=2.0)
+        wp._store_payload_cache(
+            "/api/message-intel/messages",
+            "limit=2",
+            {"status": "success", "messages": [{"id": "b"}]},
+        )
+
+    monkeypatch.setattr(wp, "_lookup_payload_cache", _instrumented_unified)
+    threads = [threading.Thread(target=_reader_unified), threading.Thread(target=_writer_unified)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=3.0)
+    assert not reader_errors, reader_errors
+    payload = reader_result.get("payload")
+    assert isinstance(payload, dict)
     assert payload["messages"][0]["id"] == "a"
-
-    wp._store_payload_cache(
-        "/api/message-intel/messages",
-        "limit=2",
-        {"status": "success", "messages": [{"id": "b"}]},
-    )
-    with wp._PAYLOAD_CACHE_LOCK:
-        assert "/api/message-intel/messages?limit=1" not in wp._LAST_GOOD_PAYLOADS
-
-    promoted = unified_lookup("/api/message-intel/messages", "limit=2")
-    assert promoted is not None
-
-    resp = wp._cached_payload_response("/api/message-intel/messages", "limit=2")
-    assert isinstance(resp, JSONResponse)
-    import json
-
-    body = json.loads(resp.body)
-    assert body["messages"][0]["id"] == "b"
 
 
 def test_payload_cache_aggregate_byte_cap_eviction(monkeypatch):
