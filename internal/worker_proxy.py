@@ -11,6 +11,7 @@ import threading
 import time
 from collections import OrderedDict
 from typing import Any, Dict, List, Mapping, Optional, Union
+from urllib.parse import unquote
 
 import httpx
 from starlette.requests import Request
@@ -88,6 +89,15 @@ def _normalize_proxy_path(path: str) -> str:
     if path != "/" and path.endswith("/"):
         return path.rstrip("/")
     return path
+
+
+def _proxy_path_has_dot_segment(path: str) -> bool:
+    """Block dot segments before allowlist — httpx may normalize to non-proxied routes."""
+    decoded = unquote(path)
+    for segment in decoded.split("/"):
+        if segment in (".", ".."):
+            return True
+    return False
 
 
 def _cache_key(norm_path: str, query: str) -> str:
@@ -458,6 +468,8 @@ def should_proxy_path(path: str) -> bool:
 
     if not needs_worker_volume_proxy():
         return False
+    if _proxy_path_has_dot_segment(path):
+        return False
     path = _normalize_proxy_path(path)
     if path == "/api/pump-alerts":
         return True
@@ -490,6 +502,8 @@ def should_proxy_write_path(method: str, path: str) -> bool:
     if not needs_worker_volume_proxy():
         return False
     if method != "POST":
+        return False
+    if _proxy_path_has_dot_segment(path):
         return False
     path = _normalize_proxy_path(path)
     if path in ("/api/predictions/resolver/run", "/api/learning/trigger"):

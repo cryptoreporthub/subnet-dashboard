@@ -81,6 +81,18 @@ def test_should_proxy_learning_health(monkeypatch):
     assert should_proxy_path("/api/council") is False
 
 
+def test_should_proxy_rejects_dot_segments(monkeypatch):
+    monkeypatch.setenv("RUN_MODE", "web")
+    monkeypatch.setenv("WORKER_SPLIT_V2", "on")
+    monkeypatch.setenv("DATA_DIR", "/nonexistent")
+    from internal.worker_proxy import should_proxy_path, should_proxy_write_path
+
+    assert should_proxy_path("/api/pump-ladder/../metrics") is False
+    assert should_proxy_path("/api/message-intel/foo/../bar") is False
+    assert should_proxy_path("/api/pump-ladder/%2e%2e/metrics") is False
+    assert should_proxy_write_path("POST", "/api/pump-ladder/scan/../resolver/run") is False
+
+
 def test_learning_stats_proxy_middleware(monkeypatch):
     monkeypatch.setenv("RUN_MODE", "web")
     monkeypatch.setenv("WORKER_SPLIT_V2", "on")
