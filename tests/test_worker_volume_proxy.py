@@ -1758,7 +1758,20 @@ def test_both_bypass_switches_disable_proxy_completely(monkeypatch):
     assert calls["n"] == 0
 
 
+def _assert_slowapi_and_prometheus_outside_worker_proxy(stack) -> None:
+    from internal.worker_proxy_middleware import WorkerVolumeProxyMiddleware
+    from prometheusrock.middleware import PrometheusMiddleware
+    from slowapi.middleware import SlowAPIMiddleware
+
+    wv_idx = next(i for i, m in enumerate(stack) if m.cls is WorkerVolumeProxyMiddleware)
+    slow_idx = next(i for i, m in enumerate(stack) if m.cls is SlowAPIMiddleware)
+    prom_idx = next(i for i, m in enumerate(stack) if m.cls is PrometheusMiddleware)
+    assert slow_idx < wv_idx, "SlowAPI must sit outside WorkerVolumeProxyMiddleware"
+    assert prom_idx < wv_idx, "Prometheus must sit outside WorkerVolumeProxyMiddleware"
+
+
 def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monkeypatch):
+    import server
     from fastapi import FastAPI
 
     from internal.rate_limit import mount_rate_limit
@@ -1769,6 +1782,8 @@ def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monk
 
     import internal.rate_limit as rl
     import internal.worker_proxy as wp
+
+    _assert_slowapi_and_prometheus_outside_worker_proxy(server.app.user_middleware)
 
     prev_limiter = rl._limiter
     _split_web_proxy_env(monkeypatch)
@@ -1793,12 +1808,7 @@ def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monk
         async def _pump_alerts_route_fallback():
             return {"status": "local_fallback"}
 
-        stack = app.user_middleware
-        wv_idx = next(i for i, m in enumerate(stack) if m.cls is WorkerVolumeProxyMiddleware)
-        slow_idx = next(i for i, m in enumerate(stack) if m.cls is SlowAPIMiddleware)
-        prom_idx = next(i for i, m in enumerate(stack) if m.cls is PrometheusMiddleware)
-        assert slow_idx < wv_idx
-        assert prom_idx < wv_idx
+        _assert_slowapi_and_prometheus_outside_worker_proxy(app.user_middleware)
 
         async def _fake_get(url, **_kwargs):
             return httpx.Response(
