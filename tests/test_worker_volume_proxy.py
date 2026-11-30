@@ -1774,6 +1774,26 @@ def test_both_bypass_switches_disable_proxy_completely(monkeypatch):
     assert calls["n"] == 0
 
 
+@pytest.fixture(scope="module")
+def server_app_identity_snapshot():
+    import server
+    from server import app
+
+    return server.app, app
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _guard_server_app_identity_at_module_end(server_app_identity_snapshot):
+    orig_mod_app, orig_bound = server_app_identity_snapshot
+    yield
+    import server
+    from server import app
+
+    assert server.app is orig_mod_app, "server.app replaced (reload?) in test_worker_volume_proxy"
+    assert app is orig_bound, "from server import app stale after reload in this module"
+    assert server.app is app
+
+
 def _assert_slowapi_and_prometheus_outside_worker_proxy(stack) -> None:
     from internal.worker_proxy_middleware import WorkerVolumeProxyMiddleware
     from prometheusrock.middleware import PrometheusMiddleware
@@ -1944,10 +1964,13 @@ assert rl._limiter is rl.get_limiter()
     assert result.returncode == 0, (result.stdout, result.stderr)
 
 
-def test_server_module_app_identity_unchanged_in_pytest_process():
+def test_server_module_app_identity_unchanged_in_pytest_process(server_app_identity_snapshot):
+    orig_mod_app, orig_bound = server_app_identity_snapshot
     import server
     from server import app
 
+    assert server.app is orig_mod_app
+    assert app is orig_bound
     assert server.app is app
 
 
@@ -2072,12 +2095,11 @@ def test_fetch_worker_json_sync_raises_on_4xx_in_smoke(monkeypatch):
 
 
 def test_proxied_get_two_identities_separate_worker_rate_limit_buckets(monkeypatch):
-    import importlib
     from urllib.parse import urlparse
 
-    import server
     from fastapi import FastAPI, Request
 
+    from internal.worker_proxy_middleware import WorkerVolumeProxyMiddleware
     import internal.rate_limit as rl
     from internal.rate_limit import limit_or_noop, mount_rate_limit
 
@@ -2096,36 +2118,46 @@ def test_proxied_get_two_identities_separate_worker_rate_limit_buckets(monkeypat
             return {"status": "ok", "from": "worker"}
 
         worker_client = TestClient(worker_app)
+
+        import internal.worker_proxy as wp
+
+        async def _forward(url, *, fly_client_ip=None, **kwargs):
+            parsed = urlparse(url)
+            path = parsed.path
+            if parsed.query:
+                path = f"{path}?{parsed.query}"
+            hdrs = {}
+            if fly_client_ip:
+                hdrs["fly-client-ip"] = fly_client_ip
+            r = worker_client.get(path, headers=hdrs)
+            return httpx.Response(
+                r.status_code,
+                content=r.content,
+                headers=dict(r.headers),
+                request=httpx.Request("GET", url),
+            )
+
+        web_prev = rl._limiter
+        rl._limiter = None
+        web_app = FastAPI()
+        web_app.add_middleware(WorkerVolumeProxyMiddleware)
+        mount_rate_limit(web_app)
+
+        @web_app.get("/api/pump-alerts")
+        async def _pump_alerts_fallback():
+            return {"status": "local"}
+
+        with patch.object(wp, "_httpx_get", side_effect=_forward):
+            client = TestClient(web_app)
+            ip_a = "198.51.100.1"
+            ip_b = "203.0.113.77"
+            codes_a = [
+                client.get("/api/pump-alerts", headers={"Fly-Client-IP": ip_a}).status_code
+                for _ in range(3)
+            ]
+            code_b = client.get("/api/pump-alerts", headers={"Fly-Client-IP": ip_b}).status_code
+        assert codes_a == [200, 200, 429]
+        assert code_b == 200
+        rl._limiter = web_prev
     finally:
         rl._limiter = prev
-
-    import internal.worker_proxy as wp
-
-    async def _forward(url, *, fly_client_ip=None, **kwargs):
-        parsed = urlparse(url)
-        path = parsed.path
-        if parsed.query:
-            path = f"{path}?{parsed.query}"
-        hdrs = {}
-        if fly_client_ip:
-            hdrs["fly-client-ip"] = fly_client_ip
-        r = worker_client.get(path, headers=hdrs)
-        return httpx.Response(
-            r.status_code,
-            content=r.content,
-            headers=dict(r.headers),
-            request=httpx.Request("GET", url),
-        )
-
-    importlib.reload(server)
-    with patch.object(wp, "_httpx_get", side_effect=_forward):
-        client = TestClient(server.app)
-        ip_a = "198.51.100.1"
-        ip_b = "203.0.113.77"
-        codes_a = [
-            client.get("/api/pump-alerts", headers={"Fly-Client-IP": ip_a}).status_code
-            for _ in range(3)
-        ]
-        code_b = client.get("/api/pump-alerts", headers={"Fly-Client-IP": ip_b}).status_code
-    assert codes_a == [200, 200, 429]
-    assert code_b == 200
