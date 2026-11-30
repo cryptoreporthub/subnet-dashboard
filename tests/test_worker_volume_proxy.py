@@ -94,7 +94,15 @@ def test_should_proxy_rejects_dot_segments(monkeypatch):
     assert should_proxy_path("/api/pump-ladder/../metrics") is False
     assert should_proxy_path("/api/message-intel/foo/../bar") is False
     assert should_proxy_path("/api/pump-ladder/%2e%2e/metrics") is False
+    assert should_proxy_path("/api/pump-ladder/..?") is False
+    assert should_proxy_path("/api/pump-ladder/..#") is False
+    assert should_proxy_path("/api/pump-ladder/..%3f") is False
+    assert should_proxy_path("/api/pump-ladder/..%23") is False
+    assert should_proxy_path("/api/pump-ladder/..\\metrics") is False
+    assert should_proxy_write_path("POST", "/api/pump-ladder/scan#ignored") is False
     assert should_proxy_write_path("POST", "/api/pump-ladder/scan/../resolver/run") is False
+    assert should_proxy_path("/api/pump-alerts") is True
+    assert should_proxy_path("/api/daily-pick") is True
 
 
 def test_learning_stats_proxy_middleware(monkeypatch):
@@ -1038,7 +1046,7 @@ def test_404_on_web_base_fails_over_and_does_not_pin_web_base(monkeypatch):
         )
     assert r.status_code == 503
     assert len(post_hits) == 2
-    assert wp._circuit_open() is True
+    assert wp._circuit_open() is False
     assert wp._LAST_GOOD_BASE is None
 
     wp._LAST_GOOD_BASE = None
@@ -2028,10 +2036,17 @@ def test_payload_cache_query_and_dynamic_path_churn_cannot_evict_core_bare_keys(
         "/api/daily-pick": {"status": "ok", "pick": {"id": 1}},
         "/api/pump-alerts": {"status": "ok", "items": []},
         "/api/message-intel": {"status": "ok", "messages": []},
-        "/api/learning/stats": {"status": "ok", "data": {}},
     }
     for path, payload in core_seeds.items():
         wp._store_payload_cache(path, "", payload)
+
+    for path in (
+        "/api/learning/health",
+        "/api/ops/evidence",
+        "/api/learning/stats",
+    ):
+        wp._store_payload_cache(path, "", {"status": "ok", "data": {}})
+        assert path not in wp._LAST_GOOD_PAYLOADS
 
     for i in range(100):
         wp._store_payload_cache("/api/pump-alerts", f"x={i}", {"status": "ok", "items": [i]})
@@ -2041,9 +2056,12 @@ def test_payload_cache_query_and_dynamic_path_churn_cannot_evict_core_bare_keys(
             "",
             {"status": "ok", "subnet_id": i},
         )
-    for _ in range(25):
-        big_q = "p=" + ("a" * 200000)
-        wp._store_payload_cache("/api/pump-alerts", big_q, {"status": "ok", "items": [1]})
+    for i in range(25):
+        wp._store_payload_cache(
+            "/api/pump-alerts",
+            f"big={i}",
+            {"status": "ok", "blob": "a" * (200 * 1024)},
+        )
     oversize_q = "q=" + ("b" * 300)
     wp._store_payload_cache("/api/pump-alerts", oversize_q, {"status": "ok", "items": []})
 

@@ -35,15 +35,6 @@ _CORE_BARE_CACHE_KEYS = frozenset(
     {
         "/api/daily-pick",
         "/api/pump-alerts",
-        "/api/pump-ladder/state",
-        "/api/council/weights",
-        "/api/learning/health",
-        "/api/learning/stats",
-        "/api/learning-metrics",
-        "/api/ops/evidence",
-        "/api/data-freshness",
-        "/api/dev-radar",
-        "/api/predictions",
         "/api/message-intel",
         "/api/message-intel/summary",
         "/api/message-intel/status",
@@ -92,11 +83,25 @@ def _normalize_proxy_path(path: str) -> str:
 
 
 def _proxy_path_has_dot_segment(path: str) -> bool:
-    """Block dot segments before allowlist — httpx may normalize to non-proxied routes."""
+    """Block dot segments and smuggled query/fragment before allowlist."""
     decoded = unquote(path)
+    for raw in (path, decoded):
+        if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+            return True
+        if any(c in raw for c in "?#\\"):
+            return True
     for segment in decoded.split("/"):
         if segment in (".", ".."):
             return True
+    norm = _normalize_proxy_path(path)
+    try:
+        parsed = httpx.URL(f"http://worker.internal{norm}")
+    except Exception:
+        return True
+    if parsed.query or parsed.fragment:
+        return True
+    if parsed.path != norm:
+        return True
     return False
 
 
@@ -545,8 +550,6 @@ def _store_payload_cache(norm_path: str, query: str, payload: Dict[str, Any]) ->
             payload.get("pick") or payload.get("candidate")
         )
     elif norm_path == "/api/pump-alerts" or norm_path.startswith("/api/message-intel"):
-        eligible = status in {"success", "ok"}
-    elif norm_path in _CORE_BARE_CACHE_KEYS:
         eligible = status in {"success", "ok"}
     if not eligible:
         return
@@ -1136,6 +1139,7 @@ async def proxy_post_to_worker(request: Request) -> Response:
                     response=resp,
                 )
                 _record_probe_error(last_exc)
+                connect_failed_only = False
                 continue
             if 200 <= resp.status_code < 300:
                 _record_good_base(base)
