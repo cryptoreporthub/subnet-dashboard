@@ -179,6 +179,42 @@ def test_fly_client_ip_plain_dict_mixed_case_header(monkeypatch):
     assert client_ip_from_headers({"fly-CLIENT-ip": "203.0.113.56"}, "10.0.0.1") == "203.0.113.56"
 
 
+def test_header_ci_plain_dict_last_non_empty_wins_mixed_case():
+    from internal.rate_limit import _header_ci
+
+    assert _header_ci(
+        {"fly-client-ip": "1.1.1.1", "Fly-Client-IP": "2.2.2.2"},
+        "fly-client-ip",
+    ) == "2.2.2.2"
+
+
+def test_header_ci_plain_dict_skips_empty_earlier_value():
+    from internal.rate_limit import _header_ci
+
+    assert _header_ci(
+        {"fly-client-ip": "   ", "Fly-Client-IP": "2.2.2.2"},
+        "fly-client-ip",
+    ) == "2.2.2.2"
+
+
+def test_header_ci_plain_dict_trailing_empty_keeps_earlier():
+    from internal.rate_limit import _header_ci
+
+    assert _header_ci(
+        {"Fly-Client-IP": "1.1.1.1", "FLY-CLIENT-IP": "   "},
+        "fly-client-ip",
+    ) == "1.1.1.1"
+
+
+def test_header_ci_plain_dict_three_case_variants_last_wins():
+    from internal.rate_limit import _header_ci
+
+    assert _header_ci(
+        {"Fly-Client-IP": "1.1.1.1", "FLY-CLIENT-IP": "2.2.2.2"},
+        "fly-client-ip",
+    ) == "2.2.2.2"
+
+
 def test_fly_missing_header_ignores_xff_for_key(monkeypatch):
     monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
 

@@ -675,6 +675,143 @@ def test_worker_proxy_middleware(monkeypatch):
     assert r.json().get("count") == 1
 
 
+def test_middleware_x_worker_proxy_loop_guard_blocks_proxy(monkeypatch):
+    import importlib
+    import server
+
+    _split_web_proxy_env(monkeypatch)
+    importlib.reload(server)
+    get_hits = post_hits = 0
+
+    async def _fake_get(_request):
+        nonlocal get_hits
+        get_hits += 1
+        return JSONResponse({"status": "should-not-run"})
+
+    async def _fake_post(_request):
+        nonlocal post_hits
+        post_hits += 1
+        return JSONResponse({"status": "should-not-run"})
+
+    with (
+        patch("internal.worker_proxy.proxy_get_to_worker", _fake_get),
+        patch("internal.worker_proxy.proxy_post_to_worker", _fake_post),
+    ):
+        client = TestClient(server.app)
+        loop_hdrs = {"X-Worker-Proxy": "1"}
+        assert client.get("/api/pump-alerts", headers=loop_hdrs).status_code == 404
+        assert client.get("/api/pump-alerts", headers={"x-worker-proxy": "1"}).status_code == 404
+        assert (
+            client.post(
+                "/api/pump-ladder/scan",
+                headers={**loop_hdrs, "content-type": "application/json"},
+                content=b"{}",
+            ).status_code
+            == 404
+        )
+        assert client.get("/health", headers=loop_hdrs).status_code == 404
+        assert client.get("/health").status_code == 200
+    assert get_hits == 0
+    assert post_hits == 0
+    assert client.get("/api/pump-alerts", headers=loop_hdrs).json()["detail"] == (
+        "worker_peer_only_on_worker_machine"
+    )
+
+    monkeypatch.setenv("RUN_MODE", "worker")
+    monkeypatch.setenv("DATA_DIR", "/nonexistent")
+    importlib.reload(server)
+    with patch("internal.worker_proxy.proxy_get_to_worker", _fake_get):
+        client_w = TestClient(server.app)
+        assert client_w.get("/api/pump-alerts", headers=loop_hdrs).status_code != 404
+
+
+def test_discover_worker_base_ignores_legacy_flycast_without_opt_in(monkeypatch):
+    import internal.worker_proxy as wp
+
+    flycast_pub = "http://subnet-dashboard.flycast:8080"
+    monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
+    monkeypatch.setenv("WORKER_INTERNAL_URL", flycast_pub)
+    monkeypatch.delenv("WORKER_INTERNAL_USE_FLYCAST", raising=False)
+    visited: list[str] = []
+
+    class _Client:
+        def __init__(self, **_kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def get(self, url, headers=None):
+            visited.append(url)
+
+            class _Resp:
+                status_code = 200
+                text = "OK"
+
+            return _Resp()
+
+    monkeypatch.setattr(wp.httpx, "Client", _Client)
+    wp._LAST_GOOD_BASE = None
+    wp.discover_worker_base_once()
+    assert all(flycast_pub not in u for u in visited)
+
+
+def test_get_forwards_canonical_fly_client_ip_not_other_headers(monkeypatch):
+    import internal.worker_proxy as wp
+    import server
+
+    _split_web_proxy_env(monkeypatch)
+    captured: list[dict] = []
+
+    async def _handler(method, url, *, headers=None, **_kwargs):
+        captured.append(dict(headers or {}))
+        return httpx.Response(200, json={"status": "ok"}, request=httpx.Request(method, url))
+
+    with _patch_worker_async_client(_handler):
+        client = TestClient(server.app)
+        r1 = client.get(
+            "/api/pump-alerts",
+            headers=[
+                ("Fly-Client-IP", "198.51.100.1"),
+                ("fly-client-ip", "203.0.113.77"),
+                ("X-Forwarded-For", "1.2.3.4"),
+                ("Cookie", "session=abc"),
+                ("Authorization", "Bearer secret"),
+            ],
+        )
+        assert r1.status_code == 200
+        r2 = client.get(
+            "/api/pump-alerts",
+            headers={"X-Forwarded-For": "9.9.9.9"},
+        )
+        assert r2.status_code == 200
+
+    assert captured
+    for hdrs in captured[:2]:
+        low = {k.lower(): v for k, v in hdrs.items()}
+        assert low.get("x-worker-proxy") == "1"
+        assert "x-forwarded-for" not in low
+        assert "cookie" not in low
+        assert "authorization" not in low
+    assert captured[0].get("fly-client-ip") == "203.0.113.77"
+    assert "fly-client-ip" not in {k.lower() for k in captured[1]}
+
+    sync_hits: list[dict] = []
+
+    async def _sync_handler(method, url, *, headers=None, **_kwargs):
+        sync_hits.append(dict(headers or {}))
+        return httpx.Response(200, json={"ok": True}, request=httpx.Request(method, url))
+
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: ["http://worker.internal:8081"])
+    with _patch_worker_async_client(_sync_handler):
+        wp.fetch_worker_json_sync("/api/ops/worker-peer", timeout=2)
+    assert sync_hits
+    assert "fly-client-ip" not in {k.lower() for k in sync_hits[0]}
+
+
 def _clear_payload_cache(wp) -> None:
     wp._LAST_GOOD_PAYLOADS.clear()
     wp._PAYLOAD_CACHE_SIZES.clear()
@@ -837,25 +974,84 @@ def test_404_on_web_base_fails_over_and_does_not_pin_web_base(monkeypatch):
     assert wp._circuit_open() is True
     assert wp._LAST_GOOD_BASE is None
 
+    _split_web_proxy_env(monkeypatch)
+    import server
+
+    client = TestClient(server.app)
+
     wp._LAST_GOOD_BASE = None
     wp._mark_proxy_success()
-    post_hits = {"n": 0}
+    post_hits: list[str] = []
 
-    async def _post_web404(method, url, **kwargs):
-        post_hits["n"] += 1
+    async def _post_marker_failover(method, url, **kwargs):
+        post_hits.append(url)
         req = httpx.Request("POST", url)
-        return httpx.Response(404, json={"detail": "worker_peer_only_on_worker_machine"}, request=req)
+        if web in url:
+            return httpx.Response(
+                404,
+                json={"detail": "worker_peer_only_on_worker_machine"},
+                request=req,
+            )
+        return httpx.Response(200, json={"status": "ok"}, request=req)
 
-    _split_web_proxy_env(monkeypatch)
-    with _patch_worker_async_client(_post_web404):
-        client = TestClient(server.app)
+    with _patch_worker_async_client(_post_marker_failover):
+        r = client.post(
+            "/api/pump-ladder/scan",
+            headers={"content-type": "application/json"},
+            content=b"{}",
+        )
+    assert r.status_code == 200
+    assert len(post_hits) == 2
+    assert wp._LAST_GOOD_BASE == worker
+
+    wp._LAST_GOOD_BASE = None
+    wp._mark_proxy_success()
+    post_hits.clear()
+
+    async def _post_all_marker(method, url, **kwargs):
+        post_hits.append(url)
+        req = httpx.Request("POST", url)
+        return httpx.Response(
+            404,
+            json={"detail": "worker_peer_only_on_worker_machine"},
+            request=req,
+        )
+
+    with _patch_worker_async_client(_post_all_marker):
+        r = client.post(
+            "/api/pump-ladder/scan",
+            headers={"content-type": "application/json"},
+            content=b"{}",
+        )
+    assert r.status_code == 503
+    assert len(post_hits) == 2
+    assert wp._circuit_open() is True
+    assert wp._LAST_GOOD_BASE is None
+
+    wp._LAST_GOOD_BASE = None
+    wp._mark_proxy_success()
+    post_hits.clear()
+
+    async def _post_plain_404(method, url, **kwargs):
+        post_hits.append(url)
+        req = httpx.Request("POST", url)
+        if "8081" in url:
+            return httpx.Response(
+                404,
+                content=b'{"note":"worker_peer_only_on_worker_machine","detail":"nf"}',
+                headers={"content-type": "application/json"},
+                request=req,
+            )
+        return httpx.Response(404, json={"detail": "Not Found"}, request=req)
+
+    with _patch_worker_async_client(_post_plain_404):
         r = client.post(
             "/api/pump-ladder/scan",
             headers={"content-type": "application/json"},
             content=b"{}",
         )
     assert r.status_code == 404
-    assert post_hits["n"] == 1
+    assert len(post_hits) == 1
     assert wp._LAST_GOOD_BASE is None
 
 

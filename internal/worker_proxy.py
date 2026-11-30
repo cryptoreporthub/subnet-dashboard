@@ -242,6 +242,7 @@ async def _httpx_get(
     *,
     timeout: Optional[Union[float, httpx.Timeout]] = None,
     single_transport: bool = False,
+    fly_client_ip: Optional[str] = None,
 ) -> httpx.Response:
     """GET via httpx — Fly 6PN is IPv6, so bind ``::`` first (or only on hot path).
 
@@ -266,8 +267,11 @@ async def _httpx_get(
             client_kw: Dict[str, Any] = {"timeout": timeout}
             if transport is not None:
                 client_kw["transport"] = transport
+            req_headers = {"X-Worker-Proxy": "1"}
+            if fly_client_ip:
+                req_headers["fly-client-ip"] = fly_client_ip
             async with httpx.AsyncClient(**client_kw) as client:
-                return await client.get(url, headers={"X-Worker-Proxy": "1"})
+                return await client.get(url, headers=req_headers)
         except Exception as exc:
             last_exc = exc
             _record_probe_error(exc, overwrite=first)
@@ -312,13 +316,24 @@ def _is_web_misroute(data: Dict[str, Any], path: str) -> bool:
     return isinstance(wp, dict) and wp.get("source") == "http"
 
 
+def _is_web_loop_404(resp: httpx.Response) -> bool:
+    if resp.status_code != 404:
+        return False
+    try:
+        data = resp.json()
+    except Exception:
+        return False
+    return isinstance(data, dict) and data.get("detail") == "worker_peer_only_on_worker_machine"
+
+
 def _is_web_404(resp: httpx.Response, base: str) -> bool:
     if resp.status_code != 404:
         return False
+    if _is_web_loop_404(resp):
+        return True
     if worker_http_port() != 8080 and base.rstrip("/").endswith(".flycast:8080"):
         return True
-    raw = getattr(resp, "content", b"") or b""
-    return b"worker_peer_only_on_worker_machine" in raw
+    return False
 
 
 def _is_machine_specific_base(base: str) -> bool:
@@ -734,6 +749,7 @@ async def _fetch_worker_http(
     query: str = "",
     timeout: Optional[Union[float, httpx.Timeout]] = None,
     fast_path: bool = False,
+    fly_client_ip: Optional[str] = None,
 ) -> httpx.Response:
     """GET worker internal HTTP — same AsyncClient path as volume proxy middleware."""
     norm_path = _normalize_proxy_path(path)
@@ -750,7 +766,12 @@ async def _fetch_worker_http(
         if query:
             url = f"{url}?{query}"
         try:
-            resp = await _httpx_get(url, timeout=timeout, single_transport=True)
+            resp = await _httpx_get(
+                url,
+                timeout=timeout,
+                single_transport=True,
+                fly_client_ip=fly_client_ip,
+            )
             if resp.status_code == 404:
                 if _is_web_404(resp, base):
                     last_exc = httpx.HTTPStatusError(
@@ -811,8 +832,9 @@ async def _fetch_worker_http(
                         _drop_payload_cache_key(norm_path, query)
             except Exception:
                 pass
-            _record_good_base(base)
-            _mark_proxy_success()
+            if 200 <= resp.status_code < 300:
+                _record_good_base(base)
+                _mark_proxy_success()
             return resp
         except (httpx.TimeoutException, httpx.ConnectTimeout, httpx.ReadTimeout) as exc:
             last_exc = exc
@@ -848,8 +870,10 @@ def discover_worker_base_once() -> Optional[str]:
     if os.environ.get("FLY_APP_NAME", "").strip():
         transport = httpx.HTTPTransport(local_address="::")
     bases = list(_candidate_bases())
+    app = os.environ.get("FLY_APP_NAME", "subnet-dashboard").strip() or "subnet-dashboard"
+    flycast_pub = f"http://{app}.flycast:8080"
     custom = os.environ.get("WORKER_INTERNAL_URL", "").strip().rstrip("/")
-    if custom and custom not in bases:
+    if custom and (custom != flycast_pub or _flycast_opt_in()) and custom not in bases:
         bases.insert(0, custom)
     for base in bases:
         try:
@@ -1007,8 +1031,12 @@ async def proxy_get_to_worker(request: Request) -> Response:
         timeout = _daily_pick_proxy_timeout()
     else:
         timeout = _proxy_timeout()
+    fly_ip = _header_ci(request.headers, "fly-client-ip")
     try:
-        resp = await _fetch_worker_http(path, query=query, timeout=timeout)
+        fetch_kw: Dict[str, Any] = {"query": query, "timeout": timeout}
+        if fly_ip:
+            fetch_kw["fly_client_ip"] = fly_ip
+        resp = await _fetch_worker_http(path, **fetch_kw)
         body = resp.content
         if (
             _daily_pick_path(path)
@@ -1055,6 +1083,14 @@ async def proxy_post_to_worker(request: Request) -> Response:
             url = f"{url}?{query}"
         try:
             resp = await _httpx_post(url, timeout=timeout, content=body, headers=request.headers)
+            if _is_web_loop_404(resp):
+                last_exc = httpx.HTTPStatusError(
+                    "web misroute 404",
+                    request=resp.request,
+                    response=resp,
+                )
+                _record_probe_error(last_exc)
+                continue
             if 200 <= resp.status_code < 300:
                 _record_good_base(base)
                 _mark_proxy_success()

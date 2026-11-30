@@ -40,16 +40,16 @@ def _header_ci(headers: Mapping[str, str], name: str) -> str:
                 continue
             seen.add(k)
             values.extend(headers.getlist(k))
+    if not values and hasattr(headers, "items"):
+        for k, v in headers.items():
+            if str(k).lower() == lname:
+                values.append(v)
     if values:
         for val in reversed(values):
             if val is not None and str(val).strip():
                 return str(val).strip()
     if hasattr(headers, "get"):
         val = headers.get(lname)
-        if val is None and hasattr(headers, "items"):
-            for k, v in headers.items():
-                if str(k).lower() == lname:
-                    val = v
         if val is not None and str(val).strip():
             return str(val).strip()
     return ""
