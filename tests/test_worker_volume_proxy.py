@@ -1770,6 +1770,21 @@ def _assert_slowapi_and_prometheus_outside_worker_proxy(stack) -> None:
     assert prom_idx < wv_idx, "Prometheus must sit outside WorkerVolumeProxyMiddleware"
 
 
+def _restore_server_prod_app(monkeypatch, *, prev_limiter) -> None:
+    """Reload global server.app with prod RL/metrics flags after flag-permutation tests."""
+    import importlib
+
+    import internal.rate_limit as rl
+
+    monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
+    monkeypatch.setenv("ENABLE_METRICS", "1")
+    rl._limiter = None
+    import server
+
+    importlib.reload(server)
+    rl._limiter = prev_limiter
+
+
 def _server_app_with_flags(monkeypatch, *, enable_rl: str, enable_metrics: str):
     import importlib
 
@@ -1852,7 +1867,7 @@ def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monk
         metrics_blob = generate_latest().decode("utf-8", errors="replace")
         assert "/api/pump-alerts" in metrics_blob
     finally:
-        rl._limiter = prev_limiter
+        _restore_server_prod_app(monkeypatch, prev_limiter=prev_limiter)
 
 
 @pytest.mark.parametrize(
@@ -1871,7 +1886,18 @@ def test_server_middleware_prod_stack_requires_rl_and_metrics(
         with pytest.raises(StopIteration):
             _assert_slowapi_and_prometheus_outside_worker_proxy(server_mod.app.user_middleware)
     finally:
-        rl._limiter = prev_limiter
+        _restore_server_prod_app(monkeypatch, prev_limiter=prev_limiter)
+
+
+def test_server_app_prod_middleware_restored_after_flag_permutations():
+    """Probe: global server.app still has SlowAPI + Prometheus after reload teardown."""
+    import server
+    from prometheusrock.middleware import PrometheusMiddleware
+    from slowapi.middleware import SlowAPIMiddleware
+
+    classes = {m.cls for m in server.app.user_middleware}
+    assert SlowAPIMiddleware in classes
+    assert PrometheusMiddleware in classes
 
 
 def test_plain_404_returns_in_one_attempt_without_hitting_dead_second_base(monkeypatch):
