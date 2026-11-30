@@ -1770,8 +1770,25 @@ def _assert_slowapi_and_prometheus_outside_worker_proxy(stack) -> None:
     assert prom_idx < wv_idx, "Prometheus must sit outside WorkerVolumeProxyMiddleware"
 
 
-def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monkeypatch):
+def _server_app_with_flags(monkeypatch, *, enable_rl: str, enable_metrics: str):
+    import importlib
+
+    import internal.rate_limit as rl
+
+    _split_web_proxy_env(monkeypatch)
+    monkeypatch.setenv("ENABLE_RATE_LIMIT", enable_rl)
+    monkeypatch.setenv("ENABLE_METRICS", enable_metrics)
+    prev_limiter = rl._limiter
+    rl._limiter = None
     import server
+
+    importlib.reload(server)
+    return server, prev_limiter
+
+
+def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monkeypatch):
+    import importlib
+
     from fastapi import FastAPI
 
     from internal.rate_limit import mount_rate_limit
@@ -1783,16 +1800,20 @@ def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monk
     import internal.rate_limit as rl
     import internal.worker_proxy as wp
 
-    _assert_slowapi_and_prometheus_outside_worker_proxy(server.app.user_middleware)
-
-    prev_limiter = rl._limiter
     _split_web_proxy_env(monkeypatch)
     monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
     monkeypatch.setenv("RATE_LIMIT_DEFAULT", "2/minute")
     monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
     monkeypatch.setenv("ENABLE_METRICS", "1")
 
+    prev_limiter = rl._limiter
+    rl._limiter = None
     try:
+        import server
+
+        importlib.reload(server)
+        _assert_slowapi_and_prometheus_outside_worker_proxy(server.app.user_middleware)
+
         rl._limiter = None
         app = FastAPI()
         app.add_middleware(WorkerVolumeProxyMiddleware)
@@ -1830,6 +1851,25 @@ def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monk
             client.get("/api/pump-alerts", headers={"Fly-Client-IP": "203.0.113.99"})
         metrics_blob = generate_latest().decode("utf-8", errors="replace")
         assert "/api/pump-alerts" in metrics_blob
+    finally:
+        rl._limiter = prev_limiter
+
+
+@pytest.mark.parametrize(
+    "enable_rl,enable_metrics",
+    [("0", "1"), ("1", "0"), ("0", "0")],
+)
+def test_server_middleware_prod_stack_requires_rl_and_metrics(
+    monkeypatch, enable_rl, enable_metrics
+):
+    import internal.rate_limit as rl
+
+    server_mod, prev_limiter = _server_app_with_flags(
+        monkeypatch, enable_rl=enable_rl, enable_metrics=enable_metrics
+    )
+    try:
+        with pytest.raises(StopIteration):
+            _assert_slowapi_and_prometheus_outside_worker_proxy(server_mod.app.user_middleware)
     finally:
         rl._limiter = prev_limiter
 
