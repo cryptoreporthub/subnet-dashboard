@@ -29,6 +29,31 @@ _LAST_GOOD_MINDMAP: Optional[Dict[str, Any]] = None
 _PAYLOAD_CACHE_MAX_ENTRIES = 64
 _PAYLOAD_CACHE_MAX_ENTRY_BYTES = 256 * 1024
 _PAYLOAD_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024
+_PAYLOAD_CACHE_MAX_QUERY_CHARS = 256
+_CORE_BARE_CACHE_KEYS = frozenset(
+    {
+        "/api/daily-pick",
+        "/api/pump-alerts",
+        "/api/pump-ladder/state",
+        "/api/council/weights",
+        "/api/learning/health",
+        "/api/learning/stats",
+        "/api/learning-metrics",
+        "/api/ops/evidence",
+        "/api/data-freshness",
+        "/api/dev-radar",
+        "/api/predictions",
+        "/api/message-intel",
+        "/api/message-intel/summary",
+        "/api/message-intel/status",
+        "/api/message-intel/calibration",
+        "/api/message-intel/social",
+        "/api/message-intel/topics",
+        "/api/message-intel/patterns",
+        "/api/message-intel/subnet-conviction",
+        "/api/message-intel/divergence",
+    }
+)
 _PAYLOAD_CACHE_LOCK = threading.Lock()
 _PAYLOAD_CACHE_SIZES: Dict[str, int] = {}
 _LAST_GOOD_PAYLOADS: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
@@ -80,16 +105,23 @@ def _drop_payload_cache_key(norm_path: str, query: str) -> None:
         _PAYLOAD_CACHE_SIZES.pop(key, None)
 
 
+def _oldest_eviction_key_locked() -> str:
+    for key in _LAST_GOOD_PAYLOADS:
+        if key not in _CORE_BARE_CACHE_KEYS:
+            return key
+    return next(iter(_LAST_GOOD_PAYLOADS))
+
+
 def _evict_payload_cache_locked() -> None:
     for extra in list(_PAYLOAD_CACHE_SIZES.keys() - _LAST_GOOD_PAYLOADS.keys()):
         _PAYLOAD_CACHE_SIZES.pop(extra, None)
     while len(_LAST_GOOD_PAYLOADS) > _PAYLOAD_CACHE_MAX_ENTRIES:
-        oldest = next(iter(_LAST_GOOD_PAYLOADS))
+        oldest = _oldest_eviction_key_locked()
         del _LAST_GOOD_PAYLOADS[oldest]
         _PAYLOAD_CACHE_SIZES.pop(oldest, None)
     total = sum(_PAYLOAD_CACHE_SIZES.values())
     while total > _PAYLOAD_CACHE_MAX_TOTAL_BYTES and _LAST_GOOD_PAYLOADS:
-        oldest = next(iter(_LAST_GOOD_PAYLOADS))
+        oldest = _oldest_eviction_key_locked()
         total -= _PAYLOAD_CACHE_SIZES.pop(oldest, 0)
         del _LAST_GOOD_PAYLOADS[oldest]
 
@@ -490,6 +522,8 @@ def _store_mindmap_cache(payload: Dict[str, Any]) -> None:
 
 
 def _store_payload_cache(norm_path: str, query: str, payload: Dict[str, Any]) -> None:
+    if len(query) > _PAYLOAD_CACHE_MAX_QUERY_CHARS:
+        return
     status = str(payload.get("status") or "").lower()
     eligible = False
     if norm_path == "/api/daily-pick":
@@ -497,6 +531,8 @@ def _store_payload_cache(norm_path: str, query: str, payload: Dict[str, Any]) ->
             payload.get("pick") or payload.get("candidate")
         )
     elif norm_path == "/api/pump-alerts" or norm_path.startswith("/api/message-intel"):
+        eligible = status in {"success", "ok"}
+    elif norm_path in _CORE_BARE_CACHE_KEYS:
         eligible = status in {"success", "ok"}
     if not eligible:
         return
@@ -759,7 +795,6 @@ async def _fetch_worker_http(
     if _LAST_GOOD_BASE and _LAST_GOOD_BASE in bases:
         bases = [_LAST_GOOD_BASE] + [b for b in bases if b != _LAST_GOOD_BASE]
     last_exc: Optional[BaseException] = None
-    first_404: Optional[httpx.Response] = None
     saw_timeout = False
     for base in bases:
         url = f"{base}{norm_path}"
@@ -780,9 +815,8 @@ async def _fetch_worker_http(
                         response=resp,
                     )
                     _record_probe_error(last_exc)
-                elif first_404 is None:
-                    first_404 = resp
-                continue
+                    continue
+                return resp
             if 400 <= resp.status_code < 500:
                 _mark_proxy_success()
                 return resp
@@ -854,8 +888,6 @@ async def _fetch_worker_http(
             _record_probe_error(exc)
             logger.debug("worker HTTP %s failed: %s", url, exc)
             break
-    if first_404 is not None:
-        return first_404
     if last_exc is not None:
         _mark_proxy_failure()
         raise last_exc

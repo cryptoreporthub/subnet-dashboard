@@ -13,6 +13,9 @@ from starlette.responses import JSONResponse, Response
 
 def worker_peer_loop_block_response(headers: Mapping) -> Optional[JSONResponse]:
     """Block split_v2 web from re-entering worker peer routes (X-Worker-Proxy loop guard)."""
+    flag = os.environ.get("DISABLE_WORKER_PROXY", "").strip().lower()
+    if flag in ("1", "true", "yes", "on"):
+        return None
     from internal.data_volume import needs_worker_volume_proxy
     from internal.rate_limit import _header_ci
 

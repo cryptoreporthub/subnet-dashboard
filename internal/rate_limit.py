@@ -25,8 +25,13 @@ def _header_ci(headers: Mapping[str, str], name: str) -> str:
     lname = name.lower()
     values: list = []
     raw = getattr(headers, "raw", None)
+    if raw is None and isinstance(headers, (list, tuple)):
+        raw = headers
     if raw is not None:
-        for k, v in raw:
+        for pair in raw:
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                continue
+            k, v = pair
             key = k.decode("latin-1") if isinstance(k, (bytes, bytearray)) else str(k)
             if key.lower() != lname:
                 continue

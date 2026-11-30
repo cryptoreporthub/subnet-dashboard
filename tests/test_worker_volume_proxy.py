@@ -676,11 +676,9 @@ def test_worker_proxy_middleware(monkeypatch):
 
 
 def test_middleware_x_worker_proxy_loop_guard_blocks_proxy(monkeypatch):
-    import importlib
     import server
 
     _split_web_proxy_env(monkeypatch)
-    importlib.reload(server)
     get_hits = post_hits = 0
 
     async def _fake_get(_request):
@@ -719,7 +717,6 @@ def test_middleware_x_worker_proxy_loop_guard_blocks_proxy(monkeypatch):
 
     monkeypatch.setenv("RUN_MODE", "worker")
     monkeypatch.setenv("DATA_DIR", "/nonexistent")
-    importlib.reload(server)
     with patch("internal.worker_proxy.proxy_get_to_worker", _fake_get):
         client_w = TestClient(server.app)
         assert client_w.get("/api/pump-alerts", headers=loop_hdrs).status_code != 404
@@ -912,7 +909,7 @@ def test_4xx_passes_through_and_recovers_open_breaker(monkeypatch):
     with patch.object(wp, "_httpx_get", side_effect=_fake_get_404):
         resp2 = asyncio.run(wp._fetch_worker_http("/api/missing", query=""))
     assert resp2.status_code == 404
-    assert len(calls) == 2
+    assert len(calls) == 1
     assert wp._LAST_GOOD_BASE is None
 
 
@@ -1759,3 +1756,232 @@ def test_both_bypass_switches_disable_proxy_completely(monkeypatch):
         client = TestClient(server.app)
         client.get("/api/pump-alerts")
     assert calls["n"] == 0
+
+
+def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monkeypatch):
+    import importlib
+
+    import server
+    from internal.worker_proxy_middleware import WorkerVolumeProxyMiddleware
+    from prometheus_client import generate_latest
+    from prometheusrock.middleware import PrometheusMiddleware
+    from slowapi.middleware import SlowAPIMiddleware
+
+    import internal.rate_limit as rl
+
+    _split_web_proxy_env(monkeypatch)
+    monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
+    monkeypatch.setenv("RATE_LIMIT_DEFAULT", "2/minute")
+    monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
+    rl._limiter = None
+    importlib.reload(server)
+
+    stack = server.app.user_middleware
+    wv_idx = next(i for i, m in enumerate(stack) if m.cls is WorkerVolumeProxyMiddleware)
+    slow_idx = next(i for i, m in enumerate(stack) if m.cls is SlowAPIMiddleware)
+    prom_idx = next(i for i, m in enumerate(stack) if m.cls is PrometheusMiddleware)
+    assert slow_idx < wv_idx
+    assert prom_idx < wv_idx
+
+    import internal.worker_proxy as wp
+
+    async def _fake_get(url, **_kwargs):
+        return httpx.Response(
+            200,
+            json={"status": "ok", "count": 0},
+            request=httpx.Request("GET", url),
+        )
+
+    ip = "198.51.100.50"
+    with patch.object(wp, "_httpx_get", side_effect=_fake_get):
+        client = TestClient(server.app)
+        codes = [
+            client.get("/api/pump-alerts", headers={"Fly-Client-IP": ip}).status_code
+            for _ in range(3)
+        ]
+    assert codes == [200, 200, 429]
+
+    with patch.object(wp, "_httpx_get", side_effect=_fake_get):
+        client.get("/api/pump-alerts", headers={"Fly-Client-IP": "203.0.113.99"})
+    metrics_blob = generate_latest().decode("utf-8", errors="replace")
+    assert "/api/pump-alerts" in metrics_blob
+
+
+def test_plain_404_returns_in_one_attempt_without_hitting_dead_second_base(monkeypatch):
+    import internal.worker_proxy as wp
+
+    bases = ["http://a.internal:8081", "http://b.internal:8081"]
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: list(bases))
+    wp._mark_proxy_success()
+    wp._LAST_GOOD_BASE = None
+    calls: list[str] = []
+
+    async def _plain_404(url, **_kwargs):
+        calls.append(url)
+        return httpx.Response(
+            404,
+            json={"detail": "Not Found"},
+            request=httpx.Request("GET", url),
+        )
+
+    with patch.object(wp, "_httpx_get", side_effect=_plain_404):
+        resp = asyncio.run(wp._fetch_worker_http("/api/missing", query=""))
+    assert resp.status_code == 404
+    assert len(calls) == 1
+    assert wp._circuit_open() is False
+    assert wp.last_worker_probe_error() is None
+    assert wp._LAST_GOOD_BASE is None
+
+    calls.clear()
+    wp._mark_proxy_success()
+
+    async def _marker_then_timeout(url, **_kwargs):
+        calls.append(url)
+        if "a.internal" in url:
+            return httpx.Response(
+                404,
+                json={"detail": "worker_peer_only_on_worker_machine"},
+                request=httpx.Request("GET", url),
+            )
+        raise httpx.ReadTimeout("read timed out")
+
+    with patch.object(wp, "_httpx_get", side_effect=_marker_then_timeout):
+        with pytest.raises(httpx.ReadTimeout):
+            asyncio.run(wp._fetch_worker_http("/api/pump-alerts", query=""))
+    assert len(calls) == 2
+    assert wp._circuit_open() is True
+
+
+def test_payload_cache_query_and_dynamic_path_churn_cannot_evict_core_bare_keys(monkeypatch):
+    import internal.worker_proxy as wp
+
+    monkeypatch.setattr(wp, "_LAST_GOOD_PAYLOADS", OrderedDict())
+    monkeypatch.setattr(wp, "_PAYLOAD_CACHE_SIZES", {})
+    core_seeds = {
+        "/api/daily-pick": {"status": "ok", "pick": {"id": 1}},
+        "/api/pump-alerts": {"status": "ok", "items": []},
+        "/api/message-intel": {"status": "ok", "messages": []},
+        "/api/learning/stats": {"status": "ok", "data": {}},
+    }
+    for path, payload in core_seeds.items():
+        wp._store_payload_cache(path, "", payload)
+
+    for i in range(100):
+        wp._store_payload_cache("/api/pump-alerts", f"x={i}", {"status": "ok", "items": [i]})
+    for i in range(100):
+        wp._store_payload_cache(
+            f"/api/message-intel/subnet-conviction/{i}",
+            "",
+            {"status": "ok", "subnet_id": i},
+        )
+    for _ in range(25):
+        big_q = "p=" + ("a" * 200000)
+        wp._store_payload_cache("/api/pump-alerts", big_q, {"status": "ok", "items": [1]})
+    oversize_q = "q=" + ("b" * 300)
+    wp._store_payload_cache("/api/pump-alerts", oversize_q, {"status": "ok", "items": []})
+
+    assert len(wp._LAST_GOOD_PAYLOADS) <= wp._PAYLOAD_CACHE_MAX_ENTRIES
+    assert sum(wp._PAYLOAD_CACHE_SIZES.values()) <= wp._PAYLOAD_CACHE_MAX_TOTAL_BYTES
+    oversize_key = f"/api/pump-alerts?{oversize_q}"
+    assert oversize_key not in wp._LAST_GOOD_PAYLOADS
+
+    for path in core_seeds:
+        assert path in wp._LAST_GOOD_PAYLOADS
+        assert isinstance(wp._LAST_GOOD_PAYLOADS[path], dict)
+
+
+def test_fetch_worker_json_sync_raises_on_4xx_in_smoke(monkeypatch):
+    import internal.worker_proxy as wp
+
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: ["http://worker.internal:8081"])
+    calls: list[str] = []
+
+    async def _handler(_method, url, **kwargs):
+        calls.append(url)
+        return httpx.Response(
+            401,
+            content=b'{"status":"error","error":"unauthorized"}',
+            headers={"content-type": "application/json"},
+            request=httpx.Request("GET", url),
+        )
+
+    def _factory(**_kwargs):
+        class _Client:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return False
+
+            async def get(self, url, headers=None):
+                return await _handler("GET", url)
+
+        return _Client()
+
+    monkeypatch.setattr(wp.httpx, "AsyncClient", _factory)
+    from internal.worker_proxy import fetch_worker_json_sync
+
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        fetch_worker_json_sync("/api/message-intel/status", timeout=2)
+    assert exc_info.value.response.status_code == 401
+    assert len(calls) == 1
+
+
+def test_proxied_get_two_identities_separate_worker_rate_limit_buckets(monkeypatch):
+    import importlib
+    from urllib.parse import urlparse
+
+    import server
+    from fastapi import FastAPI, Request
+
+    import internal.rate_limit as rl
+    from internal.rate_limit import limit_or_noop, mount_rate_limit
+
+    _split_web_proxy_env(monkeypatch)
+    monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
+    monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
+    worker_app = FastAPI()
+    prev = rl._limiter
+    rl._limiter = None
+    try:
+        mount_rate_limit(worker_app)
+
+        @worker_app.get("/api/pump-alerts")
+        @limit_or_noop("2/minute", override_defaults=True)
+        def _worker_pump(request: Request):
+            return {"status": "ok", "from": "worker"}
+
+        worker_client = TestClient(worker_app)
+    finally:
+        rl._limiter = prev
+
+    import internal.worker_proxy as wp
+
+    async def _forward(url, *, fly_client_ip=None, **kwargs):
+        parsed = urlparse(url)
+        path = parsed.path
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        hdrs = {}
+        if fly_client_ip:
+            hdrs["fly-client-ip"] = fly_client_ip
+        r = worker_client.get(path, headers=hdrs)
+        return httpx.Response(
+            r.status_code,
+            content=r.content,
+            headers=dict(r.headers),
+            request=httpx.Request("GET", url),
+        )
+
+    importlib.reload(server)
+    with patch.object(wp, "_httpx_get", side_effect=_forward):
+        client = TestClient(server.app)
+        ip_a = "198.51.100.1"
+        ip_b = "203.0.113.77"
+        codes_a = [
+            client.get("/api/pump-alerts", headers={"Fly-Client-IP": ip_a}).status_code
+            for _ in range(3)
+        ]
+        code_b = client.get("/api/pump-alerts", headers={"Fly-Client-IP": ip_b}).status_code
+    assert codes_a == [200, 200, 429]
+    assert code_b == 200

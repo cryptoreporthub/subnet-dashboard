@@ -135,14 +135,9 @@ class InstantBailoutASGI:
             return
 
         if method == "GET" and path in ("/health", "/api/health"):
-
-            class _ScopeHeaders:
-                def __init__(self, raw: list) -> None:
-                    self.raw = raw
-
             from internal.worker_proxy_middleware import worker_peer_loop_block_response
 
-            blocked = worker_peer_loop_block_response(_ScopeHeaders(scope.get("headers") or []))
+            blocked = worker_peer_loop_block_response(scope.get("headers") or [])
             if blocked is not None:
                 await _send_response(
                     send,
