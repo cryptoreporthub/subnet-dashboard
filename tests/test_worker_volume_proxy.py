@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import subprocess
+import sys
 import threading
 from collections import OrderedDict
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -1782,99 +1786,81 @@ def _assert_slowapi_and_prometheus_outside_worker_proxy(stack) -> None:
     assert prom_idx < wv_idx, "Prometheus must sit outside WorkerVolumeProxyMiddleware"
 
 
-_MIDDLEWARE_TEST_ENV_KEYS = (
-    "ENABLE_RATE_LIMIT",
-    "ENABLE_METRICS",
-    "RATE_LIMIT_DEFAULT",
-    "FLY_APP_NAME",
-    "RUN_MODE",
-    "WORKER_SPLIT_V2",
-    "DATA_DIR",
-    "DISABLE_WORKER_PROXY",
-)
+_REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
-def _snapshot_env(keys: tuple[str, ...] = _MIDDLEWARE_TEST_ENV_KEYS) -> dict[str, str | None]:
-    import os
-
-    return {k: os.environ.get(k) for k in keys}
-
-
-def _apply_env_snapshot(monkeypatch, snap: dict[str, str | None]) -> None:
-    for key, value in snap.items():
-        if value is None:
-            monkeypatch.delenv(key, raising=False)
-        else:
-            monkeypatch.setenv(key, value)
+def _middleware_stack_child_env(overrides: dict[str, str]) -> dict[str, str]:
+    env = dict(os.environ)
+    env["DISABLE_BACKGROUND_SCANS"] = "1"
+    for key, value in overrides.items():
+        env[key] = value
+    return env
 
 
-def _restore_server_prod_app(monkeypatch, *, env_snap: dict[str, str | None] | None = None) -> None:
-    """Reload global server.app and sync ``rl._limiter`` to ``server.app.state.limiter``."""
-    import importlib
+def _run_middleware_stack_subprocess(*, overrides: dict[str, str], expect_prod_stack_ok: bool) -> None:
+    """Fresh interpreter — avoids ``importlib.reload(server)`` splitting ``from server import app``."""
+    mode = "ok" if expect_prod_stack_ok else "missing"
+    payload = repr(dict(overrides))
+    code = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(_REPO_ROOT)!r})
+overrides = {payload}
+import os
+for k, v in overrides.items():
+    os.environ[k] = v
+os.environ.setdefault("DISABLE_BACKGROUND_SCANS", "1")
 
-    import internal.rate_limit as rl
+import server
+from internal.worker_proxy_middleware import WorkerVolumeProxyMiddleware
+from prometheusrock.middleware import PrometheusMiddleware
+from slowapi.middleware import SlowAPIMiddleware
 
-    if env_snap is not None:
-        _apply_env_snapshot(monkeypatch, env_snap)
-    else:
-        for key in _MIDDLEWARE_TEST_ENV_KEYS:
-            if key in ("ENABLE_RATE_LIMIT", "ENABLE_METRICS"):
-                monkeypatch.setenv(key, "1")
-            else:
-                monkeypatch.delenv(key, raising=False)
-    rl._limiter = None
-    import server
-
-    importlib.reload(server)
-    limiter = getattr(getattr(server.app, "state", None), "limiter", None)
-    if limiter is not None:
-        rl._limiter = limiter
-
-
-def _server_app_with_flags(monkeypatch, *, enable_rl: str, enable_metrics: str):
-    import importlib
-
-    import internal.rate_limit as rl
-
-    _split_web_proxy_env(monkeypatch)
-    monkeypatch.setenv("ENABLE_RATE_LIMIT", enable_rl)
-    monkeypatch.setenv("ENABLE_METRICS", enable_metrics)
-    prev_limiter = rl._limiter
-    rl._limiter = None
-    import server
-
-    importlib.reload(server)
-    return server, prev_limiter
+stack = server.app.user_middleware
+try:
+    wv_idx = next(i for i, m in enumerate(stack) if m.cls is WorkerVolumeProxyMiddleware)
+    slow_idx = next(i for i, m in enumerate(stack) if m.cls is SlowAPIMiddleware)
+    prom_idx = next(i for i, m in enumerate(stack) if m.cls is PrometheusMiddleware)
+except StopIteration:
+  ok = False
+else:
+    ok = slow_idx < wv_idx and prom_idx < wv_idx
+want_ok = {repr(expect_prod_stack_ok)}
+sys.exit(0 if ok == want_ok else 1)
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=_REPO_ROOT,
+        env=_middleware_stack_child_env(overrides),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
 
 
 def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monkeypatch):
-    import importlib
-
     from fastapi import FastAPI
 
     from internal.rate_limit import mount_rate_limit
     from internal.worker_proxy_middleware import WorkerVolumeProxyMiddleware
     from prometheus_client import generate_latest
     from prometheusrock.middleware import PrometheusMiddleware
-    from slowapi.middleware import SlowAPIMiddleware
 
     import internal.rate_limit as rl
     import internal.worker_proxy as wp
 
-    env_snap = _snapshot_env()
+    _run_middleware_stack_subprocess(
+        overrides={"ENABLE_RATE_LIMIT": "1", "ENABLE_METRICS": "1"},
+        expect_prod_stack_ok=True,
+    )
+
+    prev_limiter = rl._limiter
     _split_web_proxy_env(monkeypatch)
     monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
     monkeypatch.setenv("RATE_LIMIT_DEFAULT", "2/minute")
     monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
     monkeypatch.setenv("ENABLE_METRICS", "1")
-
-    rl._limiter = None
     try:
-        import server
-
-        importlib.reload(server)
-        _assert_slowapi_and_prometheus_outside_worker_proxy(server.app.user_middleware)
-
         rl._limiter = None
         app = FastAPI()
         app.add_middleware(WorkerVolumeProxyMiddleware)
@@ -1913,42 +1899,56 @@ def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monk
         metrics_blob = generate_latest().decode("utf-8", errors="replace")
         assert "/api/pump-alerts" in metrics_blob
     finally:
-        _restore_server_prod_app(monkeypatch, env_snap=env_snap)
+        rl._limiter = prev_limiter
 
 
 @pytest.mark.parametrize(
     "enable_rl,enable_metrics",
     [("0", "1"), ("1", "0"), ("0", "0")],
 )
-def test_server_middleware_prod_stack_requires_rl_and_metrics(
-    monkeypatch, enable_rl, enable_metrics
-):
-    env_snap = _snapshot_env()
-    server_mod, _prev_limiter = _server_app_with_flags(
-        monkeypatch, enable_rl=enable_rl, enable_metrics=enable_metrics
+def test_server_middleware_prod_stack_requires_rl_and_metrics(enable_rl, enable_metrics):
+    _run_middleware_stack_subprocess(
+        overrides={"ENABLE_RATE_LIMIT": enable_rl, "ENABLE_METRICS": enable_metrics},
+        expect_prod_stack_ok=False,
     )
-    try:
-        with pytest.raises(StopIteration):
-            _assert_slowapi_and_prometheus_outside_worker_proxy(server_mod.app.user_middleware)
-    finally:
-        _restore_server_prod_app(monkeypatch, env_snap=env_snap)
 
 
-def test_server_app_prod_middleware_restored_after_flag_permutations():
-    """Probe: global server.app still has SlowAPI + Prometheus after reload teardown."""
+def test_server_app_prod_middleware_stack_in_fresh_subprocess():
+    """Probe: fresh process import sees SlowAPI + Prometheus and synced limiter."""
+    code = f"""
+import sys
+sys.path.insert(0, {str(_REPO_ROOT)!r})
+import os
+os.environ["ENABLE_RATE_LIMIT"] = "1"
+os.environ["ENABLE_METRICS"] = "1"
+os.environ["DISABLE_BACKGROUND_SCANS"] = "1"
+import server
+import internal.rate_limit as rl
+from prometheusrock.middleware import PrometheusMiddleware
+from slowapi.middleware import SlowAPIMiddleware
+classes = {{m.cls for m in server.app.user_middleware}}
+assert SlowAPIMiddleware in classes
+assert PrometheusMiddleware in classes
+limiter = getattr(server.app.state, "limiter", None)
+assert limiter is not None
+assert rl._limiter is limiter
+assert rl._limiter is rl.get_limiter()
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=_REPO_ROOT,
+        env=_middleware_stack_child_env({"ENABLE_RATE_LIMIT": "1", "ENABLE_METRICS": "1"}),
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+
+
+def test_server_module_app_identity_unchanged_in_pytest_process():
     import server
+    from server import app
 
-    import internal.rate_limit as rl
-    from prometheusrock.middleware import PrometheusMiddleware
-    from slowapi.middleware import SlowAPIMiddleware
-
-    classes = {m.cls for m in server.app.user_middleware}
-    assert SlowAPIMiddleware in classes
-    assert PrometheusMiddleware in classes
-    limiter = getattr(server.app.state, "limiter", None)
-    assert limiter is not None
-    assert rl._limiter is limiter
-    assert rl._limiter is rl.get_limiter()
+    assert server.app is app
 
 
 def test_plain_404_returns_in_one_attempt_without_hitting_dead_second_base(monkeypatch):
