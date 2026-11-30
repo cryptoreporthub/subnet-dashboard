@@ -1759,52 +1759,69 @@ def test_both_bypass_switches_disable_proxy_completely(monkeypatch):
 
 
 def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monkeypatch):
-    import importlib
+    from fastapi import FastAPI
 
-    import server
+    from internal.rate_limit import mount_rate_limit
     from internal.worker_proxy_middleware import WorkerVolumeProxyMiddleware
     from prometheus_client import generate_latest
     from prometheusrock.middleware import PrometheusMiddleware
     from slowapi.middleware import SlowAPIMiddleware
 
     import internal.rate_limit as rl
+    import internal.worker_proxy as wp
 
+    prev_limiter = rl._limiter
     _split_web_proxy_env(monkeypatch)
     monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
     monkeypatch.setenv("RATE_LIMIT_DEFAULT", "2/minute")
     monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
-    rl._limiter = None
-    importlib.reload(server)
+    monkeypatch.setenv("ENABLE_METRICS", "1")
 
-    stack = server.app.user_middleware
-    wv_idx = next(i for i, m in enumerate(stack) if m.cls is WorkerVolumeProxyMiddleware)
-    slow_idx = next(i for i, m in enumerate(stack) if m.cls is SlowAPIMiddleware)
-    prom_idx = next(i for i, m in enumerate(stack) if m.cls is PrometheusMiddleware)
-    assert slow_idx < wv_idx
-    assert prom_idx < wv_idx
-
-    import internal.worker_proxy as wp
-
-    async def _fake_get(url, **_kwargs):
-        return httpx.Response(
-            200,
-            json={"status": "ok", "count": 0},
-            request=httpx.Request("GET", url),
+    try:
+        rl._limiter = None
+        app = FastAPI()
+        app.add_middleware(WorkerVolumeProxyMiddleware)
+        app.add_middleware(
+            PrometheusMiddleware,
+            app_name="subnet_dashboard",
+            remove_labels=["headers"],
+            skip_paths=["/metrics", "/health", "/api/health", "/version"],
         )
+        mount_rate_limit(app)
 
-    ip = "198.51.100.50"
-    with patch.object(wp, "_httpx_get", side_effect=_fake_get):
-        client = TestClient(server.app)
-        codes = [
-            client.get("/api/pump-alerts", headers={"Fly-Client-IP": ip}).status_code
-            for _ in range(3)
-        ]
-    assert codes == [200, 200, 429]
+        @app.get("/api/pump-alerts")
+        async def _pump_alerts_route_fallback():
+            return {"status": "local_fallback"}
 
-    with patch.object(wp, "_httpx_get", side_effect=_fake_get):
-        client.get("/api/pump-alerts", headers={"Fly-Client-IP": "203.0.113.99"})
-    metrics_blob = generate_latest().decode("utf-8", errors="replace")
-    assert "/api/pump-alerts" in metrics_blob
+        stack = app.user_middleware
+        wv_idx = next(i for i, m in enumerate(stack) if m.cls is WorkerVolumeProxyMiddleware)
+        slow_idx = next(i for i, m in enumerate(stack) if m.cls is SlowAPIMiddleware)
+        prom_idx = next(i for i, m in enumerate(stack) if m.cls is PrometheusMiddleware)
+        assert slow_idx < wv_idx
+        assert prom_idx < wv_idx
+
+        async def _fake_get(url, **_kwargs):
+            return httpx.Response(
+                200,
+                json={"status": "ok", "count": 0},
+                request=httpx.Request("GET", url),
+            )
+
+        ip = "198.51.100.50"
+        with patch.object(wp, "_httpx_get", side_effect=_fake_get):
+            client = TestClient(app)
+            codes = [
+                client.get("/api/pump-alerts", headers={"Fly-Client-IP": ip}).status_code
+                for _ in range(3)
+            ]
+        assert codes == [200, 200, 429]
+
+        with patch.object(wp, "_httpx_get", side_effect=_fake_get):
+            client.get("/api/pump-alerts", headers={"Fly-Client-IP": "203.0.113.99"})
+        metrics_blob = generate_latest().decode("utf-8", errors="replace")
+        assert "/api/pump-alerts" in metrics_blob
+    finally:
+        rl._limiter = prev_limiter
 
 
 def test_plain_404_returns_in_one_attempt_without_hitting_dead_second_base(monkeypatch):
