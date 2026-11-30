@@ -1770,19 +1770,53 @@ def _assert_slowapi_and_prometheus_outside_worker_proxy(stack) -> None:
     assert prom_idx < wv_idx, "Prometheus must sit outside WorkerVolumeProxyMiddleware"
 
 
-def _restore_server_prod_app(monkeypatch, *, prev_limiter) -> None:
-    """Reload global server.app with prod RL/metrics flags after flag-permutation tests."""
+_MIDDLEWARE_TEST_ENV_KEYS = (
+    "ENABLE_RATE_LIMIT",
+    "ENABLE_METRICS",
+    "RATE_LIMIT_DEFAULT",
+    "FLY_APP_NAME",
+    "RUN_MODE",
+    "WORKER_SPLIT_V2",
+    "DATA_DIR",
+    "DISABLE_WORKER_PROXY",
+)
+
+
+def _snapshot_env(keys: tuple[str, ...] = _MIDDLEWARE_TEST_ENV_KEYS) -> dict[str, str | None]:
+    import os
+
+    return {k: os.environ.get(k) for k in keys}
+
+
+def _apply_env_snapshot(monkeypatch, snap: dict[str, str | None]) -> None:
+    for key, value in snap.items():
+        if value is None:
+            monkeypatch.delenv(key, raising=False)
+        else:
+            monkeypatch.setenv(key, value)
+
+
+def _restore_server_prod_app(monkeypatch, *, env_snap: dict[str, str | None] | None = None) -> None:
+    """Reload global server.app and sync ``rl._limiter`` to ``server.app.state.limiter``."""
     import importlib
 
     import internal.rate_limit as rl
 
-    monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
-    monkeypatch.setenv("ENABLE_METRICS", "1")
+    if env_snap is not None:
+        _apply_env_snapshot(monkeypatch, env_snap)
+    else:
+        for key in _MIDDLEWARE_TEST_ENV_KEYS:
+            if key in ("ENABLE_RATE_LIMIT", "ENABLE_METRICS"):
+                monkeypatch.setenv(key, "1")
+            else:
+                monkeypatch.delenv(key, raising=False)
     rl._limiter = None
     import server
 
     importlib.reload(server)
-    rl._limiter = prev_limiter
+    limiter = getattr(getattr(server.app, "state", None), "limiter", None)
+    if limiter is not None:
+        rl._limiter = limiter
 
 
 def _server_app_with_flags(monkeypatch, *, enable_rl: str, enable_metrics: str):
@@ -1815,13 +1849,13 @@ def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monk
     import internal.rate_limit as rl
     import internal.worker_proxy as wp
 
+    env_snap = _snapshot_env()
     _split_web_proxy_env(monkeypatch)
     monkeypatch.setenv("ENABLE_RATE_LIMIT", "1")
     monkeypatch.setenv("RATE_LIMIT_DEFAULT", "2/minute")
     monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
     monkeypatch.setenv("ENABLE_METRICS", "1")
 
-    prev_limiter = rl._limiter
     rl._limiter = None
     try:
         import server
@@ -1867,7 +1901,7 @@ def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monk
         metrics_blob = generate_latest().decode("utf-8", errors="replace")
         assert "/api/pump-alerts" in metrics_blob
     finally:
-        _restore_server_prod_app(monkeypatch, prev_limiter=prev_limiter)
+        _restore_server_prod_app(monkeypatch, env_snap=env_snap)
 
 
 @pytest.mark.parametrize(
@@ -1877,27 +1911,32 @@ def test_server_middleware_order_keeps_slowapi_and_prometheus_outside_proxy(monk
 def test_server_middleware_prod_stack_requires_rl_and_metrics(
     monkeypatch, enable_rl, enable_metrics
 ):
-    import internal.rate_limit as rl
-
-    server_mod, prev_limiter = _server_app_with_flags(
+    env_snap = _snapshot_env()
+    server_mod, _prev_limiter = _server_app_with_flags(
         monkeypatch, enable_rl=enable_rl, enable_metrics=enable_metrics
     )
     try:
         with pytest.raises(StopIteration):
             _assert_slowapi_and_prometheus_outside_worker_proxy(server_mod.app.user_middleware)
     finally:
-        _restore_server_prod_app(monkeypatch, prev_limiter=prev_limiter)
+        _restore_server_prod_app(monkeypatch, env_snap=env_snap)
 
 
 def test_server_app_prod_middleware_restored_after_flag_permutations():
     """Probe: global server.app still has SlowAPI + Prometheus after reload teardown."""
     import server
+
+    import internal.rate_limit as rl
     from prometheusrock.middleware import PrometheusMiddleware
     from slowapi.middleware import SlowAPIMiddleware
 
     classes = {m.cls for m in server.app.user_middleware}
     assert SlowAPIMiddleware in classes
     assert PrometheusMiddleware in classes
+    limiter = getattr(server.app.state, "limiter", None)
+    assert limiter is not None
+    assert rl._limiter is limiter
+    assert rl._limiter is rl.get_limiter()
 
 
 def test_plain_404_returns_in_one_attempt_without_hitting_dead_second_base(monkeypatch):
