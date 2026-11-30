@@ -23,13 +23,24 @@ def on_fly() -> bool:
 def _header_ci(headers: Mapping[str, str], name: str) -> str:
     """Case-insensitive header lookup; last non-empty value (matches Fly edge / getlist)."""
     lname = name.lower()
-    if hasattr(headers, "getlist"):
-        values = headers.getlist(lname)
-        if not values and hasattr(headers, "getlist"):
-            for k in getattr(headers, "keys", lambda: [])():
-                if str(k).lower() == lname:
-                    values = headers.getlist(k)
-                    break
+    values: list = []
+    raw = getattr(headers, "raw", None)
+    if raw is not None:
+        for k, v in raw:
+            key = k.decode("latin-1") if isinstance(k, (bytes, bytearray)) else str(k)
+            if key.lower() != lname:
+                continue
+            text = v.decode("latin-1") if isinstance(v, (bytes, bytearray)) else str(v)
+            values.append(text)
+    elif hasattr(headers, "getlist"):
+        values = list(headers.getlist(lname) or [])
+        seen = {lname}
+        for k in list(getattr(headers, "keys", lambda: [])()):
+            if str(k).lower() != lname or k in seen:
+                continue
+            seen.add(k)
+            values.extend(headers.getlist(k))
+    if values:
         for val in reversed(values):
             if val is not None and str(val).strip():
                 return str(val).strip()
@@ -39,7 +50,6 @@ def _header_ci(headers: Mapping[str, str], name: str) -> str:
             for k, v in headers.items():
                 if str(k).lower() == lname:
                     val = v
-                    break
         if val is not None and str(val).strip():
             return str(val).strip()
     return ""

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 from collections import OrderedDict
 from unittest.mock import patch
 
@@ -484,9 +485,14 @@ def test_proxy_circuit_opens_after_failure(monkeypatch):
 def test_circuit_stays_closed_after_success_when_monotonic_is_small(monkeypatch):
     import internal.worker_proxy as wp
 
+    assert wp._CIRCUIT_CLOSED_MONO < 0
+    monkeypatch.setattr(wp.time, "monotonic", lambda: 0.0)
+    wp._mark_proxy_success()
+    assert wp._circuit_open() is False
+    wp._mark_proxy_failure()
+    assert wp._circuit_open() is True
     monkeypatch.setattr(wp.time, "monotonic", lambda: 5.0)
     wp._mark_proxy_success()
-    assert wp._LAST_FAIL_MONO == wp._CIRCUIT_CLOSED_MONO
     assert wp._circuit_open() is False
 
 
@@ -669,15 +675,20 @@ def test_worker_proxy_middleware(monkeypatch):
     assert r.json().get("count") == 1
 
 
+def _clear_payload_cache(wp) -> None:
+    wp._LAST_GOOD_PAYLOADS.clear()
+    wp._PAYLOAD_CACHE_SIZES.clear()
+
+
 @pytest.fixture(autouse=True)
 def _reset_worker_proxy_breaker_and_cache():
     import internal.worker_proxy as wp
 
     wp._mark_proxy_success()
-    wp._LAST_GOOD_PAYLOADS.clear()
-    wp._PAYLOAD_CACHE_SIZES.clear()
+    _clear_payload_cache(wp)
     yield
     wp._mark_proxy_success()
+    _clear_payload_cache(wp)
 
 
 class _RecordingAsyncClient:
@@ -722,6 +733,7 @@ def test_4xx_passes_through_and_recovers_open_breaker(monkeypatch):
     calls: list[str] = []
 
     wp._mark_proxy_success()
+    wp._LAST_GOOD_BASE = None
 
     async def _fake_get_503(url, **_kwargs):
         calls.append(url)
@@ -759,10 +771,92 @@ def test_4xx_passes_through_and_recovers_open_breaker(monkeypatch):
         calls.append(url)
         return httpx.Response(404, content=b'{"detail":"nf"}', request=httpx.Request("GET", url))
 
+    wp._LAST_GOOD_BASE = None
     with patch.object(wp, "_httpx_get", side_effect=_fake_get_404):
         resp2 = asyncio.run(wp._fetch_worker_http("/api/missing", query=""))
     assert resp2.status_code == 404
-    assert len(calls) == 1
+    assert len(calls) == 2
+    assert wp._LAST_GOOD_BASE is None
+
+
+def test_404_on_web_base_fails_over_and_does_not_pin_web_base(monkeypatch):
+    import internal.worker_proxy as wp
+    import server
+
+    web = "http://subnet-dashboard.flycast:8080"
+    worker = "http://subnet-dashboard.flycast:8081"
+    monkeypatch.setenv("WORKER_INTERNAL_USE_FLYCAST", "1")
+    monkeypatch.setenv("WORKER_INTERNAL_URL", web)
+    monkeypatch.setenv("FLY_APP_NAME", "subnet-dashboard")
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: [web, worker])
+    wp._LAST_GOOD_BASE = None
+    visited: list[str] = []
+
+    async def _get_web404_then_200(url, **_kwargs):
+        visited.append(url)
+        req = httpx.Request("GET", url)
+        if web in url:
+            return httpx.Response(
+                404,
+                json={"detail": "worker_peer_only_on_worker_machine"},
+                request=req,
+            )
+        return httpx.Response(200, json={"status": "ok", "from": "8081"}, request=req)
+
+    with patch.object(wp, "_httpx_get", side_effect=_get_web404_then_200):
+        resp = asyncio.run(wp._fetch_worker_http("/api/pump-alerts", query=""))
+    assert resp.status_code == 200
+    assert len(visited) == 2
+    assert wp._LAST_GOOD_BASE == worker
+
+    visited.clear()
+    wp._LAST_GOOD_BASE = None
+    with patch.object(wp, "_httpx_get", side_effect=_get_web404_then_200):
+        out = wp.fetch_worker_json_sync("/api/ops/worker-peer")
+    assert out.get("from") == "8081"
+    assert wp._LAST_GOOD_BASE == worker
+
+    visited.clear()
+    wp._LAST_GOOD_BASE = None
+    wp._mark_proxy_success()
+
+    async def _get_web404_then_503(url, **_kwargs):
+        visited.append(url)
+        req = httpx.Request("GET", url)
+        if web in url:
+            return httpx.Response(
+                404,
+                json={"detail": "worker_peer_only_on_worker_machine"},
+                request=req,
+            )
+        return httpx.Response(503, json={"status": "error"}, request=req)
+
+    with patch.object(wp, "_httpx_get", side_effect=_get_web404_then_503):
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(wp._fetch_worker_http("/api/pump-alerts", query=""))
+    assert wp._circuit_open() is True
+    assert wp._LAST_GOOD_BASE is None
+
+    wp._LAST_GOOD_BASE = None
+    wp._mark_proxy_success()
+    post_hits = {"n": 0}
+
+    async def _post_web404(method, url, **kwargs):
+        post_hits["n"] += 1
+        req = httpx.Request("POST", url)
+        return httpx.Response(404, json={"detail": "worker_peer_only_on_worker_machine"}, request=req)
+
+    _split_web_proxy_env(monkeypatch)
+    with _patch_worker_async_client(_post_web404):
+        client = TestClient(server.app)
+        r = client.post(
+            "/api/pump-ladder/scan",
+            headers={"content-type": "application/json"},
+            content=b"{}",
+        )
+    assert r.status_code == 404
+    assert post_hits["n"] == 1
+    assert wp._LAST_GOOD_BASE is None
 
 
 def test_post_lost_response_does_not_double_execute_side_effect(monkeypatch):
@@ -790,7 +884,7 @@ def test_post_lost_response_does_not_double_execute_side_effect(monkeypatch):
         r = client.post("/api/pump-ladder/scan", headers={"content-type": "application/json"}, content=b"{}")
     assert r.status_code == 503
     assert side_effects["count"] == 1
-    assert wp._circuit_open() is True
+    assert wp._circuit_open() is False
 
     side_effects["count"] = 0
 
@@ -809,6 +903,22 @@ def test_post_lost_response_does_not_double_execute_side_effect(monkeypatch):
     assert r.status_code == 200
     assert side_effects["count"] == 2
     assert wp._circuit_open() is False
+
+    side_effects["count"] = 0
+
+    async def _handler_both_connect(method, url, **kwargs):
+        assert method == "POST"
+        side_effects["count"] += 1
+        req = httpx.Request("POST", url)
+        raise httpx.ConnectError("refused", request=req)
+
+    wp._mark_proxy_success()
+    with _patch_worker_async_client(_handler_both_connect):
+        client = TestClient(server.app)
+        r = client.post("/api/pump-ladder/scan", headers={"content-type": "application/json"}, content=b"{}")
+    assert r.status_code == 503
+    assert side_effects["count"] == 2
+    assert wp._circuit_open() is True
 
 
 def test_post_resolver_routes_normalized_url_and_header_allowlist(monkeypatch):
@@ -851,6 +961,64 @@ def test_post_resolver_routes_normalized_url_and_header_allowlist(monkeypatch):
         assert hdrs.get("x-worker-proxy") == "1"
         assert "cookie" not in hdrs
         assert "x-forwarded-for" not in hdrs
+        fly_keys = [k for k in row["headers"] if str(k).lower() == "fly-client-ip"]
+        assert fly_keys == ["fly-client-ip"]
+
+
+def test_post_header_filter_deduplicates_mixed_case_fly_client_ip(monkeypatch):
+    from starlette.datastructures import Headers
+
+    import internal.worker_proxy as wp
+    import server
+
+    raw = Headers(
+        raw=[
+            (b"authorization", b"Bearer secret"),
+            (b"fly-client-ip", b"198.51.100.1"),
+            (b"Fly-Client-IP", b"203.0.113.77"),
+            (b"cookie", b"session=abc"),
+            (b"x-forwarded-for", b"203.0.113.1"),
+            (b"content-type", b"application/json"),
+        ]
+    )
+    filtered = wp._filter_post_request_headers(raw)
+    assert filtered.get("fly-client-ip") == "203.0.113.77"
+    assert list(filtered.keys()).count("fly-client-ip") == 1
+    assert "cookie" not in {k.lower() for k in filtered}
+    assert "x-forwarded-for" not in {k.lower() for k in filtered}
+
+    _split_web_proxy_env(monkeypatch)
+    monkeypatch.setenv("WRITE_API_TOKEN", "secret")
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: ["http://worker.internal:8081"])
+    captured: list[dict] = []
+
+    async def _handler(method, url, *, content=None, headers=None, **_kwargs):
+        captured.append(dict(headers or {}))
+        return httpx.Response(200, json={"status": "ok"}, request=httpx.Request(method, url))
+
+    with _patch_worker_async_client(_handler):
+        client = TestClient(server.app)
+        assert (
+            client.post(
+                "/api/learning/trigger",
+                headers=[
+                    ("Authorization", "Bearer secret"),
+                    ("Fly-Client-IP", "198.51.100.1"),
+                    ("fly-client-ip", "203.0.113.77"),
+                    ("Cookie", "session=abc"),
+                    ("X-Forwarded-For", "203.0.113.1"),
+                    ("Content-Type", "application/json"),
+                ],
+                content=b"{}",
+            ).status_code
+            == 200
+        )
+    assert captured
+    hdrs = captured[0]
+    fly_vals = [v for k, v in hdrs.items() if str(k).lower() == "fly-client-ip"]
+    assert fly_vals == ["203.0.113.77"]
+    assert "cookie" not in {k.lower() for k in hdrs}
+    assert "x-forwarded-for" not in {k.lower() for k in hdrs}
 
 
 def test_response_headers_preserved_for_401_405_429_and_hop_by_hop_stripped(monkeypatch):
@@ -953,9 +1121,13 @@ def test_query_cache_preserves_repeated_param_order_and_enforces_count_and_byte_
     with wp._PAYLOAD_CACHE_LOCK:
         assert len(wp._LAST_GOOD_PAYLOADS) == wp._PAYLOAD_CACHE_MAX_ENTRIES
 
-    wp._LAST_GOOD_PAYLOADS.clear()
-    wp._PAYLOAD_CACHE_SIZES.clear()
+    _clear_payload_cache(wp)
     wp._store_payload_cache("/api/pump-alerts", "", {"status": "success", "count": 1, "alerts": []})
+    wp._store_payload_cache(
+        "/api/message-intel/messages",
+        "k=keep",
+        {"status": "success", "messages": [{"k": "keep"}]},
+    )
     huge_body = b"x" * (300 * 1024)
     oversized = httpx.Response(
         200,
@@ -964,7 +1136,6 @@ def test_query_cache_preserves_repeated_param_order_and_enforces_count_and_byte_
         request=httpx.Request("GET", "http://worker/api/pump-alerts"),
     )
     assert len(oversized.content) > wp._PAYLOAD_CACHE_MAX_ENTRY_BYTES
-    before = len(wp._LAST_GOOD_PAYLOADS)
 
     async def _handler(method, url, **kwargs):
         return oversized
@@ -972,7 +1143,8 @@ def test_query_cache_preserves_repeated_param_order_and_enforces_count_and_byte_
     with _patch_worker_async_client(_handler):
         asyncio.run(wp._fetch_worker_http("/api/pump-alerts", query=""))
     with wp._PAYLOAD_CACHE_LOCK:
-        assert len(wp._LAST_GOOD_PAYLOADS) == before
+        assert "/api/pump-alerts" not in wp._LAST_GOOD_PAYLOADS
+        assert "/api/message-intel/messages?k=keep" in wp._LAST_GOOD_PAYLOADS
 
     wp._LAST_GOOD_PAYLOADS.clear()
     wp._PAYLOAD_CACHE_SIZES.clear()
@@ -1023,13 +1195,44 @@ def test_empty_query_cache_misses_query_only_entries(monkeypatch):
 
 def _seed_single_entry_cache(wp, monkeypatch) -> None:
     monkeypatch.setattr(wp, "_PAYLOAD_CACHE_MAX_ENTRIES", 1)
-    wp._LAST_GOOD_PAYLOADS.clear()
-    wp._PAYLOAD_CACHE_SIZES.clear()
+    _clear_payload_cache(wp)
     wp._store_payload_cache(
         "/api/message-intel/messages",
         "limit=1",
         {"status": "success", "messages": [{"id": "a"}]},
     )
+
+
+class _PauseOnFirstReaderExitLock:
+    def __init__(self, inner, *, reader_after_get, writer_evicted):
+        self._inner = inner
+        self._reader_after_get = reader_after_get
+        self._writer_evicted = writer_evicted
+        self.reader_tid = None
+        self.reader_acquires = 0
+        self._paused_once = False
+
+    def acquire(self, *args, **kwargs):
+        return self._inner.acquire(*args, **kwargs)
+
+    def release(self):
+        return self._inner.release()
+
+    def __enter__(self):
+        self._inner.acquire()
+        if self.reader_tid is not None and threading.get_ident() == self.reader_tid:
+            self.reader_acquires += 1
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        is_reader = self.reader_tid is not None and threading.get_ident() == self.reader_tid
+        should_pause = is_reader and not self._paused_once and self._reader_after_get.is_set()
+        if should_pause:
+            self._paused_once = True
+        self._inner.release()
+        if should_pause:
+            assert self._writer_evicted.wait(timeout=2.0)
+        return False
 
 
 def _run_payload_cache_eviction_race(
@@ -1040,14 +1243,15 @@ def _run_payload_cache_eviction_race(
     path: str = "/api/message-intel/messages",
     query: str = "limit=1",
     writer_evicted=None,
+    on_reader_start=None,
 ) -> tuple[list[BaseException], object]:
-    import threading
-
     thread_errors: list[BaseException] = []
     reader_result: dict[str, object] = {}
 
     def _reader() -> None:
         try:
+            if on_reader_start is not None:
+                on_reader_start()
             reader_result["payload"] = lookup(path, query)
         except BaseException as exc:
             thread_errors.append(exc)
@@ -1077,78 +1281,82 @@ def _run_payload_cache_eviction_race(
 
 
 def test_payload_cache_lookup_survives_eviction_race(monkeypatch):
-    import threading
-    from collections import OrderedDict
-
     import internal.worker_proxy as wp
 
     path = "/api/message-intel/messages"
     query = "limit=1"
-    norm = wp._normalize_proxy_path(path)
-    race_key = wp._cache_key(norm, query)
+    race_key = wp._cache_key(wp._normalize_proxy_path(path), query)
+    orig_lock = wp._PAYLOAD_CACHE_LOCK
+    unified_lookup = wp._lookup_payload_cache
+
+    def _hook_cache_get(event):
+        cache = wp._LAST_GOOD_PAYLOADS
+        real_get = cache.get
+
+        def _get_after_hit(key, default=None):
+            val = real_get(key, default)
+            if key == race_key and isinstance(val, dict):
+                event.set()
+            return val
+
+        monkeypatch.setattr(cache, "get", _get_after_hit)
 
     _seed_single_entry_cache(wp, monkeypatch)
     reader_after_get = threading.Event()
     writer_evicted = threading.Event()
 
-    # Old split-lock body (same shape as a prod revert) — must KeyError under eviction.
-    def _split_lock_lookup(path_arg: str, query_arg: str = "") -> Optional[dict]:
-        norm_arg = wp._normalize_proxy_path(path_arg)
-        key = wp._cache_key(norm_arg, query_arg)
+    def _split_lock_lookup(path_arg: str, query_arg: str = "") -> dict | None:
+        key = wp._cache_key(wp._normalize_proxy_path(path_arg), query_arg)
         with wp._PAYLOAD_CACHE_LOCK:
             payload = wp._LAST_GOOD_PAYLOADS.get(key)
             if not isinstance(payload, dict):
                 return None
             reader_after_get.set()
-        assert writer_evicted.wait(timeout=2.0)
         with wp._PAYLOAD_CACHE_LOCK:
             wp._LAST_GOOD_PAYLOADS.move_to_end(key)
         return dict(payload)
 
+    pause_lock = _PauseOnFirstReaderExitLock(
+        orig_lock, reader_after_get=reader_after_get, writer_evicted=writer_evicted
+    )
+    monkeypatch.setattr(wp, "_PAYLOAD_CACHE_LOCK", pause_lock)
+    monkeypatch.setattr(wp, "_lookup_payload_cache", _split_lock_lookup)
     thread_errors, _ = _run_payload_cache_eviction_race(
         wp,
-        lookup=_split_lock_lookup,
+        lookup=wp._lookup_payload_cache,
         reader_after_get=reader_after_get,
         writer_evicted=writer_evicted,
         path=path,
         query=query,
+        on_reader_start=lambda: setattr(pause_lock, "reader_tid", threading.get_ident()),
     )
-    assert not [e for e in thread_errors if not isinstance(e, KeyError)], thread_errors
-    assert any(isinstance(e, KeyError) for e in thread_errors), thread_errors
+    assert any(isinstance(e, KeyError) for e in thread_errors) or pause_lock.reader_acquires > 1, (
+        thread_errors,
+        pause_lock.reader_acquires,
+    )
 
+    monkeypatch.setattr(wp, "_lookup_payload_cache", unified_lookup)
+    monkeypatch.setattr(wp, "_PAYLOAD_CACHE_LOCK", orig_lock)
     _seed_single_entry_cache(wp, monkeypatch)
     reader_after_get = threading.Event()
-
-    import inspect
-
-    lookup_src = inspect.getsource(wp._lookup_payload_cache)
-    assert lookup_src.count("with wp._PAYLOAD_CACHE_LOCK") + lookup_src.count(
-        "with _PAYLOAD_CACHE_LOCK"
-    ) == 1, "split-lock _lookup_payload_cache (eviction race guard)"
-
-    cache: OrderedDict = wp._LAST_GOOD_PAYLOADS
-    real_get = cache.get
-
-    def _get_after_hit(key, default=None):
-        val = real_get(key, default)
-        if key == race_key and isinstance(val, dict):
-            reader_after_get.set()
-        return val
-
-    monkeypatch.setattr(cache, "get", _get_after_hit)
-
-    def _prod_lookup(path_arg: str, query_arg: str = "") -> Optional[dict]:
-        return wp._lookup_payload_cache(path_arg, query_arg)
-
+    writer_evicted = threading.Event()
+    pause_lock = _PauseOnFirstReaderExitLock(
+        orig_lock, reader_after_get=reader_after_get, writer_evicted=writer_evicted
+    )
+    monkeypatch.setattr(wp, "_PAYLOAD_CACHE_LOCK", pause_lock)
+    _hook_cache_get(reader_after_get)
     thread_errors, payload = _run_payload_cache_eviction_race(
         wp,
-        lookup=_prod_lookup,
+        lookup=wp._lookup_payload_cache,
         reader_after_get=reader_after_get,
+        writer_evicted=writer_evicted,
         path=path,
         query=query,
+        on_reader_start=lambda: setattr(pause_lock, "reader_tid", threading.get_ident()),
     )
     assert not thread_errors, thread_errors
-    assert reader_after_get.is_set(), "cache get under lock never synchronized writer"
+    assert pause_lock.reader_acquires == 1
+    assert reader_after_get.is_set()
     assert isinstance(payload, dict), payload
     assert payload["messages"][0]["id"] == "a"
 
@@ -1171,6 +1379,27 @@ def test_payload_cache_aggregate_byte_cap_eviction(monkeypatch):
         total = sum(wp._PAYLOAD_CACHE_SIZES.values())
         assert total <= wp._PAYLOAD_CACHE_MAX_TOTAL_BYTES
         assert len(wp._LAST_GOOD_PAYLOADS) == 1
+
+
+def test_payload_cache_clear_cannot_leave_ghost_bytes(monkeypatch):
+    import internal.worker_proxy as wp
+
+    blob = "a" * (209 * 1024)
+    for i in range(20):
+        wp._store_payload_cache(
+            "/api/message-intel/messages",
+            f"k={i}",
+            {"status": "success", "messages": [{"blob": blob}]},
+        )
+    wp._LAST_GOOD_PAYLOADS.clear()
+    wp._store_payload_cache(
+        "/api/pump-alerts",
+        "",
+        {"status": "success", "alerts": ["a" * 2000]},
+    )
+    hit = wp._lookup_payload_cache("/api/pump-alerts", "")
+    assert hit is not None
+    assert hit["alerts"][0] == "a" * 2000
 
 
 def test_daily_pick_oversized_body_skips_spotlight_and_cache(monkeypatch):
