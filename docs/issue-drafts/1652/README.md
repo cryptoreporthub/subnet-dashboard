@@ -1,9 +1,9 @@
 # FINAL drafts v6: #1652 split. Pin: 303a132e7fb5ba369a1710c42f972c0c6485ee45
-Status: HELD. Nothing is filed, pushed, posted or sent. Local draft only. File only on the user's go.
+Status: HELD. Draft PR #1661 (branch claude/issue-drafts-1652). Nothing is filed and nothing is posted to #1652 or Gemini. File only on the user's go.
 Provenance tags: [RE] re-read at the pin with `git show 303a132:<path>` or `git grep -n <pat> 303a132`. [GEM] Gemini's claim (E review, comment 7302225974; earlier A/B review 7301009062). [NEW] proposed here. [PARENT] verified by the parent session, not re-run here. [INFERRED] reasoned from code, not run.
 Change from v5: E is split into E and E-cache. Gemini's E review verdict was CHANGE FIRST (three BLOCKs E-01..E-03, two SHOULD-FIX, one NIT). Some claims and line numbers were spot-checked; see "Verified this pass".
 
-## Decisions (draft; user to confirm E-03 split and small-item placement)
+## Decisions (confirmed by the user: E-03 split and small-item placement)
 (a) E is split. E = "no learning-state writes from GETs", ships alone. E-cache = "no writes at all from GETs", a separate issue in the set.
 (b) Near-miss hour shadows are KEPT. Port the two hour near-miss `shadow=True` recordings (server.py:2959-2974) into the worker hour job (`HourPickScheduler._tick`, internal/council/pick_scheduler.py:500-552) and lower the default `HOUR_PICK_REFRESH_MINUTES` from 180 to about 60 (pick_scheduler.py:31). Gemini E-02 BLOCK applies to this change.
 (c) Smaller Gemini items are folded in. E-04 into E. E-05 part 1 (pick_scheduler.py:550) into E, part 2 (server.py:3454 `str(exc)`) into A's sanitize family. E-06 into D3.

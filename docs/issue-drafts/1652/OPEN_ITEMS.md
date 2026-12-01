@@ -1,6 +1,6 @@
 ## OPEN_ITEMS
 Held (nothing filed):
-- This draft set (v6) and the Gemini prompt above. Waiting on the user's go to (1) post the prompt as a `Claude to Gemini:` comment on #1652, (2) file the issues. The venue for the set review (comment on #1652 per the standing rule, or the draft PR per the other session's plan) is the user's choice.
+- This draft set (v6) and the Gemini prompt above. Waiting on the user's go to (1) post the prompt as a `Claude to Gemini:` comment on #1652, (2) file the issues. The venue for the set review is open (draft PR #1661 or a comment on #1652). The prompt needs the user's approval before it is posted.
 - Suggested filing order: A, C1, C2, B, E, then C, then E-cache, then D. E can ship alone. C after C1 and C2.
 
 Needs decisions or checks:
