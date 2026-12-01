@@ -1,11 +1,21 @@
 # Drafts: #1652 split. Pin: 303a132e7fb5ba369a1710c42f972c0c6485ee45
-Status: HELD. Draft PR #1662 (branch claude/issue-drafts-1652-clean; replaces closed #1661). Nothing is filed. The Gemini set-review prompt is posted on draft PR #1662 (comment 7303410921). File only on the user's go.
-Provenance tags: [RE] re-read at the pin with `git show 303a132:<path>` or `git grep -n <pat> 303a132`. [GEM] Gemini's claim (E review, comment 7302225974; earlier A/B review 7301009062). [NEW] proposed here. [PARENT] verified by the parent session, not re-run here. [INFERRED] reasoned from code, not run.
-Change from the earlier draft: E is split into E and E-cache. Gemini's E review verdict was CHANGE FIRST (three BLOCKs E-01..E-03, two SHOULD-FIX, one NIT). Some claims and line numbers were spot-checked; see "Verified this pass".
+Status: HELD, round 2 applied. Draft PR #1662 (branch claude/issue-drafts-1652-clean; replaces closed #1661). Nothing is filed. The set-review prompt is posted on draft PR #1662 (comment 7303410921); the confirm-pass review on bfeaff87 is comment 7307342989. File only on the user's go.
+
+## Draft index
+- A, C1, C2, C, D: unchanged this round.
+- B: scenario-memory GET writes; round 2 adds retirement of legacy shadow-linked rows (step 9), the `_classify_unresolvable` shadow check (step 10) and both hijack regression tests.
+- E1 (new, replaces E): stop GET-path writes and fix every shadow side effect. Closes #1652 by itself.
+- E2 (new): near-miss shadows in the worker, safe shared `_PICK_CACHE`, 90s tick timeout, scenario pre-load, dedupe key, cadence 90. Depends on E1.
+- E-cache: no writes from other GET routes. No dependency on E1 or E2; may ship first.
+- site-fixes (new): cockpit rotation 24h key and raw exception text in cockpit panels.
+- OPEN_ITEMS: decisions and checks still open.
+- GEMINI_REVIEW_PROMPT: the round-1 review prompt, unchanged.
+Provenance tags: [RE] re-read at the pin with `git show 303a132:<path>` or `git grep -n <pat> 303a132`. [REV] a claim from the confirm-pass review (comment 7307342989), kept only after a check at the pin. [GEM] Gemini's claim (E review, comment 7302225974; earlier A/B review 7301009062). [NEW] proposed here. [PARENT] verified by the parent session, not re-run here. [INFERRED] reasoned from code, not run.
+Change from the earlier draft: E is split into E and E-cache; in round 2 E is split again into E1 and E2 (the text below that says "E" refers to what is now E1 plus E2). Gemini's E review verdict was CHANGE FIRST (three BLOCKs E-01..E-03, two SHOULD-FIX, one NIT). Some claims and line numbers were spot-checked; see "Verified this pass".
 
 ## Decisions (confirmed by the user: E-03 split and small-item placement)
-(a) E is split. E = "no learning-state writes from GETs", ships alone. E-cache = "no writes at all from GETs", a separate issue in the set.
-(b) Near-miss hour shadows are KEPT. Port the two hour near-miss `shadow=True` recordings (server.py:2959-2974) into the worker hour job (`HourPickScheduler._tick`, internal/council/pick_scheduler.py:500-552) and lower the default `HOUR_PICK_REFRESH_MINUTES` from 180 to 75 (pick_scheduler.py:31; 75 = 60 minute horizon + 15 minute resolver interval, so a persistent leader is not skipped as a pending duplicate; see E step 4). Gemini E-02 BLOCK applies to this change.
+(a) E is split. E1 = "no learning-state writes from GETs, no shadow side effects", ships alone and closes #1652. E2 = worker near-miss recording plus cache, timeout and cadence, depends on E1. E-cache = "no writes at all from GETs", a separate issue in the set.
+(b) Near-miss hour shadows are KEPT. Port the two hour near-miss `shadow=True` recordings (server.py:2959-2974) into the worker hour job (`HourPickScheduler._tick`, internal/council/pick_scheduler.py:500-552) and lower the default `HOUR_PICK_REFRESH_MINUTES` from 180 to 90 (pick_scheduler.py:31; 90 clears a 60 minute horizon + 15 minute resolver interval + a 4 to 6 minute resolver cycle, so a persistent leader is not skipped as a pending duplicate; see E2 step 8). This is E2. Gemini E-02 BLOCK applies to this change.
 (c) Smaller Gemini items are folded in. E-04 into E. E-05 part 1 (pick_scheduler.py:550) into E, part 2 (server.py:3454 `str(exc)`) into A's sanitize family. E-06 into D3.
 (d) No `HOUR_PICK_REFRESH_MINUTES` override in fly.toml at 303a132: only `HOUR_PICK_CACHE_SECONDS = "60"` at fly.toml:80 [RE: `git show 303a132:fly.toml | grep -n HOUR_PICK` returned only line 80; `git grep HOUR_PICK_REFRESH_MINUTES 303a132` hits only pick_scheduler.py:31,459,588 and internal/liveness.py:112,116; PARENT verified the same]. Live Fly secrets and env are NOT verified.
 Carried from the earlier draft (unchanged):
@@ -32,7 +42,7 @@ Carried from the earlier draft (unchanged):
 ## Gemini revision round (each claim checked at 303a132)
 - A, C1: unchanged.
 - B: step 8 added (shadow rows must not stamp scenario memory). Verified; placement changed from `_load_prediction_buckets` to `_resolved_predictions` because the former also feeds the unresolvable classification.
-- E: step 1a added (shadow rows skip scenario linking and judge positions); refresh default is 75, not 60 (verified by reading the dedupe and the 15 minute resolver interval); step 3 no longer calls `score_universe`, but Gemini's "reuse the single list" is not available as stated because `select_hourly_pick` returns only the pick dict, so a small change in hourly_pick.py is part of the step; hour tick timeout added; the accuracy-lift window and mixed-population surfaces are written into the acceptance check.
+- E: step 1a added (shadow rows skip scenario linking and judge positions); refresh default was set to 75 in round 1 and is superseded by 90 in round 2 (E2 step 8); step 3 no longer calls `score_universe`, but Gemini's "reuse the single list" is not available as stated because `select_hourly_pick` returns only the pick dict, so a small change in hourly_pick.py is part of the step; hour tick timeout added; the accuracy-lift window and mixed-population surfaces are written into the acceptance check.
 - E-cache: flag threading extended to `pick_reasons` and the other hydrating sites; item 5 closed (unreachable); item 7 added (GET /api/cockpit/stream).
 - C2: sharpened to a bounded loop with explicit retry and fail-fast classes. C: citation fixed to ci-smoke.yml:62. D: D3 now includes updating tests/test_slice14a_integration.py:94-105.
 - Nothing was run in this round.
@@ -43,3 +53,7 @@ Carried from the earlier draft (unchanged):
 - #1655 (strict bucket): item 3 names POST /api/scenario-memory. A closes that item for this route; rest stays separate.
 - No open issue covers F5 refresh removal, the refresher, or the deploy-guard retry. Not re-checked this pass.
 
+## Round 2 (confirm-pass review, comment 7307342989; each point checked at 303a132)
+- Applied: E split into E1 and E2; shadow side effects gated (`_link_scenario_memory`, `record_prediction_created`, trail, soul-map mirror, conviction and signal emits); judge scores kept via a read-only helper, no shadow positions; shadow postmortems excluded (tracker.py:196-205); shared cache lock, key and pure helper; 90s fenced tick with loading inside the bound; scenario pre-load; dedupe key; cadence 90; resolver citation fixed (resolver.py:1160); B retirement step, `_classify_unresolvable` check and hijack tests; E-cache gains GET /api/indicators-convergence and GET /api/signals, the unreached sites are marked, and the cockpit stream TTL and registry-write defects are added; site-fixes added.
+- Not applied: the review's premise that web and worker are separate processes (fly.toml:36-38 says one process); its 85 minute option and its phase-alignment percentages (90 is used; the percentages were not reproduced); its "hold E-cache item 5 open" request does not apply (item 5 stays closed); items 3 and 4 stay undecided.
+- Nothing was run in this round.
