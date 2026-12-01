@@ -1,4 +1,4 @@
-## Issue A: Remove unused POST /api/scenario-memory (token-gated in prod); sanitize error text on GET and on top-pick/hour (cleanup and hardening, not a critical open write)
+## Issue A: Remove unused POST /api/scenario-memory (token-gated when WRITE_API_TOKEN is set); sanitize error text on GET and on top-pick/hour (cleanup and hardening)
 Model: composer-2.5 (slow). Final pass: GPT-4.6 Luna high.
 Evidence: POST routes.py:1688-1713 [RE v5]. GET routes.py:1668-1684 with `str(exc)` at :1684 [RE v5; leak GEM]. POST raw exc at :1695 and :1713 [GEM]. NEW: server.py:3454 `api_top_pick_hour` returns `str(exc)` [RE; GEM E-05].
 Steps:
