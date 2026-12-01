@@ -15,7 +15,12 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  actions: read
+  checks: write
 
 concurrency:
   group: ci-smoke-${{ github.ref }}
@@ -28,6 +33,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
@@ -36,13 +43,13 @@ jobs:
       - name: Install dependencies
         run: |
           pip install -r requirements.txt
-          pip install pytest httpx bandit
+          pip install pytest httpx bandit pyyaml
       - name: Static foundation guards
         run: |
           set -e
           grep -qi fastapi requirements.txt
           grep -qi uvicorn requirements.txt
-          grep -qi uvicorn Procfile
+          grep -q run_web_with_guard.py Procfile
           test ! -d server
           test ! -f server_original.py
           python -c "import json; json.load(open('.cursor/mcp.json'))"
@@ -58,11 +65,12 @@ jobs:
           DISABLE_BACKGROUND_SCANS: "1"
         run: |
           set -o pipefail
-          python -m pytest tests/test_endpoint_contract.py tests/test_f04_persistence.py tests/test_server.py \
+          python -m pytest tests/test_ci_smoke_workflow.py tests/test_endpoint_contract.py tests/test_f04_persistence.py tests/test_server.py \
             tests/test_learning_loop_health.py \
             tests/test_prediction_loop_closure.py \
             tests/test_learning_loop_impact.py \
             tests/test_audit_remediation.py \
+            tests/test_resolver_web_guard.py \
             tests/test_phase_f_sqlite_store.py \
             tests/test_council_side_effect_honesty.py \
             tests/test_dpick_latency_logging.py \
@@ -73,7 +81,18 @@ jobs:
             tests/test_no_handrolled_liveness.py \
             tests/test_resolver_scheduler.py \
             tests/test_pump_ladder_scheduler.py \
-            tests/test_scheduler.py \
+            tests/test_scheduler_contract.py \
+            tests/test_indicators.py \
+            tests/test_indicators_routes.py \
+            tests/test_issue_1639_oscillators.py \
+            tests/test_subnet_grouping_degraded.py \
+            tests/test_honest_depth_s4.py \
+            tests/test_root_context_b.py \
+            tests/test_call_reasons_signal_impact.py \
+            tests/test_check_score_snapshot_seed.py \
+            tests/test_committed_seed.py \
+            tests/test_scorer_identity.py \
+            tests/test_scheduler_removal.py \
             tests/test_activity_receipts.py \
             tests/test_cockpit_picks_state.py \
             tests/test_top_picks_snapshot_read.py \
@@ -83,7 +102,15 @@ jobs:
             tests/test_pick_scheduler.py \
             tests/test_subnet_universe.py \
             tests/test_universe_stale_stamp.py \
-            tests/test_owner_guard.py -q 2>&1 | tee ci-test-output.txt
+            tests/test_owner_guard.py \
+            tests/test_rate_limit.py \
+            tests/test_worker_volume_proxy.py \
+            tests/test_shield_bot.py \
+            tests/test_web_uvicorn_config.py \
+            tests/test_rate_limit_uvicorn_xff.py \
+            tests/test_deploy_blockers_resilience.py \
+            tests/test_issue_1637_panel_postmortem.py \
+            tests/test_mindmap_state_cache.py -q 2>&1 | tee ci-test-output.txt
       - name: Upload test output artifact
         if: failure()
         continue-on-error: true
@@ -140,7 +167,7 @@ jobs:
           flake8 server.py internal tests --max-line-length 88 --statistics
       - name: Runtime health check
         run: |
-          uvicorn server:app --host 0.0.0.0 --port 8080 &
+          uvicorn server:app --host 0.0.0.0 --port 8080 --no-proxy-headers &
           sleep 5
           curl --fail http://localhost:8080/health
           curl --fail http://localhost:8080/api/subnets

@@ -471,6 +471,13 @@ if _ENABLE_METRICS:
 
 mount_rate_limit(app)
 
+
+def _write_auth_import_guard(exc: Exception) -> None:
+    """Fail closed at startup when write auth cannot load but a token is configured."""
+    if os.environ.get("WRITE_API_TOKEN", "").strip():
+        raise exc
+
+
 try:
     from internal.write_auth import check_write_auth
 
@@ -481,7 +488,8 @@ try:
             return denied
         return await call_next(request)
 except Exception as _write_auth_exc:  # pragma: no cover
-    logger.warning("Write auth middleware unavailable: %s", _write_auth_exc)
+    logger.error("Write auth middleware unavailable: %s", _write_auth_exc)
+    _write_auth_import_guard(_write_auth_exc)
 
 app.include_router(whales_router)
 app.include_router(watchlist_router)
@@ -662,7 +670,11 @@ async def add_cors_headers(request: Request, call_next):
             if path.startswith(prefix + "/") or path == prefix:
                 cache_ttl = ttl
                 break
-    if cache_ttl is not None and not response.headers.get("cache-control"):
+    if (
+        cache_ttl is not None
+        and not response.headers.get("cache-control")
+        and 200 <= response.status_code < 300
+    ):
         response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"
     elif path.startswith("/static/"):
         if path.endswith((".js", ".css")):
@@ -3484,6 +3496,8 @@ if _restless_sdk is not None:
 if __name__ == "__main__":
     import uvicorn
 
+    from internal.web_uvicorn import UVICORN_WEB_KWARGS
+
     port = int(os.environ.get("PORT", 50745))
-    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=True)
+    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=True, **UVICORN_WEB_KWARGS)
 

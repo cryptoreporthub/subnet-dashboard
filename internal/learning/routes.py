@@ -22,7 +22,12 @@ from internal.request_executor import to_thread_timeout as _to_thread_timeout
 from datastore.learning_engine import LearningEngine, create_feedback_router
 from internal.council import pick_history, resolver, rotation_tracker, scenario_memory
 from internal.council.watchdog import check_resolver_watchdog
-from internal.council.weights import load_impact_strength, load_weights, load_weights_for_ui
+from internal.council.weights import (
+    ConcurrentWeightUpdate,
+    load_impact_strength,
+    load_weights,
+    load_weights_for_ui,
+)
 from internal.council.resolver_scheduler import (
     get_prediction_resolver_scheduler,
     get_prediction_resolver_scheduler_state,
@@ -321,7 +326,10 @@ def _learning_snapshot() -> Dict[str, Any]:
         resolved = data.get("resolved") or []
         pending_rows = data.get("predictions") or []
         resolver_stats = resolver._compute_stats(data)
-        weights = load_weights()
+        try:
+            weights = load_weights()
+        except ConcurrentWeightUpdate:
+            weights = None
         engine_stats = {
             "expert_weights": weights,
             "accuracy": resolver_stats.get("accuracy", 0.0),
@@ -1246,22 +1254,28 @@ async def api_predictions():
         return {"predictions": [], "resolved": [], "stats": {}, "error": str(exc)}
 
 
-@learning_router.get("/api/predictions/resolved")
-async def api_predictions_resolved(resolve: bool = Query(default=False)):
-    """Return resolved predictions. Read-only unless ``resolve=true``."""
-    try:
-        if resolve:
-            from internal.subnets.feed import load_pick_subnets
+_RESOLVED_READ_ONLY_FALSE = frozenset({"false", "0", "no", "off", "f", "n", ""})
 
-            subnets = load_pick_subnets()
-            result = resolver.resolve_due_predictions(subnets)
-        else:
-            result = resolver.get_resolved_predictions()
+
+@learning_router.get("/api/predictions/resolved")
+async def api_predictions_resolved(request: Request):
+    """Return resolved predictions (read-only). Use POST /api/predictions/resolver/run to resolve."""
+    for raw in request.query_params.getlist("resolve"):
+        if str(raw).strip().lower() not in _RESOLVED_READ_ONLY_FALSE:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "GET /api/predictions/resolved is read-only; "
+                    "use POST /api/predictions/resolver/run to trigger resolution."
+                ),
+            )
+    try:
+        result = resolver.get_resolved_predictions()
         return {
             "status": "ok",
             "resolved": result.get("resolved", []),
             "stats": result.get("stats", {}),
-            "triggered_resolution": resolve,
+            "triggered_resolution": False,
         }
     except Exception as exc:
         logger.error("Error resolving predictions: %s", exc)
@@ -1528,6 +1542,14 @@ def _resolver_allowed_on_this_process() -> bool:
     return is_worker_mode() or background_on_web()
 
 
+def _require_resolver_on_this_process() -> None:
+    if not _resolver_allowed_on_this_process():
+        raise HTTPException(
+            status_code=503,
+            detail="prediction resolver runs on background worker only (BACKGROUND_ON_WEB=off)",
+        )
+
+
 def _ensure_resolver_scheduler():
     """Start the resolver scheduler singleton if headless (tests / first trigger)."""
     if not _resolver_allowed_on_this_process():
@@ -1550,11 +1572,7 @@ def _ensure_resolver_scheduler():
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_learning_trigger(request: Request):
     """Manually run a prediction-resolution cycle and return scheduler state."""
-    if not _resolver_allowed_on_this_process():
-        raise HTTPException(
-            status_code=503,
-            detail="prediction resolver runs on background worker only (BACKGROUND_ON_WEB=off)",
-        )
+    _require_resolver_on_this_process()
     scheduler = _ensure_resolver_scheduler()
     cycle: Dict[str, Any] = {}
     if scheduler is not None:
@@ -1577,11 +1595,7 @@ async def api_learning_trigger(request: Request):
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_predictions_resolver_run(request: Request):
     """Trigger a single prediction-resolution cycle on demand."""
-    if not _resolver_allowed_on_this_process():
-        raise HTTPException(
-            status_code=503,
-            detail="prediction resolver runs on background worker only (BACKGROUND_ON_WEB=off)",
-        )
+    _require_resolver_on_this_process()
     scheduler = _ensure_resolver_scheduler()
     if scheduler is None:
         return {
@@ -1819,28 +1833,6 @@ async def api_weights():
     except Exception as exc:
         logger.warning("api_weights failed: %s", exc)
         return {"status": "error", "error": str(exc)}
-
-
-@learning_router.get("/api/resolve-predictions")
-async def api_resolve_predictions():
-    """Trigger prediction resolution for any due predictions."""
-    try:
-        weights_before = load_weights()
-        subnets = _subnets_for_tracker()
-        result = resolver.resolve_due_predictions(subnets)
-        return {
-            "status": "success",
-            "data": result,
-            "expert_weights_before": weights_before,
-            "expert_weights": load_weights(),
-        }
-    except Exception as exc:
-        logger.warning("resolve_due_predictions failed: %s", exc)
-        return {
-            "status": "stub",
-            "data": {"resolved_now": [], "resolved": [], "pending": [], "stats": {}},
-            "error": str(exc),
-        }
 
 
 @learning_router.get("/api/rotation-tokens")

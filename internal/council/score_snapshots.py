@@ -309,8 +309,17 @@ def _atomic_write_json(path: str, payload: Dict[str, Any]) -> None:
 
 def publish_complete_snapshot(payload: Dict[str, Any], path: Optional[str] = None) -> Dict[str, Any]:
     """Publish only complete snapshots; atomic durable write."""
+    from internal.council.seed_digest_verify import shipped_canon_fields_ok
+
     snap_path = path or SCORE_SNAPSHOTS_PATH
     stamped = stamp_scorer_fields(payload)
+    if not shipped_canon_fields_ok(stamped):
+        return {
+            "published": False,
+            "skipped_older": False,
+            "refused": "incomplete",
+            "timing": {"publish_wall_seconds": 0.0},
+        }
     if not is_complete_snapshot(stamped):
         return {
             "published": False,
@@ -1173,17 +1182,24 @@ def write_full_universe_snapshot(
                 "day_expected_count": len(expected),
                 "day_succeeded_count": len(list(inputs.get("day_succeeded") or [])),
             }
+            from internal.council.seed_digest_verify import canonical_tradable_rows
+
+            tradable_rows = list(inputs.get("tradable_rows") or [])
+            rows_canon = canonical_tradable_rows(tradable_rows)
+            scoring_weights = ctx.get("weights") if isinstance(ctx.get("weights"), dict) else {}
             candidate["provenance"] = {
                 "membership_generation": receipt.get("generation"),
                 "membership_block_hash": receipt.get("block_hash"),
                 "membership_rpc": receipt.get("rpc"),
                 "membership_resolved_at": receipt.get("resolved_at"),
                 "weights_digest": weights_digest,
+                "tradable_rows_canon": rows_canon,
+                "scoring_weights_canon": scoring_weights,
                 "input_digest": compute_input_digest(
                     str(receipt.get("generation")),
                     current_scorer_digest(),
-                    list(inputs.get("tradable_rows") or []),
-                    ctx.get("weights") or {},
+                    rows_canon,
+                    scoring_weights,
                 ),
             }
             publish_result = publish_complete_snapshot(candidate)
