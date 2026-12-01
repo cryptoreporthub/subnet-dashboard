@@ -88,14 +88,12 @@ def test_sonnet_subagents_are_allowed():
     )
 
 
-@pytest.mark.parametrize("model", ["haiku", "sonnet", "claude-sonnet-5-5", "inherit", "opusplan", "best"])
-def test_advisor_on_another_model_is_denied(model):
+@pytest.mark.parametrize(
+    "model", [None, "opus", "opus[1m]", "claude-opus-5-5", "haiku", "sonnet", "inherit"]
+)
+def test_opus_advisor_agent_is_denied_on_any_model(model):
+    # The built-in advisor tool is the review. The agent never is, whatever its model.
     assert denied(run_hook("subagent", agent_call(subagent_type="opus-advisor", model=model)))
-
-
-@pytest.mark.parametrize("model", ["opus", "opus[1m]", "claude-opus-5-5"])
-def test_advisor_on_opus_is_allowed(model):
-    assert not denied(run_hook("subagent", agent_call(subagent_type="opus-advisor", model=model)))
 
 
 @pytest.mark.parametrize("model", ["sonnet[1m]", "claude-sonnet-5-5[1m]"])
@@ -107,7 +105,6 @@ def test_sonnet_1m_variant_is_allowed(model):
 @pytest.mark.parametrize(
     "tool_input",
     [
-        {"subagent_type": "opus-advisor"},
         {"subagent_type": "pstack-worker"},
         {"subagent_type": "Explore", "model": "sonnet"},
         {"subagent_type": "general-purpose", "model": "claude-sonnet-5-5"},
@@ -155,20 +152,12 @@ def test_advisor_with_non_text_model_is_no_review(tmp_path, odd):
     assert out["decision"] == "block"
 
 
-def test_null_model_reads_as_omitted(tmp_path):
-    # null is how JSON tools often send an unset optional field. It runs on
-    # the agent file's model (opus for the advisor), so it is allowed and
-    # counts as the review, exactly like an omitted model.
-    assert run_hook("subagent", agent_call(subagent_type="opus-advisor", model=None)) is None
+def test_null_model_reads_as_omitted():
+    # null is how JSON tools often send an unset optional field, so it reads as
+    # omitted: the worker keeps its pinned Sonnet, and an unpinned agent is denied.
     assert run_hook("subagent", agent_call(subagent_type="pstack-worker", model=None)) is None
     assert denied(run_hook("subagent", agent_call(subagent_type="Explore", model=None)))
-    call = tool_use("Agent", subagent_type="opus-advisor", model=None, prompt="check")
-    path = write_transcript(
-        tmp_path,
-        [user("fix it"), assistant(tool_use("Bash", command="ls")), tool_result(),
-         assistant(call), tool_result()],
-    )
-    assert run_hook("stop", {"transcript_path": path, "stop_hook_active": False}) is None
+    assert denied(run_hook("subagent", agent_call(subagent_type="opus-advisor", model=None)))
 
 
 @pytest.mark.parametrize("kind", [["human"], {"k": "human"}])
@@ -232,14 +221,14 @@ def test_odd_transcript_lines_still_block(tmp_path, odd):
     assert out["decision"] == "block"
 
 
-def test_padded_advisor_name_counts_as_the_review(tmp_path):
+def test_padded_opus_advisor_agent_is_not_a_review(tmp_path):
     call = tool_use("Agent", subagent_type=" opus-advisor ", prompt="check")
     path = write_transcript(
         tmp_path,
         [user("fix it"), assistant(tool_use("Bash", command="ls")), tool_result(),
          assistant(call), tool_result()],
     )
-    assert run_hook("stop", {"transcript_path": path, "stop_hook_active": False}) is None
+    assert run_hook("stop", {"transcript_path": path, "stop_hook_active": False})["decision"] == "block"
 
 
 def test_background_advisor_call_does_not_count(tmp_path):
@@ -253,8 +242,15 @@ def test_background_advisor_call_does_not_count(tmp_path):
     assert out["decision"] == "block"
 
 
-def test_opus_advisor_is_allowed():
-    assert run_hook("subagent", agent_call(subagent_type="opus-advisor")) is None
+def test_opus_advisor_agent_is_denied():
+    assert denied(run_hook("subagent", agent_call(subagent_type="opus-advisor")))
+
+
+@pytest.mark.parametrize("model", ["haiku", "haiku[1m]", "claude-haiku-5-5"])
+def test_haiku_subagents_are_allowed_for_basic_work(model):
+    assert run_hook("subagent", agent_call(subagent_type="Explore", model=model)) is None
+    assert run_hook("subagent", agent_call(subagent_type="general-purpose", model=model)) is None
+    assert denied(run_hook("subagent", agent_call(subagent_type="fork", model=model)))
 
 
 def test_non_sonnet_subagents_are_denied():
@@ -262,7 +258,7 @@ def test_non_sonnet_subagents_are_denied():
     assert denied(run_hook("subagent", agent_call(subagent_type="general-purpose")))
     assert denied(run_hook("subagent", agent_call()))
     assert denied(run_hook("subagent", agent_call(subagent_type="fork", model="sonnet")))
-    assert denied(run_hook("subagent", agent_call(subagent_type="pstack-worker", model="haiku")))
+    assert denied(run_hook("subagent", agent_call(subagent_type="pstack-worker", model="opus")))
 
 
 def test_fork_deny_does_not_suggest_a_model_override():
@@ -306,14 +302,14 @@ def test_stop_blocks_work_without_advisor(tmp_path):
     assert out["decision"] == "block"
 
 
-def test_stop_allows_after_advisor_agent(tmp_path):
+def test_stop_allows_after_builtin_advisor(tmp_path):
     path = write_transcript(
         tmp_path,
         [
             user("fix it"),
             assistant(tool_use("Bash", command="ls")),
             tool_result(),
-            assistant(tool_use("Agent", subagent_type="opus-advisor", prompt="check")),
+            assistant(tool_use("advisor")),
             tool_result(),
         ],
     )
@@ -359,9 +355,9 @@ def test_non_opus_advisor_call_does_not_count(tmp_path):
 def test_stop_allows_advisor_after_another_tool_failed(tmp_path):
     bash = tool_use("Bash", command="false")
     bash["id"] = "toolu_bash"
-    call = tool_use("Agent", subagent_type="opus-advisor", prompt="check")
+    call = tool_use("advisor")
     call["id"] = "toolu_advisor"
-    bash_failed = {"type": "tool_result", "tool_use_id": "toolu_bash", "is_error": True,
+    bash_failed ={"type": "tool_result", "tool_use_id": "toolu_bash", "is_error": True,
                    "content": "Exit code 1"}
     advisor_ok = {"type": "tool_result", "tool_use_id": "toolu_advisor", "content": "READY"}
     path = write_transcript(
@@ -491,7 +487,7 @@ def test_subagents_own_steps_do_not_undo_the_advisor_call(tmp_path):
             user("fix it"),
             assistant(tool_use("Edit", file_path="a.py")),
             tool_result(),
-            assistant(tool_use("Agent", subagent_type="opus-advisor", prompt="check")),
+            assistant(tool_use("advisor")),
             {**assistant(tool_use("Bash", command="pytest")), "isSidechain": True},
             tool_result(),
             assistant({"type": "text", "text": "done"}),
@@ -535,7 +531,7 @@ def test_stop_allows_bookkeeping_after_the_advisor(tmp_path):
             user("fix it"),
             assistant(tool_use("Edit", file_path="a.py")),
             tool_result(),
-            assistant(tool_use("Agent", subagent_type="opus-advisor", prompt="check")),
+            assistant(tool_use("advisor")),
             tool_result(),
             assistant(tool_use("TodoWrite", todos=[])),
             tool_result(),
@@ -614,7 +610,7 @@ def test_stop_loaded_skill_text_does_not_split_the_turn(tmp_path):
         tmp_path,
         [
             user("go"),
-            assistant(tool_use("Agent", subagent_type="opus-advisor", prompt="check")),
+            assistant(tool_use("advisor")),
             tool_result(),
             assistant(tool_use("Skill", skill="tdd")),
             skill_text,
@@ -631,7 +627,7 @@ def stop(path, active=False, session=None):
 
 
 def advisor():
-    return assistant(tool_use("Agent", subagent_type="opus-advisor", prompt="check"))
+    return assistant(tool_use("advisor"))
 
 
 def block_feedback(reason, shape):
