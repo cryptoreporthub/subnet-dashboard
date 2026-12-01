@@ -264,6 +264,15 @@ def test_non_sonnet_subagents_are_denied():
     assert denied(run_hook("subagent", agent_call(subagent_type="architect", model="haiku")))
 
 
+def test_deny_routes_basic_work_to_haiku_not_the_sonnet_worker():
+    # The retry hint must never send basic work to the Sonnet-pinned worker on Haiku.
+    for tool_input in (agent_call(subagent_type="general-purpose", model="opus"),
+                       agent_call(subagent_type="fork", model="sonnet")):
+        reason = run_hook("subagent", tool_input)["hookSpecificOutput"]["permissionDecisionReason"]
+        assert "general-purpose or Explore and model haiku" in reason
+        assert "pstack-worker` and model haiku" not in reason
+
+
 def test_fork_deny_does_not_suggest_a_model_override():
     # The Agent tool ignores a model override for a fork, so the hint must not offer one.
     out = run_hook("subagent", agent_call(subagent_type="fork", model="sonnet"))
@@ -360,7 +369,7 @@ def test_stop_allows_advisor_after_another_tool_failed(tmp_path):
     bash["id"] = "toolu_bash"
     call = tool_use("advisor")
     call["id"] = "toolu_advisor"
-    bash_failed ={"type": "tool_result", "tool_use_id": "toolu_bash", "is_error": True,
+    bash_failed = {"type": "tool_result", "tool_use_id": "toolu_bash", "is_error": True,
                    "content": "Exit code 1"}
     advisor_ok = {"type": "tool_result", "tool_use_id": "toolu_advisor", "content": "READY"}
     path = write_transcript(

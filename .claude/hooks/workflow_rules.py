@@ -173,15 +173,15 @@ def subagent_verdict(tool_input: dict) -> str | None:
     if agent == "fork":
         # A fork always runs on the parent's model and ignores a model override.
         return (
-            "Denied: a fork runs on the main session's model, not Sonnet. This "
-            "repo uses Sonnet pstack subagents for non-basic tasks. Retry with "
-            f"subagent_type `{WORKER_AGENT}`."
+            "Denied: a fork runs on the main session's model, not Sonnet. Retry "
+            f"non-basic work with subagent_type `{WORKER_AGENT}`, or basic work with "
+            "subagent_type general-purpose or Explore and model haiku."
         )
     shown = agent or "the default agent"
     return (
-        f"Denied: {shown} would not run on Sonnet or Haiku. This repo uses Sonnet "
-        "pstack subagents for non-basic tasks and Haiku for basic ones. Retry with "
-        f"subagent_type `{WORKER_AGENT}` and model sonnet or haiku. Reviews use the "
+        f"Denied: {shown} would not run on Sonnet or Haiku. Retry non-basic work with "
+        f"subagent_type `{WORKER_AGENT}` and model sonnet. Retry basic work with "
+        "subagent_type general-purpose or Explore and model haiku. Reviews use the "
         "built-in advisor tool, not an agent."
     )
 
