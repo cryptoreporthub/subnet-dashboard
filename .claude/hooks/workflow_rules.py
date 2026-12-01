@@ -61,13 +61,10 @@ NON_WORK_TOOLS = {
 MAX_STOP_BLOCKS = 3
 
 STOP_REASON = (
-    "Before you finish, consult the Opus advisor on this turn's work since its "
-    f"last check: start the `{ADVISOR_AGENT}` agent with the task, what you did, "
-    "your evidence and the diff (it has no Bash, so paste it, or save it to a "
-    "scratch file first and give the path in the next message), or call the "
-    "built-in `advisor` tool if it is on. Then "
-    "act on what it says and end the turn. If you change anything after it "
-    "answers, it checks again."
+    "Before you finish, consult the advisor on this turn's work since its last "
+    "check: call the built-in `advisor` tool (no parameters; it sees the whole "
+    "transcript). Do not start the `opus-advisor` agent. Then act on what it says "
+    "and end the turn. If you change anything after it answers, it checks again."
 )
 
 # The one list of Gemini items. The opus-advisor and pstack-worker agent files
@@ -83,13 +80,15 @@ RULES = (
     "follow all four yourself):\n"
     "1. Poteto mode is on: follow ~/.claude/skills/poteto-mode/SKILL.md and the "
     "pstack skills in ~/.claude/skills.\n"
-    f"2. Use Sonnet pstack subagents for ALL tasks: delegate work to the "
-    f"`{WORKER_AGENT}` agent (or another agent with model sonnet), in the "
-    "foreground. Other subagents, and background runs, are denied. This "
-    "overrides poteto mode's `run_in_background: true` default.\n"
-    f"3. Before you end a turn that did work, consult the Opus advisor: the "
-    f"`{ADVISOR_AGENT}` agent (give it the diff; it has no Bash), or the "
-    "built-in `advisor` tool if it is on.\n"
+    "2. Subagents: non-basic tasks (coding, design, debugging, tests, docs, "
+    f"multi-file research) go to a Sonnet pstack subagent: the `{WORKER_AGENT}` "
+    "agent (or another agent with model sonnet), in the foreground. Basic tasks "
+    "(a lookup, a git read, a one-line or one-file edit) you do yourself. "
+    "Background runs are denied. This overrides poteto mode's "
+    "`run_in_background: true` default.\n"
+    "3. Before you end a turn that did work, call the built-in `advisor` tool "
+    "(no parameters; it sees the whole transcript). Do not start the "
+    f"`{ADVISOR_AGENT}` agent: it is not the advisor for this repo.\n"
     "4. Gemini step (the user relays to Gemini; you can't reach it). Gemini items "
     f"(medium-to-high impact only) are {GEMINI_ITEMS}. Never for routine work "
     "(small fixes, routine review, CI or config tweaks). On one, tell the user "
@@ -165,15 +164,15 @@ def subagent_verdict(tool_input: dict) -> str | None:
         # A fork always runs on the parent's model and ignores a model override.
         return (
             "Denied: a fork runs on the main session's model, not Sonnet. This "
-            "repo uses Sonnet pstack subagents for ALL tasks. Retry with "
+            "repo uses Sonnet pstack subagents for non-basic tasks. Retry with "
             f"subagent_type `{WORKER_AGENT}`."
         )
     shown = agent or "the default agent"
     return (
         f"Denied: {shown} would not run on Sonnet. This repo uses Sonnet pstack "
-        f"subagents for ALL tasks. Retry with subagent_type `{WORKER_AGENT}`, or "
-        "pass model: sonnet. Only the advisor may run on Opus, as "
-        f"`{ADVISOR_AGENT}`."
+        f"subagents for non-basic tasks. Retry with subagent_type `{WORKER_AGENT}`, or "
+        "pass model: sonnet. Basic tasks are done inline. Reviews use the built-in "
+        "advisor tool, not an agent."
     )
 
 

@@ -46,7 +46,8 @@ def test_prompt_mode_restates_rules():
     context = out["hookSpecificOutput"]["additionalContext"]
     assert "poteto-mode" in context
     assert "pstack-worker" in context
-    assert "opus-advisor" in context
+    assert "built-in `advisor` tool" in context
+    assert "Do not start the `opus-advisor` agent" in context
 
 
 def _gemini_items():
