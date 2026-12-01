@@ -5,5 +5,5 @@ Steps:
 2. Update tests/test_audit_remediation.py:156-176; keep :179-207 [RE].
 3. Regenerate .restless/openapi.json; run python scripts/restless_openapi.py --check (ci-smoke.yml:55) [GEM].
 Acceptance: ?refresh=true returns the cached response with no forced build; openapi check passes.
-Veto: removing a public parameter (no repo caller [RE, path-limited]; external callers unknown).
+Risk: removing a public parameter (no repo caller [RE, path-limited]; external callers unknown).
 

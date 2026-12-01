@@ -5,7 +5,7 @@ Evidence:
 - Backfill called from GETs: internal/learning/routes.py:1674 and scenario_outcome_stats (scenario_outcomes.py:284-286); saves via apply_stamps -> _save (scenario_outcomes.py:239 (backfill def); scenario_memory.py:235 (apply_stamps def)) [RE].
 - The outcome-snapshot scheduler does not start in prod: background_boot.py:718 (if heavy), :721. Prod runs BACKGROUND_ON_WEB=off and WORKER_HEAVY=essential (fly.toml) [RE].
 - Resolver cycle: _run_refresh_cycle (resolver_scheduler.py:1314), expire_stale (:1423), is_abandoned (:400), cycle_persist_guard (:574), generation (:609) [RE].
-- record_outcome (scenario_memory.py:258-316) calls update_outcome and add_scenario, both `@_exclusive_writer` (:186, :134); the flock is per call on a fresh fd (:55-77). Decorating record_outcome over those deadlocks until the 5s timeout [RE by reading v5; timeout result GEM RAN].
+- record_outcome (scenario_memory.py:258-316) calls update_outcome and add_scenario, both `@_exclusive_writer` (:186, :134); the flock is per call on a fresh fd (:55-77). Decorating record_outcome over those deadlocks until the 5s timeout [RE by reading; timeout result GEM RAN].
 Steps:
 1. Backfill once per cycle inside _run_refresh_cycle, after expire_stale, in a non-fatal stage guarded by `not is_abandoned()`, the generation check, and `cycle_persist_guard()`.
 2. Remove the backfill from scenario_outcome_stats (scenario_outcomes.py:284-286) and from GET /api/scenario-memory (internal/learning/routes.py:1674).
