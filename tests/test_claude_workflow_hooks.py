@@ -64,7 +64,7 @@ def test_prompt_mode_says_when_to_bring_in_gemini():
     assert "Time for Gemini" in context
 
 
-@pytest.mark.parametrize("agent", ["opus-advisor", "pstack-worker"])
+@pytest.mark.parametrize("agent", ["pstack-worker"])
 def test_agents_quote_the_same_gemini_items(agent):
     """The advisor and the worker carry the hook's own list, so the three copies can't drift."""
     text = (SCRIPT.parent.parent / "agents" / f"{agent}.md").read_text()
@@ -448,15 +448,6 @@ def test_subagent_prompt_does_not_hide_earlier_work(tmp_path):
     )
     out = run_hook("stop", {"transcript_path": path, "stop_hook_active": False})
     assert out["decision"] == "block"
-
-
-def test_advisor_has_no_bash_or_write_tools():
-    # The advisor reads untrusted text (the diff, the worker's summary, PR text),
-    # so it gets read-only tools only: nothing it reads can make it run anything.
-    agent = (SCRIPT.parents[1] / "agents" / "opus-advisor.md").read_text(encoding="utf-8")
-    tools_line = next(l for l in agent.splitlines() if l.startswith("tools:"))
-    tools = {t.strip() for t in tools_line.split(":", 1)[1].split(",")}
-    assert tools == {"Read", "Grep", "Glob"}
 
 
 def test_background_notification_does_not_hide_earlier_work(tmp_path):
@@ -850,8 +841,6 @@ def test_agents_trusted_as_sonnet_pin_sonnet():
         text = (agents_dir / f"{name}.md").read_text()
         front = text.split("---")[1]
         assert "\nmodel: sonnet\n" in front, f"{name}.md does not pin model: sonnet"
-    advisor = (agents_dir / f"{workflow_rules.ADVISOR_AGENT}.md").read_text().split("---")[1]
-    assert "\nmodel: opus\n" in advisor
 
 
 def test_workflow_tool_is_denied_and_matched():

@@ -68,8 +68,8 @@ STOP_REASON = (
     "and end the turn. If you change anything after it answers, it checks again."
 )
 
-# The one list of Gemini items. The opus-advisor and pstack-worker agent files
-# quote it word for word, and a test keeps the three copies the same.
+# The one list of Gemini items. The pstack-worker agent file
+# quote it word for word, and a test keeps that copy the same.
 GEMINI_ITEMS = (
     "design decisions, important bug-fix designs, "
     "anything touching auth, public write endpoints, money or data integrity, "
