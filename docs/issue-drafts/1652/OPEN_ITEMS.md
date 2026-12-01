@@ -1,6 +1,6 @@
 ## OPEN_ITEMS
 Held (nothing filed):
-- This draft set (v6) and the Gemini prompt above. Waiting on the user's go to (1) post the prompt as a `Claude to Gemini:` comment on #1652, (2) file the issues. The prompt is posted on draft PR #1661 (comment 7302904761). Gemini's reply should be posted there too.
+- This draft set (v6) and the Gemini prompt above. Waiting on the user's go to file the issues. The prompt is already posted on draft PR #1661, not #1652. The prompt is posted on draft PR #1661 (comment 7302904761). Gemini's reply should be posted there too.
 - Suggested filing order: A, C1, C2, B, E, then C, then E-cache, then D. E can ship alone. C after C1 and C2.
 
 Needs decisions or checks:
