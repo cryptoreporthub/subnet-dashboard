@@ -1,6 +1,6 @@
 ## Issue B: Stop public scenario-memory GETs writing data/scenario_memory.json (Refs #1652)
 Model: composer-2.5 (slow). Review pair: Gemini (design; reviewed in the posted prompt) and GPT-4.6 Luna high (acceptance).
-Line numbers re-checked at 303a132 in the cleanup pass: routes.py:1674; scenario_outcomes.py:239 (backfill def) and :284-286; scenario_memory.py:134, :186, :235, :258 (defs) and the writer def at :55 (its 55-77 range not re-checked); resolver_scheduler.py:400, :574, :609, :1314, :1423; background_boot.py:718, :721; snapshot_guard.py:12-13; ci-smoke.yml:63. Not re-checked: the _save line ranges and the new test file.
+Line numbers re-checked at 303a132 in the cleanup pass: internal/learning/routes.py:1674; scenario_outcomes.py:239 (backfill def) and :284-286; scenario_memory.py:134, :186, :235, :258 (decorator or def lines; the defs are at :135, :187, :235, :258) and the writer def at :55 (its 55-77 range not re-checked); resolver_scheduler.py:400, :574, :609, :1314, :1423; background_boot.py:718, :721; snapshot_guard.py:12-13; ci-smoke.yml:63. Not re-checked: the _save line ranges and the new test file.
 Evidence:
 - Backfill called from GETs: internal/learning/routes.py:1674 and scenario_outcome_stats (scenario_outcomes.py:284-286); saves via apply_stamps -> _save (scenario_outcomes.py:239 (backfill def); scenario_memory.py:235 (apply_stamps def)) [RE v5].
 - The outcome-snapshot scheduler does not start in prod: background_boot.py:718 (if heavy), :721. Prod runs BACKGROUND_ON_WEB=off and WORKER_HEAVY=essential (fly.toml) [RE v5].
