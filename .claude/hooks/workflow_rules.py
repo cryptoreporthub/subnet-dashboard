@@ -92,7 +92,7 @@ RULES = (
     "(no parameters; it sees the whole transcript). Do not start the "
     f"`{ADVISOR_AGENT}` agent: it is not the advisor for this repo.\n"
     "4. Gemini step (the user relays to Gemini; you can't reach it). Gemini items "
-    f"(medium-to-high impact only) are {GEMINI_ITEMS}. Never for routine work "
+    f"(medium-to-high impact only) are {GEMINI_ITEMS}. Every PR also gets a final Gemini review before it is merged. Never for routine work "
     "(small fixes, routine review, CI or config tweaks). On one, tell the user "
     "\"Time for Gemini\": one line on why and a ready-to-paste Gemini prompt (the "
     "context, the exact question or thing to attack, what a good answer looks "
