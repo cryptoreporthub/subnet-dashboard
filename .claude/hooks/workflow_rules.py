@@ -5,7 +5,8 @@ One script, three modes, picked by the first argument:
 
   prompt    UserPromptSubmit: restate the workflow rules every turn.
   subagent  PreToolUse on Agent/Task: deny a subagent that would not run on
-            Sonnet (the Opus advisor is the one exception).
+            Sonnet or Haiku. The opus-advisor agent is denied too: reviews use
+            the built-in advisor tool.
   stop      Stop: block the end of a turn whose last tool work came after
             the last advisor call. Re-checks after each block (so work done on
             the advisor's FIX FIRST is reviewed too), up to MAX_STOP_BLOCKS
@@ -61,17 +62,14 @@ NON_WORK_TOOLS = {
 MAX_STOP_BLOCKS = 3
 
 STOP_REASON = (
-    "Before you finish, consult the Opus advisor on this turn's work since its "
-    f"last check: start the `{ADVISOR_AGENT}` agent with the task, what you did, "
-    "your evidence and the diff (it has no Bash, so paste it, or save it to a "
-    "scratch file first and give the path in the next message), or call the "
-    "built-in `advisor` tool if it is on. Then "
-    "act on what it says and end the turn. If you change anything after it "
-    "answers, it checks again."
+    "Before you finish, consult the advisor on this turn's work since its last "
+    "check: call the built-in `advisor` tool (no parameters; it sees the whole "
+    "transcript). Do not start the `opus-advisor` agent. Then act on what it says "
+    "and end the turn. If you change anything after it answers, it checks again."
 )
 
-# The one list of Gemini items. The opus-advisor and pstack-worker agent files
-# quote it word for word, and a test keeps the three copies the same.
+# The one list of Gemini items. The pstack-worker agent file
+# quote it word for word, and a test keeps that copy the same.
 GEMINI_ITEMS = (
     "design decisions, important bug-fix designs, "
     "anything touching auth, public write endpoints, money or data integrity, "
@@ -83,13 +81,16 @@ RULES = (
     "follow all four yourself):\n"
     "1. Poteto mode is on: follow ~/.claude/skills/poteto-mode/SKILL.md and the "
     "pstack skills in ~/.claude/skills.\n"
-    f"2. Use Sonnet pstack subagents for ALL tasks: delegate work to the "
-    f"`{WORKER_AGENT}` agent (or another agent with model sonnet), in the "
-    "foreground. Other subagents, and background runs, are denied. This "
-    "overrides poteto mode's `run_in_background: true` default.\n"
-    f"3. Before you end a turn that did work, consult the Opus advisor: the "
-    f"`{ADVISOR_AGENT}` agent (give it the diff; it has no Bash), or the "
-    "built-in `advisor` tool if it is on.\n"
+    "2. Subagents: non-basic tasks (coding, design, debugging, tests, docs, "
+    f"multi-file research) go to a Sonnet pstack subagent: the `{WORKER_AGENT}` "
+    "agent (or another agent with model sonnet), in the foreground. Basic tasks "
+    "(a lookup, a git read, a one-line or one-file edit) you do yourself, or "
+    "with a haiku subagent (model: haiku). "
+    "Background runs are denied. This overrides poteto mode's "
+    "`run_in_background: true` default.\n"
+    "3. Before you end a turn that did work, call the built-in `advisor` tool "
+    "(no parameters; it sees the whole transcript). Do not start the "
+    f"`{ADVISOR_AGENT}` agent: it is not the advisor for this repo.\n"
     "4. Gemini step (the user relays to Gemini; you can't reach it). Gemini items "
     f"(medium-to-high impact only) are {GEMINI_ITEMS}. Never for routine work "
     "(small fixes, routine review, CI or config tweaks). On one, tell the user "
@@ -129,8 +130,8 @@ def subagent_verdict(tool_input: dict) -> str | None:
     if not isinstance(tool_input, dict):
         tool_input = {}
     # null reads as omitted, as JSON tools commonly send an unset optional
-    # field; the call then runs on the agent file's model (opus for the
-    # advisor, sonnet for the workers). Any other non-text value is denied.
+    # field; the call then runs on the agent file's model (sonnet for the
+    # pinned workers). Any other non-text value is denied.
     if any(
         tool_input.get(key) is not None and not isinstance(tool_input.get(key), str)
         for key in ("subagent_type", "model")
@@ -149,31 +150,39 @@ def subagent_verdict(tool_input: dict) -> str | None:
             "the turn ends. Several foreground calls in one message still run in parallel."
         )
     if agent == ADVISOR_AGENT:
-        # The call's model overrides the agent file, so a review on another
-        # model would pass the Stop gate as the Opus one.
-        if model in ("", "opus") or model.startswith("claude-opus"):
-            return None
+        # Not a review on any model: the built-in advisor tool is the reviewer.
         return (
-            f"Denied: `{ADVISOR_AGENT}` must run on Opus. Leave model unset "
-            "(the agent file pins opus) or pass model: opus."
+            f"Denied: `{ADVISOR_AGENT}` is not the advisor for this repo. Call the "
+            "built-in `advisor` tool instead; it takes no parameters."
         )
     if agent in SONNET_AGENTS and model in ("", "sonnet"):
         return None
-    if agent != "fork" and (model == "sonnet" or model.startswith("claude-sonnet")):
+    # A Sonnet-pinned agent stays on Sonnet: Haiku is for basic work, and those
+    # calls use a general-purpose or Explore subagent with model: haiku.
+    if agent in SONNET_AGENTS and (model == "haiku" or model.startswith("claude-haiku")):
+        return (
+            f"Denied: `{agent}` runs on Sonnet only. For basic work, use a "
+            "general-purpose or Explore subagent with model: haiku."
+        )
+    # Haiku is for basic work. A fork runs on the parent's model whatever it says.
+    if agent != "fork" and (
+        model in ("sonnet", "haiku")
+        or model.startswith(("claude-sonnet", "claude-haiku"))
+    ):
         return None
     if agent == "fork":
         # A fork always runs on the parent's model and ignores a model override.
         return (
-            "Denied: a fork runs on the main session's model, not Sonnet. This "
-            "repo uses Sonnet pstack subagents for ALL tasks. Retry with "
-            f"subagent_type `{WORKER_AGENT}`."
+            "Denied: a fork runs on the main session's model, not Sonnet. Retry "
+            f"non-basic work with subagent_type `{WORKER_AGENT}`, or basic work with "
+            "subagent_type general-purpose or Explore and model haiku."
         )
     shown = agent or "the default agent"
     return (
-        f"Denied: {shown} would not run on Sonnet. This repo uses Sonnet pstack "
-        f"subagents for ALL tasks. Retry with subagent_type `{WORKER_AGENT}`, or "
-        "pass model: sonnet. Only the advisor may run on Opus, as "
-        f"`{ADVISOR_AGENT}`."
+        f"Denied: {shown} would not run on Sonnet or Haiku. Retry non-basic work with "
+        f"subagent_type `{WORKER_AGENT}` and model sonnet. Retry basic work with "
+        "subagent_type general-purpose or Explore and model haiku. Reviews use the "
+        "built-in advisor tool, not an agent."
     )
 
 
@@ -182,7 +191,8 @@ def on_subagent(event: dict) -> None:
     if tool in SCRIPTED_AGENT_TOOLS:
         reason = (
             f"{tool} starts agents this check can't see. Run each step with "
-            "the Agent tool on a Sonnet pstack subagent instead."
+            "the Agent tool instead: a Sonnet pstack subagent for non-basic work, "
+            "or model: haiku for basic work."
         )
     elif tool in AGENT_TOOLS:
         reason = subagent_verdict(event.get("tool_input") or {})
@@ -283,19 +293,9 @@ def _messages(turn: list[dict]) -> list[list[dict]]:
 
 
 def _is_advisor(block: dict) -> bool:
-    if block.get("type") == "advisor_tool_result" or block.get("name") == "advisor":
-        return True
-    tool_input = block.get("input")
-    if not isinstance(tool_input, dict):
-        tool_input = {}
-    # Same rule as the PreToolUse gate, so a non-Opus advisor call (which that
-    # gate denies) never counts as the review, however its result is written.
-    return (
-        block.get("type") == "tool_use"
-        and block.get("name") in AGENT_TOOLS
-        and _field(tool_input, "subagent_type") == ADVISOR_AGENT
-        and subagent_verdict(tool_input) is None
-    )
+    # Only the built-in advisor tool is a review. An Agent call never is, even
+    # for the opus-advisor agent: it is denied at PreToolUse, and it counts as work.
+    return block.get("type") == "advisor_tool_result" or block.get("name") == "advisor"
 
 
 def _advisor_errored(block: dict) -> bool:

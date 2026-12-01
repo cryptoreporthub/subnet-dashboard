@@ -1,6 +1,6 @@
 ---
 name: pstack-worker
-description: Default worker for ALL delegated tasks in this repo (coding, research, debugging, tests, docs). Runs on Sonnet and works in poteto mode with the pstack skills. Use it whenever you hand off work to a subagent.
+description: Sonnet worker for non-basic delegated tasks in this repo (coding, design, debugging, tests, docs, multi-file research). Works in poteto mode with the pstack skills. Basic work (a lookup, a git read, a one-file edit) goes to a haiku subagent (model: haiku), not this agent.
 model: sonnet
 ---
 

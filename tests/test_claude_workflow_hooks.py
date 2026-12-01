@@ -46,7 +46,8 @@ def test_prompt_mode_restates_rules():
     context = out["hookSpecificOutput"]["additionalContext"]
     assert "poteto-mode" in context
     assert "pstack-worker" in context
-    assert "opus-advisor" in context
+    assert "built-in `advisor` tool" in context
+    assert "Do not start the `opus-advisor` agent" in context
 
 
 def _gemini_items():
@@ -63,9 +64,9 @@ def test_prompt_mode_says_when_to_bring_in_gemini():
     assert "Time for Gemini" in context
 
 
-@pytest.mark.parametrize("agent", ["opus-advisor", "pstack-worker"])
+@pytest.mark.parametrize("agent", ["pstack-worker"])
 def test_agents_quote_the_same_gemini_items(agent):
-    """The advisor and the worker carry the hook's own list, so the three copies can't drift."""
+    """The worker carries the hook's own list, so the two copies can't drift."""
     text = (SCRIPT.parent.parent / "agents" / f"{agent}.md").read_text()
     assert _gemini_items() in text
 
@@ -87,14 +88,12 @@ def test_sonnet_subagents_are_allowed():
     )
 
 
-@pytest.mark.parametrize("model", ["haiku", "sonnet", "claude-sonnet-5-5", "inherit", "opusplan", "best"])
-def test_advisor_on_another_model_is_denied(model):
+@pytest.mark.parametrize(
+    "model", [None, "opus", "opus[1m]", "claude-opus-5-5", "haiku", "sonnet", "inherit"]
+)
+def test_opus_advisor_agent_is_denied_on_any_model(model):
+    # The built-in advisor tool is the review. The agent never is, whatever its model.
     assert denied(run_hook("subagent", agent_call(subagent_type="opus-advisor", model=model)))
-
-
-@pytest.mark.parametrize("model", ["opus", "opus[1m]", "claude-opus-5-5"])
-def test_advisor_on_opus_is_allowed(model):
-    assert not denied(run_hook("subagent", agent_call(subagent_type="opus-advisor", model=model)))
 
 
 @pytest.mark.parametrize("model", ["sonnet[1m]", "claude-sonnet-5-5[1m]"])
@@ -106,7 +105,6 @@ def test_sonnet_1m_variant_is_allowed(model):
 @pytest.mark.parametrize(
     "tool_input",
     [
-        {"subagent_type": "opus-advisor"},
         {"subagent_type": "pstack-worker"},
         {"subagent_type": "Explore", "model": "sonnet"},
         {"subagent_type": "general-purpose", "model": "claude-sonnet-5-5"},
@@ -154,20 +152,12 @@ def test_advisor_with_non_text_model_is_no_review(tmp_path, odd):
     assert out["decision"] == "block"
 
 
-def test_null_model_reads_as_omitted(tmp_path):
-    # null is how JSON tools often send an unset optional field. It runs on
-    # the agent file's model (opus for the advisor), so it is allowed and
-    # counts as the review, exactly like an omitted model.
-    assert run_hook("subagent", agent_call(subagent_type="opus-advisor", model=None)) is None
+def test_null_model_reads_as_omitted():
+    # null is how JSON tools often send an unset optional field, so it reads as
+    # omitted: the worker keeps its pinned Sonnet, and an unpinned agent is denied.
     assert run_hook("subagent", agent_call(subagent_type="pstack-worker", model=None)) is None
     assert denied(run_hook("subagent", agent_call(subagent_type="Explore", model=None)))
-    call = tool_use("Agent", subagent_type="opus-advisor", model=None, prompt="check")
-    path = write_transcript(
-        tmp_path,
-        [user("fix it"), assistant(tool_use("Bash", command="ls")), tool_result(),
-         assistant(call), tool_result()],
-    )
-    assert run_hook("stop", {"transcript_path": path, "stop_hook_active": False}) is None
+    assert denied(run_hook("subagent", agent_call(subagent_type="opus-advisor", model=None)))
 
 
 @pytest.mark.parametrize("kind", [["human"], {"k": "human"}])
@@ -231,14 +221,15 @@ def test_odd_transcript_lines_still_block(tmp_path, odd):
     assert out["decision"] == "block"
 
 
-def test_padded_advisor_name_counts_as_the_review(tmp_path):
+def test_padded_opus_advisor_agent_is_not_a_review(tmp_path):
     call = tool_use("Agent", subagent_type=" opus-advisor ", prompt="check")
     path = write_transcript(
         tmp_path,
         [user("fix it"), assistant(tool_use("Bash", command="ls")), tool_result(),
          assistant(call), tool_result()],
     )
-    assert run_hook("stop", {"transcript_path": path, "stop_hook_active": False}) is None
+    out = run_hook("stop", {"transcript_path": path, "stop_hook_active": False})
+    assert out["decision"] == "block"
 
 
 def test_background_advisor_call_does_not_count(tmp_path):
@@ -252,8 +243,15 @@ def test_background_advisor_call_does_not_count(tmp_path):
     assert out["decision"] == "block"
 
 
-def test_opus_advisor_is_allowed():
-    assert run_hook("subagent", agent_call(subagent_type="opus-advisor")) is None
+def test_opus_advisor_agent_is_denied():
+    assert denied(run_hook("subagent", agent_call(subagent_type="opus-advisor")))
+
+
+@pytest.mark.parametrize("model", ["haiku", "haiku[1m]", "claude-haiku-5-5"])
+def test_haiku_subagents_are_allowed_for_basic_work(model):
+    assert run_hook("subagent", agent_call(subagent_type="Explore", model=model)) is None
+    assert run_hook("subagent", agent_call(subagent_type="general-purpose", model=model)) is None
+    assert denied(run_hook("subagent", agent_call(subagent_type="fork", model=model)))
 
 
 def test_non_sonnet_subagents_are_denied():
@@ -261,7 +259,18 @@ def test_non_sonnet_subagents_are_denied():
     assert denied(run_hook("subagent", agent_call(subagent_type="general-purpose")))
     assert denied(run_hook("subagent", agent_call()))
     assert denied(run_hook("subagent", agent_call(subagent_type="fork", model="sonnet")))
+    assert denied(run_hook("subagent", agent_call(subagent_type="pstack-worker", model="opus")))
     assert denied(run_hook("subagent", agent_call(subagent_type="pstack-worker", model="haiku")))
+    assert denied(run_hook("subagent", agent_call(subagent_type="architect", model="haiku")))
+
+
+def test_deny_routes_basic_work_to_haiku_not_the_sonnet_worker():
+    # The retry hint must never send basic work to the Sonnet-pinned worker on Haiku.
+    for tool_input in (agent_call(subagent_type="general-purpose", model="opus"),
+                       agent_call(subagent_type="fork", model="sonnet")):
+        reason = run_hook("subagent", tool_input)["hookSpecificOutput"]["permissionDecisionReason"]
+        assert "general-purpose or Explore and model haiku" in reason
+        assert "pstack-worker` and model haiku" not in reason
 
 
 def test_fork_deny_does_not_suggest_a_model_override():
@@ -305,14 +314,14 @@ def test_stop_blocks_work_without_advisor(tmp_path):
     assert out["decision"] == "block"
 
 
-def test_stop_allows_after_advisor_agent(tmp_path):
+def test_stop_allows_after_builtin_advisor(tmp_path):
     path = write_transcript(
         tmp_path,
         [
             user("fix it"),
             assistant(tool_use("Bash", command="ls")),
             tool_result(),
-            assistant(tool_use("Agent", subagent_type="opus-advisor", prompt="check")),
+            assistant(tool_use("advisor")),
             tool_result(),
         ],
     )
@@ -358,7 +367,7 @@ def test_non_opus_advisor_call_does_not_count(tmp_path):
 def test_stop_allows_advisor_after_another_tool_failed(tmp_path):
     bash = tool_use("Bash", command="false")
     bash["id"] = "toolu_bash"
-    call = tool_use("Agent", subagent_type="opus-advisor", prompt="check")
+    call = tool_use("advisor")
     call["id"] = "toolu_advisor"
     bash_failed = {"type": "tool_result", "tool_use_id": "toolu_bash", "is_error": True,
                    "content": "Exit code 1"}
@@ -441,15 +450,6 @@ def test_subagent_prompt_does_not_hide_earlier_work(tmp_path):
     assert out["decision"] == "block"
 
 
-def test_advisor_has_no_bash_or_write_tools():
-    # The advisor reads untrusted text (the diff, the worker's summary, PR text),
-    # so it gets read-only tools only: nothing it reads can make it run anything.
-    agent = (SCRIPT.parents[1] / "agents" / "opus-advisor.md").read_text(encoding="utf-8")
-    tools_line = next(l for l in agent.splitlines() if l.startswith("tools:"))
-    tools = {t.strip() for t in tools_line.split(":", 1)[1].split(",")}
-    assert tools == {"Read", "Grep", "Glob"}
-
-
 def test_background_notification_does_not_hide_earlier_work(tmp_path):
     notice = {**user("<task-notification>worker finished</task-notification>"),
               "origin": {"kind": "task-notification"}}
@@ -490,7 +490,7 @@ def test_subagents_own_steps_do_not_undo_the_advisor_call(tmp_path):
             user("fix it"),
             assistant(tool_use("Edit", file_path="a.py")),
             tool_result(),
-            assistant(tool_use("Agent", subagent_type="opus-advisor", prompt="check")),
+            assistant(tool_use("advisor")),
             {**assistant(tool_use("Bash", command="pytest")), "isSidechain": True},
             tool_result(),
             assistant({"type": "text", "text": "done"}),
@@ -534,7 +534,7 @@ def test_stop_allows_bookkeeping_after_the_advisor(tmp_path):
             user("fix it"),
             assistant(tool_use("Edit", file_path="a.py")),
             tool_result(),
-            assistant(tool_use("Agent", subagent_type="opus-advisor", prompt="check")),
+            assistant(tool_use("advisor")),
             tool_result(),
             assistant(tool_use("TodoWrite", todos=[])),
             tool_result(),
@@ -613,7 +613,7 @@ def test_stop_loaded_skill_text_does_not_split_the_turn(tmp_path):
         tmp_path,
         [
             user("go"),
-            assistant(tool_use("Agent", subagent_type="opus-advisor", prompt="check")),
+            assistant(tool_use("advisor")),
             tool_result(),
             assistant(tool_use("Skill", skill="tdd")),
             skill_text,
@@ -630,7 +630,7 @@ def stop(path, active=False, session=None):
 
 
 def advisor():
-    return assistant(tool_use("Agent", subagent_type="opus-advisor", prompt="check"))
+    return assistant(tool_use("advisor"))
 
 
 def block_feedback(reason, shape):
@@ -841,8 +841,6 @@ def test_agents_trusted_as_sonnet_pin_sonnet():
         text = (agents_dir / f"{name}.md").read_text()
         front = text.split("---")[1]
         assert "\nmodel: sonnet\n" in front, f"{name}.md does not pin model: sonnet"
-    advisor = (agents_dir / f"{workflow_rules.ADVISOR_AGENT}.md").read_text().split("---")[1]
-    assert "\nmodel: opus\n" in advisor
 
 
 def test_workflow_tool_is_denied_and_matched():
