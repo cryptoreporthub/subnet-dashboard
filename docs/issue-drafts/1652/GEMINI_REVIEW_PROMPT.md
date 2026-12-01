@@ -18,7 +18,7 @@ Questions:
 4. E-cache item 5. Which route, if any, reaches _ordered_hour_picks on GET /? Trace the call graph from the route table through _build_index_context, _degraded_index_context and _shell_pump_and_picks at this pin, or settle it with an instrumented run.
 5. D3 and E-06. One fix in build_rotation_tokens_response should cover /api/rotation-tokens and /api/cockpit/sections. Any third caller? Does anything read the rotation snapshot from soul_map.json that would break if the mirror moves to the worker?
 6. A. POST /api/scenario-memory removal: confirm no caller (browser, bots, scripts, workers, docs) and that the 405/401 cases hold. Also review the server.py:3454 sanitize.
-7. B. Re-check the lock-free helper plan against @_exclusive_writer and the per-call flock; look for any new deadlock or lost-update path.
+7. B. Re-check the lock-free helper plan against `@_exclusive_writer` and the per-call flock; look for any new deadlock or lost-update path.
 8. C1/C2/C. Order of merge, deploy-guard behavior on a cold cache, and anything that still calls ?refresh=true.
 9. Near-miss data flow. Trace a near-miss shadow row from creation through grading to build_accuracy_lift_snapshot and the evidence_population readers. Can any shadow row reach a non-shadow metric or a horizon-specific readout? Name the files and lines.
 10. Adversarial pass on the set as a whole: what would you attack first on this set once it is merged?
