@@ -228,7 +228,8 @@ def test_padded_opus_advisor_agent_is_not_a_review(tmp_path):
         [user("fix it"), assistant(tool_use("Bash", command="ls")), tool_result(),
          assistant(call), tool_result()],
     )
-    assert run_hook("stop", {"transcript_path": path, "stop_hook_active": False})["decision"] == "block"
+    out = run_hook("stop", {"transcript_path": path, "stop_hook_active": False})
+    assert out["decision"] == "block"
 
 
 def test_background_advisor_call_does_not_count(tmp_path):
@@ -259,6 +260,8 @@ def test_non_sonnet_subagents_are_denied():
     assert denied(run_hook("subagent", agent_call()))
     assert denied(run_hook("subagent", agent_call(subagent_type="fork", model="sonnet")))
     assert denied(run_hook("subagent", agent_call(subagent_type="pstack-worker", model="opus")))
+    assert denied(run_hook("subagent", agent_call(subagent_type="pstack-worker", model="haiku")))
+    assert denied(run_hook("subagent", agent_call(subagent_type="architect", model="haiku")))
 
 
 def test_fork_deny_does_not_suggest_a_model_override():

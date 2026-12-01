@@ -130,8 +130,8 @@ def subagent_verdict(tool_input: dict) -> str | None:
     if not isinstance(tool_input, dict):
         tool_input = {}
     # null reads as omitted, as JSON tools commonly send an unset optional
-    # field; the call then runs on the agent file's model (opus for the
-    # advisor, sonnet for the workers). Any other non-text value is denied.
+    # field; the call then runs on the agent file's model (sonnet for the
+    # pinned workers). Any other non-text value is denied.
     if any(
         tool_input.get(key) is not None and not isinstance(tool_input.get(key), str)
         for key in ("subagent_type", "model")
@@ -157,6 +157,13 @@ def subagent_verdict(tool_input: dict) -> str | None:
         )
     if agent in SONNET_AGENTS and model in ("", "sonnet"):
         return None
+    # A Sonnet-pinned agent stays on Sonnet: Haiku is for basic work, and those
+    # calls use a general-purpose or Explore subagent with model: haiku.
+    if agent in SONNET_AGENTS:
+        return (
+            f"Denied: `{agent}` runs on Sonnet only. For basic work, use a "
+            "general-purpose or Explore subagent with model: haiku."
+        )
     # Haiku is for basic work. A fork runs on the parent's model whatever it says.
     if agent != "fork" and (
         model in ("sonnet", "haiku")
@@ -184,7 +191,8 @@ def on_subagent(event: dict) -> None:
     if tool in SCRIPTED_AGENT_TOOLS:
         reason = (
             f"{tool} starts agents this check can't see. Run each step with "
-            "the Agent tool on a Sonnet pstack subagent instead."
+            "the Agent tool instead: a Sonnet pstack subagent for non-basic work, "
+            "or model: haiku for basic work."
         )
     elif tool in AGENT_TOOLS:
         reason = subagent_verdict(event.get("tool_input") or {})
