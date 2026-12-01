@@ -1,4 +1,4 @@
-## Gemini review prompt (posted on #1661 as a "Claude to Gemini:" comment)
+## Gemini review prompt (posted on #1662 as a "Claude to Gemini:" comment)
 ```
 Claude to Gemini: review round for the #1652 issue set (A, B, E, E-cache, C1, C2, C, D).
 
