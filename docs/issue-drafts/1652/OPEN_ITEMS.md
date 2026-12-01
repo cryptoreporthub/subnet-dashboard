@@ -1,6 +1,6 @@
 ## OPEN_ITEMS
 Held (nothing filed):
-- This draft set (v6) and the Gemini prompt above. Waiting on the user's go to file the issues. The prompt is already posted on draft PR #1661, not #1652. The prompt is posted on draft PR #1661 (comment 7302904761). Gemini's reply should be posted there too.
+- This draft set (v6) and the Gemini prompt above. Waiting on the user's go to file the issues. The prompt is posted on draft PR #1661 (comment 7302904761); Gemini's reply should be posted there too.
 - Suggested filing order: A, C1, C2, B, E, then C, then E-cache, then D. E can ship alone. C after C1 and C2.
 
 Needs decisions or checks:
@@ -19,7 +19,6 @@ Backlog (parked by the user, unchanged):
 ## Could not verify (read this before filing)
 - Prod env: Fly secrets, live env values (auth token settings, DESEARCH_API_KEY, any HOUR_PICK_REFRESH_MINUTES or PICK_SCHEDULER_ENABLED override set outside fly.toml), and the live worker /jobs output. Only committed fly.toml at 303a132 was read.
 - Nothing was run. No test, no app run, no write-instrumented request. Every "write" claim is by code reading here, or Gemini's local RAN result, which I did not reproduce. This includes the cold-cache price_cache.json write, message_intel.db DDL on read, and the 15-17 soul_map writes per GET.
-- Not re-read this pass (carried from v5 or Gemini): routes.py:1668-1713 line numbers for A, scenario_memory.py and scenario_outcomes.py lines for B, resolver_scheduler.py and background_boot.py lines, readiness_cache.py:313-326, internal/health/routes.py:100-105, tests/test_audit_remediation.py ranges, fly.yml, .restless/openapi.json, ci-smoke.yml lines, D1/D2 details, state_vector.py:2122-2126, internal/liveness.py staleness behavior, the full soul_map write list.
+- Not re-checked this pass: readiness_cache.py:313-326, internal/health/routes.py:100-105, tests/test_audit_remediation.py ranges, fly.yml, .restless/openapi.json, the D1/D2 details, internal/liveness.py staleness at a 60 minute cadence, and the full soul_map write list. A's routes.py lines were checked at 1668, 1674, 1684, 1688 and 1695 only.
 - Not read: static JS and templates (watchlist note), score_cache.py cost, whether anything else (docs, bots, dashboards) depends on hour near-miss shadow counts.
-- Unchanged-by-me Gemini items (E-01, E-03 write lists, Q3 worker trace) were only spot-checked at the lines cited above.
 - Python version: prod runs 3.12; Gemini ran 3.11.2.
