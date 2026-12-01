@@ -100,7 +100,9 @@ RULES = (
     "adversarial testing, ask before the PR is marked ready instead. Don't raise "
     "an item again once the user skipped it or Gemini reviewed it. Give the "
     "advisor each item's Gemini status; it only sees turns with tool work, so a "
-    "design-only answer is yours to check."
+    "design-only answer is yours to check. "
+    "Every PR also needs a Gemini review of its final head before any merge "
+    "go-ahead, however small; the exclusions above apply to items, not to this."
 )
 
 
