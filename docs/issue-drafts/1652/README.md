@@ -1,20 +1,24 @@
 # Drafts: #1652 split. Pin: 303a132e7fb5ba369a1710c42f972c0c6485ee45
-Status: HELD, round 2 applied. Draft PR #1662 (branch claude/issue-drafts-1652-clean; replaces closed #1661). Nothing is filed. The set-review prompt is posted on draft PR #1662 (comment 7303410921); the confirm-pass review on bfeaff87 is comment 7307342989. File only on the user's go.
+Status: HELD, round 3 applied. Draft PR #1662 (branch claude/issue-drafts-1652-clean; replaces closed #1661). Nothing is filed. The set-review prompt is posted on draft PR #1662 (comment 7303410921); the confirm-pass review on bfeaff87 is comment 7307342989. File only on the user's go.
 
 ## Draft index
 - A, C1, C2, C, D: unchanged this round.
 - B: scenario-memory GET writes; round 2 adds retirement of legacy shadow-linked rows (step 9), the `_classify_unresolvable` shadow check (step 10) and both hijack regression tests.
-- E1 (new, replaces E): stop GET-path writes and fix every shadow side effect. Closes #1652 by itself.
+- E1 (new, replaces E): stop GET-path writes and fix every shadow side effect. Refs #1652. Ship E1 first, E2 right after.
 - E2 (new): near-miss shadows in the worker, safe shared `_PICK_CACHE`, 90s tick timeout, scenario pre-load, dedupe key, cadence 90. Depends on E1.
-- E-cache: no writes from other GET routes. No dependency on E1 or E2; may ship first.
-- site-fixes (new): cockpit rotation 24h key and raw exception text in cockpit panels.
+- E-cache: no price-cache, DB-init or cache-fallback writes from other GET routes. Ships after E2 (needs its cache lock, key and pure helper). Carve-outs: subnets.db cold-boot fallback, desearch_spend.json telemetry; signals.json is G.
+- site-fixes (new): cockpit rotation 24h key and raw exception text in all 13 cockpit panel sites.
+- F (new, round 3): read-only daily-pick lookups on GET routes (pick-explain, /subnet/{netuid}, letter brain). Refs #1652.
+- G (new, round 3): GET /api/signals read-only, signal generation moved to the worker. Refs #1652 as related, separate scope.
+- Filing order: site-fixes, A, B, C1, C2, C, D, E1, E2, E-cache, F, G. #1652 closes by hand after A, B, C, E1 and F land. E1, E2, E-cache, B, site-fixes, F and G say "Refs #1652" and none says "Closes". A, C, C1, C2, D and GEMINI_REVIEW_PROMPT carry no closing wording and were not edited in round 3. Draft files carry placeholder Model lines; real Model lines and issue numbers are added at filing.
+- Round 3: E1 re-arm change reverted (the `run_once()` re-arm stays), E1 reuses `run_judges` and `is_shadow_row`; E2 key rounding, timeout atomicity note, backoff arithmetic, end-to-end fixture detail; B step 9 commits to prune; E-cache ordering and carve-outs.
 - OPEN_ITEMS: decisions and checks still open.
 - GEMINI_REVIEW_PROMPT: the round-1 review prompt, unchanged.
 Provenance tags: [RE] re-read at the pin with `git show 303a132:<path>` or `git grep -n <pat> 303a132`. [REV] a claim from the confirm-pass review (comment 7307342989), kept only after a check at the pin. [GEM] Gemini's claim (E review, comment 7302225974; earlier A/B review 7301009062). [NEW] proposed here. [PARENT] verified by the parent session, not re-run here. [INFERRED] reasoned from code, not run.
 Change from the earlier draft: E is split into E and E-cache; in round 2 E is split again into E1 and E2 (the text below that says "E" refers to what is now E1 plus E2). Gemini's E review verdict was CHANGE FIRST (three BLOCKs E-01..E-03, two SHOULD-FIX, one NIT). Some claims and line numbers were spot-checked; see "Verified this pass".
 
 ## Decisions (confirmed by the user: E-03 split and small-item placement)
-(a) E is split. E1 = "no learning-state writes from GETs, no shadow side effects", ships alone and closes #1652. E2 = worker near-miss recording plus cache, timeout and cadence, depends on E1. E-cache = "no writes at all from GETs", a separate issue in the set.
+(a) E is split. E1 = "no learning-state writes from GETs, no shadow side effects", ships first; #1652 is closed by hand after A, B, C, E1 and F land. E2 = worker near-miss recording plus cache, timeout and cadence, depends on E1. E-cache = no price-cache, DB-init or cache-fallback writes from GETs, a separate issue that ships after E2.
 (b) Near-miss hour shadows are KEPT. Port the two hour near-miss `shadow=True` recordings (server.py:2959-2974) into the worker hour job (`HourPickScheduler._tick`, internal/council/pick_scheduler.py:500-552) and lower the default `HOUR_PICK_REFRESH_MINUTES` from 180 to 90 (pick_scheduler.py:31; 90 clears a 60 minute horizon + 15 minute resolver interval + a 4 to 6 minute resolver cycle, so a persistent leader is not skipped as a pending duplicate; see E2 step 8). This is E2. Gemini E-02 BLOCK applies to this change.
 (c) Smaller Gemini items are folded in. E-04 into E. E-05 part 1 (pick_scheduler.py:550) into E, part 2 (server.py:3454 `str(exc)`) into A's sanitize family. E-06 into D3.
 (d) No `HOUR_PICK_REFRESH_MINUTES` override in fly.toml at 303a132: only `HOUR_PICK_CACHE_SECONDS = "60"` at fly.toml:80 [RE: `git show 303a132:fly.toml | grep -n HOUR_PICK` returned only line 80; `git grep HOUR_PICK_REFRESH_MINUTES 303a132` hits only pick_scheduler.py:31,459,588 and internal/liveness.py:112,116; PARENT verified the same]. Live Fly secrets and env are NOT verified.
