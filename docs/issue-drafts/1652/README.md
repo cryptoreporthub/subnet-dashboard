@@ -1,5 +1,5 @@
 # FINAL drafts v6: #1652 split. Pin: 303a132e7fb5ba369a1710c42f972c0c6485ee45
-Status: HELD. Draft PR #1661 (branch claude/issue-drafts-1652). Nothing is filed and nothing is posted to #1652 or Gemini. File only on the user's go.
+Status: HELD. Draft PR #1661 (branch claude/issue-drafts-1652). Nothing is filed. The Gemini set-review prompt is posted on draft PR #1661 (comment 7302904761). File only on the user's go.
 Provenance tags: [RE] re-read at the pin with `git show 303a132:<path>` or `git grep -n <pat> 303a132`. [GEM] Gemini's claim (E review, comment 7302225974; earlier A/B review 7301009062). [NEW] proposed here. [PARENT] verified by the parent session, not re-run here. [INFERRED] reasoned from code, not run.
 Change from v5: E is split into E and E-cache. Gemini's E review verdict was CHANGE FIRST (three BLOCKs E-01..E-03, two SHOULD-FIX, one NIT). Some claims and line numbers were spot-checked; see "Verified this pass".
 
@@ -8,7 +8,7 @@ Change from v5: E is split into E and E-cache. Gemini's E review verdict was CHA
 (b) Near-miss hour shadows are KEPT. Port the two hour near-miss `shadow=True` recordings (server.py:2959-2974) into the worker hour job (`HourPickScheduler._tick`, internal/council/pick_scheduler.py:500-552) and lower the default `HOUR_PICK_REFRESH_MINUTES` from 180 to about 60 (pick_scheduler.py:31). Gemini E-02 BLOCK applies to this change.
 (c) Smaller Gemini items are folded in. E-04 into E. E-05 part 1 (pick_scheduler.py:550) into E, part 2 (server.py:3454 `str(exc)`) into A's sanitize family. E-06 into D3.
 (d) No `HOUR_PICK_REFRESH_MINUTES` override in fly.toml at 303a132: only `HOUR_PICK_CACHE_SECONDS = "60"` at fly.toml:80 [RE: `git show 303a132:fly.toml | grep -n HOUR_PICK` returned only line 80; `git grep HOUR_PICK_REFRESH_MINUTES 303a132` hits only pick_scheduler.py:31,459,588 and internal/liveness.py:112,116; PARENT verified the same]. Live Fly secrets and env are NOT verified.
-Carried from v5 (unchanged, owner may veto):
+Carried from v5 (unchanged; the owner delegated A only, see Decisions):
 - A: remove POST /api/scenario-memory (owner delegated; on merit).
 - C: C1 and C2 merge before C. F5-4 is dropped from C.
 
