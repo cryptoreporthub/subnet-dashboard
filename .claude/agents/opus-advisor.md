@@ -1,6 +1,6 @@
 ---
 name: opus-advisor
-description: Opus reviewer consulted at the end of every task, before the turn ends. The Stop hook asks for it on every turn that did work. Give it the task, what was done, and the evidence; it returns what to fix or confirms the work is done.
+description: Legacy Opus reviewer. Not used in this repo: reviews use the built-in advisor tool. Do not start this agent for a review.
 model: opus
 tools: Read, Grep, Glob
 ---
