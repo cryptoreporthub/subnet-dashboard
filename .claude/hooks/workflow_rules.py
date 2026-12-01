@@ -159,7 +159,7 @@ def subagent_verdict(tool_input: dict) -> str | None:
         return None
     # A Sonnet-pinned agent stays on Sonnet: Haiku is for basic work, and those
     # calls use a general-purpose or Explore subagent with model: haiku.
-    if agent in SONNET_AGENTS:
+    if agent in SONNET_AGENTS and (model == "haiku" or model.startswith("claude-haiku")):
         return (
             f"Denied: `{agent}` runs on Sonnet only. For basic work, use a "
             "general-purpose or Explore subagent with model: haiku."
