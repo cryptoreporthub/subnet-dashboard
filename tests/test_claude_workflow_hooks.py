@@ -64,6 +64,12 @@ def test_prompt_mode_says_when_to_bring_in_gemini():
     assert "Time for Gemini" in context
 
 
+def test_prompt_mode_requires_gemini_before_every_merge():
+    """Every PR needs a Gemini review of its final head before merge, however small."""
+    context = run_hook("prompt", {"prompt": "hi"})["hookSpecificOutput"]["additionalContext"]
+    assert "final head before any merge" in context
+
+
 @pytest.mark.parametrize("agent", ["pstack-worker"])
 def test_agents_quote_the_same_gemini_items(agent):
     """The worker carries the hook's own list, so the two copies can't drift."""
