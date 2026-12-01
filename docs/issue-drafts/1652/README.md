@@ -1,4 +1,4 @@
-# FINAL drafts v6: #1652 split. Pin: 303a132e7fb5ba369a1710c42f972c0c6485ee45
+# Drafts: #1652 split. Pin: 303a132e7fb5ba369a1710c42f972c0c6485ee45
 Status: HELD. Draft PR #1662 (branch claude/issue-drafts-1652-clean; replaces closed #1661). Nothing is filed. The Gemini set-review prompt is posted on draft PR #1662 (comment 7303410921). File only on the user's go.
 Provenance tags: [RE] re-read at the pin with `git show 303a132:<path>` or `git grep -n <pat> 303a132`. [GEM] Gemini's claim (E review, comment 7302225974; earlier A/B review 7301009062). [NEW] proposed here. [PARENT] verified by the parent session, not re-run here. [INFERRED] reasoned from code, not run.
 Change from the earlier draft: E is split into E and E-cache. Gemini's E review verdict was CHANGE FIRST (three BLOCKs E-01..E-03, two SHOULD-FIX, one NIT). Some claims and line numbers were spot-checked; see "Verified this pass".
