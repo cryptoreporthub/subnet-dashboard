@@ -66,7 +66,7 @@ def test_prompt_mode_says_when_to_bring_in_gemini():
 
 @pytest.mark.parametrize("agent", ["pstack-worker"])
 def test_agents_quote_the_same_gemini_items(agent):
-    """The advisor and the worker carry the hook's own list, so the three copies can't drift."""
+    """The worker carries the hook's own list, so the two copies can't drift."""
     text = (SCRIPT.parent.parent / "agents" / f"{agent}.md").read_text()
     assert _gemini_items() in text
 
