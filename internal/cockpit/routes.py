@@ -95,7 +95,7 @@ def _build_sections_payload_sync() -> dict:
 
 
 async def _build_sections_payload() -> dict:
-    # get_cockpit_sections() -> _build_council_picks() -> select_hourly_pick()
+    # get_cockpit_sections() -> _build_council_picks() -> summarize_picks_lite()
     # scores the full subnet universe synchronously. A live py-spy dump caught
     # this exact call (via the SSE stream below) holding the event loop in
     # production — dispatch off-thread with a bounded wait, same pattern as
