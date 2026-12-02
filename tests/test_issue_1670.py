@@ -66,6 +66,30 @@ def test_post_under_council_is_not_public_cached():
     assert "public" not in cc
 
 
+def test_chat_context_falls_back_to_last_record(monkeypatch):
+    monkeypatch.setattr(chat_service, "_CHAT_CONTEXT_CACHE", {"at": 0.0, "ctx": None})
+    records = [
+        {"date": "2020-01-01", "pick": "oldest"},
+        {"date": "2021-06-01", "pick": "last"},
+    ]
+    monkeypatch.setattr(chat_service, "_safe_load_json", lambda *_a, **_k: records)
+    ctx = chat_service.build_chat_context()
+    assert ctx["daily_pick"]["pick"] == "last"
+
+
+def test_investigate_ask_invalid_body_is_422():
+    with TestClient(app) as client:
+        response = client.post("/api/investigate/ask", json={})
+    assert response.status_code == 422
+
+
+def test_cached_json_get_keeps_security_headers():
+    with TestClient(app) as client:
+        response = client.get("/api/registry")
+    assert response.status_code == 200
+    assert response.headers.get("x-content-type-options") == "nosniff"
+
+
 def test_normal_get_still_public_cached():
     with TestClient(app) as client:
         response = client.get("/api/registry")

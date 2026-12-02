@@ -7,7 +7,8 @@ import os
 from typing import Any, Callable, List, Optional
 
 from fastapi import APIRouter, Query, Request
-from pydantic import BaseModel, Field
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field, ValidationError
 
 from internal.investigation.service import (
     build_investigation_report,
@@ -93,7 +94,10 @@ async def api_investigate_ask(request: Request):
         payload = {}
     if not isinstance(payload, dict):
         payload = {}
-    ask_in = InvestigateAskIn.model_validate(payload)
+    try:
+        ask_in = InvestigateAskIn.model_validate(payload)
+    except ValidationError as exc:
+        return JSONResponse({"detail": exc.errors()}, status_code=422)
 
     def _work():
         return build_investigation_report(ask_in.question, netuid=ask_in.netuid, wallet=ask_in.wallet)
