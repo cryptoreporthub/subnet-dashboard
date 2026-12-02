@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime, timezone
 from functools import lru_cache
 from typing import Any, Dict, List, Optional
 
 from message_intel.models import Database
+
+logger = logging.getLogger(__name__)
 
 DB_PATH = os.environ.get("MESSAGE_INTEL_DB", "data/message_intel.db")
 
@@ -85,8 +88,9 @@ def live_stats(db: Optional[Database] = None) -> Dict[str, Any]:
             last_row = conn.execute(
                 "SELECT timestamp FROM messages ORDER BY id DESC LIMIT 1"
             ).fetchone()
-    except Exception as exc:
-        return {"ok": False, "error": str(exc), "total_messages": 0}
+    except Exception:
+        logger.exception("message_intel live_stats: store read failed")
+        return {"ok": False, "error": "unavailable", "total_messages": 0}
 
     channels: List[Dict[str, Any]] = []
     for row in by_source:

@@ -23,8 +23,8 @@ def summarize_message_intel() -> Dict[str, Any]:
 
     if not stats.get("ok"):
         parts.append(
-            f"Message-intel store is unavailable ({stats.get('error', 'unknown error')}); "
-            "ingest endpoints will report the upstream failure instead of faking chatter."
+            "Message-intel store is temporarily unavailable; ingest endpoints "
+            "report upstream failure instead of faking chatter."
         )
         parts.append(
             "Configure TELEGRAM_API_ID/TELEGRAM_API_HASH or DISCORD_BOT_TOKEN to enable "
