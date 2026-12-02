@@ -238,8 +238,15 @@ def summarize_picks_lite() -> Dict[str, Any]:
         from internal.council.daily_pick_engine import _find_today, _load
 
         daily = _find_today(_load()) or {}
-    except Exception as exc:
-        return _sentences([f"Pick snapshot unavailable: {exc}"], degraded=True)
+    except Exception:
+        logger.exception("summarize_picks_lite: pick snapshot load failed")
+        return _sentences(
+            [
+                "Pick snapshot is temporarily unavailable — council hour and daily "
+                "picks cannot load from the current on-disk snapshot.",
+            ],
+            degraded=True,
+        )
 
     parts: List[str] = []
     pick = daily.get("pick") if isinstance(daily, dict) else None

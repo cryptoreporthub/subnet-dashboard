@@ -409,8 +409,9 @@ def live_stats() -> Dict[str, Any]:
     """Aggregate counters for summaries."""
     try:
         ladder = get_ladder_snapshot()
-    except PumpEngineUnavailable as exc:
-        return {"ok": False, "error": str(exc)}
+    except PumpEngineUnavailable:
+        logger.exception("pump_tracker live_stats: ladder snapshot unavailable")
+        return {"ok": False, "error": "unavailable"}
 
     from collections import Counter
 

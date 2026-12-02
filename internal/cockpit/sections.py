@@ -91,6 +91,13 @@ def _build_council_picks() -> Dict[str, Any]:
 
         raw = summarize_picks_lite()
         summary = _summary_text(raw)
+        if raw.get("degraded"):
+            return _empty_copy(
+                "council_picks",
+                summary
+                or "Council hour and daily picks are not available from the current subnet snapshot.",
+                status="unavailable",
+            )
         if not summary or "could not load" in summary.lower():
             return _empty_copy(
                 "council_picks",
@@ -101,7 +108,7 @@ def _build_council_picks() -> Dict[str, Any]:
         return _live_section("council_picks", summary, {"sentences": len(raw.get("sentences") or [])})
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section council_picks failed")
         return _empty_copy(
             "council_picks",
@@ -119,7 +126,7 @@ def _build_judges() -> Dict[str, Any]:
         return _live_section("judges", summary, {"judges": ("oracle", "echo", "pulse")})
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section judges failed")
         return _empty_copy(
             "judges",
@@ -146,7 +153,7 @@ def _build_learning_loop() -> Dict[str, Any]:
         return _live_section("learning_loop", summary, metrics)
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section learning_loop failed")
         return _empty_copy(
             "learning_loop",
@@ -204,7 +211,7 @@ def _build_predictions() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section predictions failed")
         return _empty_copy(
             "predictions",
@@ -237,7 +244,7 @@ def _build_scenario_memory() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section scenario_memory failed")
         return _empty_copy(
             "scenario_memory",
@@ -277,7 +284,7 @@ def _build_pump_ladder() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section pump_ladder failed")
         return _empty_copy(
             "pump_ladder",
@@ -319,7 +326,7 @@ def _build_pump_tracker() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section pump_tracker failed")
         return _empty_copy(
             "pump_tracker",
@@ -350,7 +357,7 @@ def _build_trace() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section trace failed")
         return _empty_copy(
             "trace",
@@ -383,7 +390,7 @@ def _build_message_intel() -> Dict[str, Any]:
         return _live_section("message_intel", summary, metrics)
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section message_intel failed")
         return _empty_copy(
             "message_intel",
@@ -427,7 +434,7 @@ def _build_mindmap_trail() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section mindmap_trail failed")
         return _empty_copy(
             "mindmap_trail",
@@ -469,7 +476,7 @@ def _build_rotation() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section rotation failed")
         return _empty_copy(
             "rotation",
@@ -525,7 +532,7 @@ def _build_soul_map() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section soul_map failed")
         return _empty_copy(
             "soul_map",

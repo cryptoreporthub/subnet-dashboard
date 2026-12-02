@@ -20,8 +20,8 @@ def summarize_pump_tracker() -> Dict[str, Any]:
 
     if not stats.get("ok"):
         parts.append(
-            f"Pump tracker engine is unavailable ({stats.get('error', 'unknown')}); "
-            "ladder endpoints return a clear degraded response instead of a 500."
+            "Pump tracker engine is temporarily unavailable; ladder endpoints "
+            "return a clear degraded response instead of a 500."
         )
         parts.append(
             "The panel reads Agent A's internal.pump ladder when present and otherwise "
