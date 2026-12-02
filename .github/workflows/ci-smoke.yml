@@ -97,6 +97,7 @@ jobs:
             tests/test_cockpit_picks_state.py \
             tests/test_cockpit_sections_issue_1663.py \
             tests/test_cockpit_sections_issue_1665.py \
+            tests/test_issue_1670.py \
             tests/test_top_picks_snapshot_read.py \
             tests/test_dpick_shortlist.py \
             tests/test_build_cost.py \

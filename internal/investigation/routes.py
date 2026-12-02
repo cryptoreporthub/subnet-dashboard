@@ -85,7 +85,16 @@ async def api_owner_check(netuid: int, wallets: str = Query("", description="Com
     return await _offload(_work, label="investigate-owner-check")
 
 
-@investigation_router.post("/api/investigate/ask")
+@investigation_router.post(
+    "/api/investigate/ask",
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {"application/json": {"schema": InvestigateAskIn.model_json_schema()}},
+        }
+    },
+    responses={422: {"description": "Invalid request body"}},
+)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_investigate_ask(request: Request):
     try:
