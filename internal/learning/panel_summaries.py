@@ -195,9 +195,13 @@ def summarize_picks() -> Dict[str, Any]:
         ctx = {"tao_change_24h": 0.0, "weights": load_weights()}
         hour_pick = select_hourly_pick(subnets, ctx) if subnets else {}
         daily = get_or_create_today_pick(subnets, ctx)
-    except Exception as exc:
+    except Exception:
+        logger.exception("summarize_picks: pick engine load failed")
         return _sentences(
-            [f"Pick engine could not load live state: {exc}"],
+            [
+                "Pick engine could not load live state — council hour and daily "
+                "picks are temporarily unavailable.",
+            ],
             degraded=True,
         )
 

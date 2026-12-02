@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from unittest.mock import patch
 
-import pytest
 from fastapi.testclient import TestClient
 
 from server import app
@@ -64,13 +63,22 @@ def test_pump_tracker_leak_secret_not_in_cockpit_sections():
 
 
 def test_message_intel_leak_secret_not_in_cockpit_sections():
-    from internal.message_intel.store import reset_db_cache
+    from message_intel.models import Database
+
+    from internal.message_intel.store import get_db, live_stats, reset_db_cache
 
     reset_db_cache()
-    with patch(
-        "internal.message_intel.store.get_db",
+    get_db()  # warm lru cache before patching _connection (init needs a real connection)
+    with patch.object(
+        Database,
+        "_connection",
         side_effect=RuntimeError(_SECRET),
     ):
+        stats = live_stats()
+        assert stats.get("ok") is False
+        assert stats.get("error") == "unavailable"
+        assert _SECRET not in str(stats)
+
         payload = _sections_via_http()
     body = json.dumps(payload)
     assert _SECRET not in body
