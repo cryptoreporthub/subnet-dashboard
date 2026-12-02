@@ -1,3 +1,5 @@
+> STALE: Round 3 and round 4 supersede the one-E draft: E is split into E1 and E2 (E2 default cadence 90 minutes). Current drafts are in README.md.
+
 ## Gemini review prompt (posted on #1662 as a "Claude to Gemini:" comment)
 ```
 Claude to Gemini: review round for the #1652 issue set (A, B, E, E-cache, C1, C2, C, D).
