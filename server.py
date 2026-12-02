@@ -18,6 +18,7 @@ configure_app_logging()
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from starlette.responses import Response as StarletteResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -640,6 +641,30 @@ _ALLOWED_ORIGINS = frozenset(
 )
 
 
+def _status_from_json_bytes(body) -> str | None:
+    try:
+        payload = json.loads(body)
+    except (TypeError, ValueError, UnicodeDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    status = payload.get("status")
+    return status if isinstance(status, str) else None
+
+
+async def _buffered_body(response) -> bytes:
+    body = getattr(response, "body", None)
+    if body:
+        return body if isinstance(body, (bytes, bytearray)) else bytes(body)
+    iterator = getattr(response, "body_iterator", None)
+    if iterator is None:
+        return b""
+    chunks = []
+    async for chunk in iterator:
+        chunks.append(chunk if isinstance(chunk, (bytes, bytearray)) else bytes(chunk))
+    return b"".join(chunks)
+
+
 @app.middleware("http")
 async def add_cors_headers(request: Request, call_next):
     """Allow dashboard embedding and expose route timing for dashboard waterfalls."""
@@ -674,7 +699,22 @@ async def add_cors_headers(request: Request, call_next):
         cache_ttl is not None
         and not response.headers.get("cache-control")
         and 200 <= response.status_code < 300
+        and request.method in ("GET", "HEAD")
     ):
+        content_type = (response.headers.get("content-type") or "").lower()
+        if "json" in content_type:
+            body = await _buffered_body(response)
+            if _status_from_json_bytes(body) in ("error", "degraded"):
+                response.headers["Cache-Control"] = "no-store"
+            else:
+                response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"
+            return StarletteResponse(
+                content=body,
+                status_code=response.status_code,
+                headers=dict(response.headers),
+                media_type=response.media_type,
+                background=getattr(response, "background", None),
+            )
         response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"
     elif path.startswith("/static/"):
         if path.endswith((".js", ".css")):
