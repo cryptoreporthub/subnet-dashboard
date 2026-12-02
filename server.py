@@ -708,13 +708,14 @@ async def add_cors_headers(request: Request, call_next):
                 response.headers["Cache-Control"] = "no-store"
             else:
                 response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"
-            response = StarletteResponse(
+            rebuilt = StarletteResponse(
                 content=body,
                 status_code=response.status_code,
-                headers=dict(response.headers),
                 media_type=response.media_type,
                 background=getattr(response, "background", None),
             )
+            rebuilt.raw_headers = list(response.raw_headers)
+            response = rebuilt
         else:
             response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"
     elif path.startswith("/static/"):
