@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Query, Request
 from starlette.concurrency import run_in_threadpool
 
+from internal.api_errors import public_error
 from internal.message_intel import engine
 from internal.message_intel.entitlements import entitlement_from_request, entitlement_payload
 from internal.message_intel.summary import summarize_message_intel
@@ -86,15 +87,12 @@ async def api_message_intel_ingest(request: Request):
         # SQLite writes + NLP under the listener's write lock — an ingest burst
         # wedging this POST must not take the event loop (and /health) with it.
         return await run_in_threadpool(_ingest)
-    except engine.MessageIntelUnavailable as exc:
-        from internal.api_errors import public_error
-
-        return public_error(exc, code="message_intel_unavailable", log="message-intel ingest unavailable")
-    except Exception as exc:
-        logger.error("message-intel ingest failed: %s", exc)
-        from internal.api_errors import public_error
-
-        return public_error(exc, code="ingest_failed", log="message-intel ingest failed")
+    except engine.MessageIntelUnavailable:
+        logger.exception("message-intel ingest unavailable")
+        return public_error("message_intel_unavailable")
+    except Exception:
+        logger.exception("message-intel ingest failed")
+        return public_error("ingest_failed")
 
 
 @message_intel_router.get("/api/message-intel")
@@ -226,11 +224,9 @@ async def api_message_intel_list(
 async def api_message_intel_detail(msg_id: int):
     try:
         return await run_in_threadpool(engine.get_message_detail, msg_id)
-    except Exception as exc:
-        logger.error("message-intel detail failed: %s", exc)
-        from internal.api_errors import public_error
-
-        return public_error(exc, code="detail_failed", log="message-intel detail failed")
+    except Exception:
+        logger.exception("message-intel detail failed")
+        return public_error("detail_failed")
 
 
 @message_intel_router.get("/api/message-intel/chatter")

@@ -438,6 +438,16 @@ async def _lifespan(app: FastAPI):
 
 app = FastAPI(title="Subnet Dashboard", lifespan=_lifespan)
 
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+    return JSONResponse(
+        status_code=500,
+        content={"status": "error", "error": "internal_error"},
+    )
+
+
 try:
     from internal.load_shed import mount_load_shed
 
@@ -3342,14 +3352,14 @@ async def api_daily_pick(full: bool = False):
         ):
             return last
         return _daily_pick_timeout_hold()
-    except Exception as e:
-        logger.error("Error fetching daily pick: %s", e)
+    except Exception:
+        logger.exception("Error fetching daily pick")
         return _attach_daily_pick_meta(
             {
                 "status": "error",
                 "date": datetime.now(timezone.utc).date().isoformat(),
                 "action": "HOLD",
-                "reason": str(e),
+                "reason": "Today's pick is temporarily unavailable.",
                 "pick": None,
             }
         )

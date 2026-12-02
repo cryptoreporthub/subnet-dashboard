@@ -4029,7 +4029,7 @@
       return;
     }
     if (payload.status === 'error') {
-      root.innerHTML = '<p class="empty">Backtest unavailable: ' + esc(payload.error || 'error') + '</p>';
+      root.innerHTML = '<p class="empty">Backtest is temporarily unavailable — retry shortly.</p>';
       return;
     }
     var judges = payload.judges || {};
@@ -5310,6 +5310,9 @@
     if (!dailyPick || dailyPick.pick) return '';
     var act = String(dailyPick.action || 'HOLD').toUpperCase();
     if (act !== 'HOLD' && act !== 'NONE' && act !== '') return '';
+    if (String(dailyPick.status || '').toLowerCase() === 'error') {
+      return "Today's pick is temporarily unavailable.";
+    }
     var line = '';
     if (dailyPick.reason) line = String(dailyPick.reason).trim();
     if (!line && dailyPick.brief && dailyPick.brief.trigger) {
