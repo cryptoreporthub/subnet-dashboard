@@ -445,6 +445,7 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSON
     return JSONResponse(
         status_code=500,
         content={"status": "error", "error": "internal_error"},
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -3486,8 +3487,34 @@ if _restless_sdk is not None:
                 "api_key": _restless_client.mask(request.header("authorization")),
             }
 
+        class _RestlessOncePerRequest:
+            """Stop restless-sdk<=0.1.1 from re-running the app when an exception is re-raised.
+
+            Starlette's ServerErrorMiddleware re-raises after sending the 500; restless's
+            fail-open path catches that and calls the app again on the same request.
+            """
+
+            def __init__(self, inner):
+                self._inner = inner
+
+            async def __call__(self, scope, receive, send):
+                if scope.get("type") != "http":
+                    await self._inner(scope, receive, send)
+                    return
+                if scope.get("_restless_app_invoked"):
+                    orig = scope.get("_restless_app_exc")
+                    if orig is not None:
+                        raise orig
+                    return
+                scope["_restless_app_invoked"] = True
+                try:
+                    await self._inner(scope, receive, send)
+                except Exception as exc:
+                    scope["_restless_app_exc"] = exc
+                    raise
+
         _restless_inner_app = app
-        _restless_asgi = _restless_client.asgi(_restless_inner_app)
+        _restless_asgi = _restless_client.asgi(_RestlessOncePerRequest(_restless_inner_app))
 
         class _RestlessOutermostASGI:
             """Outermost capture layer; delegate attrs (e.g. routes) to the FastAPI stack."""

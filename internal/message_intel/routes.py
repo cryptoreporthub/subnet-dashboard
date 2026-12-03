@@ -87,8 +87,8 @@ async def api_message_intel_ingest(request: Request):
         # SQLite writes + NLP under the listener's write lock — an ingest burst
         # wedging this POST must not take the event loop (and /health) with it.
         return await run_in_threadpool(_ingest)
-    except engine.MessageIntelUnavailable:
-        logger.exception("message-intel ingest unavailable")
+    except engine.MessageIntelUnavailable as exc:
+        logger.warning("message-intel ingest unavailable: %s", exc)
         return public_error("message_intel_unavailable")
     except Exception:
         logger.exception("message-intel ingest failed")

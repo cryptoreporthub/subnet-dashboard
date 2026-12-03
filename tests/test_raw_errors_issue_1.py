@@ -110,3 +110,37 @@ def test_unhandled_exception_safety_net_returns_fixed_json_500():
         app.router.routes[:] = [
             r for r in app.router.routes if getattr(r, "path", None) != route_path
         ]
+
+
+def test_unhandled_exception_runs_and_logs_exactly_once(caplog):
+    import logging
+
+    route_path = "/__test_unhandled_once_issue_1"
+    calls = {"n": 0}
+
+    def _boom():
+        calls["n"] += 1
+        raise RuntimeError(_SECRET)
+
+    app.add_api_route(route_path, _boom, methods=["GET"])
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        with caplog.at_level(logging.ERROR, logger="server"):
+            resp = client.get(route_path)
+        assert resp.status_code == 500
+        assert resp.json() == {"status": "error", "error": "internal_error"}
+        assert resp.headers.get("cache-control") == "no-store"
+        assert calls["n"] == 1
+        matching = [
+            r
+            for r in caplog.records
+            if r.name == "server"
+            and f"Unhandled exception on GET {route_path}" in r.getMessage()
+            and r.exc_info is not None
+        ]
+        assert len(matching) == 1
+    finally:
+        app.router.routes[:] = [
+            r for r in app.router.routes if getattr(r, "path", None) != route_path
+        ]
+
