@@ -78,24 +78,28 @@ def _normalize_event(row: Dict[str, Any], netuid: Optional[int] = None) -> Dict[
 def _init_cache_db() -> None:
     os.makedirs(os.path.dirname(CACHE_DB) or ".", exist_ok=True)
     conn = sqlite3.connect(CACHE_DB)
-    conn.execute(
-        """CREATE TABLE IF NOT EXISTS investigation_cache (
-            cache_key TEXT PRIMARY KEY,
-            payload TEXT NOT NULL,
-            cached_at REAL NOT NULL
-        )"""
-    )
-    conn.commit()
-    conn.close()
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS investigation_cache (
+                cache_key TEXT PRIMARY KEY,
+                payload TEXT NOT NULL,
+                cached_at REAL NOT NULL
+            )"""
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _cache_get(key: str) -> Optional[Dict[str, Any]]:
     try:
         conn = sqlite3.connect(CACHE_DB)
-        row = conn.execute(
-            "SELECT payload, cached_at FROM investigation_cache WHERE cache_key = ?", (key,)
-        ).fetchone()
-        conn.close()
+        try:
+            row = conn.execute(
+                "SELECT payload, cached_at FROM investigation_cache WHERE cache_key = ?", (key,)
+            ).fetchone()
+        finally:
+            conn.close()
         if not row:
             return None
         payload, cached_at = row
@@ -110,12 +114,14 @@ def _cache_set(key: str, data: Dict[str, Any]) -> None:
     try:
         _init_cache_db()
         conn = sqlite3.connect(CACHE_DB)
-        conn.execute(
-            "INSERT OR REPLACE INTO investigation_cache (cache_key, payload, cached_at) VALUES (?, ?, ?)",
-            (key, json.dumps(data), time.time()),
-        )
-        conn.commit()
-        conn.close()
+        try:
+            conn.execute(
+                "INSERT OR REPLACE INTO investigation_cache (cache_key, payload, cached_at) VALUES (?, ?, ?)",
+                (key, json.dumps(data), time.time()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
     except Exception as exc:
         logger.debug("investigation cache write failed: %s", exc)
 
