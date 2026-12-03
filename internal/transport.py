@@ -7,8 +7,10 @@ touching server.py.
 
 Two differences from #894, both intentional:
 
-- GZip skips /api/simivision/chat: with stream=true it returns an SSE
-  StreamingResponse, and gzip buffering would stall per-event flushing.
+- GZip skips SSE, by path (/api/simivision/chat and /api/cockpit/stream)
+  and by response content type (text/event-stream). With stream=true these
+  return SSE StreamingResponses, and gzip buffering would stall per-event
+  flushing.
 - Immutable caching applies ONLY to the assets fingerprinted by
   internal/static_version.py (the STATIC_V token). Everything else under
   /static/* keeps its existing conservative cache headers, so an unlisted
@@ -21,6 +23,9 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.middleware.gzip import GZipResponder
 
 _IMMUTABLE = "public, max-age=31536000, immutable"
+# Skips gzip for every response on these paths, not only SSE, so a large
+# non-SSE body here goes out uncompressed. The content-type check is the
+# backstop for everything else.
 _SSE_PATHS = ("/api/simivision/chat", "/api/cockpit/stream")
 
 
