@@ -174,6 +174,12 @@ def test_1675_wallet_outage_is_not_success(cache_db, monkeypatch):
     assert inv._cache_get("wallet:W1:50") is None
 
 
+def test_1675_trace_wallet_flow_outage_is_not_success(cache_db, monkeypatch):
+    _all_none_upstream(monkeypatch)
+    assert inv.trace_wallet_flow("W1")["status"] != "success"
+    assert inv._cache_get("flow:W1::50") is None
+
+
 # ---- Claim 3: StreamingResponse through add_cors_headers --------------------
 # Behavioural guard on production code (the test-gap itself lives in test_issue_1670.py).
 
