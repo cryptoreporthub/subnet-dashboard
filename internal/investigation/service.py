@@ -75,20 +75,17 @@ def _normalize_event(row: Dict[str, Any], netuid: Optional[int] = None) -> Dict[
     }
 
 
-def _init_cache_db() -> None:
+def _open_cache() -> sqlite3.Connection:
     os.makedirs(os.path.dirname(CACHE_DB) or ".", exist_ok=True)
     conn = sqlite3.connect(CACHE_DB)
-    try:
-        conn.execute(
-            """CREATE TABLE IF NOT EXISTS investigation_cache (
-                cache_key TEXT PRIMARY KEY,
-                payload TEXT NOT NULL,
-                cached_at REAL NOT NULL
-            )"""
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS investigation_cache (
+            cache_key TEXT PRIMARY KEY,
+            payload TEXT NOT NULL,
+            cached_at REAL NOT NULL
+        )"""
+    )
+    return conn
 
 
 def _cache_get(key: str) -> Optional[Dict[str, Any]]:
@@ -112,8 +109,7 @@ def _cache_get(key: str) -> Optional[Dict[str, Any]]:
 
 def _cache_set(key: str, data: Dict[str, Any]) -> None:
     try:
-        _init_cache_db()
-        conn = sqlite3.connect(CACHE_DB)
+        conn = _open_cache()
         try:
             conn.execute(
                 "INSERT OR REPLACE INTO investigation_cache (cache_key, payload, cached_at) VALUES (?, ?, ?)",
