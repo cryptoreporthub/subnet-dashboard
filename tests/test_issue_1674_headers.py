@@ -147,6 +147,25 @@ def test_get_json_cache_rebuild_sets_cache_control_and_content_length():
     assert out.headers["content-length"] == str(len(out.body))
 
 
+def test_head_matches_get_cache_control_for_uncacheable_json():
+    route_app = server.app
+    payload = {"status": "degraded", "error": "upstream timeout", "data": []}
+
+    async def probe():
+        return JSONResponse(payload)
+
+    route_app.add_api_route("/api/stats/probe_head_1674", probe, methods=["GET", "HEAD"])
+    try:
+        client = TestClient(route_app)
+        get = client.get("/api/stats/probe_head_1674")
+        head = client.head("/api/stats/probe_head_1674")
+    finally:
+        route_app.router.routes.pop()
+    assert get.headers["cache-control"] == "no-store"
+    assert head.headers["cache-control"] == get.headers["cache-control"]
+    assert head.headers["content-length"] == get.headers["content-length"]
+
+
 def test_sse_chunks_are_forwarded_before_stream_ends():
     # Direct ASGI call: the first event must reach send() while the app is
     # still running, and nothing may be content-encoded.

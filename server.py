@@ -736,8 +736,8 @@ async def add_cors_headers(request: Request, call_next):
         and request.method in ("GET", "HEAD")
     ):
         content_type = (response.headers.get("content-type") or "").lower()
-        # Rebuild only full GET JSON bodies: HEAD keeps its own Content-Length, 204 has no body.
-        if "json" in content_type and request.method == "GET" and response.status_code != 204:
+        # Inspect GET and HEAD JSON bodies alike; HEAD keeps its own Content-Length, 204 has no body.
+        if "json" in content_type and response.status_code != 204:
             body = await _buffered_body(response)
             if _is_uncacheable_json_bytes(body):
                 response.headers["Cache-Control"] = "no-store"
@@ -752,9 +752,11 @@ async def add_cors_headers(request: Request, call_next):
             rebuilt.raw_headers = [
                 (k, v)
                 for k, v in response.raw_headers
-                if k.lower() not in (b"content-length", b"transfer-encoding")
+                if k.lower() != b"transfer-encoding"
+                and not (request.method == "GET" and k.lower() == b"content-length")
             ]
-            rebuilt.headers["content-length"] = str(len(body))
+            if request.method == "GET":
+                rebuilt.headers["content-length"] = str(len(body))
             response = rebuilt
         else:
             response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"
