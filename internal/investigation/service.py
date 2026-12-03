@@ -78,6 +78,7 @@ def _normalize_event(row: Dict[str, Any], netuid: Optional[int] = None) -> Dict[
 def _open_cache() -> sqlite3.Connection:
     os.makedirs(os.path.dirname(CACHE_DB) or ".", exist_ok=True)
     conn = sqlite3.connect(CACHE_DB)
+    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS investigation_cache (
             cache_key TEXT PRIMARY KEY,
