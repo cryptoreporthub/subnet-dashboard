@@ -124,7 +124,7 @@
     if (payload.status === "error") {
       body.innerHTML =
         '<p class="subnet-report__empty" role="alert">' +
-        esc(payload.error || "Report generation failed.") +
+        "Report generation failed — retry shortly." +
         "</p>";
       return;
     }

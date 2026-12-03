@@ -365,8 +365,11 @@ def test_server_predictions_resolved_endpoint(nudge_spy, monkeypatch):
         json.dump({"29": {"candles": candles}}, f)
 
     resp = client.get("/api/predictions/resolved?resolve=1")
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["triggered_resolution"] is True
-    assert len(body["resolved"]) == 1
-    assert body["resolved"][0]["outcome"] == "hit"
+    assert resp.status_code == 400
+    assert "POST /api/predictions/resolver/run" in resp.json()["detail"]
+
+    resp_bare = client.get("/api/predictions/resolved")
+    assert resp_bare.status_code == 200
+    body_bare = resp_bare.json()
+    assert body_bare.get("triggered_resolution") is False
+    assert body_bare.get("resolved") == []
