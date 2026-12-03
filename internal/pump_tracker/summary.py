@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from internal.pump.constants import PHASE_ORDER
 from internal.pump_tracker.adapter import live_stats
@@ -13,9 +13,10 @@ def _sentences(parts: List[str]) -> Dict[str, Any]:
     return {"text": text, "sentences": [p.strip() for p in parts if p and p.strip()]}
 
 
-def summarize_pump_tracker() -> Dict[str, Any]:
+def summarize_pump_tracker(stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Return 3–4 sentences from live pump-tracker ladder state."""
-    stats = live_stats()
+    if stats is None:
+        stats = live_stats()
     parts: List[str] = []
 
     if not stats.get("ok"):

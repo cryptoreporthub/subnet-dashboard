@@ -296,9 +296,9 @@ def _build_pump_tracker() -> Dict[str, Any]:
         from internal.pump_tracker.adapter import live_stats
         from internal.pump_tracker.summary import summarize_pump_tracker
 
-        raw = summarize_pump_tracker()
-        summary = _summary_text(raw)
         stats = live_stats()
+        raw = summarize_pump_tracker(stats=stats)
+        summary = _summary_text(raw)
         if not stats.get("ok"):
             return _empty_copy(
                 "pump_tracker",
@@ -370,9 +370,9 @@ def _build_message_intel() -> Dict[str, Any]:
         from internal.message_intel.store import live_stats
         from internal.message_intel.summary import summarize_message_intel
 
-        raw = summarize_message_intel()
-        summary = _summary_text(raw)
         stats = live_stats()
+        raw = summarize_message_intel(stats=stats)
+        summary = _summary_text(raw)
 
         if not stats.get("ok"):
             return _empty_copy("message_intel", summary, status="unavailable")

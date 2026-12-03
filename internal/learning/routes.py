@@ -1192,8 +1192,8 @@ async def api_learning_rebalance_weights(
         _learning_snapshot_cache["at"] = 0.0
         return {"status": "success", "data": result}
     except Exception as exc:
-        logger.error("rebalance-weights failed: %s", exc)
-        raise HTTPException(status_code=500, detail=public_error(exc, code="rebalance_failed")["error"]) from exc
+        logger.exception("rebalance-weights failed")
+        raise HTTPException(status_code=500, detail=public_error("rebalance_failed")["error"]) from exc
 
 
 @learning_router.post("/api/learning/backfill-expert-attribution")
@@ -1211,10 +1211,10 @@ async def api_backfill_expert_attribution(
             _learning_snapshot_cache["at"] = 0.0
         return {"status": "success", "data": result}
     except Exception as exc:
-        logger.error("backfill-expert-attribution failed: %s", exc)
+        logger.exception("backfill-expert-attribution failed")
         raise HTTPException(
             status_code=500,
-            detail=public_error(exc, code="expert_backfill_failed")["error"],
+            detail=public_error("expert_backfill_failed")["error"],
         ) from exc
 
 
@@ -1578,8 +1578,9 @@ async def api_learning_trigger(request: Request):
     if scheduler is not None:
         try:
             cycle = scheduler.run_once()
-        except Exception as exc:
-            cycle = {"ok": False, **public_error(exc, code="resolver_cycle_failed")}
+        except Exception:
+            logger.exception("Manual learning trigger resolver cycle failed")
+            cycle = {"ok": False, **public_error("resolver_cycle_failed")}
 
     return {
         "status": "success",
@@ -1605,9 +1606,9 @@ async def api_predictions_resolver_run(request: Request):
     try:
         result = scheduler.run_once()
         return {"status": "success", "data": result}
-    except Exception as exc:
-        logger.warning("Manual prediction resolver run failed: %s", exc)
-        return {"status": "error", **public_error(exc, code="resolver_run_failed")}
+    except Exception:
+        logger.exception("Manual prediction resolver run failed")
+        return public_error("resolver_run_failed")
 
 
 @learning_router.post("/api/learning/pump-lead/recover")
@@ -1625,9 +1626,9 @@ async def api_pump_lead_recover(request: Request, dry_run: bool = False, hydrate
             dry_run=bool(dry_run), hydrate=bool(hydrate)
         )
         return {"status": "success", "data": summary}
-    except Exception as exc:
-        logger.warning("pump_lead recover failed: %s", exc)
-        return {"status": "error", **public_error(exc, code="pump_lead_recover_failed")}
+    except Exception:
+        logger.exception("pump_lead recover failed")
+        return public_error("pump_lead_recover_failed")
 
 
 @learning_router.get("/api/learning/pump-lead/train-status")
@@ -1660,9 +1661,9 @@ async def api_pump_lead_train(request: Request, dry_run: bool = True):
 
         summary = train_offline(dry_run=bool(dry_run))
         return {"status": "success", "data": summary}
-    except Exception as exc:
-        logger.warning("pump_lead train failed: %s", exc)
-        return {"status": "error", **public_error(exc, code="pump_lead_train_failed")}
+    except Exception:
+        logger.exception("pump_lead train failed")
+        return public_error("pump_lead_train_failed")
 
 
 @learning_router.get("/api/scenario-memory")
