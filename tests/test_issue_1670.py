@@ -176,3 +176,70 @@ def test_investigation_cache_query_closes_connection_on_raise(tmp_path, monkeypa
     with patch("sqlite3.connect", side_effect=_connect):
         assert investigation_service._cache_get("missing") is None
     assert closed["n"] >= 1
+
+
+def _get_through_cache_middleware(path, payload, extra_headers=()):
+    async def _call_next(_request):
+        resp = JSONResponse(payload, status_code=200)
+        for k, v in extra_headers:
+            resp.headers.append(k, v)
+        return resp
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": path,
+        "headers": [],
+        "query_string": b"",
+        "client": ("127.0.0.1", 12345),
+    }
+    return asyncio.run(add_cors_headers(Request(scope), _call_next))
+
+
+def test_failure_shapes_are_not_public_cached():
+    cases = [
+        ("/api/subnets", {"status": "timeout", "items": []}),
+        ("/api/judges", {"success": False, "error": "timeout", "judges": [], "count": 0}),
+        ("/api/judges", {"success": False, "error": "busy", "judges": [], "count": 0}),
+        ("/api/judges/82", {"error": "timeout", "netuid": 82}),
+        ("/api/learning-metrics", {"error": "timeout", "expert_weights": {}, "accuracy": 0.0}),
+        ("/api/council", {"status": "degraded"}),
+    ]
+    for path, payload in cases:
+        response = _get_through_cache_middleware(path, payload)
+        cc = (response.headers.get("cache-control") or "").lower()
+        assert "public" not in cc, (path, payload)
+        assert "no-store" in cc, (path, payload)
+
+
+def test_success_shape_with_empty_error_is_still_cached():
+    response = _get_through_cache_middleware("/api/judges", {"success": True, "error": None, "judges": []})
+    assert response.headers["cache-control"] == "public, max-age=120"
+
+
+def test_cache_rebuild_keeps_repeated_headers_and_correct_length():
+    response = _get_through_cache_middleware(
+        "/api/registry",
+        {"status": "success", "items": [1, 2, 3]},
+        extra_headers=[("set-cookie", "a=1; Path=/"), ("set-cookie", "b=2; Path=/")],
+    )
+    assert response.headers.getlist("set-cookie") == ["a=1; Path=/", "b=2; Path=/"]
+    assert response.headers["content-length"] == str(len(response.body))
+    assert response.headers.getlist("content-length") == [str(len(response.body))]
+
+
+def test_investigate_ask_422_is_documented_with_body_schema():
+    """The spec must describe the 422 body, and the real 422 must match it."""
+    with TestClient(app) as client:
+        spec = app.openapi()
+        resp_422 = spec["paths"]["/api/investigate/ask"]["post"]["responses"]["422"]
+        schema = resp_422["content"]["application/json"]["schema"]
+        assert schema == {"$ref": "#/components/schemas/HTTPValidationError"}
+        assert "HTTPValidationError" in spec["components"]["schemas"]
+
+        response = client.post("/api/investigate/ask", json={})
+    assert response.status_code == 422
+    detail = response.json()["detail"]
+    assert isinstance(detail, list) and detail
+    for item in detail:
+        assert {"loc", "msg", "type"} <= set(item)

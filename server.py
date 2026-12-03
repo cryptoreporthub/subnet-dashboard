@@ -641,15 +641,23 @@ _ALLOWED_ORIGINS = frozenset(
 )
 
 
-def _status_from_json_bytes(body) -> str | None:
+_UNCACHEABLE_JSON_STATUSES = ("error", "degraded", "timeout", "unavailable")
+
+
+def _is_uncacheable_json_bytes(body) -> bool:
+    """True when a JSON reply reports a failure, so it must not be publicly cached."""
     try:
         payload = json.loads(body)
     except (TypeError, ValueError, UnicodeDecodeError):
-        return None
+        return False
     if not isinstance(payload, dict):
-        return None
+        return False
     status = payload.get("status")
-    return status if isinstance(status, str) else None
+    if isinstance(status, str) and status.lower() in _UNCACHEABLE_JSON_STATUSES:
+        return True
+    if payload.get("success") is False:
+        return True
+    return bool(payload.get("error"))
 
 
 async def _buffered_body(response) -> bytes:
@@ -704,7 +712,7 @@ async def add_cors_headers(request: Request, call_next):
         content_type = (response.headers.get("content-type") or "").lower()
         if "json" in content_type:
             body = await _buffered_body(response)
-            if _status_from_json_bytes(body) in ("error", "degraded"):
+            if _is_uncacheable_json_bytes(body):
                 response.headers["Cache-Control"] = "no-store"
             else:
                 response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"
@@ -714,7 +722,12 @@ async def add_cors_headers(request: Request, call_next):
                 media_type=response.media_type,
                 background=getattr(response, "background", None),
             )
-            rebuilt.raw_headers = list(response.raw_headers)
+            rebuilt.raw_headers = [
+                (k, v)
+                for k, v in response.raw_headers
+                if k.lower() not in (b"content-length", b"transfer-encoding")
+            ]
+            rebuilt.headers["content-length"] = str(len(body))
             response = rebuilt
         else:
             response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"

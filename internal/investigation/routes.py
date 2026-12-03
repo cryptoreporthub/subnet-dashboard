@@ -7,6 +7,7 @@ import os
 from typing import Any, Callable, List, Optional
 
 from fastapi import APIRouter, Query, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationError
 
@@ -93,7 +94,14 @@ async def api_owner_check(netuid: int, wallets: str = Query("", description="Com
             "content": {"application/json": {"schema": InvestigateAskIn.model_json_schema()}},
         }
     },
-    responses={422: {"description": "Invalid request body"}},
+    responses={
+        422: {
+            "description": "Validation Error",
+            "content": {
+                "application/json": {"schema": {"$ref": "#/components/schemas/HTTPValidationError"}}
+            },
+        }
+    },
 )
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_investigate_ask(request: Request):
@@ -106,7 +114,7 @@ async def api_investigate_ask(request: Request):
     try:
         ask_in = InvestigateAskIn.model_validate(payload)
     except ValidationError as exc:
-        return JSONResponse({"detail": exc.errors()}, status_code=422)
+        return JSONResponse({"detail": jsonable_encoder(exc.errors(include_url=False))}, status_code=422)
 
     def _work():
         return build_investigation_report(ask_in.question, netuid=ask_in.netuid, wallet=ask_in.wallet)
