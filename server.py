@@ -686,13 +686,16 @@ async def _buffered_body(response) -> bytes:
 
 def _append_vary(headers, token: str) -> None:
     """Add a token to Vary, keeping existing tokens. Vary: * is left as it is."""
-    tokens = [t.strip() for t in headers.get("vary", "").split(",") if t.strip()]
+    tokens = [t.strip() for line in headers.getlist("vary") for t in line.split(",") if t.strip()]
     if "*" in tokens:
         return
-    if token.lower() not in {t.lower() for t in tokens}:
-        tokens.append(token)
-    if tokens:
-        headers["Vary"] = ", ".join(tokens)
+    seen: set[str] = set()
+    merged = []
+    for t in [*tokens, token]:
+        if t.lower() not in seen:
+            seen.add(t.lower())
+            merged.append(t)
+    headers["Vary"] = ", ".join(merged)
 
 
 @app.middleware("http")

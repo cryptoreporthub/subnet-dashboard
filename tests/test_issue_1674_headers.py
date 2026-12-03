@@ -124,3 +124,68 @@ def test_204_json_gets_no_content_length_on_cache_rebuild():
     resp = Response(status_code=204, media_type="application/json")
     out = _through_cors("GET", "/api/registry", resp)
     assert "content-length" not in out.headers
+
+
+def test_vary_merges_all_separate_vary_lines(monkeypatch):
+    monkeypatch.setattr(server, "_ALLOWED_ORIGINS", frozenset({"https://ok.example"}))
+    resp = JSONResponse({"ok": True}, headers={"Vary": "Accept-Language"})
+    resp.headers.append("Vary", "Cookie")
+    out = _through_cors(
+        "GET", "/api/registry", resp, request_headers=[(b"origin", b"https://ok.example")]
+    )
+    values = out.headers.getlist("vary")
+    assert len(values) == 1
+    tokens = {t.strip().lower() for t in values[0].split(",")}
+    assert tokens == {"accept-language", "cookie", "origin"}
+
+
+def test_get_json_cache_rebuild_sets_cache_control_and_content_length():
+    # Control: the GET JSON rebuild branch must produce these headers.
+    resp = JSONResponse({"status": "success", "items": [1, 2, 3]}, status_code=200)
+    out = _through_cors("GET", "/api/registry", resp)
+    assert out.headers["cache-control"] == "public, max-age=30"
+    assert out.headers["content-length"] == str(len(out.body))
+
+
+def test_sse_chunks_are_forwarded_before_stream_ends():
+    # Direct ASGI call: the first event must reach send() while the app is
+    # still running, and nothing may be content-encoded.
+    chunks: list[bytes] = []
+    starts: list[dict] = []
+
+    async def run():
+        event = asyncio.Event()
+
+        async def inner(scope, receive, send):
+            await send({
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/event-stream")],
+            })
+            await send({"type": "http.response.body", "body": b"data: one\n\n", "more_body": True})
+            await asyncio.wait_for(event.wait(), 1.0)
+            await send({"type": "http.response.body", "body": b"data: two\n\n", "more_body": False})
+
+        async def send(message):
+            if message["type"] == "http.response.start":
+                starts.append(message)
+            elif message["type"] == "http.response.body":
+                body = message.get("body", b"")
+                chunks.append(body)
+                if body:
+                    event.set()
+
+        async def receive():
+            return {"type": "http.disconnect"}
+
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/synthetic/events",
+            "headers": [(b"accept-encoding", b"gzip")],
+        }
+        await SelectiveGZip(inner)(scope, receive, send)
+
+    asyncio.run(run())
+    assert chunks == [b"data: one\n\n", b"data: two\n\n"]
+    assert all(k.lower() != b"content-encoding" for k, _ in starts[0]["headers"])
