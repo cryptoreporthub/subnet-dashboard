@@ -441,7 +441,7 @@ app = FastAPI(title="Subnet Dashboard", lifespan=_lifespan)
 
 @app.exception_handler(Exception)
 async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    logger.exception("Unhandled exception on %s %s", request.method, request.url.path)
+    # Uvicorn logs the traceback once when Starlette re-raises; logging here too doubles it (#1672).
     return JSONResponse(
         status_code=500,
         content={"status": "error", "error": "internal_error"},

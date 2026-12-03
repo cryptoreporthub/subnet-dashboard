@@ -112,8 +112,10 @@ def test_unhandled_exception_safety_net_returns_fixed_json_500():
         ]
 
 
-def test_unhandled_exception_runs_and_logs_exactly_once(caplog):
+def test_unhandled_exception_runs_once_and_logs_in_one_place(caplog):
     import logging
+
+    import pytest
 
     route_path = "/__test_unhandled_once_issue_1"
     calls = {"n": 0}
@@ -125,20 +127,21 @@ def test_unhandled_exception_runs_and_logs_exactly_once(caplog):
     app.add_api_route(route_path, _boom, methods=["GET"])
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        with caplog.at_level(logging.ERROR, logger="server"):
+        with caplog.at_level(logging.ERROR):
             resp = client.get(route_path)
         assert resp.status_code == 500
         assert resp.json() == {"status": "error", "error": "internal_error"}
         assert resp.headers.get("cache-control") == "no-store"
         assert calls["n"] == 1
-        matching = [
-            r
-            for r in caplog.records
-            if r.name == "server"
-            and f"Unhandled exception on GET {route_path}" in r.getMessage()
-            and r.exc_info is not None
-        ]
-        assert len(matching) == 1
+        # The handler must not log: the exception is re-raised to the server,
+        # which writes the single traceback.
+        assert [r for r in caplog.records if r.name == "server"] == []
+
+        calls["n"] = 0
+        strict = TestClient(app, raise_server_exceptions=True)
+        with pytest.raises(RuntimeError):
+            strict.get(route_path)
+        assert calls["n"] == 1
     finally:
         app.router.routes[:] = [
             r for r in app.router.routes if getattr(r, "path", None) != route_path
