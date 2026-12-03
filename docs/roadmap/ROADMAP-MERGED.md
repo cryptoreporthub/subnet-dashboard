@@ -17,6 +17,18 @@ Grok bug register merged into the phase plan of record with minimal churn. Nothi
 Tags: **[NEW - BUGFIX]** a new bug row; **[BUNDLED WITH <step>]** a bug folded into an existing step; **[NEW - OWNER DECISION]** a decision not in PROPOSAL.md. Sources: `phase-plan` (254e099c), `proposal` (PROPOSAL.md), `refactor-plan` (97c232db), `grok` (2a199aec, stack head 1205412e). Coverage is checked by `check_coverage.py` against `dispositions.tsv`.
 
 
+## Status update (2026-12-03)
+
+Sources are cited per line. "Relay" means the coordinator's note; those facts were not visible on the PR when checked.
+
+- **#1672 (raw errors 1/3, issue #1667), head `0f4573dc`.** Replit APPROVED at 04:03Z, and its full-suite report-only check was still running when it wrote. Cursor PASS at 03:59Z. CI smoke passed. The review bot's open items: the PR body says `Closes #1667` (confirmed in the body), which must become `Refs #1667` before merge, since only part 1 of 3 ships; a possible edge case in the restless once-per-request guard (the bot could not check the SDK, so this is a claim, not a measurement). Gemini merge-gate prompt posted on `cad08183` at 01:55Z. Relay only: Gemini verdict MERGE at `0f4573dc`, with the guard run under uvicorn. Replit could not import `restless` locally, so its result did not exercise the SDK.
+- **#1671 (site bugs, issue #1670), head `b24e40ea`.** Replit APPROVED at 03:36Z. Cursor PASS at 03:34Z. Review bot items: over-broad `no-store` at `server.py:660`, cache-eligible JSON now fully buffered at `server.py:714`, timeout returns HTTP 200 at `internal/investigation/routes.py:41`, private import at `internal/simivision/chat_service.py:15`. Gemini merge gate verdict MERGE AFTER one change (quoted in the `/tl` round 6 comment 7368661859, posted 05:22Z): the `/api/investigate/ask` 422 echoed raw client input. Round 6 is the requested fix (include_input=False and a canary test); not yet confirmed on a new head.
+- **Merge order.** Relay only: no conflict between #1671 and #1672 in either merge order; Gemini ran 25 combined tests.
+- **Gemini P1 findings, relay only, to become issues (none filed):** (1) SelectiveGZip compresses `/api/cockpit/stream` SSE (`internal/transport.py:24`); (2) `GET /wallet/{wallet}` runs `investigate_wallet` synchronously on the event loop, twice on failure (`internal/share_pages/routes.py:179-192, 260-267`); (3) chat `_maybe_investigation_context` ThreadPoolExecutor `with` block runs past its timeout (`chat_service.py:136-138`).
+- **Backlog, not started (relay):** unhandled 500s lack security and CORS headers; InstantBailout routes bypass the 500 handler; `add_cors_headers` overwrites `Vary`; investigation shares `REQUEST_EXECUTOR`; two test nits.
+- **Issue rows (state read from GitHub, 2026-12-03).** #1652 open (PA-2, P1: unauthenticated GETs write `data/scenario_memory.json`). #1653 open (PA-3, P2: wrong-token requests skip the rate limit). #1654 open (PA-4, P2: resolver POSTs return 200 on failure). #1655 open (PA-6, P3: 503s burn the strict bucket; retrain unguarded). #1663 closed (cockpit site fixes). #1665 closed (cockpit downstream summaries leak exception text). #1667 open (raw error text 1/3). #1668 open (raw error text 2/3). #1669 open (raw error text 3/3). #1670 open (site bugs from Gemini's bug hunt). PA-2 to PA-6 are Gemini's pre-implementation findings (Gemini ran them; Claude read the code). Dependency order is relay only: #1668 waits on #1667, and #1669 waits on #1668.
+- **Next deploy:** after both PRs merge, and only through `workflow_dispatch` on the owner's go.
+
 ## Status update (2026-11-26)
 
 - **#1599 merged** (merge commit `6f8c2c05`, 2026-11-25).
