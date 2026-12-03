@@ -684,6 +684,17 @@ async def _buffered_body(response) -> bytes:
     return b"".join(chunks)
 
 
+def _append_vary(headers, token: str) -> None:
+    """Add a token to Vary, keeping existing tokens. Vary: * is left as it is."""
+    tokens = [t.strip() for t in headers.get("vary", "").split(",") if t.strip()]
+    if "*" in tokens:
+        return
+    if token.lower() not in {t.lower() for t in tokens}:
+        tokens.append(token)
+    if tokens:
+        headers["Vary"] = ", ".join(tokens)
+
+
 @app.middleware("http")
 async def add_cors_headers(request: Request, call_next):
     """Allow dashboard embedding and expose route timing for dashboard waterfalls."""
@@ -703,7 +714,8 @@ async def add_cors_headers(request: Request, call_next):
     origin = request.headers.get("origin")
     if origin and origin in _ALLOWED_ORIGINS:
         response.headers["Access-Control-Allow-Origin"] = origin
-        response.headers["Vary"] = "Origin"
+    if _ALLOWED_ORIGINS:
+        _append_vary(response.headers, "Origin")
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
@@ -721,7 +733,8 @@ async def add_cors_headers(request: Request, call_next):
         and request.method in ("GET", "HEAD")
     ):
         content_type = (response.headers.get("content-type") or "").lower()
-        if "json" in content_type:
+        # Rebuild only full GET JSON bodies: HEAD keeps its own Content-Length, 204 has no body.
+        if "json" in content_type and request.method == "GET" and response.status_code != 204:
             body = await _buffered_body(response)
             if _is_uncacheable_json_bytes(body):
                 response.headers["Cache-Control"] = "no-store"
