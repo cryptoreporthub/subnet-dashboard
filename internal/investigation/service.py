@@ -156,8 +156,16 @@ def _investigate_subnet_sellers(netuid: int, *, limit: int = 50) -> Dict[str, An
     payload = get_delegation_events(netuid=netuid, action="all", limit=limit)
     rows = _records(payload)
     if not rows:
-        payload = get_subnet_delegation_flow(netuid, limit=limit)
-        rows = _records(payload)
+        flow = get_subnet_delegation_flow(netuid, limit=limit)
+        rows = _records(flow)
+        if payload is None and flow is None:
+            return {
+                "status": "unavailable",
+                "netuid": netuid,
+                "message": "TaoStats returned no data",
+                "sellers": [],
+                "unique_wallets": 0,
+            }
 
     events = [_normalize_event(r, netuid) for r in rows]
     sells = [e for e in events if e["side"] == "sell" and e["amount_tao"] > 0]
@@ -195,10 +203,16 @@ def _investigate_wallet(wallet: str, *, limit: int = 50) -> Dict[str, Any]:
     if not is_available():
         return {"status": "unavailable", "wallet": wallet, "message": "TAOSTATS_API_KEY not set"}
 
-    delegations = _records(get_delegation_events(nominator=wallet, limit=limit))
-    transfers_out = _records(get_transfers(from_wallet=wallet, limit=limit))
-    transfers_in = _records(get_transfers(to_wallet=wallet, limit=limit))
-    account = get_account(wallet)
+    raw = (
+        get_delegation_events(nominator=wallet, limit=limit),
+        get_transfers(from_wallet=wallet, limit=limit),
+        get_transfers(to_wallet=wallet, limit=limit),
+        get_account(wallet),
+    )
+    if all(r is None for r in raw):
+        return {"status": "unavailable", "wallet": wallet, "message": "TaoStats returned no data"}
+    delegations, transfers_out, transfers_in = (_records(r) for r in raw[:3])
+    account = raw[3]
 
     events = [_normalize_event(r) for r in delegations]
     sells = [e for e in events if e["side"] == "sell"]
