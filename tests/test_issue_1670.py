@@ -83,6 +83,21 @@ def test_investigate_ask_invalid_body_is_422():
     assert response.status_code == 422
 
 
+def test_investigate_ask_422_does_not_echo_input():
+    bodies = [
+        {"question": "x", "netuid": "CANARY_SECRET_NETUID"},
+        {"netuid": 1, "secret_token": "CANARY_SECRET_EXTRA"},
+    ]
+    with TestClient(app) as client:
+        for body in bodies:
+            response = client.post("/api/investigate/ask", json=body)
+            assert response.status_code == 422
+            assert "CANARY_SECRET" not in response.text
+            for item in response.json()["detail"]:
+                assert "input" not in item
+                assert {"loc", "msg", "type"} <= set(item)
+
+
 def test_cached_json_get_keeps_security_headers():
     with TestClient(app) as client:
         response = client.get("/api/registry")

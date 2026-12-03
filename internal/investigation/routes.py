@@ -114,7 +114,10 @@ async def api_investigate_ask(request: Request):
     try:
         ask_in = InvestigateAskIn.model_validate(payload)
     except ValidationError as exc:
-        return JSONResponse({"detail": jsonable_encoder(exc.errors(include_url=False))}, status_code=422)
+        return JSONResponse(
+            {"detail": jsonable_encoder(exc.errors(include_url=False, include_input=False))},
+            status_code=422,
+        )
 
     def _work():
         return build_investigation_report(ask_in.question, netuid=ask_in.netuid, wallet=ask_in.wallet)
