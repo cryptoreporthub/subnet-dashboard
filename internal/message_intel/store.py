@@ -68,8 +68,8 @@ def last_telegram_group_id(db: Optional[Database] = None) -> Optional[int]:
 
 def live_stats(db: Optional[Database] = None) -> Dict[str, Any]:
     """Aggregate counts from the SQLite store for summaries and health."""
-    database = db or get_db()
     try:
+        database = db or get_db()
         with database._connection() as conn:
             total = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
             by_source = conn.execute(
