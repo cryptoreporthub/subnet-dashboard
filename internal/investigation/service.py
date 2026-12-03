@@ -234,7 +234,7 @@ def _trace_wallet_flow(
     counterparty: Optional[str] = None,
     limit: int = 50,
 ) -> Dict[str, Any]:
-    base = _investigate_wallet(wallet, limit=limit)
+    base = investigate_wallet(wallet, limit=limit)
     if base.get("status") != "success":
         return base
 
@@ -251,7 +251,7 @@ def _trace_wallet_flow(
 
     counterparty_activity = None
     if counterparty:
-        counterparty_activity = _investigate_wallet(counterparty, limit=limit)
+        counterparty_activity = investigate_wallet(counterparty, limit=limit)
         transfer_links = [t for t in transfer_links if t.get("to") == counterparty]
 
     return {
