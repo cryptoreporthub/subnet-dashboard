@@ -112,9 +112,11 @@ def _cache_set(key: str, data: Dict[str, Any]) -> None:
     try:
         conn = _open_cache()
         try:
+            now = time.time()
+            conn.execute("DELETE FROM investigation_cache WHERE cached_at < ?", (now - CACHE_TTL_SECONDS,))
             conn.execute(
                 "INSERT OR REPLACE INTO investigation_cache (cache_key, payload, cached_at) VALUES (?, ?, ?)",
-                (key, json.dumps(data), time.time()),
+                (key, json.dumps(data), now),
             )
             conn.commit()
         finally:
