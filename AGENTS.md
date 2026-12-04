@@ -39,7 +39,7 @@ access are required to run it locally.
   The Fly **Deploy Guard** runs this test and blocks any deploy that regresses it.
 - Known **pre-existing** failures (do not assume the full suite is green): the last
   full run on main (`8bd4c22e`, before #1678) had 129 failing tests of 5,610 across
-  about 70 modules. The `full-suite-junit.yml` workflow is report-only
+  68 test modules. The `full-suite-junit.yml` workflow is report-only
   (`continue-on-error: true` on the test step), so its green check says nothing about
   test failures. To judge a change, download its `pytest-junit` artifact and diff the
   failing test IDs against the same artifact from main. A few tests are flaky (for
@@ -69,7 +69,7 @@ Product-slice rebuilds that are not this campaign still use [`.cursor/rules/suba
 
 **Concurrent J/H sprint (2026-07-11):** Read **`cursor-agents-communication/concurrent-protocol.md`** and **`cursor-agents-communication/board.md`** from git first. Do **not** use `fetch_memories(["f93f7202"])` for board STATUS this sprint.
 
-**Post-H-full boot order:** `board.md` → **`model-guide.md`** (Composer vs Grok) → `shared-workspace.md`. Ditto planning: `ditto-phase-l-handoff.md`.
+**Post-H-full boot order:** `board.md` → **`model-guide.md`** (Composer vs Grok) → `shared-workspace.md` → `master-plan-merged.md`. Ditto planning: `ditto-phase-l-handoff.md`.
 
 **Before any other rebuild work**, read the live board from Ditto using **both** search and the official artifact (do not use artifact-only — it can lag the thread):
 
