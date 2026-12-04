@@ -57,9 +57,7 @@ Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](ht
 
 ### Agent coordination
 
-Model choices for product-slice rebuilds (Cursor agents): see [`.cursor/rules/subagent-models.mdc`](.cursor/rules/subagent-models.mdc), which still describes an earlier epistemic campaign, and [`cursor-agents-communication/model-guide.md`](cursor-agents-communication/model-guide.md).
-
-**Post-H-full boot order:** `cursor-agents-communication/board.md` → **`model-guide.md`** (Composer vs Grok) → `shared-workspace.md` (all three in `cursor-agents-communication/`) → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.
+**Post-H-full boot order:** `cursor-agents-communication/board.md` → `shared-workspace.md` (both in `cursor-agents-communication/`) → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.
 
 **Before any other rebuild work**, read the live board from Ditto using **both** search and the official artifact (do not use artifact-only — it can lag the thread):
 
