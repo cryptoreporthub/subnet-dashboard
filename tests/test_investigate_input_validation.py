@@ -24,14 +24,22 @@ def _key(monkeypatch):
 @pytest.fixture(scope="module", autouse=True)
 def _no_network():
     """Fail any outbound HTTP for the whole module, including app startup warm jobs."""
+    import httpx
     import requests
 
     def _blocked(*args, **kwargs):
         raise requests.ConnectionError("blocked in tests")
 
+    def _blocked_httpx(*args, **kwargs):
+        raise httpx.ConnectError("blocked in tests")
+
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(requests, "get", _blocked)
         mp.setattr(requests.Session, "request", _blocked)
+        # App startup (emergency homepage prime) reaches TaoMarketCap through httpx. Block the real
+        # network transports only; TestClient uses its own in-process transport and must keep working.
+        mp.setattr(httpx.HTTPTransport, "handle_request", _blocked_httpx)
+        mp.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _blocked_httpx)
         yield
 
 
