@@ -34,16 +34,21 @@ access are required to run it locally.
 ### Testing
 - Run: `pytest` (from repo root, venv activated).
 - `tests/test_endpoint_contract.py` is the **contract guard**: it asserts every
-  route the app must serve returns non-5xx / 200. It also lists `NOT_YET_PORTED`
-  routes from the historical monolith — add a route to `CONTRACT` when you port it.
+  route the app must serve returns non-5xx / 200. Add a route to `CONTRACT` when you
+  add one the app must keep serving. `NOT_YET_PORTED` is empty: the port is complete.
   The Fly **Deploy Guard** runs this test and blocks any deploy that regresses it.
-- Known **pre-existing** failures/errors unrelated to this work (do not assume the
-  full suite is green): several modules (`test_judges.py`, `test_simivision.py`,
-  `test_daily_pick_and_hour.py`, `test_learning_loop_fixes.py`, parts of
-  `test_phase2.py`, `test_simivision_engine.py`, `test_signal_tracker.py`,
-  `test_indicators.py`, `message_intel_test.py`) reference `server_original` or
-  APIs/classes that no longer exist. These belong to the not-yet-ported feature
-  slices and will be addressed as those routers are rebuilt.
+- Known **pre-existing** failures (do not assume the full suite is green): the last
+  full run on main (`8bd4c22e`, before #1678) had 129 failing tests of 5,610 across
+  about 70 modules. The `full-suite-junit.yml` workflow is report-only
+  (`continue-on-error: true` on the test step), so its green check says nothing about
+  test failures. To judge a change, download its `pytest-junit` artifact and diff the
+  failing test IDs against the same artifact from main. A few tests are flaky (for
+  example in `test_stall_guard_missing_receipt_wedge.py`), so expect one or two
+  differences in each direction.
+- The required PR check is `smoke` (`ci-smoke.yml`). It runs only for PRs whose base is
+  `main`, because GitHub reads a PR's workflow from the merge with its base branch, and
+  a base branch with an old `branches: [main]` filter never triggers it. A PR into a
+  stacked base gets no test run until it is retargeted to `main`.
 
 ### Code style
 
@@ -63,7 +68,7 @@ Product-slice rebuilds that are not this campaign still use [`.cursor/rules/suba
 
 **Concurrent J/H sprint (2026-07-11):** Read **`cursor-agents-communication/concurrent-protocol.md`** and **`cursor-agents-communication/board.md`** from git first. Do **not** use `fetch_memories(["f93f7202"])` for board STATUS this sprint.
 
-**Post-H-full boot order:** `board.md` → **`model-guide.md`** (Composer vs Grok) → `shared-workspace.md` → `master-plan-merged.md`. Ditto planning: `ditto-phase-l-handoff.md`.
+**Post-H-full boot order:** `board.md` → **`model-guide.md`** (Composer vs Grok) → `shared-workspace.md`. Ditto planning: `ditto-phase-l-handoff.md`.
 
 **Before any other rebuild work**, read the live board from Ditto using **both** search and the official artifact (do not use artifact-only — it can lag the thread):
 
@@ -101,16 +106,23 @@ branch name. Branch refs can serve stale cached content. Two corollaries:
 Origin: PR #1288 — one session produced a stale-cache read, a near-destructive write,
 and a phantom dangling pointer, all three caught only by re-reading at a pinned SHA.
 
-### The rebuild (Option B, FastAPI foundation)
-- The current `server.py` serves a clean subset (subnets/registry/summary/stats/
-  soul-map/recommendations/daily-rotation). The full product (SimiVision picks,
-  council/judges, chat, message-intel) is being **ported incrementally** from the
-  historical FastAPI monolith at `528ba62:server_original.py` (47-route contract).
+### The rebuild (FastAPI foundation, port complete)
+- `server.py` now serves the full product (SimiVision picks, council/judges, chat,
+  message-intel) through app-internal routers it includes. The historical monolith
+  `528ba62:server_original.py` is only a reference.
 - **Single-foundation rule:** keep exactly one server entrypoint (`server:app`).
   Never resurrect `server_original.py` or a parallel `server/` package as a second
-  runtime — coexisting foundations caused the prior route-collision 422s. Port
-  slice-by-slice into `server.py` (or app-internal routers imported by it), each
-  with its routes added to the contract test.
+  runtime — coexisting foundations caused the prior route-collision 422s. Add new
+  routes to `server.py` (or routers it includes), each with its routes added to the
+  contract test.
+
+### Claude Code sessions
+- `.claude/agents/` holds `pstack-worker` (Sonnet, for non-basic work), `pr-review`
+  and `architect`. `.claude/hooks/` enforces the workflow rules at session start and
+  before a turn ends (a built-in `advisor` check). Basic lookups and one-file edits
+  stay with the main session or a Haiku subagent.
+- Merges and deploys need an explicit go from the user. Every PR needs a Gemini
+  review of its final head before the merge go-ahead.
 
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was
