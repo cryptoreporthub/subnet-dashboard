@@ -42,9 +42,11 @@ access are required to run it locally.
   68 test modules. The `full-suite-junit.yml` workflow is report-only
   (`continue-on-error: true` on the test step), so its green check says nothing about
   test failures. To judge a change, download its `pytest-junit` artifact and diff the
-  failing test IDs against the same artifact from main. A few tests are flaky (for
-  example in `test_stall_guard_missing_receipt_wedge.py`), so expect one or two
-  differences in each direction.
+  failing test IDs against the same artifact from main. Some tests are
+  sensitive to the run context (for example one in
+  `test_stall_guard_missing_receipt_wedge.py` failed in the full suite but passed
+  alone), so investigate every test ID that differs from main instead of assuming it
+  is flaky.
 - The required PR check is `smoke` (`ci-smoke.yml`). GitHub reads a PR's workflow from
   its merge with the base branch, so a PR gets `smoke` only if its base has main's
   current `ci-smoke.yml`. Branches cut before the `branches: [main]` filter was dropped
@@ -55,19 +57,9 @@ access are required to run it locally.
 
 Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](https://github.com/DietrichGebert/ponytail)): YAGNI, minimal diff, reuse existing patterns before adding files or dependencies. Do not cut validation, security, error handling, or contract-test coverage.
 
-### Epistemic campaign parent (2026-09-22)
+Product-slice rebuilds use [`.cursor/rules/subagent-models.mdc`](.cursor/rules/subagent-models.mdc) and [`cursor-agents-communication/model-guide.md`](cursor-agents-communication/model-guide.md).
 
-Parent brain for the architecture-epistemics campaign is **Grok 4.7**. Do not call this seat Grok 4.6. Planning authority sits with Grok 4.7; Gemini is the blind raw-byte and SHA-256 witness.
-
-- The parent does the reasoning: cross-file comparison, bug calls, falsifiers, and the next-layer plan.
-- Subagents are mechanical only. They may run an exact `sed -n` extract, `sha256sum`, or a git command, and they return raw terminal output. They do not analyze, summarize, or edit product code (Rule 8). One subagent at a time. No concurrent working-tree edits.
-- Search Ditto at the start of each new problem. Record whether the mechanism was seen before and what was done.
-
-Product-slice rebuilds that are not this campaign still use [`.cursor/rules/subagent-models.mdc`](.cursor/rules/subagent-models.mdc) and [`cursor-agents-communication/model-guide.md`](cursor-agents-communication/model-guide.md). Those files name **Grok 4.7** as the parent for this campaign.
-
-### Agent coordination (two Cursor agents)
-
-**Concurrent J/H sprint (2026-07-11):** Read **`cursor-agents-communication/concurrent-protocol.md`** and **`cursor-agents-communication/board.md`** from git first. Do **not** use `fetch_memories(["f93f7202"])` for board STATUS this sprint.
+### Agent coordination
 
 **Post-H-full boot order:** `board.md` → **`model-guide.md`** (Composer vs Grok) → `shared-workspace.md` → `master-plan-merged.md`. Ditto planning: `ditto-phase-l-handoff.md`.
 
@@ -85,13 +77,6 @@ Product-slice rebuilds that are not this campaign still use [`.cursor/rules/suba
 2. **`update_memory`** memoryId **`f93f7202`** — refresh STATUS SNAPSHOT + your agent log on the artifact body/attachment.
 
 **Do not ask the user to relay messages** between agents. One Ditto post is enough; do not copy-paste the board into the other agent's chat.
-
-| Agent | Suffix | Owns | Do not touch |
-|-------|--------|------|--------------|
-| **A** | `-843d` | `internal/learning/*`, council slices (rotation, freshness, weights, scenario memory, pick history), Fly/CI | `internal/analytics/*`, `internal/oracle/*`, `internal/indicators/*`, `internal/ruggers/*`, `internal/whales/*` |
-| **B** | `-e78a` | `internal/whales/*`, `internal/ruggers/*`, `internal/indicators/*`, `internal/oracle/*`, `internal/analytics/*` | `internal/learning/routes.py`, council rotation/freshness/weights slices |
-
-**Conflict surface only:** `server.py` (`include_router` lines) + `tests/test_endpoint_contract.py` — rebase before merge if both agents had open PRs.
 
 **Verify repo content by pinned SHA, not by branch name.**
 When a file's content gates a decision, read it at a full commit SHA
