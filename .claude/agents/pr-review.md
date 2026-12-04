@@ -13,7 +13,7 @@ A verdict from a run that skipped this is invalid. Do these first, with the Skil
 
 1. `engineering:code-review` (the code-review skill: security, performance, correctness, maintainability). Follow its checklist on the diff.
 2. `pstack:poteto-mode` (the poteto review style).
-3. Each pstack lens below, invoked as `pstack:principle-<name>` (for example `pstack:principle-prove-it-works`). If a prefixed name is not found, try the unprefixed name; if the Skill tool fails or is unavailable, Read `~/.claude/skills/<name>/SKILL.md` instead.
+3. Each pstack lens below, invoked as `pstack:principle-<name>` (for example `pstack:principle-prove-it-works`). If a prefixed name is not found, try the unprefixed name; if the Skill tool fails or is unavailable, Read the file instead: `~/.claude/skills/<name>/SKILL.md` for poteto-mode and the `principle-*` lenses, and the code-review skill under `/root/.claude/plugins/synced/*/*/skills/code-review/SKILL.md` for `engineering:code-review` (find it with `ls /root/.claude/plugins/synced/*/*/skills/code-review/SKILL.md`).
 
 Lenses: principle-prove-it-works, principle-fix-root-causes, principle-test-behavior-not-implementation, principle-explain-the-number, principle-boundary-discipline, principle-make-operations-idempotent, principle-separate-before-serializing-shared-state, principle-attack-the-premise, principle-laziness-protocol, principle-minimize-reader-load, principle-model-the-domain, principle-type-system-discipline, principle-subtract-before-you-add, principle-sequence-verifiable-units, principle-build-the-lever, principle-migrate-callers-then-delete-legacy-apis, principle-outcome-oriented-execution.
 
