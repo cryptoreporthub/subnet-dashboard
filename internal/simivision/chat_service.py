@@ -13,6 +13,7 @@ from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from datastore.learning_engine import LearningEngine
 from internal.council.daily_pick_engine import _find_today
+from internal.file_utils import daily_picks_path
 from internal.integrations import clients as integration_clients
 from internal.integrations.clients import (
     chutes_chat_model,
@@ -385,7 +386,7 @@ def build_chat_context() -> Dict[str, Any]:
     stats = engine.get_stats()
     expert_weights = stats.get("expert_weights", {})
 
-    daily_pick_data = _safe_load_json("data", "daily_picks.json", default=[])
+    daily_pick_data = _safe_load_json(*os.path.split(daily_picks_path()), default=[])
     records = (
         [row for row in daily_pick_data if isinstance(row, dict)]
         if isinstance(daily_pick_data, list)

@@ -9,7 +9,7 @@ from typing import Any, Callable, List, Optional
 from fastapi import APIRouter, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator
 
 from internal.investigation.service import (
     build_investigation_report,
@@ -29,9 +29,16 @@ INVESTIGATION_HANDLER_TIMEOUT = float(
 
 
 class InvestigateAskIn(BaseModel):
-    question: str = Field(min_length=1)
-    netuid: Optional[int] = None
-    wallet: Optional[str] = None
+    question: str = Field(min_length=1, max_length=1000)
+    netuid: Optional[StrictInt] = Field(None, ge=0)
+    wallet: Optional[str] = Field(None, max_length=128)
+
+    @field_validator("question")
+    @classmethod
+    def _question_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("question must not be blank")
+        return v
 
 
 async def _offload(fn: Callable[[], Any], *, label: str) -> Any:
