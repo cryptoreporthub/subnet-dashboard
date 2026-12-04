@@ -220,6 +220,14 @@ def test_dtao_pool_latest_rejects_negative_netuid():
 def test_chat_context_keeps_subnet_section_when_wallet_fails_checksum():
     from internal.simivision import chat_service
 
-    with patch.object(chat_service, "invoke_investigation_tool", return_value={"status": "success"}):
+    from internal.investigation import service
+
+    sellers = {"status": "stubbed-subnet-sellers"}
+    with patch.object(service, "investigate_subnet_sellers", return_value=sellers) as subnet, patch.object(
+        chat_service, "invoke_investigation_tool", return_value={"status": "success"}
+    ):
         ctx = chat_service.build_investigation_context("who is selling", netuid=1, wallet=BAD_CHECKSUM)
     assert "get_subnet_sellers" in [t["tool"] for t in ctx["tools"]]
+    subnet.assert_called_once_with(1)
+    section = [s for s in ctx["report"]["sections"] if s["type"] == "subnet_sellers"]
+    assert section and section[0]["data"] == sellers
