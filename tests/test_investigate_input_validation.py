@@ -21,16 +21,18 @@ def _key(monkeypatch):
     monkeypatch.setattr(ts, "_rate_limit", lambda: None)
 
 
-@pytest.fixture(autouse=True)
-def _no_network(monkeypatch):
-    """Fail any outbound HTTP so tests never reach live upstreams (TaoStats, registries, LLM hosts)."""
+@pytest.fixture(scope="module", autouse=True)
+def _no_network():
+    """Fail any outbound HTTP for the whole module, including app startup warm jobs."""
     import requests
 
     def _blocked(*args, **kwargs):
         raise requests.ConnectionError("blocked in tests")
 
-    monkeypatch.setattr(requests, "get", _blocked)
-    monkeypatch.setattr(requests.Session, "request", _blocked)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(requests, "get", _blocked)
+        mp.setattr(requests.Session, "request", _blocked)
+        yield
 
 
 @pytest.fixture(scope="module")
