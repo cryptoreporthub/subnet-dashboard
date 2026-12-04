@@ -37,9 +37,10 @@ access are required to run it locally.
   route the app must serve returns non-5xx / 200. Add a route to `CONTRACT` when you
   add one the app must keep serving. `NOT_YET_PORTED` is empty: the port is complete.
   The Fly **Deploy Guard** runs this test and blocks any deploy that regresses it.
-- Known **pre-existing** failures (do not assume the full suite is green): the last
-  full run on main (`8bd4c22e`, before #1678) had 129 failing tests of 5,610 across
-  68 test modules. The `full-suite-junit.yml` workflow is report-only
+- Known **pre-existing** failures (do not assume the full suite is green): the
+  pre-#1678 baseline (`8bd4c22e`) had 129 failing tests of 5,610, in 68 modules with
+  failures. Main at `defd7653` (the merge of #1678) had 130 of 5,679, in 69 modules, and
+  has moved on since. The `full-suite-junit.yml` workflow is report-only
   (`continue-on-error: true` on the test step), so its green check says nothing about
   test failures. To judge a change, download its `pytest-junit` artifact and diff the
   failing test IDs against the same artifact from main. Some tests are
@@ -57,11 +58,11 @@ access are required to run it locally.
 
 Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](https://github.com/DietrichGebert/ponytail)): YAGNI, minimal diff, reuse existing patterns before adding files or dependencies. Do not cut validation, security, error handling, or contract-test coverage.
 
-Product-slice rebuilds use [`.cursor/rules/subagent-models.mdc`](.cursor/rules/subagent-models.mdc) and [`cursor-agents-communication/model-guide.md`](cursor-agents-communication/model-guide.md).
-
 ### Agent coordination
 
-**Post-H-full boot order:** `board.md` → **`model-guide.md`** (Composer vs Grok) → `shared-workspace.md` → `master-plan-merged.md`. Ditto planning: `ditto-phase-l-handoff.md`.
+Model choices for product-slice rebuilds (Cursor agents): see [`.cursor/rules/subagent-models.mdc`](.cursor/rules/subagent-models.mdc), which still describes an earlier epistemic campaign, and [`cursor-agents-communication/model-guide.md`](cursor-agents-communication/model-guide.md).
+
+**Post-H-full boot order:** `cursor-agents-communication/board.md` → **`model-guide.md`** (Composer vs Grok) → `shared-workspace.md` (both in the same folder) → `master-plan-merged.md` (repo root). Ditto planning: `ditto-phase-l-handoff.md`.
 
 **Before any other rebuild work**, read the live board from Ditto using **both** search and the official artifact (do not use artifact-only — it can lag the thread):
 
