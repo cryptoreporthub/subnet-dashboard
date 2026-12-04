@@ -82,18 +82,35 @@ def on_prediction_created(
 
     Returns the judge scores so callers can store them on the prediction.
     """
-    scores = {
+    scores = evaluate_prediction(
+        prediction, signal_impact=signal_impact, subnet=subnet, expert_weights=expert_weights
+    )
+    if normalize_prediction_id(prediction.get("id")) is None:
+        return scores
+    from internal.judges.portfolios import PortfolioLockTimeout, open_positions_for_prediction
+
+    try:
+        open_positions_for_prediction(prediction, scores)
+    except PortfolioLockTimeout:
+        logger.warning(
+            "judge positions not opened (portfolio lock contention) prediction=%s",
+            prediction.get("id"),
+        )
+        prediction["judge_positions_open_error"] = "PortfolioLockTimeout"
+    return scores
+
+
+def evaluate_prediction(
+    prediction: Dict[str, Any],
+    signal_impact: Optional[Dict[str, Any]] = None,
+    subnet: Optional[Dict[str, Any]] = None,
+    expert_weights: Optional[Dict[str, float]] = None,
+) -> Dict[str, Any]:
+    return {
         "oracle": oracle_judge.evaluate(prediction, signal_impact=signal_impact, subnet=subnet),
         "echo": echo_judge.evaluate(prediction, signal_impact=signal_impact, expert_weights=expert_weights),
         "pulse": pulse_judge.evaluate(prediction, signal_impact=signal_impact, subnet=subnet),
     }
-    if normalize_prediction_id(prediction.get("id")) is None:
-        return scores
-    for judge in all_judges():
-        block = scores.get(judge.name) or {}
-        conf = float(block.get("confidence", 0.5) or 0.5)
-        judge.open_position(prediction, size=0.5 + 0.5 * conf)
-    return scores
 
 
 def on_prediction_resolved(
@@ -107,7 +124,10 @@ def on_prediction_resolved(
     """
     actual_pct = _actual_pct(prediction)
     outcome = prediction.get("outcome", "unknown")
-    wrong = not prediction.get("correct", outcome == "hit")
+    stored_correct = prediction.get("correct")
+    if stored_correct is None:
+        stored_correct = str(outcome).lower() == "hit"
+    wrong = not stored_correct
     pred_id = normalize_prediction_id(prediction.get("id"))
     if pred_id is None:
         logger.error(
@@ -131,8 +151,25 @@ def on_prediction_resolved(
         "judges": {},
     }
 
+    from internal.judges.portfolios import (
+        PortfolioLockTimeout,
+        PortfolioUnreadable,
+        holds_closed,
+        holds_open,
+        portfolios_operation_deadline,
+    )
+
+    netuid = prediction.get("netuid")
+    portfolios_unobservable = False
     for judge in all_judges():
-        closed = judge.close_position(prediction, actual_pct=actual_pct, outcome=outcome)
+        judge_unobservable = None
+        with portfolios_operation_deadline():
+            closed = None
+            try:
+                closed = judge.close_position(prediction, actual_pct=actual_pct, outcome=outcome)
+            except (PortfolioUnreadable, PortfolioLockTimeout) as exc:
+                judge_unobservable = type(exc).__name__
+                closed = None
         if closed and apply_judge_nudge:
             try:
                 from internal.council.grading import is_pump_desk_claim
@@ -190,16 +227,28 @@ def on_prediction_resolved(
             except Exception:
                 pass
         postmortem = None
-        # PostmortemLockTimeout drops this judge's row (ERROR + postmortem_skipped).
-        # Replay only if predictions.json never saved, so the row is still pending.
+        # Replay returns None after a durable close; still retry a missing postmortem,
+        # unless this judge already has the row. Skip if this judge still has the id
+        # open (the close itself failed). PostmortemLockTimeout/FileCorrupt drops this
+        # judge's row (ERROR + postmortem_skipped).
         postmortem_error = None
-        should_record = bool(wrong) and (
-            bool(closed)
-            or (
-                closed is None
-                and not _postmortem_already_recorded(judge.name, pred_id)
-            )
-        )
+        should_record = False
+        if wrong and not judge_unobservable:
+            try:
+                if closed:
+                    should_record = True
+                else:
+                    held = holds_closed(judge.name, pred_id, netuid=netuid, row=prediction)
+                    still_open = holds_open(judge.name, pred_id, netuid=netuid, row=prediction)
+                    should_record = (
+                        held
+                        and not still_open
+                        and not _postmortem_already_recorded(judge.name, pred_id)
+                    )
+            except (PortfolioUnreadable, PortfolioLockTimeout) as exc:
+                judge_unobservable = type(exc).__name__
+            except Exception:
+                logger.exception("postmortem gate failed judge=%s prediction=%s", judge.name, pred_id)
         if should_record:
             try:
                 postmortem = judge.record_postmortem(prediction, actual_pct)
@@ -235,6 +284,9 @@ def on_prediction_resolved(
         }
         if postmortem_error:
             judge_summary["postmortem_error"] = postmortem_error
+        if judge_unobservable:
+            portfolios_unobservable = True
+            judge_summary["portfolio_error"] = judge_unobservable
         summary["judges"][judge.name] = judge_summary
         try:
             from internal.learning.trail_bus import emit_judge_pnl, emit_judge_postmortem
@@ -245,4 +297,6 @@ def on_prediction_resolved(
         except Exception:
             pass
 
+    if portfolios_unobservable:
+        summary["portfolios_unobservable"] = True
     return summary
