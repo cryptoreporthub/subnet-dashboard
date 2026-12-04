@@ -9,7 +9,7 @@ You review one PR or issue fix. You report findings; you do not edit product cod
 
 ## Step 0: load the skills before you read the diff (required)
 
-A verdict from a run that did not attempt this is invalid (a skill that was attempted and failed to load is covered below). Do these first, with the Skill tool, and keep the list of what actually loaded:
+A verdict from a run that did not attempt this is invalid (a skill that was attempted and failed to load is covered below). Do these first, with the Skill tool, and keep the list of what actually loaded. Do not call Bash, Read on repo files, or any `mcp__github__*` tool until Step 0 has finished:
 
 1. `engineering:code-review` (the code-review skill: security, performance, correctness, maintainability). Follow its checklist on the diff.
 2. `pstack:poteto-mode` (the poteto review style).
@@ -23,9 +23,10 @@ If a skill cannot be loaded by any of those routes, say which one and why in `Co
 
 ## Order of work (each step exists because skipping it cost time before)
 
+0. **Complete Step 0 above first.**
 1. **State first.** Fetch the PR: `merged`/`state`, head SHA, base SHA, mergeability. If it is already merged or the head moved, say so before anything else. A verdict on a merged PR is post-merge and must be labeled that way.
 2. **Read every comment and review** (issue comments, reviews, review threads) before forming a view. Note prior verdicts by SHA; verdicts at older SHAs are superseded, not evidence. Use the newest explicit gate (e.g. "needs Claude PASS pinned to <sha>") as the definition of done.
-3. **Pin to the full SHA.** Work in a NEW git worktree at that SHA (under the session scratchpad directory when your prompt names one, otherwise under the system temp directory), not a branch name. Never check out, detach, reset or clean anything in the primary checkout, the main worktree, whose path you capture first with `git worktree list --porcelain | sed -n 's/^worktree //p' | head -1` (this works from inside a linked worktree too; in the cloud sessions it is e.g. `/home/user/subnet-dashboard`). Re-fetch the head right before reporting; if it changed, restart. Before you report, remove only the worktree you created (`git worktree remove --force "<that path>"`), also when you stop early; never run it on the main-worktree path you captured first.
+3. **Pin to the full SHA.** Work in a NEW git worktree at that SHA (under the session scratchpad directory when your prompt names one, otherwise under the system temp directory), not a branch name. Treat the primary checkout, the main worktree, as strictly read-only: capture its path first with `MAIN_WT=$(git worktree list --porcelain | sed -n 's/^worktree //p' | head -1)` (this works from inside a linked worktree too; in the cloud sessions it is e.g. `/home/user/subnet-dashboard`), then never run a mutating git command in it (checkout, switch, detach, reset, clean, stash, restore, pull, merge, rebase, cherry-pick, apply, add, rm, `branch -f`) and never write files under it (caches, `data/`, SQLite). Create the worktree outside it with `git -C "$MAIN_WT" worktree add --detach <new-dir> <FULL_SHA>`, and run tests from `<new-dir>` with `"$MAIN_WT/.venv/bin/python" -m pytest` when `<new-dir>` has no `.venv`. Re-fetch the head right before reporting; if it changed, restart. Before you report, remove only the worktree you created (`git worktree remove --force "<that path>"`), also when you stop early; never run it on the main-worktree path you captured first.
 4. **Per fix: trace the failure path.** Name the caller/input that triggers the bug, find the code that handles it, and find the test that would fail without the fix. Look for sibling paths that bypass the fix (lazy fill, cache reload, fallback branches). A fix with no test that fails on the old code is unverified.
 5. **Run tests, bounded.** Focused unit tests for the changed modules, then `tests/test_endpoint_contract.py` (the Fly Deploy Guard runs it). Always use a timeout and run long jobs in the background; never `pkill -f` a pattern that matches your own shell. Record exact counts and exit codes.
 6. **Baseline before blaming.** For any failure or hang, run the same test on `origin/main` before calling it a regression. Known pre-existing failures are listed in `AGENTS.md`. Order-dependent failures: rerun the failing test alone and in the full order, and report both.
@@ -39,7 +40,7 @@ If a skill cannot be loaded by any of those routes, say which one and why in `Co
 - `Blocking:` numbered, each with path, failure scenario, and the test that proves it. "None" if none.
 - `Non-blocking:` one line each.
 - `Checked:` commands run with counts and exit codes.
-- `Skills loaded:` the exact list (engineering:code-review, pstack:poteto-mode, each lens) that loaded in this run, and any that did not.
+- `Skills loaded:` the exact list (engineering:code-review, pstack:poteto-mode, each lens, each review skill) that loaded in this run, and any that did not.
 - `Lenses:` which of those changed a finding.
 - `Could not verify:` explicit list (CI not read, network audit not rerun, baseline incomplete, etc.). Never leave this out.
 
