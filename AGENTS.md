@@ -19,16 +19,14 @@ access are required to run it locally.
 - Python 3.12. Dependencies are installed into a virtualenv at `.venv` by the
   startup update script. **Activate it before running anything:**
   `source .venv/bin/activate` (or call binaries as `.venv/bin/python` / `.venv/bin/pytest`).
-- App dependencies live in `requirements.txt` (`fastapi`, `uvicorn[standard]`,
-  `jinja2`, `pandas`, `requests`). `pytest` and `httpx` are dev-only tools installed
-  separately by the update script (not in `requirements.txt`). `httpx` is required
-  by `fastapi.testclient.TestClient`, so the test suite needs it.
+- App dependencies live in `requirements.txt`, which already includes `httpx` (needed
+  by `fastapi.testclient.TestClient`) and `pytest`.
 
 ### Running the app (development)
 - Dev server: `python server.py` — runs Uvicorn with `--reload`. Honors `$PORT`
   (default `50745`). Example: `PORT=5000 python server.py`.
 - Or directly: `uvicorn server:app --reload --port 5000`.
-- Production (matches `Procfile` / `Dockerfile`): `uvicorn server:app --host 0.0.0.0 --port 8080`.
+- Production: `Procfile` runs `python scripts/run_web_with_guard.py`, and the `Dockerfile` runs `scripts/fly_web_entrypoint.sh`.
 - Health check: `GET /health` returns `OK`. Main UI is `GET /`.
 
 ### Testing
@@ -39,8 +37,7 @@ access are required to run it locally.
   The Fly **Deploy Guard** runs this test and blocks any deploy that regresses it.
 - Known **pre-existing** failures (do not assume the full suite is green): the
   pre-#1678 baseline (`8bd4c22e`) had 129 failing tests of 5,610, in 68 modules with
-  failures. Main at `defd7653` (the merge of #1678) had 130 of 5,679, in 69 modules, and
-  has moved on since. The `full-suite-junit.yml` workflow is report-only
+  failures. Main at `defd7653` (the merge of #1678) had 130 of 5,679, in 69 modules. The `full-suite-junit.yml` workflow is report-only
   (`continue-on-error: true` on the test step), so its green check says nothing about
   test failures. To judge a change, download its `pytest-junit` artifact and diff the
   failing test IDs against the same artifact from main. Some tests are
@@ -49,10 +46,10 @@ access are required to run it locally.
   alone), so investigate every test ID that differs from main instead of assuming it
   is flaky.
 - The required PR check is `smoke` (`ci-smoke.yml`). GitHub reads a PR's workflow from
-  its merge with the base branch, so a PR gets `smoke` only if its base has main's
-  current `ci-smoke.yml`. Branches cut before the `branches: [main]` filter was dropped
-  (for example `split/1578-*`) never trigger it. Merge main into the base, or retarget
-  the PR to `main`, to get a run.
+  its merge with the base branch, so a PR gets `smoke` only if that merge contains
+  main's current `ci-smoke.yml`. Branches cut before the `branches: [main]` filter was
+  dropped (for example `split/1578-*`) never trigger it. Merge main into the branch, or
+  retarget the PR to `main`, to get a run.
 
 ### Code style
 
@@ -62,13 +59,13 @@ Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](ht
 
 Model choices for product-slice rebuilds (Cursor agents): see [`.cursor/rules/subagent-models.mdc`](.cursor/rules/subagent-models.mdc), which still describes an earlier epistemic campaign, and [`cursor-agents-communication/model-guide.md`](cursor-agents-communication/model-guide.md).
 
-**Post-H-full boot order:** `cursor-agents-communication/board.md` → **`model-guide.md`** (Composer vs Grok) → `shared-workspace.md` (all three in `cursor-agents-communication/`) → `master-plan-merged.md` (repo root). Ditto planning: `ditto-phase-l-handoff.md`.
+**Post-H-full boot order:** `cursor-agents-communication/board.md` → **`model-guide.md`** (Composer vs Grok) → `shared-workspace.md` (all three in `cursor-agents-communication/`) → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.
 
 **Before any other rebuild work**, read the live board from Ditto using **both** search and the official artifact (do not use artifact-only — it can lag the thread):
 
 1. **`search_memories`** query: `"Cursor Agents Communication"` (and optionally `"subnet-dashboard agent coordination"`).
 2. Read the **newest** result whose body contains **`STATUS`** / **`GATE`** / **`main=`** — obey gate lines (e.g. do not start slice N while gated).
-3. **`fetch_memories`** ids: **`["f93f7202"]`** — official board memory + attached `cursor-agents-communication.md` (protocol, ownership matrix, slice queue). If step 2 conflicts with the artifact, trust the **newer timestamp** or an explicit gate-clear post.
+3. **`fetch_memories`** ids: **`["f93f7202"]`** — official board memory + attached `cursor-agents-communication.md` (protocol, slice queue). If step 2 conflicts with the artifact, trust the **newer timestamp** or an explicit gate-clear post.
 4. Optional precision: **`search_subjects`** `"Cursor Agents Communication"` → subject **`2a29897f`**, then **`search_memories_in_subjects`** with query `"STATUS main gate slice"`.
 5. Repo mirror (may be stale): `docs/cursor-agents-communication.md`. Dedicated graph: `cursor-agents-communication-fd6d30`.
 
@@ -104,11 +101,12 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   contract test.
 
 ### Claude Code sessions
-- `.claude/agents/` holds `pstack-worker` (Sonnet, for non-basic work), `pr-review`
-  and `architect`. `.claude/hooks/` installs the pstack skills and the Ditto CLI at
-  session start and enforces the workflow rules (subagent models, and a built-in
-  `advisor` check before a turn that did work ends). Basic lookups and one-file edits
-  stay with the main session or a Haiku subagent.
+- `.claude/agents/` holds three Sonnet agents: `pstack-worker` (non-basic work),
+  `pr-review` and `architect`. In cloud sessions (`CLAUDE_CODE_REMOTE=true`),
+  `.claude/hooks/` installs the pstack skills and the Ditto CLI at session start and
+  enforces the workflow rules (subagent models, and a built-in `advisor` check before a
+  turn that did work ends). Basic lookups and one-file edits stay with the main
+  session or a Haiku subagent.
 - Merges and deploys need an explicit go from the user. Every PR needs a Gemini
   review of its final head before the merge go-ahead.
 
@@ -116,7 +114,7 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was
   disabled after the 2026-08-19 incident; see the comment at the top of `fly.yml`). A
   Deploy Guard (static checks + the endpoint-contract test) gates
-  `flyctl deploy --remote-only --no-cache --yes`.
+  `flyctl deploy` (exact flags in `fly.yml`).
 - `fly.toml` declares the persistent `[mounts]` `data_volume` → `/app/data`
   (soul-map / predictions / learning state + SQLite). Keep it declared so deploys
   reuse the volume. `flyctl` needs `FLY_API_TOKEN` (GitHub Actions secret); the
@@ -126,9 +124,10 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   `CALIBRATION_AUTO_RETRAIN` (N3 post-resolver hook),
   `CONVICTION_ALERTS_ENABLED` (O1 `/api/conviction-alerts/*`).
 
-### Not started by default (optional)
-- Background schedulers (`internal/scheduler.py`, `internal/indicators/`,
-  `internal/council/resolver_scheduler.py`) and the Telegram listener
-  (`message_intel/telegram_listener.py`, needs `telethon` + Telegram creds) are
-  optional enrichment and are not required to run or demo the dashboard.
-
+### Background jobs and optional integrations
+- Background schedulers (`internal/job_scheduler.py`,
+  `internal/council/resolver_scheduler.py`) start at app boot when
+  `background_boot_allowed()` permits it (see `internal/background_boot.py`). They are
+  not needed to run or demo the dashboard.
+- The Telegram listener (`message_intel/telegram_listener.py`) is optional and needs
+  `telethon` + Telegram creds.
