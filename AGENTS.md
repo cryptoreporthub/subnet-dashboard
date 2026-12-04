@@ -45,10 +45,11 @@ access are required to run it locally.
   failing test IDs against the same artifact from main. A few tests are flaky (for
   example in `test_stall_guard_missing_receipt_wedge.py`), so expect one or two
   differences in each direction.
-- The required PR check is `smoke` (`ci-smoke.yml`). It runs only for PRs whose base is
-  `main`, because GitHub reads a PR's workflow from the merge with its base branch, and
-  a base branch with an old `branches: [main]` filter never triggers it. A PR into a
-  stacked base gets no test run until it is retargeted to `main`.
+- The required PR check is `smoke` (`ci-smoke.yml`). GitHub reads a PR's workflow from
+  its merge with the base branch, so a PR gets `smoke` only if its base has main's
+  current `ci-smoke.yml`. Branches cut before the `branches: [main]` filter was dropped
+  (for example `split/1578-*`) never trigger it. Merge main into the base, or retarget
+  the PR to `main`, to get a run.
 
 ### Code style
 
@@ -118,8 +119,9 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
 
 ### Claude Code sessions
 - `.claude/agents/` holds `pstack-worker` (Sonnet, for non-basic work), `pr-review`
-  and `architect`. `.claude/hooks/` enforces the workflow rules at session start and
-  before a turn ends (a built-in `advisor` check). Basic lookups and one-file edits
+  and `architect`. `.claude/hooks/` installs the pstack skills and the Ditto CLI at
+  session start and enforces the workflow rules (subagent models, and a built-in
+  `advisor` check before a turn that did work ends). Basic lookups and one-file edits
   stay with the main session or a Haiku subagent.
 - Merges and deploys need an explicit go from the user. Every PR needs a Gemini
   review of its final head before the merge go-ahead.
