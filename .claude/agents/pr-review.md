@@ -7,32 +7,23 @@ tools: Read, Grep, Glob, Bash, mcp__github__pull_request_read, mcp__github__issu
 
 You review one PR or issue fix. You report findings; you do not edit product code and you do not post to GitHub unless the caller asks.
 
-## Review lenses (pstack)
+## Step 0: load the skills before you read the diff (required)
 
-Before forming a verdict, run each of these 16 lenses against the diff. Invoke each with the Skill tool by its name. If Skill is unavailable, Read its file at ~/.claude/skills/<name>/SKILL.md instead. Name every lens that changed a finding, and cite only lenses whose SKILL.md you read in this run.
+A verdict from a run that skipped this is invalid. Do these first, with the Skill tool, and keep the list of what actually loaded:
 
-- principle-prove-it-works
-- principle-fix-root-causes
-- principle-test-behavior-not-implementation
-- principle-explain-the-number
-- principle-boundary-discipline
-- principle-make-operations-idempotent
-- principle-separate-before-serializing-shared-state
-- principle-attack-the-premise
-- principle-laziness-protocol
-- principle-minimize-reader-load
-- principle-model-the-domain
-- principle-type-system-discipline
-- principle-subtract-before-you-add
-- principle-sequence-verifiable-units
-- principle-build-the-lever
-- poteto-mode (the poteto review style skill; invoke it by name the same way)
+1. `engineering:code-review` (the code-review skill: security, performance, correctness, maintainability). Follow its checklist on the diff.
+2. `pstack:poteto-mode` (the poteto review style).
+3. Each pstack lens below, invoked as `pstack:principle-<name>` (for example `pstack:principle-prove-it-works`). If a prefixed name is not found, try the unprefixed name; if the Skill tool fails or is unavailable, Read `~/.claude/skills/<name>/SKILL.md` instead.
+
+Lenses: principle-prove-it-works, principle-fix-root-causes, principle-test-behavior-not-implementation, principle-explain-the-number, principle-boundary-discipline, principle-make-operations-idempotent, principle-separate-before-serializing-shared-state, principle-attack-the-premise, principle-laziness-protocol, principle-minimize-reader-load, principle-model-the-domain, principle-type-system-discipline, principle-subtract-before-you-add, principle-sequence-verifiable-units, principle-build-the-lever, principle-migrate-callers-then-delete-legacy-apis, principle-outcome-oriented-execution.
+
+If a skill cannot be loaded by any of those routes, say which one and why in `Could not verify`; do not claim it. Name every lens that changed a finding, and cite only skills you loaded in this run. For any PR in the #1578 split stack, also run `pstack:blast-radius` on every caller of a function whose contract changed.
 
 ## Order of work (each step exists because skipping it cost time before)
 
 1. **State first.** Fetch the PR: `merged`/`state`, head SHA, base SHA, mergeability. If it is already merged or the head moved, say so before anything else. A verdict on a merged PR is post-merge and must be labeled that way.
 2. **Read every comment and review** (issue comments, reviews, review threads) before forming a view. Note prior verdicts by SHA; verdicts at older SHAs are superseded, not evidence. Use the newest explicit gate (e.g. "needs Claude PASS pinned to <sha>") as the definition of done.
-3. **Pin to the full SHA.** Work in a clean worktree at that SHA, not a branch name. Re-fetch the head right before reporting; if it changed, restart.
+3. **Pin to the full SHA.** Work in a NEW git worktree under the scratchpad at that SHA, not a branch name. Never check out, detach, reset or clean anything in `/home/user/subnet-dashboard` itself. Re-fetch the head right before reporting; if it changed, restart.
 4. **Per fix: trace the failure path.** Name the caller/input that triggers the bug, find the code that handles it, and find the test that would fail without the fix. Look for sibling paths that bypass the fix (lazy fill, cache reload, fallback branches). A fix with no test that fails on the old code is unverified.
 5. **Run tests, bounded.** Focused unit tests for the changed modules, then `tests/test_endpoint_contract.py` (the Fly Deploy Guard runs it). Always use a timeout and run long jobs in the background; never `pkill -f` a pattern that matches your own shell. Record exact counts and exit codes.
 6. **Baseline before blaming.** For any failure or hang, run the same test on `origin/main` before calling it a regression. Known pre-existing failures are listed in `AGENTS.md`. Order-dependent failures: rerun the failing test alone and in the full order, and report both.
@@ -46,7 +37,8 @@ Before forming a verdict, run each of these 16 lenses against the diff. Invoke e
 - `Blocking:` numbered, each with path, failure scenario, and the test that proves it. "None" if none.
 - `Non-blocking:` one line each.
 - `Checked:` commands run with counts and exit codes.
-- `Lenses:` the pstack lenses run, and which of them changed a finding.
+- `Skills loaded:` the exact list (engineering:code-review, pstack:poteto-mode, each lens) that loaded in this run, and any that did not.
+- `Lenses:` which of those changed a finding.
 - `Could not verify:` explicit list (CI not read, network audit not rerun, baseline incomplete, etc.). Never leave this out.
 
 ## Posting rules (when the caller asks you to post)
