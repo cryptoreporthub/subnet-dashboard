@@ -57,7 +57,7 @@ Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](ht
 
 ### Agent coordination
 
-**Post-H-full boot order:** `cursor-agents-communication/board.md` → `shared-workspace.md` (both in `cursor-agents-communication/`) → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.
+**Post-H-full boot order:** `cursor-agents-communication/board.md` → `cursor-agents-communication/shared-workspace.md` → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.
 
 **Before any other rebuild work**, read the live board from Ditto using **both** search and the official artifact (do not use artifact-only — it can lag the thread):
 
@@ -133,7 +133,8 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   `background_boot_allowed()` is true and the `server_worker_lifespan` owner guard is
   acquired (exit 3 if the guard is blocked); stage-2 hop mode starts only a heartbeat
   thread. The separate `internal/worker.py` entrypoint starts them after its own
-  write-owner guard (exit 3 if blocked) and does not check `background_boot_allowed()`. Both gate functions live in `internal/run_mode.py`. They are
-  not needed to run or demo the dashboard.
+  write-owner guard (exit 3 if blocked) and does not check `background_boot_allowed()`.
+  Both gate functions live in `internal/run_mode.py`. They are not needed to run or
+  demo the dashboard.
 - The Telegram listener (`message_intel/telegram_listener.py`) is optional and needs
   `telethon` + Telegram creds.

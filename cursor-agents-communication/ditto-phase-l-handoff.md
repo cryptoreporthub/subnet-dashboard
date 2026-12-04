@@ -13,7 +13,7 @@ Please create **copy-paste assignment plans** for:
 1. **Agent B (`-e78a`)** — Phase **L** slices 2–4 (active track)
 2. **Agent A (`-843d`)** — idle / support (optional PR #110 only if needed)
 
-Include per-slice: scope, owned paths, model choice (see `AGENTS.md`), acceptance criteria, and merge order.
+Include per-slice: scope, owned paths, model choice (no Cursor model rule exists since the model guide was retired 2026-12-04), acceptance criteria, and merge order.
 
 ---
 
@@ -60,7 +60,7 @@ Include per-slice: scope, owned paths, model choice (see `AGENTS.md`), acceptanc
 
 ---
 
-## Historical model guidance (guide retired 2026-12-04; see AGENTS.md)
+## Historical model guidance (guide retired 2026-12-04; no replacement yet)
 
 - **Default:** Composer for implementation
 - **Grok** (`grok-4.5-fast-xhigh` / `grok-4.5-xhigh`) for: L WebSocket/rules design, audits, M/N/O kickoff, past-phase reviews (J, H-full, K)

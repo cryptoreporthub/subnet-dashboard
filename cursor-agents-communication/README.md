@@ -17,3 +17,5 @@ Do **not** use `fetch_memories(["f93f7202"])` for board state this sprint.
 ## Update after every PR open/merge
 
 Edit **`board.md`** on your branch before merge (or immediate follow-up commit).
+
+> Older plans and handoffs here may cite `model-guide.md` or `.cursor/rules/subagent-models.mdc`. Both were deleted on 2026-12-04; treat those citations as history.

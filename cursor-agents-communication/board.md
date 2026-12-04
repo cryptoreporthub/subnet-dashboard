@@ -5,7 +5,7 @@
 **Last updated:** 2026-08-05T19:05:00Z  
 **main:** `7b07b64` (#844–#847 merged) · **Phase 3 CSS purge:** **DONE** — `ui-legacy.css` stub; `ui.css` sole spine  
 **Active plan:** `ditto-opus-transition-handoff-2026-08-03.md` (#789) · H2 soak **2026-08-04**  
-**Model decision:** `model-guide.md` and `.cursor/rules/subagent-models.mdc` were deleted by the owner (2026-12-04); see AGENTS.md for current agent and model rules.  
+**Model decision:** `model-guide.md` and `.cursor/rules/subagent-models.mdc` were deleted by the owner (2026-12-04). No replacement Cursor model rule exists yet; AGENTS.md covers Claude Code sessions only.  
 **Plans:** `ditto-opus-transition-handoff-2026-08-03.md` · `post-hero-finish-plan.md` · `completion-runbook.md` · `accuracy-lift-lock.md`
 
 ## STATUS SNAPSHOT (2026-08-03)

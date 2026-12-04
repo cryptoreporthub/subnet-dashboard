@@ -35,7 +35,7 @@
 | **P** | ✅ COMPLETE — prod flags on + N1 subnet_snapshot persistence (#232, #234) |
 
 ## Model selection (Composer vs Grok)
-**Historical:** `model-guide.md` was deleted on 2026-12-04; current agent and model rules are in `AGENTS.md`.
+**Historical:** `model-guide.md` was deleted on 2026-12-04. No replacement Cursor model rule exists yet; `AGENTS.md` covers Claude Code sessions only.
 
 | Default | Switch to Grok |
 |---------|----------------|
