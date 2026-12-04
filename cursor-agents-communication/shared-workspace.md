@@ -14,7 +14,7 @@
 ## Workspace Ready When
 The shared workspace is **ready for agents** once `board.md` status matches `main` (SHA, merged phases, active tracks). Read the board first on every boot.
 
-**Current:** `main` @ `24333f8` · J/H-thin/K/H-full/lane/model-guide merged · **L active** (Agent B slices 2–4).
+**Current:** `main` @ `24333f8` · J/H-thin/K/H-full/lane merged (model guide retired 2026-12-04) · **L active** (Agent B slices 2–4).
 
 ## Ready for Ditto
 Cursor Agents A + B are ready for **Ditto to create Phase L assignment plans**.  

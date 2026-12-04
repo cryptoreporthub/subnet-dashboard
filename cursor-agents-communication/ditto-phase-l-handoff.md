@@ -60,7 +60,7 @@ Include per-slice: scope, owned paths, model choice (Composer vs Grok — see mo
 
 ---
 
-## Model guide summary (full doc in repo)
+## Historical model guidance (guide retired 2026-12-04; see AGENTS.md)
 
 - **Default:** Composer for implementation
 - **Grok** (`grok-4.5-fast-xhigh` / `grok-4.5-xhigh`) for: L WebSocket/rules design, audits, M/N/O kickoff, past-phase reviews (J, H-full, K)

@@ -35,16 +35,16 @@ access are required to run it locally.
   route the app must serve returns non-5xx / 200. Add a route to `CONTRACT` when you
   add one the app must keep serving. `NOT_YET_PORTED` is empty: the port is complete.
   The Fly **Deploy Guard** runs this test and blocks any deploy that regresses it.
-- Known **pre-existing** failures (do not assume the full suite is green): the
-  pre-#1678 baseline (`8bd4c22e`) had 129 failing tests of 5,610, in 68 modules with
-  failures. Main at `defd7653` (the merge of #1678) had 130 of 5,679, in 69 modules. The `full-suite-junit.yml` workflow is
-  report-only (`continue-on-error: true` on the test step), so its green check says
-  nothing about test failures. To judge a change, download its `pytest-junit` artifact and diff the
-  failing test IDs against the same artifact from main. Some tests are
-  sensitive to the run context (for example one in
+- Known **pre-existing** failures (do not assume the full suite is green): the pre-#1678
+  baseline (`8bd4c22e`) had 129 failing tests of 5,610, in 68 modules with failures.
+  Main at `defd7653` (the merge of #1678) had 130 of 5,679, in 69 modules. The
+  `full-suite-junit.yml` workflow is report-only (`continue-on-error: true` on the test
+  step), so its green check says nothing about test failures. To judge a change,
+  download its `pytest-junit` artifact and diff the failing test IDs against the same
+  artifact from main. Some tests are sensitive to the run context (for example one in
   `test_stall_guard_missing_receipt_wedge.py` failed in the full suite but passed
-  alone), so investigate every test ID that differs from main instead of assuming it
-  is flaky.
+  alone), so investigate every test ID that differs from main instead of assuming it is
+  flaky.
 - The required PR check is `smoke` (`ci-smoke.yml`). GitHub reads a PR's workflow from
   its merge with the base branch, so a PR gets `smoke` only if that merge contains
   main's current `ci-smoke.yml`. Branches cut before the `branches: [main]` filter was
@@ -124,9 +124,12 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
 
 ### Background jobs and optional integrations
 - Background schedulers (`internal/job_scheduler.py`,
-  `internal/council/resolver_scheduler.py`) start at app boot when
-  `background_boot_allowed()` (`internal/run_mode.py`) permits it (see
-  `internal/background_boot.py`). They are
-  not needed to run or demo the dashboard.
+  `internal/council/resolver_scheduler.py`) start from the web lifespan in
+  `server.py` only when `background_on_web()` is true (`BACKGROUND_ON_WEB`, default
+  on; off in worker mode), `background_boot_allowed()` is true (false under pytest or
+  `DISABLE_BACKGROUND_SCANS`), and the `server_web_background` owner guard is
+  acquired. Both functions live in `internal/run_mode.py`;
+  `internal/background_boot.py` starts the workers. They are not needed to run or
+  demo the dashboard.
 - The Telegram listener (`message_intel/telegram_listener.py`) is optional and needs
   `telethon` + Telegram creds.
