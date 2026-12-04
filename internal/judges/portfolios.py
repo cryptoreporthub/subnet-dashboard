@@ -138,6 +138,7 @@ def observe_portfolios() -> Dict[str, Any]:
 
 
 def _prediction_is_terminal(pred_id: Any) -> bool:
+    pred_id = normalize_prediction_id(pred_id)
     if pred_id is None:
         return False
     try:
@@ -405,7 +406,7 @@ def _open_position(data, judge_name, prediction, size):
     _prune_tombstones(judge)
     pred_id = normalize_prediction_id(prediction.get("id"))
     if pred_id is not None and (
-        pred_id in judge.get("closed_prediction_ids", {})
+        any(normalize_prediction_id(key) == pred_id for key in judge.get("closed_prediction_ids", {}))
         or any(normalize_prediction_id(pos.get("id")) == pred_id for pos in judge.get("open_positions", []))
         or any(normalize_prediction_id(pos.get("id")) == pred_id for pos in judge.get("closed_positions", []))
     ):

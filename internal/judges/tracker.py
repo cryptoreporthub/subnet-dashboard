@@ -87,9 +87,16 @@ def on_prediction_created(
     )
     if normalize_prediction_id(prediction.get("id")) is None:
         return scores
-    from internal.judges.portfolios import open_positions_for_prediction
+    from internal.judges.portfolios import PortfolioLockTimeout, open_positions_for_prediction
 
-    open_positions_for_prediction(prediction, scores)
+    try:
+        open_positions_for_prediction(prediction, scores)
+    except PortfolioLockTimeout:
+        logger.warning(
+            "judge positions not opened (portfolio lock contention) prediction=%s",
+            prediction.get("id"),
+        )
+        prediction["judge_positions_open_error"] = "PortfolioLockTimeout"
     return scores
 
 
@@ -145,6 +152,7 @@ def on_prediction_resolved(
     }
 
     from internal.judges.portfolios import (
+        PortfolioLockTimeout,
         PortfolioUnreadable,
         holds_closed,
         holds_open,
@@ -154,12 +162,13 @@ def on_prediction_resolved(
     netuid = prediction.get("netuid")
     portfolios_unobservable = False
     for judge in all_judges():
+        judge_unobservable = None
         with portfolios_operation_deadline():
             closed = None
             try:
                 closed = judge.close_position(prediction, actual_pct=actual_pct, outcome=outcome)
-            except PortfolioUnreadable:
-                portfolios_unobservable = True
+            except (PortfolioUnreadable, PortfolioLockTimeout) as exc:
+                judge_unobservable = type(exc).__name__
                 closed = None
         if closed and apply_judge_nudge:
             try:
@@ -224,7 +233,7 @@ def on_prediction_resolved(
         # judge's row (ERROR + postmortem_skipped).
         postmortem_error = None
         should_record = False
-        if wrong and not portfolios_unobservable:
+        if wrong and not judge_unobservable:
             try:
                 if closed:
                     should_record = True
@@ -236,8 +245,8 @@ def on_prediction_resolved(
                         and not still_open
                         and not _postmortem_already_recorded(judge.name, pred_id)
                     )
-            except PortfolioUnreadable:
-                portfolios_unobservable = True
+            except (PortfolioUnreadable, PortfolioLockTimeout) as exc:
+                judge_unobservable = type(exc).__name__
             except Exception:
                 logger.exception("postmortem gate failed judge=%s prediction=%s", judge.name, pred_id)
         if should_record:
@@ -275,6 +284,9 @@ def on_prediction_resolved(
         }
         if postmortem_error:
             judge_summary["postmortem_error"] = postmortem_error
+        if judge_unobservable:
+            portfolios_unobservable = True
+            judge_summary["portfolio_error"] = judge_unobservable
         summary["judges"][judge.name] = judge_summary
         try:
             from internal.learning.trail_bus import emit_judge_pnl, emit_judge_postmortem
