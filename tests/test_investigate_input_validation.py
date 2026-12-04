@@ -47,8 +47,9 @@ def _no_network():
 def client():
     from server import app
 
-    with TestClient(app) as c:
-        yield c
+    # No `with`: entering TestClient runs the app lifespan, which starts background boot threads
+    # (emergency prime, warm boot) that outlive any fixture and reach upstream hosts.
+    yield TestClient(app)
 
 
 @pytest.mark.parametrize("bad", BAD_INPUTS)
