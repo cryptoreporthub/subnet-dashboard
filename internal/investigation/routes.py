@@ -6,7 +6,7 @@ import asyncio
 import os
 from typing import Any, Callable, List, Optional
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator
@@ -20,6 +20,7 @@ from internal.investigation.service import (
 )
 from internal.rate_limit import limit_or_noop, strict_limit
 from internal.request_executor import to_thread_timeout
+from internal.ss58 import validate_ss58
 
 investigation_router = APIRouter(tags=["investigation"])
 
@@ -28,10 +29,30 @@ INVESTIGATION_HANDLER_TIMEOUT = float(
 )
 
 
+def require_wallet(value: str) -> str:
+    try:
+        return validate_ss58(value)
+    except ValueError:
+        raise HTTPException(status_code=422, detail="invalid wallet address") from None
+
+
+def require_netuid(netuid: int) -> int:
+    if netuid < 0:
+        raise HTTPException(status_code=422, detail="netuid must be 0 or greater")
+    return netuid
+
+
 class InvestigateAskIn(BaseModel):
     question: str = Field(min_length=1, max_length=1000)
     netuid: Optional[StrictInt] = Field(None, ge=0)
     wallet: Optional[str] = Field(None, max_length=128)
+
+    @field_validator("wallet")
+    @classmethod
+    def _wallet_valid(cls, v: Optional[str]) -> Optional[str]:
+        if v is None or not v.strip():
+            return None
+        return validate_ss58(v)
 
     @field_validator("question")
     @classmethod
@@ -50,6 +71,8 @@ async def _offload(fn: Callable[[], Any], *, label: str) -> Any:
 
 @investigation_router.get("/api/investigate/subnet/{netuid}/sellers")
 async def api_subnet_sellers(netuid: int, days: int = Query(7, ge=1, le=90), limit: int = Query(50, ge=1, le=200)):
+    require_netuid(netuid)
+
     def _work():
         result = investigate_subnet_sellers(netuid, limit=limit)
         result["days_requested"] = days
@@ -60,6 +83,8 @@ async def api_subnet_sellers(netuid: int, days: int = Query(7, ge=1, le=90), lim
 
 @investigation_router.get("/api/investigate/wallet/{wallet}")
 async def api_wallet_activity(wallet: str, days: int = Query(30, ge=1, le=365), limit: int = Query(50, ge=1, le=200)):
+    wallet = require_wallet(wallet)
+
     def _work():
         result = investigate_wallet(wallet, limit=limit)
         result["days_requested"] = days
@@ -75,6 +100,12 @@ async def api_wallet_flow(
     days: int = Query(30, ge=1, le=365),
     limit: int = Query(50, ge=1, le=200),
 ):
+    wallet = require_wallet(wallet)
+    if counterparty is not None and counterparty.strip():
+        counterparty = require_wallet(counterparty)
+    else:
+        counterparty = None
+
     def _work():
         result = trace_wallet_flow(wallet, counterparty=counterparty, limit=limit)
         result["days_requested"] = days
@@ -85,7 +116,8 @@ async def api_wallet_flow(
 
 @investigation_router.get("/api/investigate/subnet/{netuid}/owner-check")
 async def api_owner_check(netuid: int, wallets: str = Query("", description="Comma-separated SS58 addresses")):
-    parsed: List[str] = [w.strip() for w in wallets.split(",") if w.strip()]
+    require_netuid(netuid)
+    parsed: List[str] = [require_wallet(w.strip()) for w in wallets.split(",") if w.strip()]
 
     def _work():
         return investigate_owner_check(netuid, parsed)
