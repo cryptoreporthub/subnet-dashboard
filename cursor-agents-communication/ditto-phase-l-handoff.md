@@ -13,7 +13,7 @@ Please create **copy-paste assignment plans** for:
 1. **Agent B (`-e78a`)** — Phase **L** slices 2–4 (active track)
 2. **Agent A (`-843d`)** — idle / support (optional PR #110 only if needed)
 
-Include per-slice: scope, owned paths, model choice (Composer vs Grok — see model guide), acceptance criteria, and merge order.
+Include per-slice: scope, owned paths, model choice (see `AGENTS.md`), acceptance criteria, and merge order.
 
 ---
 
@@ -35,7 +35,7 @@ Include per-slice: scope, owned paths, model choice (Composer vs Grok — see mo
 |-------|--------|
 | J, H-thin, K, H-full (#120), optional lane (#125) | ✅ merged |
 | `/api/top-pick/hour` shape fix (#127) | ✅ merged + deployed Fly |
-| Model guide (#122) | ✅ merged — `cursor-agents-communication/model-guide.md` |
+| Model guide (#122) | ✅ merged; retired 2026-12-04 (file deleted) |
 | **L** | 🟢 **ACTIVE** — Agent B, PR #115 slice 1 done |
 
 ---
@@ -48,7 +48,7 @@ Include per-slice: scope, owned paths, model choice (Composer vs Grok — see mo
 
 **Remaining (plan these):**
 
-| Slice | Scope | Model (per model-guide) |
+| Slice | Scope | Model (historical) |
 |-------|--------|-------------------------|
 | 2 | `GET/POST /api/alerts` | Composer |
 | 3 | `/ws/signals` WebSocket | **Grok design first**, then Composer |
