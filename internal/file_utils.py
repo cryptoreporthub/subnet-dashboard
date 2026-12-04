@@ -17,9 +17,16 @@ from typing import Any, Dict, Iterator, Optional, Tuple
 
 DATA_DIR = os.environ.get("DATA_DIR", "data")
 
+DEFAULT_DAILY_PICKS_PATH = os.path.join("data", "daily_picks.json")
+
 _logger = logging.getLogger(__name__)
 _data_dir_created_logged = False
 _fsync_dir_warned = False
+
+
+def daily_picks_path(path: Optional[str] = None, default: str = DEFAULT_DAILY_PICKS_PATH) -> str:
+    """Resolve the daily-picks file: explicit ``path``, else $DAILY_PICKS_PATH (read now), else ``default``."""
+    return path or os.environ.get("DAILY_PICKS_PATH") or default
 
 
 @contextmanager

@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from internal.file_utils import daily_picks_path
+
 
 def _today_utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -133,7 +135,7 @@ def _today_pick_block() -> Dict[str, Any]:
         subnets = [
             _normalize_registry_subnet(s) for s in load_data("config/registry.json").values()
         ]
-        records = load_data("data/daily_picks.json")
+        records = load_data(daily_picks_path())
         today = _today_utc()
         if isinstance(records, list):
             for rec in reversed(records):

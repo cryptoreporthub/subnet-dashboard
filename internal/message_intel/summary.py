@@ -4,7 +4,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from internal.message_intel.sources import source_status
 from internal.message_intel.store import live_stats
@@ -15,16 +15,17 @@ def _sentences(parts: List[str]) -> Dict[str, Any]:
     return {"text": text, "sentences": [p.strip() for p in parts if p and p.strip()]}
 
 
-def summarize_message_intel() -> Dict[str, Any]:
+def summarize_message_intel(stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Return 3–4 sentences from live SQLite + Soul-Map message-intel state."""
-    stats = live_stats()
+    if stats is None:
+        stats = live_stats()
     sources = source_status()
     parts: List[str] = []
 
     if not stats.get("ok"):
         parts.append(
-            f"Message-intel store is unavailable ({stats.get('error', 'unknown error')}); "
-            "ingest endpoints will report the upstream failure instead of faking chatter."
+            "Message-intel store is temporarily unavailable; ingest endpoints "
+            "report upstream failure instead of faking chatter."
         )
         parts.append(
             "Configure TELEGRAM_API_ID/TELEGRAM_API_HASH or DISCORD_BOT_TOKEN to enable "

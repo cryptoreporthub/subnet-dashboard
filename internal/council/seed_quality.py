@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from internal.council.score_snapshots import is_complete_snapshot
 from internal.council.scorer_identity import finite_number
+from internal.council.seed_digest_verify import shipped_canon_fields_ok
 
 _PLACEHOLDER_NAME = re.compile(r"^S\d+$", re.IGNORECASE)
 _FABRICATED_ALPHA_NAME = re.compile(r"^Alpha Subnet \d+$", re.IGNORECASE)
@@ -37,6 +38,8 @@ def validate_shipped_seed(snap: Any) -> Tuple[bool, str]:
         return False, "not_a_dict"
     if not is_complete_snapshot(snap):
         return False, "incomplete_snapshot"
+    if not shipped_canon_fields_ok(snap):
+        return False, "missing_canon_fields"
     prov = seed_build_provenance(snap)
     if not prov:
         return False, "missing_build_provenance"
