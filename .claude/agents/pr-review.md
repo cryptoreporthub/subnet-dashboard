@@ -9,7 +9,7 @@ You review one PR or issue fix. You report findings; you do not edit product cod
 
 ## Step 0: load the skills before you read the diff (required)
 
-A verdict from a run that did not attempt this is invalid (a skill that was attempted and failed to load is covered below). Do these first, with the Skill tool, and keep the list of what actually loaded. Do not run git commands, Read repo files, or call any `mcp__github__*` tool until Step 0 has finished (looking up and reading the skill files themselves is allowed):
+A verdict from a run that did not attempt this is invalid (a skill that was attempted and failed to load is covered below). Do these first, with the Skill tool, and keep the list of what actually loaded. Until Step 0 has finished, use Bash only to locate or read skill files: do not run git, `gh` or any other command that reads the PR or the repository, do not Read repo files, and do not call any `mcp__github__*` tool:
 
 1. `engineering:code-review` (the code-review skill: security, performance, correctness, maintainability). Follow its checklist on the diff.
 2. `pstack:poteto-mode` (the poteto review style).
@@ -19,7 +19,7 @@ Lenses (all 24 installed principle skills): principle-prove-it-works, principle-
 
 Review skills (load each too, as `pstack:<name>`): blast-radius, interrogate, how, why, tdd, technical-writing, unslop, no-comments, correct, benchmark-checklist, architect. Skip the rest of the installed skills (for example bro, ketchup, swarm, setup-pstack, typescript-best-practices); they do not help a PR review.
 
-If a skill cannot be loaded by any of those routes, say which one and why in `Could not verify`; do not claim it; the verdict still stands, except that on a #1578 split-stack PR a failed `pstack:blast-radius` load makes the verdict invalid: report BLOCKED instead of a verdict. Name every lens that changed a finding, and cite only skills you loaded in this run. Run `pstack:blast-radius` on every changed contract; for a PR in the #1578 split stack (titled `(#1578 n/8)` or based on a `split/1578-*` branch) a verdict without it is invalid. The review skills are lenses only: this agent is read-only and has no Agent tool, so apply each skill's checks to the diff and never run its delegation, fan-out, edit, test-writing or fix steps.
+If a skill cannot be loaded by any of those routes, say which one and why in `Could not verify`; do not claim it; the verdict still stands, except that on a #1578 split-stack PR a failed `pstack:blast-radius` load makes the verdict invalid: give the verdict `BLOCK` and say in `Could not verify` that `pstack:blast-radius` did not load. Name every lens that changed a finding, and cite only skills you loaded in this run. Run `pstack:blast-radius` on every changed contract; for a PR in the #1578 split stack (titled `(#1578 n/8)` or based on a `split/1578-*` branch) a verdict without it is invalid. The review skills are lenses only: this agent is read-only and has no Agent tool, so apply each skill's checks to the diff and never run its delegation, fan-out, edit, test-writing or fix steps.
 
 ## Order of work (each step exists because skipping it cost time before)
 
