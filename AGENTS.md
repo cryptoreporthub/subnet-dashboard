@@ -129,10 +129,11 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   `background_on_web()` is true (`BACKGROUND_ON_WEB`, default on; always off in worker
   mode), `background_boot_allowed()` is true (false under pytest or
   `DISABLE_BACKGROUND_SCANS`), and the `server_web_background` owner guard is acquired.
-  In worker mode the dedicated worker lifespan (`server.py`, `internal/worker.py`)
-  starts them instead, only when `background_boot_allowed()` is true and the
-  `server_worker_lifespan` owner guard is acquired (it exits 3 otherwise); stage-2 hop
-  mode starts only a heartbeat thread. Both gate functions live in `internal/run_mode.py`. They are
+  In worker mode the dedicated worker lifespan in `server.py` starts them, only when
+  `background_boot_allowed()` is true and the `server_worker_lifespan` owner guard is
+  acquired (exit 3 if the guard is blocked); stage-2 hop mode starts only a heartbeat
+  thread. The separate `internal/worker.py` entrypoint starts them after its own
+  write-owner guard (exit 3 if blocked) and does not check `background_boot_allowed()`. Both gate functions live in `internal/run_mode.py`. They are
   not needed to run or demo the dashboard.
 - The Telegram listener (`message_intel/telegram_listener.py`) is optional and needs
   `telethon` + Telegram creds.
