@@ -16,7 +16,7 @@
 ```text
 1. cursor-agents-communication/ditto-opus-transition-handoff-2026-08-03.md  (this file)
 2. cursor-agents-communication/board.md  (stale — refresh on next merge)
-3. cursor-agents-communication/model-guide.md
+3. ~~cursor-agents-communication/model-guide.md~~ (deleted 2026-12-04)
 4. cursor-agents-communication/ditto-cursor-handoff.md
 5. Ditto search_memories: "subnet-dashboard STATUS" (gates only)
 ```
@@ -284,7 +284,7 @@ NON-GOALS: rescoring, new expert weights, pd/pds card extract
 | Post-hero queue | `cursor-agents-communication/post-hero-finish-plan.md` |
 | Hydrate investigation (closed) | `cursor-agents-communication/hydrate-desk-investigation-plan.md` |
 | Two-agent split (Aug 1) | `cursor-agents-communication/two-agent-split-2026-08-01.md` |
-| Model rules | `cursor-agents-communication/model-guide.md` |
+| Model rules | none (model guide deleted 2026-12-04) |
 | Ditto protocol | `cursor-agents-communication/ditto-cursor-handoff.md` |
 | Opus PR | https://github.com/cryptoreporthub/subnet-dashboard/pull/788 |
 | Opus run | https://cursor.com/agents/bc-019fc55e-26c7-7815-aa3c-5f689223192d |

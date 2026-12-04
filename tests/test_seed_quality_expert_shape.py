@@ -100,6 +100,7 @@ def test_a_non_finite_build_count_is_rejected_without_raising(seed, key, bad):
 def test_a_non_integer_build_count_is_rejected(seed, key, bad):
     """int() would truncate 128.9 to 128 and read True as 1, letting a malformed record pass (#1484 Ditto r15)."""
     out = copy.deepcopy(seed)
-    assert out["build_provenance"][key] == 128  # the committed seed's count is a real int
+    original = out["build_provenance"][key]
+    assert type(original) is int and not isinstance(original, bool)  # committed seed uses real ints
     out["build_provenance"][key] = bad
     assert validate_shipped_seed(out) == (False, "bad_provenance_counts")
