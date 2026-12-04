@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from internal.learning import predictions_store
 
 
@@ -79,3 +81,22 @@ def test_writer_save_persists_in_memory_migrations_with_mutation(tmp_path, monke
     assert row["expert"] == "dark_horse"
     assert row["evidence_population"] == "council_published"
     assert row["evidence_source"] == "council"
+
+def test_load_predictions_persist_lock_timeout_raises_file_lock_timeout(tmp_path, monkeypatch):
+    import fcntl
+
+    path = tmp_path / "predictions.json"
+    _write_stale_payload(path)
+    monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(path))
+    monkeypatch.setattr(predictions_store, "PREDICTIONS_LOCK_PATH", str(tmp_path / "predictions.json.lock"))
+    real_lock = predictions_store.locked_predictions_file
+
+    def short_wait(timeout_seconds=5.0, *, path=None):
+        return real_lock(timeout_seconds=0.2, path=path)
+
+    monkeypatch.setattr(predictions_store, "locked_predictions_file", short_wait)
+
+    with open(predictions_store._predictions_lock_path(str(path)), "a+", encoding="utf-8") as holder:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+        with pytest.raises(predictions_store.FileLockTimeout):
+            predictions_store.load_predictions(persist=True)
