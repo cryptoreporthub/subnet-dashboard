@@ -114,7 +114,7 @@ def test_empty_counterparty_is_allowed(client):
     with patch.object(ts, "requests") as req:
         r = client.get(f"/api/investigate/wallet/{VALID}/flow", params={"counterparty": ""})
     assert r.status_code != 422
-    # Observed value: wallet profile fetches account, delegation events and transfers.
+    # Observed value: the wallet lookup makes three requests: delegation events and the two transfer directions.
     assert req.get.call_count == 3
 
 
@@ -202,9 +202,12 @@ def test_owner_check_rejects_bad_wallet_entry(client):
 
 
 def test_owner_check_ignores_empty_entries(client):
-    with patch.object(ts, "requests"):
+    with patch.object(ts, "requests"), patch(
+        "internal.investigation.routes.investigate_owner_check", return_value={"status": "success"}
+    ) as check:
         r = client.get("/api/investigate/subnet/1/owner-check", params={"wallets": ",, ,"})
-    assert r.status_code != 422
+    assert r.status_code == 200
+    check.assert_called_once_with(1, [])
 
 
 def test_dtao_pool_latest_rejects_negative_netuid():
@@ -212,3 +215,11 @@ def test_dtao_pool_latest_rejects_negative_netuid():
         with pytest.raises(ValueError):
             ts.get_dtao_pool_latest(-1)
     assert req.get.call_count == 0
+
+
+def test_chat_context_keeps_subnet_section_when_wallet_fails_checksum():
+    from internal.simivision import chat_service
+
+    with patch.object(chat_service, "invoke_investigation_tool", return_value={"status": "success"}):
+        ctx = chat_service.build_investigation_context("who is selling", netuid=1, wallet=BAD_CHECKSUM)
+    assert "get_subnet_sellers" in [t["tool"] for t in ctx["tools"]]

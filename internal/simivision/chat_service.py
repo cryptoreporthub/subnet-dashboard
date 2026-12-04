@@ -191,7 +191,10 @@ def build_investigation_context(
 ) -> Dict[str, Any]:
     """Structured tool results for chat prompts (plan §3.3)."""
     from internal.investigation.service import build_investigation_report
+    from internal.ss58 import is_valid_ss58
 
+    if wallet is not None and not is_valid_ss58(wallet):
+        wallet = None
     report = build_investigation_report(message, netuid=netuid, wallet=wallet)
     tools_used: List[Dict[str, Any]] = []
     q = (message or "").lower()
