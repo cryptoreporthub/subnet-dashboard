@@ -353,6 +353,7 @@ def get_subnet_delegation_flow(netuid: int, limit: int = 50) -> Optional[Any]:
 
 
 def get_dtao_pool_latest(netuid: int) -> Optional[Any]:
+    _check_netuid(netuid)
     return _api_get("/dtao/pool/latest/v1", {"netuid": netuid})
 
 

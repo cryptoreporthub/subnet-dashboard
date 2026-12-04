@@ -117,7 +117,7 @@ async def api_wallet_flow(
 @investigation_router.get("/api/investigate/subnet/{netuid}/owner-check")
 async def api_owner_check(netuid: int, wallets: str = Query("", description="Comma-separated SS58 addresses")):
     require_netuid(netuid)
-    parsed: List[str] = [w.strip() for w in wallets.split(",") if w.strip()]
+    parsed: List[str] = [require_wallet(w.strip()) for w in wallets.split(",") if w.strip()]
 
     def _work():
         return investigate_owner_check(netuid, parsed)

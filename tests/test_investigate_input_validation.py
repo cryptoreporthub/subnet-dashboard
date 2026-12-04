@@ -114,7 +114,8 @@ def test_empty_counterparty_is_allowed(client):
     with patch.object(ts, "requests") as req:
         r = client.get(f"/api/investigate/wallet/{VALID}/flow", params={"counterparty": ""})
     assert r.status_code != 422
-    assert req.get.call_count >= 0
+    # Observed value: wallet profile fetches account, delegation events and transfers.
+    assert req.get.call_count == 3
 
 
 @pytest.mark.parametrize(
@@ -189,3 +190,25 @@ def test_search_does_not_suggest_unroutable_wallet_link():
     assert not [r for r in global_search(junk) if "/wallet/" in str(r.get("url", r))]
     good = global_search(VALID)
     assert any("/wallet/" in str(r) for r in good)
+
+
+def test_owner_check_rejects_bad_wallet_entry(client):
+    with patch.object(ts, "requests") as req:
+        r = client.get("/api/investigate/subnet/1/owner-check", params={"wallets": "not-a-wallet"})
+        r2 = client.get("/api/investigate/subnet/1/owner-check", params={"wallets": f"{VALID},not-a-wallet"})
+    assert r.status_code == 422
+    assert r2.status_code == 422
+    assert req.get.call_count == 0
+
+
+def test_owner_check_ignores_empty_entries(client):
+    with patch.object(ts, "requests"):
+        r = client.get("/api/investigate/subnet/1/owner-check", params={"wallets": ",, ,"})
+    assert r.status_code != 422
+
+
+def test_dtao_pool_latest_rejects_negative_netuid():
+    with patch.object(ts, "requests") as req:
+        with pytest.raises(ValueError):
+            ts.get_dtao_pool_latest(-1)
+    assert req.get.call_count == 0
