@@ -124,12 +124,13 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
 
 ### Background jobs and optional integrations
 - Background schedulers (`internal/job_scheduler.py`,
-  `internal/council/resolver_scheduler.py`) start from the web lifespan in
-  `server.py` only when `background_on_web()` is true (`BACKGROUND_ON_WEB`, default
-  on; off in worker mode), `background_boot_allowed()` is true (false under pytest or
-  `DISABLE_BACKGROUND_SCANS`), and the `server_web_background` owner guard is
-  acquired. Both functions live in `internal/run_mode.py`;
-  `internal/background_boot.py` starts the workers. They are not needed to run or
-  demo the dashboard.
+  `internal/council/resolver_scheduler.py`) are started by
+  `internal/background_boot.py`. The web lifespan in `server.py` calls it only when
+  `background_on_web()` is true (`BACKGROUND_ON_WEB`, default on; always off in worker
+  mode), `background_boot_allowed()` is true (false under pytest or
+  `DISABLE_BACKGROUND_SCANS`), and the `server_web_background` owner guard is acquired.
+  In worker mode the dedicated worker lifespan (`server.py`, `internal/worker.py`)
+  starts them instead. Both gate functions live in `internal/run_mode.py`. They are
+  not needed to run or demo the dashboard.
 - The Telegram listener (`message_intel/telegram_listener.py`) is optional and needs
   `telethon` + Telegram creds.
