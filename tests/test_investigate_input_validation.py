@@ -21,6 +21,18 @@ def _key(monkeypatch):
     monkeypatch.setattr(ts, "_rate_limit", lambda: None)
 
 
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    """Fail any outbound HTTP so tests never reach live upstreams (TaoStats, registries, LLM hosts)."""
+    import requests
+
+    def _blocked(*args, **kwargs):
+        raise requests.ConnectionError("blocked in tests")
+
+    monkeypatch.setattr(requests, "get", _blocked)
+    monkeypatch.setattr(requests.Session, "request", _blocked)
+
+
 @pytest.fixture(scope="module")
 def client():
     from server import app
@@ -230,4 +242,20 @@ def test_chat_context_keeps_subnet_section_when_wallet_fails_checksum():
     assert "get_subnet_sellers" in [t["tool"] for t in ctx["tools"]]
     subnet.assert_called_once_with(1)
     section = [s for s in ctx["report"]["sections"] if s["type"] == "subnet_sellers"]
+    assert section and section[0]["data"] == sellers
+
+
+def test_maybe_investigation_context_keeps_subnet_section_when_wallet_fails_checksum():
+    from internal.investigation import service
+    from internal.simivision import chat_service
+
+    sellers = {"status": "stubbed-subnet-sellers"}
+    message = f"who is selling in SN1 for wallet {BAD_CHECKSUM}"
+    with patch.object(service, "investigate_subnet_sellers", return_value=sellers) as subnet, patch.object(
+        chat_service, "invoke_investigation_tool", return_value={"status": "success"}
+    ):
+        inv = chat_service._maybe_investigation_context(message)
+    assert inv is not None
+    subnet.assert_called_once_with(1)
+    section = [s for s in inv["report"]["sections"] if s["type"] == "subnet_sellers"]
     assert section and section[0]["data"] == sellers
