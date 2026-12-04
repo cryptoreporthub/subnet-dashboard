@@ -8,9 +8,8 @@
 
 ## Agent boot files
 1. `cursor-agents-communication/board.md`
-2. `cursor-agents-communication/model-guide.md` — **Composer vs Grok per phase**
-3. `cursor-agents-communication/shared-workspace.md`
-4. `cursor-agents-communication/ditto-phase-l-handoff.md` — Ditto planning request
+2. `cursor-agents-communication/shared-workspace.md`
+3. `cursor-agents-communication/ditto-phase-l-handoff.md` — Ditto planning request
 
 ## Phase Order
 1. **J** → Accuracy fix + tests
@@ -36,7 +35,7 @@
 | **P** | ✅ COMPLETE — prod flags on + N1 subnet_snapshot persistence (#232, #234) |
 
 ## Model selection (Composer vs Grok)
-**Canonical:** `cursor-agents-communication/model-guide.md`
+**Historical:** `model-guide.md` was deleted on 2026-12-04; current agent and model rules are in `AGENTS.md`.
 
 | Default | Switch to Grok |
 |---------|----------------|
@@ -60,7 +59,7 @@ Phase L: Composer slices 1–2; **Grok design before** slices 3–4 (WebSocket, 
 ### N / O — complete (2026-07-15)
 - Agent A (`-843d`) owns N2/N3/O1/O4/O5; Agent B (`-e78a`) owns N1/N4/O2/O3.
 - Full spec: `cursor-agents-communication/gameplan-N-O.md`.
-- Models: Composer 2.5 default build; **Grok slow + medium** default; escalate to **high** only if medium fails or is unsatisfactory (see `model-guide.md` + `gameplan-N-O.md` §5).
+- Models: Composer 2.5 default build; **Grok slow + medium** default; escalate to **high** only if medium fails or is unsatisfactory (see `gameplan-N-O.md` §5).
 - Status: ✅ COMPLETE (#227 + #228).
 
 ### P — complete (Agent A, 2026-07-15)
@@ -75,7 +74,7 @@ Phase L: Composer slices 1–2; **Grok design before** slices 3–4 (WebSocket, 
 ## Non-Negotiables
 - Honest-empty > decorative summaries > 500 errors.
 - No fake live data or fabricated signals.
-- **Cache during builds** — read binding specs once; scope context; batch Grok calls; cite paths instead of re-pasting docs (`model-guide.md` → Build caching).
+- **Cache during builds** — read binding specs once; scope context; batch Grok calls; cite paths instead of re-pasting docs.
 
 ## Extended Reference
 - Full history: `docs/master-plan-merged.md`

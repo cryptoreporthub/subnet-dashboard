@@ -22,14 +22,10 @@ Include per-slice: scope, owned paths, model choice (Composer vs Grok — see mo
 | # | Path | Purpose |
 |---|------|---------|
 | 1 | `cursor-agents-communication/board.md` | Live STATUS, gates, PRs, ownership |
-| 2 | `cursor-agents-communication/model-guide.md` | **Composer vs Grok** — when to switch models per phase |
-| 3 | `cursor-agents-communication/shared-workspace.md` | Handoff order, workspace ready rules |
-| 4 | `master-plan-merged.md` | Short phase order at repo root |
-| 5 | `docs/master-plan-merged.md` | Extended contracts + Phase L spec (§9) |
-| 6 | `cursor-agents-communication/phase-h-subnet-grouping-audit.md` | Optional lane (done) |
-
-**Model guide URL:**  
-https://github.com/cryptoreporthub/subnet-dashboard/blob/main/cursor-agents-communication/model-guide.md
+| 2 | `cursor-agents-communication/shared-workspace.md` | Handoff order, workspace ready rules |
+| 3 | `master-plan-merged.md` | Short phase order at repo root |
+| 4 | `docs/master-plan-merged.md` | Extended contracts + Phase L spec (§9) |
+| 5 | `cursor-agents-communication/phase-h-subnet-grouping-audit.md` | Optional lane (done) |
 
 ---
 
@@ -68,7 +64,6 @@ https://github.com/cryptoreporthub/subnet-dashboard/blob/main/cursor-agents-comm
 
 - **Default:** Composer for implementation
 - **Grok** (`grok-4.5-fast-xhigh` / `grok-4.5-xhigh`) for: L WebSocket/rules design, audits, M/N/O kickoff, past-phase reviews (J, H-full, K)
-- See `cursor-agents-communication/model-guide.md` §4–§6
 
 ---
 
