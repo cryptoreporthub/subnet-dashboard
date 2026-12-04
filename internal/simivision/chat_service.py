@@ -209,7 +209,9 @@ def build_investigation_context(
             if wallet or "owner" in q:
                 from internal.investigation.service import investigate_owner_check
 
-                wallets = [wallet] if wallet else []
+                from internal.ss58 import is_valid_ss58
+
+                wallets = [wallet] if wallet and is_valid_ss58(wallet) else []
                 tools_used.append({"tool": "get_subnet_owner", "result": investigate_owner_check(n, wallets)})
 
     if wallet:
