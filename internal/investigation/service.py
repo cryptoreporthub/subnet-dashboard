@@ -198,7 +198,7 @@ def investigate_wallet(wallet: str, *, limit: int = 50) -> Dict[str, Any]:
 
 
 def _investigate_wallet(wallet: str, *, limit: int = 50) -> Dict[str, Any]:
-    from fetchers.taostats_client import get_account, get_delegation_events, get_transfers, is_available
+    from fetchers.taostats_client import get_delegation_events, get_transfers, is_available
 
     if not is_available():
         return {"status": "unavailable", "wallet": wallet, "message": "TAOSTATS_API_KEY not set"}
@@ -207,12 +207,10 @@ def _investigate_wallet(wallet: str, *, limit: int = 50) -> Dict[str, Any]:
         get_delegation_events(nominator=wallet, limit=limit),
         get_transfers(from_wallet=wallet, limit=limit),
         get_transfers(to_wallet=wallet, limit=limit),
-        get_account(wallet),
     )
     if all(r is None for r in raw):
         return {"status": "unavailable", "wallet": wallet, "message": "TaoStats returned no data"}
-    delegations, transfers_out, transfers_in = (_records(r) for r in raw[:3])
-    account = raw[3]
+    delegations, transfers_out, transfers_in = (_records(r) for r in raw)
 
     events = [_normalize_event(r) for r in delegations]
     sells = [e for e in events if e["side"] == "sell"]
@@ -221,7 +219,7 @@ def _investigate_wallet(wallet: str, *, limit: int = 50) -> Dict[str, Any]:
     return {
         "status": "success",
         "wallet": wallet,
-        "account": account,
+        "account": None,
         "delegation_events": events,
         "sells": sells,
         "buys": buys,

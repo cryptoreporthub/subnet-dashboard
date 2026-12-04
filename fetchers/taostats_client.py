@@ -12,12 +12,15 @@ Caches results in SQLite with 10-min TTL.
 import json
 import logging
 import os
+import re
 import sqlite3
 import time
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional
 
 import requests
+
+from internal.ss58 import validate_ss58
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +105,7 @@ def _rate_limit():
 
 
 def get_subnet_metrics(netuid):
+    _check_netuid(netuid)
     cached = _get_cached(netuid)
     if cached:
         return cached
@@ -214,6 +218,30 @@ def is_available():
     return bool(TAOSTATS_API_KEY)
 
 
+def _check_netuid(netuid: Any) -> int:
+    if isinstance(netuid, bool) or not isinstance(netuid, int) or netuid < 0:
+        raise ValueError("netuid must be a non-negative integer")
+    return netuid
+
+
+def _check_wallet(wallet: Any) -> str:
+    return validate_ss58(wallet)
+
+
+_BAD_PATH_CHARS = re.compile(r"[?#\\%\s\x00-\x1f\x7f]")
+
+
+def _check_path(path: Any) -> str:
+    if (
+        not isinstance(path, str)
+        or not path.startswith("/")
+        or _BAD_PATH_CHARS.search(path)
+        or ".." in path.split("/")
+    ):
+        raise ValueError("invalid TaoStats path")
+    return path
+
+
 def _api_get(
     path: str,
     params: Optional[Dict[str, Any]] = None,
@@ -227,6 +255,7 @@ def _api_get(
     docs use ``/api/delegation/v1`` (no v1 segment before the resource) — pass
     ``api_prefix='/api'`` for those.
     """
+    _check_path(path)
     if not TAOSTATS_API_KEY:
         return None
     _rate_limit()
@@ -259,10 +288,12 @@ def _api_get(
 
 
 def get_subnet_identity(netuid: int) -> Optional[Any]:
+    _check_netuid(netuid)
     return _api_get(f"/subnets/{netuid}/identity")
 
 
 def get_subnet_owner(netuid: int) -> Optional[Any]:
+    _check_netuid(netuid)
     return _api_get(f"/subnets/{netuid}/owner")
 
 
@@ -277,6 +308,10 @@ def get_delegation_events(
     timestamp_start: Optional[int] = None,
 ) -> Optional[Any]:
     """Staking/delegation events — path is ``/api/delegation/v1`` (not /api/v1/...)."""
+    if netuid is not None:
+        _check_netuid(netuid)
+    if nominator is not None:
+        nominator = _check_wallet(nominator)
     params: Dict[str, Any] = {"limit": limit, "action": action, "order": order}
     if netuid is not None:
         params["netuid"] = netuid
@@ -295,6 +330,10 @@ def get_transfers(
     to_wallet: Optional[str] = None,
     limit: int = 50,
 ) -> Optional[Any]:
+    if from_wallet is not None:
+        from_wallet = _check_wallet(from_wallet)
+    if to_wallet is not None:
+        to_wallet = _check_wallet(to_wallet)
     params: Dict[str, Any] = {"limit": limit}
     if from_wallet:
         params["from"] = from_wallet
@@ -304,10 +343,12 @@ def get_transfers(
 
 
 def get_account(wallet: str) -> Optional[Any]:
+    wallet = _check_wallet(wallet)
     return _api_get(f"/account/{wallet}", api_prefix="/api")
 
 
 def get_subnet_delegation_flow(netuid: int, limit: int = 50) -> Optional[Any]:
+    _check_netuid(netuid)
     return _api_get(f"/subnets/{netuid}/delegations", {"limit": limit})
 
 
@@ -316,6 +357,7 @@ def get_dtao_pool_latest(netuid: int) -> Optional[Any]:
 
 
 def get_subnet_registration_cost(netuid: int) -> Optional[Any]:
+    _check_netuid(netuid)
     return _api_get(f"/subnets/{netuid}/registration")
 
 

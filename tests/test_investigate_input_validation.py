@@ -1,0 +1,191 @@
+"""Input validation on investigate routes and the TaoStats client (mocked HTTP only)."""
+
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from fetchers import taostats_client as ts
+
+VALID = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+BAD_CHECKSUM = VALID[:-1] + ("R" if VALID[-1] != "R" else "S")
+BAD_INPUTS = ["", ".", "..", "../subnets?x=1", "..%2fsubnets", "%2f", "5abc#frag", BAD_CHECKSUM]
+# Not used in any assertion text below except as inputs.
+ECHO_MARKER = "zzmarker"
+
+
+@pytest.fixture(autouse=True)
+def _key(monkeypatch):
+    monkeypatch.setenv("TAOSTATS_API_KEY", "test-key-12345")
+    monkeypatch.setattr(ts, "TAOSTATS_API_KEY", "test-key-12345")
+    monkeypatch.setattr(ts, "_rate_limit", lambda: None)
+
+
+@pytest.fixture(scope="module")
+def client():
+    from server import app
+
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.mark.parametrize("bad", BAD_INPUTS)
+def test_get_account_rejects_bad_wallet(bad):
+    with patch.object(ts, "requests") as req:
+        with pytest.raises(ValueError):
+            ts.get_account(bad)
+    assert req.get.call_count == 0
+
+
+@pytest.mark.parametrize("bad", ["", ".", "..", "../subnets?x=1", "%2f", "5abc#frag", BAD_CHECKSUM])
+def test_wallet_args_rejected_in_events_and_transfers(bad):
+    with patch.object(ts, "requests") as req:
+        with pytest.raises(ValueError):
+            ts.get_delegation_events(nominator=bad)
+        with pytest.raises(ValueError):
+            ts.get_transfers(from_wallet=bad)
+        with pytest.raises(ValueError):
+            ts.get_transfers(to_wallet=bad)
+    assert req.get.call_count == 0
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["", "x", "/a/../b", "/a/..", "/a?x=1", "/a#f", "/a\\b", "/a%2fb", "/a b", "/a\nb"],
+)
+def test_api_get_rejects_bad_path(path):
+    with patch.object(ts, "requests") as req:
+        with pytest.raises(ValueError):
+            ts._api_get(path)
+    assert req.get.call_count == 0
+
+
+@pytest.mark.parametrize("bad", [-1, True, "5", 1.5, None])
+@pytest.mark.parametrize(
+    "fn",
+    [
+        ts.get_subnet_identity,
+        ts.get_subnet_owner,
+        ts.get_subnet_delegation_flow,
+        ts.get_subnet_registration_cost,
+        ts.get_subnet_metrics,
+    ],
+)
+def test_subnet_getters_reject_bad_netuid(fn, bad):
+    with patch.object(ts, "requests") as req:
+        with pytest.raises(ValueError):
+            fn(bad)
+    assert req.get.call_count == 0
+
+
+def test_valid_inputs_still_reach_upstream():
+    class Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"ok": 1}
+
+    with patch.object(ts, "requests") as req:
+        req.get.return_value = Resp()
+        assert ts.get_account(VALID) == {"ok": 1}
+        assert ts.get_subnet_identity(0) == {"ok": 1}
+    assert req.get.call_count == 2
+
+
+def _assert_clean_422(resp, raw):
+    assert resp.status_code == 422
+    assert raw not in resp.text
+    assert '"input"' not in resp.text
+
+
+@pytest.mark.parametrize("bad", ["abc", ECHO_MARKER + "..", BAD_CHECKSUM, ECHO_MARKER + "%20x"])
+def test_wallet_routes_422(client, bad):
+    with patch.object(ts, "requests") as req:
+        _assert_clean_422(client.get(f"/api/investigate/wallet/{bad}"), bad)
+        _assert_clean_422(client.get(f"/api/investigate/wallet/{bad}/flow"), bad)
+        _assert_clean_422(client.get(f"/wallet/{bad}"), bad)
+        _assert_clean_422(client.get(f"/api/investigate/wallet/{VALID}/flow", params={"counterparty": bad}), bad)
+        _assert_clean_422(client.post("/api/investigate/ask", json={"question": "q", "wallet": bad}), bad)
+    assert req.get.call_count == 0
+
+
+def test_empty_counterparty_is_allowed(client):
+    with patch.object(ts, "requests") as req:
+        r = client.get(f"/api/investigate/wallet/{VALID}/flow", params={"counterparty": ""})
+    assert r.status_code != 422
+    assert req.get.call_count >= 0
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/investigate/subnet/-1/sellers",
+        "/api/investigate/subnet/-1/owner-check",
+        "/subnet/-1",
+    ],
+)
+def test_negative_netuid_422(client, path):
+    with patch.object(ts, "requests") as req:
+        r = client.get(path)
+    assert r.status_code == 422
+    assert '"input"' not in r.text
+    assert req.get.call_count == 0
+
+
+def test_ask_negative_netuid_422(client):
+    with patch.object(ts, "requests") as req:
+        r = client.post("/api/investigate/ask", json={"question": "q", "netuid": -1})
+    assert r.status_code == 422
+    assert req.get.call_count == 0
+
+
+def test_sn0_is_valid(client):
+    with patch.object(ts, "requests"):
+        assert client.get("/api/investigate/subnet/0/sellers").status_code != 422
+
+
+def test_wallet_investigation_does_not_return_account_payload(monkeypatch):
+    from internal.investigation import service as inv
+
+    monkeypatch.setattr(inv, "_cached", lambda key, fn: fn())
+
+    class Resp:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"leaked": 1}
+
+    with patch.object(ts, "requests") as req:
+        req.get.return_value = Resp()
+        out = inv._investigate_wallet(VALID)
+    assert out["account"] is None
+    assert "leaked" not in str(out.get("account"))
+    assert not any("/account/" in c.args[0] for c in req.get.call_args_list)
+
+
+def test_trace_wallet_flow_placeholder_wallets_still_work():
+    from internal.investigation.service import trace_wallet_flow
+
+    data = {
+        "status": "success",
+        "wallet": "5A",
+        "transfers_out": [{"to": "5B", "amount": 1}],
+        "delegation_events": [],
+        "sells": [],
+        "buys": [],
+        "sell_total_tao": 0,
+        "buy_total_tao": 0,
+    }
+    with patch("internal.investigation.service._investigate_wallet", return_value=data):
+        assert trace_wallet_flow("5A", counterparty="5B", limit=10)["status"] == "success"
+
+
+def test_search_does_not_suggest_unroutable_wallet_link():
+    from internal.share_pages.search import global_search
+
+    junk = "1" * 48
+    assert not [r for r in global_search(junk) if "/wallet/" in str(r.get("url", r))]
+    good = global_search(VALID)
+    assert any("/wallet/" in str(r) for r in good)
