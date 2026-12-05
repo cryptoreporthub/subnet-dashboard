@@ -715,7 +715,8 @@ def recover_expired_predictions(
                                 )
                         elif effect == "impact":
                             if not resolver._skip_council_learning(row):
-                                resolver._nudge_impact_strength(row, item.get("correct"))
+                                if resolver._nudge_impact_strength(row, item.get("correct")) is False:
+                                    result = resolver.EffectResult.FAILED
                         elif effect == "finalize":
                             from internal.council.capture import stamp_capture_fields as _stamp
                             from internal.judges.portfolios import observe_portfolios

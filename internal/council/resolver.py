@@ -1859,7 +1859,7 @@ def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> Optiona
         if not tier:
             tier = prediction.get("impact_tier")
         before = float(load_impact_strength())
-        after = float(nudge_impact_strength(bool(correct), tier=tier))
+        after = float(nudge_impact_strength(bool(correct), tier=tier, raise_on_refused=True))
         prediction["impact_strength_after"] = after
         if abs(after - before) >= 1e-9:
             emit_impact_strength_change(

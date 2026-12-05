@@ -337,3 +337,43 @@ def test_raising_impact_nudge_is_failed(monkeypatch, staged):
 
     assert result is resolver.EffectResult.FAILED
     assert pred.get("impact_strength_after") is None
+
+
+@pytest.mark.parametrize("staged", [1.5, None])
+def test_refused_soul_map_write_fails_the_impact_nudge(monkeypatch, staged):
+    _refuse_soul_map_writes(monkeypatch)
+    monkeypatch.delenv("IMPACT_STRENGTH", raising=False)
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+    pred = {"id": "r-imp", "netuid": 7, "impact_tier": "small"}
+
+    result = resolver._apply_impact_guarded(pred, True, staged=staged)
+
+    assert result is resolver.EffectResult.FAILED
+
+
+@pytest.mark.parametrize("staged", [1.5, None])
+def test_impact_strength_env_override_is_still_applied(monkeypatch, staged):
+    _refuse_soul_map_writes(monkeypatch)
+    monkeypatch.setenv("IMPACT_STRENGTH", "1.5")
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+    pred = {"id": "r-imp", "netuid": 7, "impact_tier": "small"}
+
+    result = resolver._apply_impact_guarded(pred, True, staged=staged)
+
+    assert result is resolver.EffectResult.APPLIED
+
+
+def test_refused_impact_write_in_recovery_is_not_receipted(_isolated, monkeypatch):
+    monkeypatch.delenv("IMPACT_STRENGTH", raising=False)
+    _refuse_soul_map_writes(monkeypatch)
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+    row = _row()
+    row["learning_effects"]["pending"] = ["impact"]
+    row["impact_tier"] = "small"
+    _write(_isolated, row)
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert not expired_recovery.has_effect_receipt(KEY, "impact")
+    assert _effects_on_disk(_isolated)["pending"] == ["impact"]
+    assert result["ok"] is False

@@ -1122,6 +1122,8 @@ def nudge_impact_strength(
     correct: bool,
     tier: Optional[str] = None,
     path: Optional[str] = None,
+    *,
+    raise_on_refused: bool = False,
 ) -> float:
     """Nudge impact strength after a resolved pick.
 
@@ -1131,6 +1133,7 @@ def nudge_impact_strength(
     Large wrong → strengthen (should have dampened large caps more).
 
     No-op when IMPACT_STRENGTH env override is set (manual dial locked).
+    A refused write returns the loaded value, or raises ``SoulMapWriteRefused`` with ``raise_on_refused``.
     """
     path = path or SOUL_MAP_PATH
     if os.environ.get("IMPACT_STRENGTH", "").strip() != "":
@@ -1164,6 +1167,8 @@ def nudge_impact_strength(
 
     if not _mutate_raw(apply_impact_delta, path):
         logger.warning("impact strength nudge skipped: soul_map write did not apply")
+        if raise_on_refused:
+            raise SoulMapWriteRefused("impact strength nudge refused")
         return load_impact_strength(path)
     return new_value
 
