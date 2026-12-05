@@ -327,6 +327,13 @@ def test_regraded_row_learning_survives_a_crash_between_commit_and_flush(regrade
     assert once == _once(), once
 
 
+def _treat_rows_as_pump_desk(monkeypatch):
+    """Only a pump desk claim queues the pump effect, so these rows must be claims."""
+    monkeypatch.setattr(resolver, "_skip_council_learning", lambda _row: True)
+    monkeypatch.setattr(resolver, "is_pump_desk_claim", lambda _row: True)
+    monkeypatch.setattr(expired_recovery, "is_pump_desk_claim", lambda _row: True)
+
+
 def _second_due_row():
     row = _due_row("r2")
     row["netuid"] = 8
@@ -786,7 +793,7 @@ def test_a_replayed_pump_calibration_gets_the_prediction_the_live_effect_got(led
         "maybe_adapt_after_resolve",
         lambda *a, prediction=None, **k: seen.append(prediction),
     )
-    monkeypatch.setattr(resolver, "_skip_council_learning", lambda _row: True)
+    _treat_rows_as_pump_desk(monkeypatch)
 
     resolver._resolve_due_predictions(subnets=[])
     live = list(seen)
@@ -818,7 +825,7 @@ def test_a_row_recovered_from_expired_replays_pump_calibration_as_before(ledger,
         "maybe_adapt_after_resolve",
         lambda *a, prediction=None, **k: seen.append(prediction),
     )
-    monkeypatch.setattr(resolver, "_skip_council_learning", lambda _row: True)
+    _treat_rows_as_pump_desk(monkeypatch)
     monkeypatch.setattr(
         price_reference, "price_at_resolve_at", lambda *a, **k: ("ok", 110.0, {"price_source": "hourly"})
     )
@@ -850,7 +857,7 @@ def _spy_pump(monkeypatch):
         "maybe_adapt_after_resolve",
         lambda *a, prediction=None, **k: seen.append(prediction),
     )
-    monkeypatch.setattr(resolver, "_skip_council_learning", lambda _row: True)
+    _treat_rows_as_pump_desk(monkeypatch)
     return seen
 
 
