@@ -1756,7 +1756,9 @@ def resolve_prediction_at_horizon(
     correct, outcome = grade_prediction(prediction, actual_pct)
     capture = stamp_capture_fields(prediction, actual_pct)
     resolved_at = resolve_at.isoformat().replace("+00:00", "Z")
-    # Revocation can land after the entry check, so every learning write re-checks.
+    # Revocation can land after the entry check. Check once more before anything queues,
+    # so an early return leaves no effect behind.
+    _ensure_subnet_snapshot(prediction, subnet_row=subnet_row)
     if _cycle_writes_revoked_safe():
         return prediction
     # Stamp now (the stamp is part of the row). The weight nudge queues behind the save.
@@ -1770,9 +1772,6 @@ def resolve_prediction_at_horizon(
         "expert",
     )
 
-    _ensure_subnet_snapshot(prediction, subnet_row=subnet_row)
-    if _cycle_writes_revoked_safe():
-        return prediction
     # Impact is staged before the save and written after it, so the row carries the
     # value and the trail still sees it. Effects below queue in the original order.
     if not _skip_council_learning(prediction):
@@ -2241,6 +2240,8 @@ def _resolve_due_predictions_body(
                         continue
                     # Cache was cold or the row remained pending — signal that,
                     # not genuine expiry, before the existing expiry handling.
+                    # Nothing graded, so nothing it queued may run.
+                    _drop_queued_after(_late_mark)
                     pred["price_data_unavailable"] = True
                 except Exception:
                     # The row is expired below, so no learning from this grade may run.
@@ -2257,6 +2258,7 @@ def _resolve_due_predictions_body(
             if signals.get("volume"):
                 pred["_volume_signal"] = signals["volume"]
             before_status = pred.get("status")
+            _grade_mark = _queue_mark()
             resolve_prediction_at_horizon(
                 pred,
                 now=now,
@@ -2264,6 +2266,8 @@ def _resolve_due_predictions_body(
                 subnet_row=subnet_by_uid.get(uid),
                 cache=cache,
             )
+            if pred.get("status") not in {"resolved", "ungradeable"}:
+                _drop_queued_after(_grade_mark)
             pred.pop("_rsi_signal", None)
             pred.pop("_volume_signal", None)
             if pred.get("status") == "pending" and before_status == "pending":
@@ -2434,6 +2438,7 @@ def _regrade_expired_predictions_body(
             # The first row that reaches grading gets the batch snapshot.
             cache = _load_json(PRICE_CACHE_PATH, {})
         attempt_now = resolve_at + timedelta(minutes=5)
+        _regrade_mark = _queue_mark()
         result = resolve_prediction_at_horizon(
             copy,
             now=attempt_now,
@@ -2445,6 +2450,8 @@ def _regrade_expired_predictions_body(
             result.get("outcome") not in {"duplicate", "expired", "ungradeable"}
             and result.get("actual_pct") is not None
         )
+        if not grading_succeeded:
+            _drop_queued_after(_regrade_mark)
         if grading_succeeded:
             resolved[idx] = result
             regraded.append(result)
