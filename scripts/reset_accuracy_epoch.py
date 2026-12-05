@@ -57,6 +57,26 @@ def main() -> int:
             except ValueError:
                 print(json.dumps({"ok": False, "reason": "invalid_reset_request_id"}), file=sys.stderr)
                 return 1
+            if os.path.exists(pending) and not args.new:
+                try:
+                    with open(pending, encoding="utf-8") as handle:
+                        unfinished = str(uuid.UUID(handle.read().strip()))
+                except ValueError:
+                    unfinished = None
+                if unfinished and unfinished != request_id:
+                    print(
+                        json.dumps(
+                            {
+                                "ok": False,
+                                "reason": "pending_reset_id_mismatch",
+                                "pending_request_id": unfinished,
+                                "request_id": request_id,
+                                "hint": f"rerun with --request-id {unfinished} to resume, or add --new to replace it",
+                            }
+                        ),
+                        file=sys.stderr,
+                    )
+                    return 1
         elif os.path.exists(pending) and not args.new:
             try:
                 with open(pending, encoding="utf-8") as handle:

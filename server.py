@@ -2836,20 +2836,12 @@ def _record_pick_in_learning_loop(
                 horizon_type=horizon_type,
                 market_context=market_context,
             )
-            # Committed, or committed with incomplete judge positions: the ledger row is
-            # real, so pick history must record it. Same rule as pick_scheduler (PickRecord.ledger_committed).
-            stored = record.prediction if record.ledger_committed else None
-            if stored and horizon_type == "hour":
-                try:
-                    from internal.council import pick_history
+            if horizon_type == "hour":
+                from internal.council import pick_history
 
-                    pick_history.record_hour_pick(
-                        pick,
-                        subnet,
-                        prediction_id=stored.get("id"),
-                    )
-                except Exception as exc:
-                    logger.warning("pick_history record failed: %s", exc)
+                # Same history write and duplicate repair as pick_scheduler.
+                if pick_history.settle_hour_pick_history(record, pick, subnet) == "indeterminate":
+                    logger.warning("hour pick history indeterminate: %s", record.reason)
     except Exception as exc:
         logger.warning("Learning loop record failed (%s pick): %s", horizon_type, exc)
 

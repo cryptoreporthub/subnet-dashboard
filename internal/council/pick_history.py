@@ -118,6 +118,16 @@ def record_hour_pick(
         return None
 
     store = _load_for_write()
+    # A stale call for an already finalized pick must not retire the live one or resurrect it.
+    finalized = next(
+        (
+            row for row in store.get("history") or []
+            if isinstance(row, dict) and str(row.get("prediction_id")) == str(prediction_id)
+        ),
+        None,
+    )
+    if finalized is not None:
+        return finalized
     active = store.get("active")
     if (
         isinstance(active, dict)
@@ -161,7 +171,7 @@ def _finalize_hour_pick_locked(prediction: Dict[str, Any]) -> Optional[Dict[str,
         return None
 
     pred_id = prediction.get("id")
-    if pred_id and active.get("prediction_id"):
+    if pred_id is not None and active.get("prediction_id") is not None:
         if str(active["prediction_id"]) != str(pred_id):
             return None
     elif active.get("netuid") != prediction.get("netuid"):
@@ -197,6 +207,76 @@ def has_prediction(prediction_id: Any) -> bool:
         if isinstance(row, dict) and row.get("prediction_id") == prediction_id:
             return True
     return False
+
+
+def settle_hour_pick_history(stored: Any, pick: Dict[str, Any], subnet_row: Dict[str, Any]) -> str:
+    """Make pick history agree with a ledger write; return the hour-pick outcome.
+
+    `stored` is the PickRecord from record_pick. A duplicate repairs the history row from
+    the stored prediction, since the first write of the hour may have failed after the
+    ledger commit. Returns "indeterminate" when history cannot be shown to hold the pick,
+    "committed_positions_pending" when ledger and history both hold a pick whose judge
+    positions are still open to reconcile, otherwise the record kind.
+    """
+    stored_kind = getattr(stored.kind, "value", stored.kind)
+    if stored_kind in ("skipped", "duplicate") and stored.reason == "duplicate":
+        from internal.learning.predictions_store import pending_hour_prediction
+
+        prediction = stored.prediction
+        netuid = subnet_row.get("netuid") or pick.get("netuid")
+        if netuid is None and isinstance(pick.get("subnet"), dict):
+            netuid = pick["subnet"].get("netuid")
+        prediction = prediction or pending_hour_prediction(netuid)
+        pred_id = prediction.get("id") if isinstance(prediction, dict) else None
+        try:
+            if pred_id and not has_prediction(pred_id):
+                try:
+                    stored_pick = {
+                        "netuid": prediction.get("netuid"),
+                        "name": prediction.get("name"),
+                        "direction": prediction.get("direction"),
+                        "confidence": prediction.get("pick_confidence"),
+                    }
+                    stored_subnet = {
+                        "netuid": prediction.get("netuid"),
+                        "name": prediction.get("name"),
+                        "price": prediction.get("reference_price"),
+                    }
+                    written = record_hour_pick(stored_pick, stored_subnet, prediction_id=pred_id)
+                except Exception as exc:
+                    logger.warning("pick_history repair failed: %s", exc)
+                    return "indeterminate"
+                if written is None or not has_prediction(pred_id):
+                    return "indeterminate"
+            elif pred_id and not has_prediction(pred_id):
+                return "indeterminate"
+            elif not pred_id:
+                return "indeterminate"
+        except PickHistoryUnreadable as exc:
+            logger.warning("pick_history unreadable: %s", exc)
+            return "indeterminate"
+        return stored_kind
+    if stored.ledger_committed:
+        pred_id = stored.prediction.get("id") if stored.prediction else None
+        if pred_id is None:
+            if stored_kind == "indeterminate":
+                logger.warning("hour pick record indeterminate: %s", stored.reason)
+            return stored_kind
+        try:
+            written = record_hour_pick(pick, subnet_row, prediction_id=pred_id)
+            if written is None or not has_prediction(pred_id):
+                return "indeterminate"
+        except Exception as exc:
+            logger.warning("pick_history record failed: %s", exc)
+            return "indeterminate"
+        if stored_kind == "indeterminate":
+            logger.warning("hour pick committed with judge positions pending: %s", stored.reason)
+            return "committed_positions_pending"
+    if stored_kind == "indeterminate":
+        logger.warning("hour pick record indeterminate: %s", stored.reason)
+    if stored_kind == "skipped" and str(stored.reason).startswith("ledger_"):
+        return "failed"
+    return stored_kind
 
 
 def get_history(limit: int = 20) -> Dict[str, Any]:

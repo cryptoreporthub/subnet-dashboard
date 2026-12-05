@@ -198,7 +198,18 @@ def _sync_directory(path: str) -> None:
 
 
 def _publish_epoch_archive(dest_dir: str, receipt: Dict[str, Any]) -> str:
-    final = os.path.join(dest_dir, receipt["archive_name"])
+    from internal.accuracy_lift.measure import ARCHIVE_NAME
+
+    name, request_id = receipt["archive_name"], receipt["reset_request_id"]
+    if not isinstance(name, str) or not ARCHIVE_NAME.fullmatch(name):
+        raise ValueError("invalid_archive_name")
+    try:
+        canonical_id = str(uuid.UUID(request_id))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("invalid_reset_request_id") from None
+    if canonical_id != request_id:
+        raise ValueError("invalid_reset_request_id")
+    final = os.path.join(dest_dir, name)
     stage = os.path.join(dest_dir, f".staging-{receipt['reset_request_id']}.json")
     lock_path = os.path.join(dest_dir, ".publish.lock")
     with open(lock_path, "a+", encoding="utf-8") as lock:
@@ -301,13 +312,15 @@ def archive_predictions_epoch(
         if os.path.exists(final) and _archive_digest(final) != sha:
             raise ValueError("archive_hash_mismatch")
         stage = os.path.join(dest_dir, f".staging-{request_id}.json")
-        if os.path.exists(stage) and _archive_digest(stage) != sha:
-            raise ValueError("archive_stage_conflict")
-        if not os.path.exists(stage):
-            with open(stage, "xb") as handle:
+        if not os.path.exists(stage) or _archive_digest(stage) != sha:
+            # Uncommitted here (request_id is not in epoch_history), so a stage left by a
+            # failed attempt for an older ledger is stale. Replace it atomically.
+            scratch = os.path.join(dest_dir, f".stage-tmp-{request_id}.json")
+            with open(scratch, "wb") as handle:
                 handle.write(raw)
                 handle.flush()
                 os.fsync(handle.fileno())
+            os.replace(scratch, stage)
             _sync_directory(dest_dir)
         selected.update({
             "reset_request_id": request_id, "archive_name": name,
