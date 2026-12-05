@@ -168,3 +168,46 @@ def test_finalize_with_unusable_id_never_falls_back_to_netuid(history, unusable)
     store = _store(history)
     assert store["active"]["prediction_id"] == "999" and store["active"]["finalized"] is False
     assert store["history"] == []
+
+
+def test_duplicate_id_zero_vanishing_between_reads_is_indeterminate(history, monkeypatch):
+    stored = {"id": 0, "netuid": 7, "name": "SN7", "direction": "up", "pick_confidence": 0.4,
+              "reference_price": 2.0}
+    reads = iter([True, False])
+    monkeypatch.setattr(pick_history, "has_prediction", lambda _pid: next(reads))
+    monkeypatch.setattr(
+        pick_history, "record_hour_pick",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("must not rewrite on present first read")),
+    )
+
+    outcome = pick_history.settle_hour_pick_history(
+        _duplicate(stored), {"netuid": 7}, {"netuid": 7, "price": 2.0}
+    )
+
+    assert outcome == "indeterminate"
+
+
+def test_finalize_with_none_id_does_not_steal_identified_active_pick(history):
+    _seed(history, active=_active("999", netuid=5))
+
+    row = pick_history.finalize_from_prediction({
+        "id": None, "horizon_type": "hour", "netuid": 5, "correct": True, "outcome": "hit",
+    })
+
+    assert row is None
+    store = _store(history)
+    assert store["active"]["prediction_id"] == "999" and store["active"]["finalized"] is False
+    assert store["history"] == []
+
+
+def test_finalize_legacy_idless_prediction_matches_idless_active_by_netuid(history):
+    """Guard: legacy both-idless netuid fallback keeps working (passes on c4e399b7 too)."""
+    _seed(history, active=_active(None, netuid=5))
+
+    row = pick_history.finalize_from_prediction({
+        "id": None, "horizon_type": "hour", "netuid": 5, "correct": True, "outcome": "hit",
+    })
+
+    assert row is not None and row["finalized"] is True and row["netuid"] == 5
+    assert _store(history)["active"] is None
+    assert len(_store(history)["history"]) == 1

@@ -173,9 +173,10 @@ def _finalize_hour_pick_locked(prediction: Dict[str, Any]) -> Optional[Dict[str,
         return None
 
     raw_pred_id, raw_active_id = prediction.get("id"), active.get("prediction_id")
-    if raw_pred_id is not None and raw_active_id is not None:
+    if raw_pred_id is not None or raw_active_id is not None:
         pred_id = normalize_prediction_id(raw_pred_id)
-        if pred_id is None or pred_id != normalize_prediction_id(raw_active_id):
+        active_id = normalize_prediction_id(raw_active_id)
+        if pred_id is None or active_id is None or pred_id != active_id:
             return None
     elif active.get("netuid") != prediction.get("netuid"):
         return None
@@ -252,7 +253,7 @@ def settle_hour_pick_history(stored: Any, pick: Dict[str, Any], subnet_row: Dict
                     return "indeterminate"
                 if written is None or not has_prediction(pred_id):
                     return "indeterminate"
-            elif pred_id and not has_prediction(pred_id):
+            elif pred_id is not None and not has_prediction(pred_id):
                 return "indeterminate"
             elif pred_id is None:
                 return "indeterminate"
