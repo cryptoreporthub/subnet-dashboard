@@ -91,6 +91,13 @@ def _build_council_picks() -> Dict[str, Any]:
 
         raw = summarize_picks_lite()
         summary = _summary_text(raw)
+        if raw.get("degraded"):
+            return _empty_copy(
+                "council_picks",
+                summary
+                or "Council hour and daily picks are not available from the current subnet snapshot.",
+                status="unavailable",
+            )
         if not summary or "could not load" in summary.lower():
             return _empty_copy(
                 "council_picks",
@@ -101,11 +108,11 @@ def _build_council_picks() -> Dict[str, Any]:
         return _live_section("council_picks", summary, {"sentences": len(raw.get("sentences") or [])})
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section council_picks failed")
         return _empty_copy(
             "council_picks",
-            f"{SECTION_TITLES['council_picks']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['council_picks']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_judges() -> Dict[str, Any]:
@@ -119,11 +126,11 @@ def _build_judges() -> Dict[str, Any]:
         return _live_section("judges", summary, {"judges": ("oracle", "echo", "pulse")})
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section judges failed")
         return _empty_copy(
             "judges",
-            f"{SECTION_TITLES['judges']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['judges']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_learning_loop() -> Dict[str, Any]:
@@ -146,11 +153,11 @@ def _build_learning_loop() -> Dict[str, Any]:
         return _live_section("learning_loop", summary, metrics)
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section learning_loop failed")
         return _empty_copy(
             "learning_loop",
-            f"{SECTION_TITLES['learning_loop']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['learning_loop']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_predictions() -> Dict[str, Any]:
@@ -204,11 +211,11 @@ def _build_predictions() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section predictions failed")
         return _empty_copy(
             "predictions",
-            f"{SECTION_TITLES['predictions']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['predictions']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_scenario_memory() -> Dict[str, Any]:
@@ -237,11 +244,11 @@ def _build_scenario_memory() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section scenario_memory failed")
         return _empty_copy(
             "scenario_memory",
-            f"{SECTION_TITLES['scenario_memory']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['scenario_memory']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_pump_ladder() -> Dict[str, Any]:
@@ -277,11 +284,11 @@ def _build_pump_ladder() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section pump_ladder failed")
         return _empty_copy(
             "pump_ladder",
-            f"{SECTION_TITLES['pump_ladder']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['pump_ladder']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_pump_tracker() -> Dict[str, Any]:
@@ -289,9 +296,9 @@ def _build_pump_tracker() -> Dict[str, Any]:
         from internal.pump_tracker.adapter import live_stats
         from internal.pump_tracker.summary import summarize_pump_tracker
 
-        raw = summarize_pump_tracker()
-        summary = _summary_text(raw)
         stats = live_stats()
+        raw = summarize_pump_tracker(stats=stats)
+        summary = _summary_text(raw)
         if not stats.get("ok"):
             return _empty_copy(
                 "pump_tracker",
@@ -319,11 +326,11 @@ def _build_pump_tracker() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section pump_tracker failed")
         return _empty_copy(
             "pump_tracker",
-            f"{SECTION_TITLES['pump_tracker']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['pump_tracker']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_trace() -> Dict[str, Any]:
@@ -350,11 +357,11 @@ def _build_trace() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section trace failed")
         return _empty_copy(
             "trace",
-            f"{SECTION_TITLES['trace']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['trace']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_message_intel() -> Dict[str, Any]:
@@ -363,9 +370,9 @@ def _build_message_intel() -> Dict[str, Any]:
         from internal.message_intel.store import live_stats
         from internal.message_intel.summary import summarize_message_intel
 
-        raw = summarize_message_intel()
-        summary = _summary_text(raw)
         stats = live_stats()
+        raw = summarize_message_intel(stats=stats)
+        summary = _summary_text(raw)
 
         if not stats.get("ok"):
             return _empty_copy("message_intel", summary, status="unavailable")
@@ -383,11 +390,11 @@ def _build_message_intel() -> Dict[str, Any]:
         return _live_section("message_intel", summary, metrics)
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section message_intel failed")
         return _empty_copy(
             "message_intel",
-            f"{SECTION_TITLES['message_intel']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['message_intel']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_mindmap_trail() -> Dict[str, Any]:
@@ -427,11 +434,11 @@ def _build_mindmap_trail() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section mindmap_trail failed")
         return _empty_copy(
             "mindmap_trail",
-            f"{SECTION_TITLES['mindmap_trail']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['mindmap_trail']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_rotation() -> Dict[str, Any]:
@@ -450,12 +457,12 @@ def _build_rotation() -> Dict[str, Any]:
                 status="empty" if not tokens else "unavailable",
             )
 
-        movers = sorted(tokens, key=lambda t: abs(float(t.get("change_24h") or 0)), reverse=True)
+        movers = sorted(tokens, key=lambda t: abs(float(t.get("price_change_24h") or 0)), reverse=True)
         leader = movers[0] if movers else {}
         parts = [
             f"Rotation watchlist tracks {len(tokens)} ecosystem tokens with live 24h price context.",
             f"Top mover: {leader.get('symbol') or leader.get('name') or 'unknown'} "
-            f"({float(leader.get('change_24h') or 0):+.2f}% 24h).",
+            f"({float(leader.get('price_change_24h') or 0):+.2f}% 24h).",
             "Snapshots mirror into Soul-Map and emit trail events when dispositions shift.",
         ]
         return _live_section(
@@ -469,11 +476,11 @@ def _build_rotation() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section rotation failed")
         return _empty_copy(
             "rotation",
-            f"{SECTION_TITLES['rotation']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['rotation']} panel is temporarily unavailable.",
             status="unavailable",
         )
 def _build_soul_map() -> Dict[str, Any]:
@@ -525,11 +532,11 @@ def _build_soul_map() -> Dict[str, Any]:
         )
 
 
-    except Exception as _exc:
+    except Exception:
         logger.exception("cockpit section soul_map failed")
         return _empty_copy(
             "soul_map",
-            f"{SECTION_TITLES['soul_map']} panel encountered an error: {_exc}",
+            f"{SECTION_TITLES['soul_map']} panel is temporarily unavailable.",
             status="unavailable",
         )
 
@@ -556,7 +563,7 @@ def _safe_build(section_id: str, builder: Callable[[], Dict[str, Any]]) -> Dict[
         logger.warning("cockpit section %s failed: %s", section_id, exc)
         return _empty_copy(
             section_id,
-            f"{SECTION_TITLES[section_id]} is temporarily unavailable ({exc}). "
+            f"{SECTION_TITLES[section_id]} panel is temporarily unavailable. "
             "The dashboard will show this honest empty state instead of erroring.",
             status="unavailable",
         )

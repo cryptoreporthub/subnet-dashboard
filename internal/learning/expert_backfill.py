@@ -20,6 +20,7 @@ def backfill_expert_attribution(*, dry_run: bool = True) -> Dict[str, Any]:
     would_update = 0
     updated = 0
     still_unknown = 0
+    skipped_conflicts = 0
     by_source: Dict[str, int] = {}
 
     for bucket in ("predictions", "resolved"):
@@ -52,11 +53,13 @@ def backfill_expert_attribution(*, dry_run: bool = True) -> Dict[str, Any]:
             reason = result.reason.value if result.reason is not None else "persist_refused"
             return {"ok": False, "reason": reason, "updated": 0}
         updated = len(result.committed_keys)
+        skipped_conflicts = len(result.conflicts)
 
     return {
         "dry_run": bool(dry_run),
         "would_update": would_update,
         "updated": updated,
         "still_unknown": still_unknown,
+        "skipped_conflicts": skipped_conflicts,
         "by_source": by_source,
     }
