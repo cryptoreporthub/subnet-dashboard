@@ -17,6 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from internal.file_utils import daily_picks_path as _resolve_picks_path
 from internal.learning.loop_health import _daily_pick_today, _day_ledger_present
 from internal.learning import predictions_store
 
@@ -32,7 +33,7 @@ def _utcnow() -> datetime:
 
 
 def _today_record(path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    picks_path = path or DAILY_PICKS_PATH
+    picks_path = _resolve_picks_path(path, DAILY_PICKS_PATH)
     today = _utcnow().date().isoformat()
     try:
         with open(picks_path, "r", encoding="utf-8") as handle:
@@ -97,7 +98,7 @@ def heal_daily_pick_ledger(
     predictions_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Backfill missing day ledger row for today's published LONG."""
-    picks_path = daily_picks_path or DAILY_PICKS_PATH
+    picks_path = _resolve_picks_path(daily_picks_path, DAILY_PICKS_PATH)
     pred_path = predictions_path or predictions_store.PREDICTIONS_PATH
 
     from internal.store.soul_map_io import read_blob_checked
@@ -370,7 +371,7 @@ def heal_succeeded(summary: Dict[str, Any]) -> bool:
 
 
 def _downgrade_today_to_hold(*, reason: str, daily_picks_path: Optional[str] = None) -> bool:
-    picks_path = daily_picks_path or DAILY_PICKS_PATH
+    picks_path = _resolve_picks_path(daily_picks_path, DAILY_PICKS_PATH)
     today = _utcnow().date().isoformat()
     from internal.council.daily_pick_engine import _locked_daily_picks
 

@@ -25,6 +25,8 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from internal.judges.postmortems import normalize_prediction_id
+
 PORTFOLIOS_PATH = os.path.join("data", "judge_portfolios.json")
 _PORTFOLIOS_MUTEX = threading.RLock()
 PORTFOLIOS_LOCK_TIMEOUT_SECONDS = 5.0
@@ -136,6 +138,7 @@ def observe_portfolios() -> Dict[str, Any]:
 
 
 def _prediction_is_terminal(pred_id: Any) -> bool:
+    pred_id = normalize_prediction_id(pred_id)
     if pred_id is None:
         return False
     try:
@@ -165,9 +168,11 @@ def _position_matches(
     netuid: Any = None,
     row: Optional[Dict[str, Any]] = None,
 ) -> bool:
+    pred_id = normalize_prediction_id(pred_id)
+    pos_id = normalize_prediction_id(pos.get("id"))
     if pred_id is not None:
-        return pos.get("id") == pred_id
-    if pos.get("id") is not None:
+        return pos_id == pred_id
+    if pos_id is not None:
         return False
     if netuid is None or pos.get("netuid") != netuid:
         return False
@@ -184,7 +189,7 @@ def _idless_ambiguous(
     netuid: Any = None,
     row: Optional[Dict[str, Any]] = None,
 ) -> bool:
-    if pred_id is not None or pos.get("id") is not None:
+    if normalize_prediction_id(pred_id) is not None or normalize_prediction_id(pos.get("id")) is not None:
         return False
     if netuid is None or pos.get("netuid") != netuid:
         return False
@@ -254,7 +259,7 @@ def _closed_row_from_prediction(
     actual_pct = float(actual_pct or 0)
     if position is None:
         position = {
-            "id": prediction.get("id"),
+            "id": normalize_prediction_id(prediction.get("id")),
             "netuid": prediction.get("netuid"),
             "name": prediction.get("name"),
             "direction": direction,
@@ -399,11 +404,11 @@ def _recompute_summary(judge_data: Dict[str, Any]) -> None:
 def _open_position(data, judge_name, prediction, size):
     judge = _get_judge(data, judge_name)
     _prune_tombstones(judge)
-    pred_id = prediction.get("id")
+    pred_id = normalize_prediction_id(prediction.get("id"))
     if pred_id is not None and (
-        str(pred_id) in judge.get("closed_prediction_ids", {})
-        or any(pos.get("id") == pred_id for pos in judge.get("open_positions", []))
-        or any(pos.get("id") == pred_id for pos in judge.get("closed_positions", []))
+        any(normalize_prediction_id(key) == pred_id for key in judge.get("closed_prediction_ids", {}))
+        or any(normalize_prediction_id(pos.get("id")) == pred_id for pos in judge.get("open_positions", []))
+        or any(normalize_prediction_id(pos.get("id")) == pred_id for pos in judge.get("closed_positions", []))
     ):
         return None
     name_lower = judge_name.lower()
@@ -492,14 +497,19 @@ def close_position(
     if not isinstance(judge, dict):
         return None
     open_positions = judge.get("open_positions", [])
-    pred_id = prediction.get("id")
+    pred_id = normalize_prediction_id(prediction.get("id"))
     netuid = prediction.get("netuid")
     _prune_tombstones(judge)
 
     if pred_id is not None and any(
-        c.get("id") == pred_id for c in judge.get("closed_positions", [])
+        normalize_prediction_id(c.get("id")) == pred_id
+        for c in judge.get("closed_positions", [])
     ):
-        remaining = [pos for pos in open_positions if pos.get("id") != pred_id]
+        remaining = [
+            pos
+            for pos in open_positions
+            if normalize_prediction_id(pos.get("id")) != pred_id
+        ]
         if len(remaining) != len(open_positions):
             judge["open_positions"] = remaining
             _recompute_summary(judge)
@@ -543,11 +553,16 @@ def backfill_closed_position(
     data = obs["data"] if obs["kind"] == "readable" else {}
     name = judge_name.lower()
     judge = _get_judge(data, name)
-    pred_id = prediction.get("id")
+    pred_id = normalize_prediction_id(prediction.get("id"))
     if pred_id is not None and any(
-        c.get("id") == pred_id for c in judge.get("closed_positions", [])
+        normalize_prediction_id(c.get("id")) == pred_id
+        for c in judge.get("closed_positions", [])
     ):
-        remaining = [pos for pos in judge.get("open_positions", []) if pos.get("id") != pred_id]
+        remaining = [
+            pos
+            for pos in judge.get("open_positions", [])
+            if normalize_prediction_id(pos.get("id")) != pred_id
+        ]
         if len(remaining) != len(judge.get("open_positions", [])):
             judge["open_positions"] = remaining
             _recompute_summary(judge)

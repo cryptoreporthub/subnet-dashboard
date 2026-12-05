@@ -128,7 +128,9 @@ async def api_global_search(q: str = Query("", min_length=1), limit: int = Query
 async def subnet_share_page(request: Request, netuid: int):
     """§28-1 — routable per-subnet analysis page."""
     from internal.analytics.report import markdown_subset_html
+    from internal.investigation.routes import require_netuid
 
+    require_netuid(netuid)
     report, report_err = await _timed_subnet_report(netuid)
     why_not, explain_err = await _timed_explain_subnet(netuid)
 
@@ -260,9 +262,10 @@ def _wallet_rug_flags(exposure: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 @share_router.get("/wallet/{wallet}")
 async def wallet_share_page(request: Request, wallet: str):
     """§28-2 — routable wallet explorer page."""
+    from internal.investigation.routes import require_wallet
     from internal.investigation.service import investigate_wallet
 
-    wallet = wallet.strip()
+    wallet = require_wallet(wallet)
     activity = investigate_wallet(wallet, limit=40)
     flow_rows = _wallet_flow_rows(wallet, activity)
     profile = _wallet_profile(wallet)

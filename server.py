@@ -18,6 +18,7 @@ configure_app_logging()
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from starlette.responses import Response as StarletteResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -438,6 +439,17 @@ async def _lifespan(app: FastAPI):
 
 app = FastAPI(title="Subnet Dashboard", lifespan=_lifespan)
 
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+    # Uvicorn logs the traceback once when Starlette re-raises; logging here too doubles it (#1672).
+    return JSONResponse(
+        status_code=500,
+        content={"status": "error", "error": "internal_error"},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 try:
     from internal.load_shed import mount_load_shed
 
@@ -471,6 +483,13 @@ if _ENABLE_METRICS:
 
 mount_rate_limit(app)
 
+
+def _write_auth_import_guard(exc: Exception) -> None:
+    """Fail closed at startup when write auth cannot load but a token is configured."""
+    if os.environ.get("WRITE_API_TOKEN", "").strip():
+        raise exc
+
+
 try:
     from internal.write_auth import check_write_auth
 
@@ -481,7 +500,8 @@ try:
             return denied
         return await call_next(request)
 except Exception as _write_auth_exc:  # pragma: no cover
-    logger.warning("Write auth middleware unavailable: %s", _write_auth_exc)
+    logger.error("Write auth middleware unavailable: %s", _write_auth_exc)
+    _write_auth_import_guard(_write_auth_exc)
 
 app.include_router(whales_router)
 app.include_router(watchlist_router)
@@ -632,6 +652,52 @@ _ALLOWED_ORIGINS = frozenset(
 )
 
 
+_UNCACHEABLE_JSON_STATUSES = ("error", "degraded", "timeout", "unavailable")
+
+
+def _is_uncacheable_json_bytes(body) -> bool:
+    """True when a JSON reply reports a failure, so it must not be publicly cached."""
+    try:
+        payload = json.loads(body)
+    except (TypeError, ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    status = payload.get("status")
+    if isinstance(status, str) and status.lower() in _UNCACHEABLE_JSON_STATUSES:
+        return True
+    if payload.get("success") is False:
+        return True
+    return bool(payload.get("error"))
+
+
+async def _buffered_body(response) -> bytes:
+    body = getattr(response, "body", None)
+    if body:
+        return body if isinstance(body, (bytes, bytearray)) else bytes(body)
+    iterator = getattr(response, "body_iterator", None)
+    if iterator is None:
+        return b""
+    chunks = []
+    async for chunk in iterator:
+        chunks.append(chunk if isinstance(chunk, (bytes, bytearray)) else bytes(chunk))
+    return b"".join(chunks)
+
+
+def _append_vary(headers, token: str) -> None:
+    """Add a token to Vary, keeping existing tokens. Vary: * is left as it is."""
+    tokens = [t.strip() for line in headers.getlist("vary") for t in line.split(",") if t.strip()]
+    if "*" in tokens:
+        return
+    seen: set[str] = set()
+    merged = []
+    for t in [*tokens, token]:
+        if t.lower() not in seen:
+            seen.add(t.lower())
+            merged.append(t)
+    headers["Vary"] = ", ".join(merged)
+
+
 @app.middleware("http")
 async def add_cors_headers(request: Request, call_next):
     """Allow dashboard embedding and expose route timing for dashboard waterfalls."""
@@ -651,7 +717,8 @@ async def add_cors_headers(request: Request, call_next):
     origin = request.headers.get("origin")
     if origin and origin in _ALLOWED_ORIGINS:
         response.headers["Access-Control-Allow-Origin"] = origin
-        response.headers["Vary"] = "Origin"
+    if _ALLOWED_ORIGINS:
+        _append_vary(response.headers, "Origin")
     response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
     response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization"
     response.headers["X-Frame-Options"] = "SAMEORIGIN"
@@ -662,8 +729,37 @@ async def add_cors_headers(request: Request, call_next):
             if path.startswith(prefix + "/") or path == prefix:
                 cache_ttl = ttl
                 break
-    if cache_ttl is not None and not response.headers.get("cache-control"):
-        response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"
+    if (
+        cache_ttl is not None
+        and not response.headers.get("cache-control")
+        and 200 <= response.status_code < 300
+        and request.method in ("GET", "HEAD")
+    ):
+        content_type = (response.headers.get("content-type") or "").lower()
+        # Inspect GET and HEAD JSON bodies alike; HEAD keeps its own Content-Length, 204 has no body.
+        if "json" in content_type and response.status_code != 204:
+            body = await _buffered_body(response)
+            if _is_uncacheable_json_bytes(body):
+                response.headers["Cache-Control"] = "no-store"
+            else:
+                response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"
+            rebuilt = StarletteResponse(
+                content=body,
+                status_code=response.status_code,
+                media_type=response.media_type,
+                background=getattr(response, "background", None),
+            )
+            rebuilt.raw_headers = [
+                (k, v)
+                for k, v in response.raw_headers
+                if k.lower() != b"transfer-encoding"
+                and not (request.method == "GET" and k.lower() == b"content-length")
+            ]
+            if request.method == "GET":
+                rebuilt.headers["content-length"] = str(len(body))
+            response = rebuilt
+        else:
+            response.headers["Cache-Control"] = f"public, max-age={cache_ttl}"
     elif path.startswith("/static/"):
         if path.endswith((".js", ".css")):
             response.headers["Cache-Control"] = "public, max-age=300, must-revalidate"
@@ -3333,14 +3429,14 @@ async def api_daily_pick(full: bool = False):
         ):
             return last
         return _daily_pick_timeout_hold()
-    except Exception as e:
-        logger.error("Error fetching daily pick: %s", e)
+    except Exception:
+        logger.exception("Error fetching daily pick")
         return _attach_daily_pick_meta(
             {
                 "status": "error",
                 "date": datetime.now(timezone.utc).date().isoformat(),
                 "action": "HOLD",
-                "reason": str(e),
+                "reason": "Today's pick is temporarily unavailable.",
                 "pick": None,
             }
         )
@@ -3467,8 +3563,34 @@ if _restless_sdk is not None:
                 "api_key": _restless_client.mask(request.header("authorization")),
             }
 
+        class _RestlessOncePerRequest:
+            """Stop restless-sdk<=0.1.1 from re-running the app when an exception is re-raised.
+
+            Starlette's ServerErrorMiddleware re-raises after sending the 500; restless's
+            fail-open path catches that and calls the app again on the same request.
+            """
+
+            def __init__(self, inner):
+                self._inner = inner
+
+            async def __call__(self, scope, receive, send):
+                if scope.get("type") != "http":
+                    await self._inner(scope, receive, send)
+                    return
+                if scope.get("_restless_app_invoked"):
+                    orig = scope.get("_restless_app_exc")
+                    if orig is not None:
+                        raise orig
+                    return
+                scope["_restless_app_invoked"] = True
+                try:
+                    await self._inner(scope, receive, send)
+                except Exception as exc:
+                    scope["_restless_app_exc"] = exc
+                    raise
+
         _restless_inner_app = app
-        _restless_asgi = _restless_client.asgi(_restless_inner_app)
+        _restless_asgi = _restless_client.asgi(_RestlessOncePerRequest(_restless_inner_app))
 
         class _RestlessOutermostASGI:
             """Outermost capture layer; delegate attrs (e.g. routes) to the FastAPI stack."""
@@ -3487,6 +3609,8 @@ if _restless_sdk is not None:
 if __name__ == "__main__":
     import uvicorn
 
+    from internal.web_uvicorn import UVICORN_WEB_KWARGS
+
     port = int(os.environ.get("PORT", 50745))
-    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=True)
+    uvicorn.run("server:app", host="0.0.0.0", port=port, reload=True, **UVICORN_WEB_KWARGS)
 
