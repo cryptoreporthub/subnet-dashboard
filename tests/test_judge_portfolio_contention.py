@@ -124,7 +124,7 @@ def test_open_position_ignores_whitespace_padded_id_of_resolved_prediction(portf
     monkeypatch.setattr(
         store,
         "load_predictions",
-        lambda path=None: {"predictions": [{"id": terminal_id, "status": "resolved", "outcome": "hit"}], "resolved": []},
+        lambda path=None, **_kwargs: {"predictions": [{"id": terminal_id, "status": "resolved", "outcome": "hit"}], "resolved": []},
     )
     padded = f" {terminal_id} "
     assert portfolios.open_position("oracle", _prediction(padded)) is None
