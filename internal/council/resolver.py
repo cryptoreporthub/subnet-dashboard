@@ -1389,7 +1389,8 @@ def _record_scenario_outcome(
             except Exception:
                 pass
     except Exception:
-        pass
+        logger.warning("scenario outcome failed id=%s", prediction.get("id"), exc_info=True)
+        return EffectResult.FAILED
     return EffectResult.APPLIED
 
 
@@ -1690,6 +1691,7 @@ def _nudge_signal_weights(
             return EffectResult.APPLIED
         scale = float(mult)
         extra = {"band": capture.band, "capture": capture.capture_capped}
+    failed = False
     for signal_name in active_signals:
         try:
             with _cycle_persist_guard_safe():
@@ -1703,9 +1705,9 @@ def _nudge_signal_weights(
                     extra=extra or None,
                 )
         except Exception:
-            pass
-    return EffectResult.APPLIED
-
+            failed = True
+            logger.warning("signal nudge failed id=%s signal=%s", prediction.get("id"), signal_name, exc_info=True)
+    return EffectResult.FAILED if failed else EffectResult.APPLIED
 
 def resolve_prediction_at_horizon(
     prediction: Dict[str, Any],

@@ -220,3 +220,47 @@ def test_applied_effects_are_still_receipted(_isolated, monkeypatch):
 
     assert receipted is True
     assert expired_recovery.has_effect_receipt(KEY, "finalize")
+
+
+def test_failed_scenario_record_is_failed_not_applied(monkeypatch):
+    """A scenario write that raises must report FAILED, so the effect stays pending."""
+    from internal.council import scenario_memory
+
+    def _broken(**_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(scenario_memory, "record_outcome", _broken)
+    pred = {"id": "r-scn", "netuid": 7, "direction": "up", "predicted_pct": 1.0, "name": "s"}
+
+    result = resolver._record_scenario_outcome(pred, -5.0, "miss", False, "oracle")
+
+    assert result is resolver.EffectResult.FAILED
+
+
+def test_failed_signal_nudge_is_failed_not_applied(monkeypatch):
+    """A per-signal nudge that raises must report FAILED, not APPLIED."""
+
+    def _broken(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(resolver, "nudge_signal_weight", _broken)
+    pred = {
+        "id": "r-sig",
+        "netuid": 7,
+        "horizon_type": "hour",
+        "signal_contributions": {"rsi": {"score": 0.9}},
+        "active_signals": ["rsi"],
+    }
+
+    result = resolver._nudge_signal_weights(pred, False)
+
+    assert result is resolver.EffectResult.FAILED
+
+
+def test_move_effects_raises_when_a_found_row_cannot_hold_the_stamp(_isolated):
+    """A row that matches the key but has no learning_effects dict is not stamped, so it must raise."""
+    ledger = _isolated
+    ledger.write_text(json.dumps({"predictions": [{"id": "r9", "netuid": 7, "status": "resolved"}], "resolved": []}))
+
+    with pytest.raises(RuntimeError):
+        expired_recovery.move_effects_on_ledger([(("id", "r9"), "expert")])

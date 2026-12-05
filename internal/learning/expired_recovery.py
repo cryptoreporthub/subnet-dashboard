@@ -287,12 +287,13 @@ def move_effects_on_ledger(
             if not isinstance(candidate, dict):
                 continue
             key = _row_key(candidate)
-            if key in wanted_keys:
+            effects = candidate.get("learning_effects")
+            names = wanted.get(key)
+            # A row that must take an effect stamp counts as found only if it can hold one.
+            if key in wanted_keys and (not names or isinstance(effects, dict)):
                 matched.add(key)
             if warnings and warnings.get(key):
                 candidate["side_effect_warnings"] = list(warnings[key])
-            effects = candidate.get("learning_effects")
-            names = wanted.get(key)
             if not names or not isinstance(effects, dict):
                 continue
             effects["pending"] = [n for n in (effects.get("pending") or []) if n not in names]
