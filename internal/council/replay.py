@@ -79,7 +79,12 @@ def rebuild_judge_portfolios_from_stream(
                 stored_correct = pred.get("correct")
                 if stored_correct is None:
                     stored_correct = str(outcome or "").lower() == "hit"
-                if not stored_correct and outcome not in {"expired", "ungradeable", "unknown", None}:
+                # An id-less row cannot be deduplicated, so every rebuild would add a copy.
+                if (
+                    postmortems.normalize_prediction_id(pred.get("id")) is not None
+                    and not stored_correct
+                    and outcome not in {"expired", "ungradeable", "unknown", None}
+                ):
                     for name in ("oracle", "echo", "pulse"):
                         try:
                             postmortems.record(name, pred, actual_pct=actual_pct)

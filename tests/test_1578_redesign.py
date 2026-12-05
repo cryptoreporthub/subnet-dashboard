@@ -1933,3 +1933,21 @@ def test_pick_history_torn_save_leaves_prior_file_intact(tmp_path, monkeypatch):
     assert hist_path.read_bytes() == before
     assert pick_history.observe_pick_history()["kind"] == "readable"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["pick_history.json"]
+
+
+def test_rebuild_twice_records_one_postmortem_for_an_idless_miss(tmp_path, monkeypatch):
+    from internal.council.replay import rebuild_judge_portfolios_from_stream
+
+    port_path = tmp_path / "judge_portfolios.json"
+    pm_dir = tmp_path / "postmortems"
+    pm_dir.mkdir()
+    monkeypatch.setattr(portfolios, "PORTFOLIOS_PATH", str(port_path))
+    monkeypatch.setattr(postmortems, "POSTMORTEMS_DIR", str(pm_dir))
+    idless = _gradeable(None, outcome="miss", actual_pct=-4.0, correct=False)
+    idless["created_at"] = "2026-07-01T10:30:00Z"
+
+    for _ in range(2):
+        rebuild_judge_portfolios_from_stream([idless], portfolios_path=str(port_path))
+
+    for name in ("oracle", "echo", "pulse"):
+        assert postmortems.list_for_judge(name) == [], name
