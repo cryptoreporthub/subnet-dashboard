@@ -269,6 +269,8 @@ class _LearningDeferral:
         self.judge_nudge: Dict[Any, bool] = {}
         # Side-effect warnings the finalize effect reported after the save, by row key.
         self.warnings: Dict[Any, List[str]] = {}
+        # The grade-time indicator signals each row's scenario effect was queued with, by row key.
+        self.scenario_signals: Dict[Any, Dict[str, Any]] = {}
         self.impact_value: Optional[float] = None
 
 
@@ -323,9 +325,11 @@ def _stamp_deferred_learning_pending(deferral: Optional[_LearningDeferral], rows
         names = queued.get(key)
         if names:
             # live and judge_nudge let the sweep replay finalize and pump as they were queued.
-            stamp_learning_effects_pending(
-                row, names, {"live": True, "judge_nudge": bool(deferral.judge_nudge.get(key, False))}
-            )
+            # scenario_signals lets it replay the scenario effect with the signals it was graded with.
+            extras: Dict[str, Any] = {"live": True, "judge_nudge": bool(deferral.judge_nudge.get(key, False))}
+            if deferral.scenario_signals.get(key):
+                extras["scenario_signals"] = dict(deferral.scenario_signals[key])
+            stamp_learning_effects_pending(row, names, extras)
 
 
 def _impact_tier(prediction: Dict[str, Any]) -> Optional[str]:
@@ -1795,6 +1799,13 @@ def resolve_prediction_at_horizon(
         # Read the grade-time signals now: the caller removes them from the row after grading.
         rsi_at_grade = prediction.get("_rsi_signal")
         volume_at_grade = prediction.get("_volume_signal")
+        deferral = _learning_deferral.get()
+        if deferral is not None and (rsi_at_grade or volume_at_grade):
+            from internal.learning.predictions_store import _row_key
+
+            deferral.scenario_signals[_row_key(prediction)] = {
+                k: v for k, v in (("rsi", rsi_at_grade), ("volume", volume_at_grade)) if v
+            }
         _run_or_defer(
             prediction,
             lambda: _record_scenario_outcome(

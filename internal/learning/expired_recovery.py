@@ -589,6 +589,9 @@ def recover_expired_predictions(
             # from expired keeps the old replay: no judge nudge, no prediction for pump.
             live_marker = isinstance(effects_row, dict) and bool(effects_row.get("live"))
             replay_judge_nudge = live_marker and bool(effects_row.get("judge_nudge"))
+            scenario_signals = (
+                (effects_row.get("scenario_signals") or {}) if isinstance(effects_row, dict) else {}
+            )
             # Dedup: an effect is processed once. Indeterminate names take the
             # receipt-only branch even if they also appear in pending.
             work = pending + [name for name in indeterminate if name not in pending]
@@ -760,6 +763,8 @@ def recover_expired_predictions(
                                         item.get("new_outcome", row.get("outcome")),
                                         item.get("correct", row.get("correct")),
                                         item.get("expert", row.get("expert")),
+                                        rsi_signal=scenario_signals.get("rsi"),
+                                        volume_signal=scenario_signals.get("volume"),
                                     )
                                 )
                         elif effect == "signal":
