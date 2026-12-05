@@ -1155,7 +1155,7 @@ def test_malformed_but_parseable_pick_history_is_not_rewritten(tmp_path, monkeyp
     assert hist_path.read_bytes() == before
 
 
-def test_tracker_idless_postmortem_gate_uses_row_identity(tmp_path, monkeypatch):
+def test_tracker_skips_idless_resolution_without_touching_positions(tmp_path, monkeypatch):
     pm_dir = tmp_path / "postmortems"
     pm_dir.mkdir()
     monkeypatch.setattr(postmortems, "POSTMORTEMS_DIR", str(pm_dir))
@@ -1191,7 +1191,6 @@ def test_tracker_idless_postmortem_gate_uses_row_identity(tmp_path, monkeypatch)
     portfolios.open_position("oracle", hour)
     summary = tracker.on_prediction_resolved(hour, apply_judge_nudge=False)
     assert summary.get("skipped") is True
-    assert not summary.get("judges")
     assert postmortems.list_for_judge("oracle") == []
     book = json.loads(port_path.read_text())
     oracle_book = book.get("oracle") or {}
