@@ -1190,13 +1190,13 @@ def test_tracker_idless_postmortem_gate_uses_row_identity(tmp_path, monkeypatch)
     portfolios.open_position("oracle", day)
     portfolios.open_position("oracle", hour)
     summary = tracker.on_prediction_resolved(hour, apply_judge_nudge=False)
-    assert summary.get("wrong") is True
-    oracle = (summary.get("judges") or {}).get("oracle") or {}
-    assert oracle.get("postmortem") is not None
+    assert summary.get("skipped") is True
+    assert not summary.get("judges")
+    assert postmortems.list_for_judge("oracle") == []
     book = json.loads(port_path.read_text())
-    opens = (book.get("oracle") or {}).get("open_positions") or []
-    assert len(opens) == 1
-    assert opens[0].get("horizon_type") == "day"
+    oracle_book = book.get("oracle") or {}
+    assert oracle_book.get("closed_positions") == []
+    assert sorted(p.get("horizon_type") for p in oracle_book.get("open_positions") or []) == ["day", "hour"]
 
 
 def test_receipt_reads_use_shared_lock(tmp_path, monkeypatch):

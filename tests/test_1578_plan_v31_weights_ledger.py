@@ -31,6 +31,25 @@ def test_pump_recover_route_reports_actual_outcome(monkeypatch, ok, expected):
     assert result["data"]["ok"] is ok
 
 
+def test_pump_recover_route_exception_returns_error_payload_and_logs_once(monkeypatch, caplog):
+    import asyncio
+    import inspect
+    import logging
+    from internal.learning import pump_lead_recover, routes
+
+    def boom(**_kw):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(pump_lead_recover, "recover_overdue_pump_leads", boom)
+    handler = inspect.unwrap(routes.api_pump_lead_recover)
+    with caplog.at_level(logging.ERROR):
+        result = asyncio.run(handler(None, dry_run=False, hydrate=False))
+    assert result == {"status": "error", "error": "pump_lead_recover_failed"}
+    failures = [r for r in caplog.records if "pump_lead recover failed" in r.getMessage()]
+    assert len(failures) == 1
+    assert failures[0].exc_info is not None
+
+
 def test_pump_recover_boot_warns_on_failure(monkeypatch, caplog):
     import logging
     from internal import background_boot
