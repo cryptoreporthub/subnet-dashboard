@@ -25,6 +25,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from internal.council.grading import is_pump_desk_claim
 from internal.file_utils import safe_write_json
 
 logger = logging.getLogger(__name__)
@@ -229,7 +230,8 @@ def _pending_list(row: Dict[str, Any]) -> List[str]:
     from internal.council import resolver
 
     if resolver._skip_council_learning(row):
-        return list(_SKIP_EFFECTS)
+        # Only a pump desk claim calibrates the pump. A HOLD shadow only finalizes.
+        return list(_SKIP_EFFECTS) if is_pump_desk_claim(row) else ["finalize"]
     return list(_NORMAL_EFFECTS)
 
 

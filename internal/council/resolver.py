@@ -1813,7 +1813,7 @@ def resolve_prediction_at_horizon(
             lambda: _nudge_signal_weights(prediction, bool(correct), capture=capture),
             "signal",
         )
-    else:
+    elif is_pump_desk_claim(prediction):
         _run_or_defer(prediction, lambda: _adapt_pump_calibration(prediction), "pump")
     return prediction
 
