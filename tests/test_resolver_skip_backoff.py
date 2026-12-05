@@ -15,6 +15,7 @@ def _tick(monkeypatch, cycle, *, ticks=3, refresh_minutes=15):
     monkeypatch.setattr(sched.liveness, "record_failure", lambda error: None)
     monkeypatch.setattr(sched, "_schedule_next", lambda minutes, *_a, **_k: scheduled.append(minutes))
     monkeypatch.setattr(sched, "_persist_lifecycle_state", lambda: None)
+    monkeypatch.setattr(sched, "_persist_cycle_summary", lambda *_a, **_k: None)
     monkeypatch.setattr(sched, "_mark_first_tick", lambda _r: False)
     monkeypatch.setattr(sched, "_run_refresh_cycle_with_timeout", lambda: dict(cycle))
     for _ in range(ticks):
