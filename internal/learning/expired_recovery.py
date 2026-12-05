@@ -252,6 +252,11 @@ def _stamp_learning_effects_pending(
 stamp_learning_effects_pending = _stamp_learning_effects_pending
 
 
+def _both_buckets(data: Dict[str, Any]) -> List[Any]:
+    """Rows of the pending and resolved buckets. A marker can sit in either."""
+    return list(data.get("predictions") or []) + list(data.get("resolved") or [])
+
+
 def move_effects_on_ledger(
     pairs: List[Tuple[Tuple[Any, ...], str]],
     warnings: Optional[Dict[Tuple[Any, ...], List[str]]] = None,
@@ -275,20 +280,28 @@ def move_effects_on_ledger(
         wanted.setdefault(key, []).append(effect)
     before = load_predictions(fail_closed=True)
     after = deepcopy(before)
-    for candidate in after.get("resolved") or []:
-        if not isinstance(candidate, dict):
-            continue
-        key = _row_key(candidate)
-        if warnings and warnings.get(key):
-            candidate["side_effect_warnings"] = list(warnings[key])
-        effects = candidate.get("learning_effects")
-        names = wanted.get(key)
-        if not names or not isinstance(effects, dict):
-            continue
-        effects["pending"] = [n for n in (effects.get("pending") or []) if n not in names]
-        effects["indeterminate"] = [n for n in (effects.get("indeterminate") or []) if n not in names]
-        done = list(effects.get("done") or [])
-        effects["done"] = done + [n for n in names if n not in done]
+    wanted_keys = set(wanted) | set(warnings or {})
+    matched: set = set()
+    for bucket in ("predictions", "resolved"):
+        for candidate in after.get(bucket) or []:
+            if not isinstance(candidate, dict):
+                continue
+            key = _row_key(candidate)
+            if key in wanted_keys:
+                matched.add(key)
+            if warnings and warnings.get(key):
+                candidate["side_effect_warnings"] = list(warnings[key])
+            effects = candidate.get("learning_effects")
+            names = wanted.get(key)
+            if not names or not isinstance(effects, dict):
+                continue
+            effects["pending"] = [n for n in (effects.get("pending") or []) if n not in names]
+            effects["indeterminate"] = [n for n in (effects.get("indeterminate") or []) if n not in names]
+            done = list(effects.get("done") or [])
+            effects["done"] = done + [n for n in names if n not in done]
+    if wanted_keys - matched:
+        # Fail closed: a key the ledger no longer holds would otherwise stay pending silently.
+        raise RuntimeError(f"learning effect ledger stamp found no row for {sorted(map(str, wanted_keys - matched))}")
     result = merge_ledger_changes(before, after, caller="resolver", trigger="learning_effect_receipt")
     if result.outcome is not PersistOutcome.APPLIED:
         reason = result.reason.value if result.reason is not None else str(result.outcome)
@@ -442,7 +455,7 @@ def recover_expired_predictions(
     observation = observe_portfolios()
     retryable_pending: List[Dict[str, Any]] = []
     retryable_indeterminate: List[Dict[str, Any]] = []
-    for row in data.get("resolved") or []:
+    for row in _both_buckets(data):
         if not isinstance(row, dict):
             continue
         effects = row.get("learning_effects") if isinstance(row.get("learning_effects"), dict) else {}
@@ -884,7 +897,7 @@ def recover_expired_predictions(
         # Rows recovered above already had their effects tried in this sweep.
         tried_this_sweep = {_row_key(item["row"]) for item in applied_rows}
         pending_items = []
-        for row in fresh.get("resolved") or []:
+        for row in _both_buckets(fresh):
             if not isinstance(row, dict) or _row_key(row) in tried_this_sweep:
                 continue
             effects = row.get("learning_effects") if isinstance(row.get("learning_effects"), dict) else {}
