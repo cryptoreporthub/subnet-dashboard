@@ -171,6 +171,9 @@ class SchedulerRunId:
     value: str
 
 
+_BACKOFF_SKIPS = frozenset({"cycle_in_flight", "cycle_abandoned"})
+
+
 class PersistResult:
     """Typed outcome for soul_map writes (M1)."""
 
@@ -939,7 +942,8 @@ class PredictionResolverScheduler:
             if result.get("ok"):
                 self._consecutive_failures = 0
                 self._backoff_minutes = self.refresh_minutes
-            elif result.get("error"):
+            elif result.get("error") or result.get("skipped") in _BACKOFF_SKIPS:
+                # A cycle that never finished (still in flight, or abandoned) backs off like a failure.
                 self._consecutive_failures += 1
                 if persist_outcome == WriteOutcome.OWNERSHIP_UNKNOWN.value:
                     self._backoff_minutes = self.refresh_minutes
