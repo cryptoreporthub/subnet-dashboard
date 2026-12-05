@@ -192,6 +192,7 @@ class PersistResult:
 
     @property
     def committed(self) -> bool:
+        """True only for APPLIED. A DECLINED write is not committed, though callers treat it as ok."""
         return self.outcome is WriteOutcome.APPLIED
 
     def __repr__(self) -> str:  # pragma: no cover - debug only

@@ -446,16 +446,57 @@ def test_pump_calibration_waits_for_the_row_save_and_runs_once_on_retry(ledger, 
     assert pump_calibrations == ["p1"]
 
 
-def test_pump_row_resolved_within_grace_is_not_calibrated_again_by_recover(ledger, sinks, pump_calibrations):
-    from internal.learning.pump_lead_recover import recover_overdue_pump_leads
+def test_recover_alone_grades_and_calibrates_the_pump_row(ledger, sinks, pump_calibrations, monkeypatch):
+    """The recover half has a valid baseline: with the candle grade stubbed it does grade."""
+    from internal.learning import pump_lead_recover
 
+    monkeypatch.setattr(pump_lead_recover, "grade_pump_lead_at_resolve_candle", _candle_grade)
+    _write_ledger(ledger, pending=[_pump_row()])
+
+    summary = pump_lead_recover.recover_overdue_pump_leads(path=str(ledger), hydrate=False)
+
+    assert summary["graded"] == 1
+    assert pump_calibrations == ["p1"]
+
+
+def test_pump_row_resolved_within_grace_is_not_calibrated_again_by_recover(
+    ledger, sinks, pump_calibrations, monkeypatch
+):
+    from internal.learning import pump_lead_recover
+
+    monkeypatch.setattr(pump_lead_recover, "grade_pump_lead_at_resolve_candle", _candle_grade)
     _write_ledger(ledger, pending=[_pump_row()])
     resolver._resolve_due_predictions(subnets=[])
     assert pump_calibrations == ["p1"]
 
-    recover_overdue_pump_leads(path=str(ledger), hydrate=False)
-    recover_overdue_pump_leads(path=str(ledger), hydrate=False)
+    first = pump_lead_recover.recover_overdue_pump_leads(path=str(ledger), hydrate=False)
+    second = pump_lead_recover.recover_overdue_pump_leads(path=str(ledger), hydrate=False)
+    assert first["graded"] == 0 and second["graded"] == 0
     assert pump_calibrations == ["p1"]
+
+
+def test_recover_that_commits_while_the_resolver_is_mid_cycle_calibrates_the_row_once(
+    ledger, sinks, pump_calibrations, monkeypatch
+):
+    from internal.learning import pump_lead_recover
+
+    monkeypatch.setattr(pump_lead_recover, "grade_pump_lead_at_resolve_candle", _candle_grade)
+    _write_ledger(ledger, pending=[_pump_row()])
+    real_commit = resolver._commit_ledger_changes
+    recovered = []
+
+    def recover_then_commit(before, after, **kwargs):
+        # The resolver has graded p1 in memory and not saved it. The recover pass saves it first.
+        recovered.append(pump_lead_recover.recover_overdue_pump_leads(path=str(ledger), hydrate=False))
+        return real_commit(before, after, **kwargs)
+
+    monkeypatch.setattr(resolver, "_commit_ledger_changes", recover_then_commit)
+
+    resolver._resolve_due_predictions(subnets=[])
+
+    assert recovered[0]["graded"] == 1
+    assert pump_calibrations == ["p1"]
+    assert [r["id"] for r in json.loads(ledger.read_text())["resolved"]] == ["p1"]
 
 
 def test_pump_row_recovered_past_grace_is_not_calibrated_again_by_the_resolver(
@@ -495,6 +536,8 @@ def test_pump_row_with_a_conflicted_recover_write_is_calibrated_once_on_the_retr
 
     first = pump_lead_recover.recover_overdue_pump_leads(path=str(ledger), hydrate=False)
     assert first["ok"] is False and first["reason"] == "persist_refused"
+    assert first["persist_outcome"] == "refused"
+    assert first["persist_reason"] == "conflict_only"
     assert [r["id"] for r in json.loads(ledger.read_text())["predictions"]] == ["p1"]
     assert pump_calibrations == []
 

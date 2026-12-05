@@ -524,7 +524,12 @@ def recover_overdue_pump_leads(
         stats_fn=_compute_stats,
     )
     if persisted.outcome is not PersistOutcome.APPLIED:
-        return {"ok": False, "reason": "persist_refused", "persist_outcome": persisted.outcome.value}
+        return {
+            "ok": False,
+            "reason": "persist_refused",
+            "persist_outcome": persisted.outcome.value,
+            "persist_reason": persisted.reason.value if persisted.reason is not None else None,
+        }
     committed = set(persisted.committed_keys)
     committed_grades = [row for row in graded if _row_key(row) in committed]
     summary["graded"] = len(committed_grades)
