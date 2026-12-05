@@ -1198,6 +1198,31 @@ def test_tracker_skips_idless_resolution_without_touching_positions(tmp_path, mo
     assert sorted(p.get("horizon_type") for p in oracle_book.get("open_positions") or []) == ["day", "hour"]
 
 
+def test_close_position_for_an_idless_hour_row_leaves_the_day_position_open(tmp_path, monkeypatch):
+    port_path = tmp_path / "judge_portfolios.json"
+    monkeypatch.setattr(portfolios, "PORTFOLIOS_PATH", str(port_path))
+    day = {
+        "id": None,
+        "netuid": 7,
+        "direction": "up",
+        "predicted_pct": 5.0,
+        "reference_price": 100.0,
+        "horizon_hours": 24,
+        "horizon_type": "day",
+        "created_at": "2026-07-01T00:00:00Z",
+    }
+    hour = {**day, "horizon_hours": 1, "horizon_type": "hour", "created_at": "2026-07-01T10:00:00Z"}
+    portfolios.open_position("oracle", day)
+    portfolios.open_position("oracle", hour)
+
+    portfolios.close_position("oracle", hour, actual_pct=-2.0, outcome="miss")
+
+    open_types = sorted(
+        p.get("horizon_type") for p in json.loads(port_path.read_text())["oracle"]["open_positions"]
+    )
+    assert "day" in open_types
+
+
 def test_receipt_reads_use_shared_lock(tmp_path, monkeypatch):
     import fcntl as fcntl_mod
 
