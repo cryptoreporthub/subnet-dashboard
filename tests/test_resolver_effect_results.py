@@ -1,0 +1,222 @@
+"""A learning effect is receipted only when it applied.
+
+A revoked cycle, a failed judge nudge and a failed pump calibration all used to return
+normally, so the flush and the recovery sweep wrote a durable "done" receipt for work
+that never ran. These tests observe the receipts journal and the ledger marker.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from internal.council import pick_history, prediction_trace, resolver
+from internal.judges import portfolios, tracker, weights as judge_weights
+from internal.learning import expired_recovery, predictions_store, trail_events
+
+KEY = ("id", "r1")
+
+
+@pytest.fixture(autouse=True)
+def _isolated(tmp_path, monkeypatch):
+    receipts = tmp_path / "learning_effect_receipts.json"
+    monkeypatch.setattr(expired_recovery, "LEARNING_EFFECT_RECEIPTS_PATH", str(receipts), raising=False)
+    monkeypatch.setenv("LEARNING_EFFECT_RECEIPTS_PATH", str(receipts))
+    book = tmp_path / "judge_portfolios.json"
+    book.write_text("{}")
+    monkeypatch.setattr(portfolios, "PORTFOLIOS_PATH", str(book))
+    ledger = tmp_path / "predictions.json"
+    monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(ledger))
+    monkeypatch.setattr(resolver, "PREDICTIONS_PATH", str(ledger))
+    monkeypatch.setattr(prediction_trace, "record_prediction_resolved", lambda *_a, **_k: None)
+    monkeypatch.setattr(trail_events, "emit_prediction_resolved", lambda *_a, **_k: None)
+    monkeypatch.setattr(pick_history, "finalize_from_prediction", lambda *_a, **_k: None)
+    return ledger
+
+
+def _row(**extra):
+    row = {
+        "id": "r1",
+        "netuid": 7,
+        "status": "resolved",
+        "outcome": "hit",
+        "correct": True,
+        "actual_pct": 3.0,
+        "resolved_price": 103.0,
+        "resolved_at": "2026-07-01T12:00:00Z",
+        "reference_price": 100.0,
+        "predicted_pct": 5.0,
+        "direction": "up",
+        "expert": "quant",
+        "learning_effects": {
+            "pending": ["finalize"],
+            "done": [],
+            "indeterminate": [],
+            "live": True,
+            "judge_nudge": True,
+        },
+    }
+    row.update(extra)
+    return row
+
+
+def _write(ledger, row):
+    ledger.write_text(json.dumps({"predictions": [], "resolved": [row], "stats": {}}))
+
+
+def _effects_on_disk(ledger):
+    return json.loads(ledger.read_text())["resolved"][0]["learning_effects"]
+
+
+class _Judge:
+    def __init__(self, name, closes):
+        self.name = name
+        self._closes = closes
+
+    def close_position(self, _prediction, actual_pct, outcome):
+        return {"pnl_pct": 1.0} if self._closes else None
+
+    def record_postmortem(self, *_a, **_k):
+        return None
+
+
+def _wire_judges(monkeypatch, names=("oracle", "echo", "pulse"), closes=True):
+    monkeypatch.setattr(tracker, "all_judges", lambda: [_Judge(n, closes) for n in names])
+
+
+def test_revoked_replay_leaves_no_receipt_and_the_effect_pending(_isolated, monkeypatch):
+    _write(_isolated, _row())
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: True)
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert not expired_recovery.has_effect_receipt(KEY, "finalize")
+    assert _effects_on_disk(_isolated)["pending"] == ["finalize"]
+    assert result["ok"] is False
+
+
+def test_revoked_impact_effect_is_not_receipted(_isolated, monkeypatch):
+    calls = []
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: True)
+    monkeypatch.setattr(resolver, "_nudge_impact_strength", lambda *_a: calls.append("impact"))
+    pred = _row()
+
+    receipted = resolver._run_keyed_effect_once(
+        KEY, "impact", lambda: resolver._apply_impact_guarded(pred, True), pred
+    )
+
+    assert receipted is False
+    assert calls == []
+    assert not expired_recovery.has_effect_receipt(KEY, "impact")
+
+
+def test_swallowed_judge_nudge_is_not_receipted(_isolated, monkeypatch):
+    attempts = []
+
+    def boom(name, **_kw):
+        attempts.append(name)
+        raise OSError("disk full")
+
+    _wire_judges(monkeypatch)
+    monkeypatch.setattr(judge_weights, "nudge_judge", boom)
+    pred = _row()
+
+    receipted = resolver._run_keyed_effect_once(
+        KEY,
+        "finalize",
+        lambda: resolver._finalize_effects_deferred(pred, apply_judge_nudge=True),
+        pred,
+    )
+
+    assert attempts == ["oracle", "echo", "pulse"]
+    assert receipted is False
+    assert not expired_recovery.has_effect_receipt(KEY, "finalize")
+    assert pred["side_effect_warnings"] == [
+        "judge_nudge_failed:oracle",
+        "judge_nudge_failed:echo",
+        "judge_nudge_failed:pulse",
+    ]
+
+
+def test_retry_renudges_a_closed_position_and_only_then_receipts(_isolated, monkeypatch):
+    nudged = []
+    state = {"fail": True}
+
+    def nudge(name, **_kw):
+        nudged.append(name)
+        if state["fail"]:
+            raise OSError("disk full")
+        return 1.0
+
+    monkeypatch.setattr(judge_weights, "nudge_judge", nudge)
+    pred = _row()
+    _write(_isolated, pred)
+
+    _wire_judges(monkeypatch, closes=True)
+    first = resolver._run_keyed_effect_once(
+        KEY,
+        "finalize",
+        lambda: resolver._finalize_effects_deferred(pred, apply_judge_nudge=True),
+        pred,
+    )
+    assert first is False and nudged == ["oracle", "echo", "pulse"]
+    # The flush stamps the warnings on the saved row in its final ledger write.
+    saved = _row(side_effect_warnings=list(pred["side_effect_warnings"]))
+    _write(_isolated, saved)
+
+    nudged.clear()
+    state["fail"] = False
+    _wire_judges(monkeypatch, closes=False)  # positions are closed now: close_position -> None
+    result = expired_recovery.recover_expired_predictions()
+
+    assert nudged == ["oracle", "echo", "pulse"]
+    assert result["ok"] is True
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")
+    assert _effects_on_disk(_isolated)["pending"] == []
+
+
+def test_retry_nudges_only_the_judges_whose_nudge_failed(_isolated, monkeypatch):
+    nudged = []
+    monkeypatch.setattr(judge_weights, "nudge_judge", lambda name, **_kw: nudged.append(name) or 1.0)
+    _wire_judges(monkeypatch, closes=False)
+    _write(_isolated, _row(side_effect_warnings=["judge_nudge_failed:echo"]))
+
+    expired_recovery.recover_expired_predictions()
+
+    assert nudged == ["echo"]
+
+
+def test_failed_pump_calibration_is_not_receipted(_isolated, monkeypatch):
+    from internal.learning import pump_calibration
+
+    def boom(**_kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+    monkeypatch.setattr(pump_calibration, "maybe_adapt_after_resolve", boom)
+    pred = _row()
+
+    receipted = resolver._run_keyed_effect_once(
+        KEY, "pump", lambda: resolver._adapt_pump_calibration(pred), pred
+    )
+
+    assert receipted is False
+    assert not expired_recovery.has_effect_receipt(KEY, "pump")
+
+
+def test_applied_effects_are_still_receipted(_isolated, monkeypatch):
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+    monkeypatch.setattr(judge_weights, "nudge_judge", lambda *_a, **_k: 1.0)
+    _wire_judges(monkeypatch)
+    pred = _row()
+
+    receipted = resolver._run_keyed_effect_once(
+        KEY,
+        "finalize",
+        lambda: resolver._finalize_effects_deferred(pred, apply_judge_nudge=True),
+        pred,
+    )
+
+    assert receipted is True
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")

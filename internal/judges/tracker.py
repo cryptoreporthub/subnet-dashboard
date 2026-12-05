@@ -12,7 +12,7 @@ expert-weight nudges.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Iterable, Optional
 
 from internal.judges import echo_judge, oracle_judge, pulse_judge
 from internal.judges.judges import all_judges
@@ -117,11 +117,16 @@ def on_prediction_resolved(
     prediction: Dict[str, Any],
     *,
     apply_judge_nudge: bool = True,
+    retry_nudge: Iterable[str] = (),
 ) -> Dict[str, Any]:
     """Close judge positions and record postmortems for wrong picks.
 
-    Returns a summary of judge outcomes for this prediction.
+    Returns a summary of judge outcomes for this prediction. ``summary["judge_nudge_failed"]``
+    lists the judges whose nudge raised. A replay passes those names as ``retry_nudge``: the
+    position is already closed then, so ``closed`` is None, and the nudge runs for them anyway.
     """
+    retry_nudge = frozenset(retry_nudge)
+    nudge_failed: list = []
     actual_pct = _actual_pct(prediction)
     outcome = prediction.get("outcome", "unknown")
     stored_correct = prediction.get("correct")
@@ -170,7 +175,7 @@ def on_prediction_resolved(
             except (PortfolioUnreadable, PortfolioLockTimeout) as exc:
                 judge_unobservable = type(exc).__name__
                 closed = None
-        if closed and apply_judge_nudge:
+        if apply_judge_nudge and (closed or judge.name in retry_nudge):
             try:
                 from internal.council.grading import is_pump_desk_claim
                 from internal.judges.grading import (
@@ -192,7 +197,7 @@ def on_prediction_resolved(
                     prediction,
                     judge.name,
                     actual_pct,
-                    pnl_pct=closed.get("pnl_pct"),
+                    pnl_pct=(closed or {}).get("pnl_pct"),
                 )
                 extra = None
                 if capture_mode_enabled():
@@ -213,7 +218,7 @@ def on_prediction_resolved(
                         actual_pct,
                         correct,
                         judge.name,
-                        pnl_pct=closed.get("pnl_pct"),
+                        pnl_pct=(closed or {}).get("pnl_pct"),
                     )
                 nudge_judge(
                     judge.name,
@@ -225,7 +230,8 @@ def on_prediction_resolved(
             except _SkipJudgeNudge:
                 pass
             except Exception:
-                pass
+                logger.exception("judge nudge failed judge=%s prediction=%s", judge.name, pred_id)
+                nudge_failed.append(judge.name)
         postmortem = None
         # Replay returns None after a durable close; still retry a missing postmortem,
         # unless this judge already has the row. Skip if this judge still has the id
@@ -299,4 +305,6 @@ def on_prediction_resolved(
 
     if portfolios_unobservable:
         summary["portfolios_unobservable"] = True
+    if nudge_failed:
+        summary["judge_nudge_failed"] = nudge_failed
     return summary

@@ -683,13 +683,16 @@ def recover_expired_predictions(
                             effect_incomplete.append(row.get("id"))
                             incomplete.append(row.get("id"))
                             continue
+                        result = resolver.EffectResult.APPLIED
                         if effect == "expert":
                             if not resolver._skip_council_learning(row):
-                                resolver._nudge_attributed_expert(
-                                    row,
-                                    correct=item.get("correct"),
-                                    capture=item.get("capture"),
-                                    stamped_expert=item.get("expert"),
+                                result = resolver._effect_result(
+                                    resolver._nudge_attributed_expert(
+                                        row,
+                                        correct=item.get("correct"),
+                                        capture=item.get("capture"),
+                                        stamped_expert=item.get("expert"),
+                                    )
                                 )
                         elif effect == "impact":
                             if not resolver._skip_council_learning(row):
@@ -706,7 +709,8 @@ def recover_expired_predictions(
                                 resolved_at = str(resolve_at or row.get("resolved_at") or _utcnow_iso())
                             # The flush may have stamped warnings from its own run. Judge this replay
                             # only by what it reports, then record exactly that on the row.
-                            row.pop("side_effect_warnings", None)
+                            # atomic_finalize_resolution clears the old stamp itself, after reading
+                            # which judges still owe a nudge from it.
                             resolver.atomic_finalize_resolution(
                                 row,
                                 actual_pct=float(item.get("actual_pct") if item.get("actual_pct") is not None else row.get("actual_pct") or 0),
@@ -723,11 +727,18 @@ def recover_expired_predictions(
                             # A revoke skips the finalize sinks that come after it, and it is one-way, so
                             # one seen after the replay may have cut it short. Silence is then not
                             # evidence, and the earlier stamp stays.
+                            result = resolver._finalize_result(warnings_after)
                             replay_warnings = None if resolver._cycle_writes_revoked_safe() else warnings_after
                             fresh_close_warning = any(
                                 name in warnings_after
                                 for name in ("on_prediction_resolved", "portfolios_unobservable")
                             )
+                            if result is not resolver.EffectResult.APPLIED:
+                                # Revoked or a judge nudge failed: no sink evidence, so no receipt.
+                                logger.warning("expired recovery finalize %s, left pending id=%s", result.value, row.get("id"))
+                                close_incomplete.append(row.get("id"))
+                                incomplete.append(row.get("id"))
+                                continue
                             obs = observe_portfolios()
                             still_open = False
                             if obs.get("kind") == "unreadable":
@@ -740,17 +751,21 @@ def recover_expired_predictions(
                                 continue
                         elif effect == "scenario":
                             if not resolver._skip_council_learning(row):
-                                resolver._record_scenario_outcome(
-                                    row,
-                                    item.get("actual_pct", row.get("actual_pct")),
-                                    item.get("new_outcome", row.get("outcome")),
-                                    item.get("correct", row.get("correct")),
-                                    item.get("expert", row.get("expert")),
+                                result = resolver._effect_result(
+                                    resolver._record_scenario_outcome(
+                                        row,
+                                        item.get("actual_pct", row.get("actual_pct")),
+                                        item.get("new_outcome", row.get("outcome")),
+                                        item.get("correct", row.get("correct")),
+                                        item.get("expert", row.get("expert")),
+                                    )
                                 )
                         elif effect == "signal":
                             if not resolver._skip_council_learning(row):
-                                resolver._nudge_signal_weights(
-                                    row, item.get("correct", row.get("correct")), capture=item.get("capture")
+                                result = resolver._effect_result(
+                                    resolver._nudge_signal_weights(
+                                        row, item.get("correct", row.get("correct")), capture=item.get("capture")
+                                    )
                                 )
                         elif effect == "pump":
                             from internal.learning.pump_calibration import maybe_adapt_after_resolve
@@ -759,6 +774,11 @@ def recover_expired_predictions(
                                 maybe_adapt_after_resolve(prediction=row)
                             else:
                                 maybe_adapt_after_resolve()
+                        if result is not resolver.EffectResult.APPLIED:
+                            logger.warning("expired recovery effect %s %s, left pending id=%s", effect, result.value, row.get("id"))
+                            effect_incomplete.append(row.get("id"))
+                            incomplete.append(row.get("id"))
+                            continue
                         # Crash window: if we die after the effect applies and before this
                         # receipt or indeterminate marker lands, retry can double-apply.
                         # If the receipt write fails, retry the indeterminate merge once

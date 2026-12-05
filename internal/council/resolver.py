@@ -8,6 +8,7 @@ weights, atomic ledger resolution, and dedupe before resolve.
 from __future__ import annotations
 
 import copy
+import enum
 import json
 import logging
 import math
@@ -239,6 +240,22 @@ def _in_replay_mode() -> bool:
     return _replay_mode.get()
 
 
+class EffectResult(enum.Enum):
+    """What one learning effect did. Only APPLIED may be receipted as done."""
+
+    APPLIED = "applied"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+def _effect_result(value: Any) -> EffectResult:
+    # An effect that returns nothing (a stub) ran to completion.
+    return value if isinstance(value, EffectResult) else EffectResult.APPLIED
+
+
+_JUDGE_NUDGE_FAILED = "judge_nudge_failed:"
+
+
 class _LearningDeferral:
     """Learning effects queued behind one ledger save.
 
@@ -351,7 +368,7 @@ def _stage_impact_strength(prediction: Dict[str, Any], correct: bool, deferral: 
 
 def _apply_impact_guarded(
     prediction: Dict[str, Any], correct: bool, staged: Optional[float] = None
-) -> None:
+) -> EffectResult:
     if staged is not None:
         # Clear the staged value. The nudge stamps the applied value only when it applies,
         # so a field still None afterwards means nothing was applied.
@@ -359,7 +376,7 @@ def _apply_impact_guarded(
     # The check and the write sit under the release guard, as before, so an abandon waits for both.
     with _cycle_persist_guard_safe():
         if _cycle_writes_revoked_safe():
-            return
+            return EffectResult.SKIPPED
         _nudge_impact_strength(prediction, correct)
     # Deferred rows only: the saved copy is the staged value. Log when the applied
     # value differs, which happens when an earlier same-tier row was skipped or a
@@ -379,6 +396,7 @@ def _apply_impact_guarded(
                 staged,
                 applied,
             )
+    return EffectResult.APPLIED
 
 
 def _stage_or_run_impact(prediction: Dict[str, Any], correct: bool) -> None:
@@ -414,10 +432,20 @@ def _drop_queued_after(mark: Optional[Tuple[int, Optional[float]]]) -> None:
     deferral.impact_value = mark[1]
 
 
-def _finalize_effects_deferred(prediction: Dict[str, Any], *, apply_judge_nudge: bool) -> None:
+def _finalize_result(warnings: List[str]) -> EffectResult:
+    """SKIPPED when a revoke may have cut the sinks short (it is one-way), FAILED on a failed nudge."""
+    if _cycle_writes_revoked_safe():
+        return EffectResult.SKIPPED
+    if any(w.startswith(_JUDGE_NUDGE_FAILED) for w in warnings):
+        return EffectResult.FAILED
+    return EffectResult.APPLIED
+
+
+def _finalize_effects_deferred(prediction: Dict[str, Any], *, apply_judge_nudge: bool) -> EffectResult:
     warnings = _finalize_effects(prediction, apply_judge_nudge=apply_judge_nudge)
+    result = _finalize_result(warnings)
     if not warnings:
-        return
+        return result
     if _learning_deferral.get() is None:
         # Immediate caller (replay, regrade): the row is not saved yet, so stamp it as before.
         prediction["side_effect_warnings"] = warnings
@@ -435,18 +463,22 @@ def _finalize_effects_deferred(prediction: Dict[str, Any], *, apply_judge_nudge:
             prediction.get("id"),
             warnings,
         )
+    return result
 
 
-def _adapt_pump_calibration(prediction: Dict[str, Any]) -> None:
+def _adapt_pump_calibration(prediction: Dict[str, Any]) -> EffectResult:
     # ponytail: calibration I/O under guard delays abandon (same trade-off as _save_json).
     with _cycle_persist_guard_safe():
-        if not _cycle_writes_revoked_safe():
-            try:
-                from internal.learning.pump_calibration import maybe_adapt_after_resolve
+        if _cycle_writes_revoked_safe():
+            return EffectResult.SKIPPED
+        try:
+            from internal.learning.pump_calibration import maybe_adapt_after_resolve
 
-                maybe_adapt_after_resolve(prediction=prediction)
-            except Exception:
-                pass
+            maybe_adapt_after_resolve(prediction=prediction)
+        except Exception:
+            logger.warning("pump calibration failed id=%s", prediction.get("id"), exc_info=True)
+            return EffectResult.FAILED
+    return EffectResult.APPLIED
 
 
 class _FlushStopped(Exception):
@@ -494,14 +526,15 @@ def _run_keyed_effect_once(key: Any, name: str, effect: Any, prediction: Dict[st
             except expired_recovery.LearningEffectReceiptsUnreadable:
                 logger.warning("receipts unreadable, running learning effect live key=%s effect=%s", key, name)
             try:
-                effect()
+                result = _effect_result(effect())
             except Exception:
                 logger.exception("deferred resolver learning effect failed")
                 return False
-            # A normal return counts as applied. An effect that swallows its own error, or
-            # that skips itself because a revoke landed after the flush's own check, also
-            # returns normally, so it is receipted as done and never retried. Fixing that
-            # needs every effect to report applied or skipped.
+            if result is not EffectResult.APPLIED:
+                # Skipped (a revoke landed) or failed: no receipt, so the marker stays pending.
+                if result is EffectResult.FAILED:
+                    logger.warning("learning effect failed, left pending key=%s effect=%s", key, name)
+                return False
             return _write_receipt_for_applied_effect(key, name, prediction)
     except (
         expired_recovery.LearningEffectApplyLockTimeout,
@@ -897,7 +930,7 @@ def _nudge_attributed_expert(
     correct: bool,
     capture: Optional[CaptureResult] = None,
     stamped_expert: Optional[str] = None,
-) -> Optional[str]:
+) -> EffectResult:
     """Nudge the same expert that was stamped. Call only after a successful persist."""
     from internal.council.signal_expert import expert_for_replay_row
     from internal.learning.evidence import evidence_population
@@ -913,9 +946,10 @@ def _nudge_attributed_expert(
     )
     if nudge_expert and not _skip_council_learning(prediction):
         with _cycle_persist_guard_safe():
-            if not _cycle_writes_revoked_safe():
-                _nudge_weights(bool(correct), nudge_expert, capture=capture)
-    return nudge_expert
+            if _cycle_writes_revoked_safe():
+                return EffectResult.SKIPPED
+            _nudge_weights(bool(correct), nudge_expert, capture=capture)
+    return EffectResult.APPLIED
 
 
 def _stamp_and_nudge_expert(
@@ -923,15 +957,15 @@ def _stamp_and_nudge_expert(
     *,
     correct: bool,
     capture: Optional[CaptureResult] = None,
-) -> Tuple[Optional[str], Optional[str]]:
+) -> Tuple[Optional[str], EffectResult]:
     """Stamp rich attribution on the row; nudge the SAME attributed expert so
     attribution stamping and weight nudging stay in agreement (fixes quant
     sink / dark_horse starvation where legacy string normalization diverged)."""
     stamped_expert, _expert_source = _stamp_expert_attribution(prediction)
-    nudge_expert = _nudge_attributed_expert(
+    result = _nudge_attributed_expert(
         prediction, correct=bool(correct), capture=capture, stamped_expert=stamped_expert
     )
-    return stamped_expert, nudge_expert
+    return stamped_expert, result
 
 
 def _nudge_weights(
@@ -1291,7 +1325,7 @@ def _record_scenario_outcome(
     *,
     rsi_signal: Any = None,
     volume_signal: Any = None,
-) -> None:
+) -> EffectResult:
     # The grade-time signals are removed from the row right after grading, so a deferred
     # caller passes them in. Callers that pass nothing read them from the row, as before.
     if rsi_signal is None:
@@ -1299,7 +1333,7 @@ def _record_scenario_outcome(
     if volume_signal is None:
         volume_signal = prediction.get("_volume_signal")
     if prediction.get("outcome") in {"duplicate", "expired", "ungradeable"}:
-        return
+        return EffectResult.APPLIED
     try:
         features = {
             "direction": prediction.get("direction"),
@@ -1333,7 +1367,7 @@ def _record_scenario_outcome(
         }
         with _cycle_persist_guard_safe():
             if _cycle_writes_revoked_safe():
-                return
+                return EffectResult.SKIPPED
             scenario = scenario_memory.record_outcome(
                 name=prediction.get("name", "unknown"),
                 outcome="correct" if correct else "wrong",
@@ -1352,6 +1386,7 @@ def _record_scenario_outcome(
                 pass
     except Exception:
         pass
+    return EffectResult.APPLIED
 
 
 def _snapshot_is_thin(snap: Any) -> bool:
@@ -1436,7 +1471,10 @@ def atomic_finalize_resolution(
         resolved_at=resolved_at,
         price_meta=price_meta,
     )
-    warnings = _finalize_effects(prediction, apply_judge_nudge=apply_judge_nudge)
+    # A replay is told which judges still owe a nudge by the warnings the failed run stamped.
+    prior = prediction.pop("side_effect_warnings", None) or []
+    retry = tuple(w[len(_JUDGE_NUDGE_FAILED):] for w in prior if str(w).startswith(_JUDGE_NUDGE_FAILED))
+    warnings = _finalize_effects(prediction, apply_judge_nudge=apply_judge_nudge, retry_nudge=retry)
     if warnings:
         prediction["side_effect_warnings"] = warnings
     return prediction
@@ -1485,8 +1523,14 @@ def _finalize_pick_with_retry(prediction: Dict[str, Any], attempts: int = 3) -> 
             )
 
 
-def _finalize_effects(prediction: Dict[str, Any], *, apply_judge_nudge: bool) -> List[str]:
-    """Judge, trace, trail and pick-history effects of a resolved row. Returns warnings."""
+def _finalize_effects(
+    prediction: Dict[str, Any], *, apply_judge_nudge: bool, retry_nudge: Tuple[str, ...] = ()
+) -> List[str]:
+    """Judge, trace, trail and pick-history effects of a resolved row. Returns warnings.
+
+    A failed judge nudge is reported as ``judge_nudge_failed:<judge>``. ``retry_nudge`` names
+    the judges a replay must nudge again although their position is already closed.
+    """
     warnings: List[str] = []
 
     # Revocation is sticky for a cycle, so one revoked check ends the whole finalize.
@@ -1494,9 +1538,16 @@ def _finalize_effects(prediction: Dict[str, Any], *, apply_judge_nudge: bool) ->
         with _cycle_persist_guard_safe():
             if _cycle_writes_revoked_safe():
                 return warnings
-            summary = on_prediction_resolved(prediction, apply_judge_nudge=apply_judge_nudge)
+            if retry_nudge:
+                summary = on_prediction_resolved(
+                    prediction, apply_judge_nudge=apply_judge_nudge, retry_nudge=retry_nudge
+                )
+            else:
+                summary = on_prediction_resolved(prediction, apply_judge_nudge=apply_judge_nudge)
             if isinstance(summary, dict) and summary.get("portfolios_unobservable"):
                 warnings.append("portfolios_unobservable")
+            if isinstance(summary, dict):
+                warnings.extend(f"{_JUDGE_NUDGE_FAILED}{n}" for n in summary.get("judge_nudge_failed") or ())
     except Exception as exc:
         from internal.judges.portfolios import PortfolioUnreadable
 
@@ -1606,16 +1657,16 @@ def _nudge_signal_weights(
     correct: bool,
     *,
     capture: Optional[CaptureResult] = None,
-) -> None:
+) -> EffectResult:
     if _in_replay_mode():
-        return
+        return EffectResult.APPLIED
     if capture_mode_enabled() and capture is not None:
         if capture_nudge_correct(capture) is None:
-            return
+            return EffectResult.APPLIED
     signal_contributions = prediction.get("signal_contributions")
     horizon_type = prediction.get("horizon_type", "hour")
     if not isinstance(signal_contributions, dict):
-        return
+        return EffectResult.APPLIED
     active_signals = prediction.get("active_signals", [])
     if not active_signals:
         active_signals = [
@@ -1628,18 +1679,18 @@ def _nudge_signal_weights(
     if capture_mode_enabled() and capture is not None:
         flag = capture_nudge_correct(capture)
         if flag is None:
-            return
+            return EffectResult.APPLIED
         nudge_correct = bool(flag)
         mult = nudge_multiplier(capture)
         if mult is None:
-            return
+            return EffectResult.APPLIED
         scale = float(mult)
         extra = {"band": capture.band, "capture": capture.capture_capped}
     for signal_name in active_signals:
         try:
             with _cycle_persist_guard_safe():
                 if _cycle_writes_revoked_safe():
-                    return
+                    return EffectResult.SKIPPED
                 nudge_signal_weight(
                     horizon_type,
                     signal_name,
@@ -1649,6 +1700,7 @@ def _nudge_signal_weights(
                 )
         except Exception:
             pass
+    return EffectResult.APPLIED
 
 
 def resolve_prediction_at_horizon(
