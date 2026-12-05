@@ -264,3 +264,76 @@ def test_move_effects_raises_when_a_found_row_cannot_hold_the_stamp(_isolated):
 
     with pytest.raises(RuntimeError):
         expired_recovery.move_effects_on_ledger([(("id", "r9"), "expert")])
+
+
+def _refuse_soul_map_writes(monkeypatch):
+    from internal.council import weights
+
+    monkeypatch.setattr(weights, "_mutate_raw", lambda *_a, **_k: False)
+    monkeypatch.setattr(weights, "_write_mutate", lambda *_a, **_k: (False, False))
+
+
+_NUDGE_ROW = {
+    "id": "r-nudge",
+    "netuid": 7,
+    "direction": "up",
+    "horizon_type": "hour",
+    "expert": "quant",
+    "pick_source": "council",
+    "signal_source": "quant",
+    "signal_contributions": {"rsi": {"score": 0.9}},
+    "active_signals": ["rsi"],
+}
+
+
+def test_refused_soul_map_write_fails_the_expert_nudge(monkeypatch):
+    """A refused soul_map write must not be receipted as applied."""
+    _refuse_soul_map_writes(monkeypatch)
+
+    result = resolver._nudge_attributed_expert(dict(_NUDGE_ROW), correct=True, stamped_expert="quant")
+
+    assert result is resolver.EffectResult.FAILED
+
+
+def test_refused_soul_map_write_fails_the_signal_nudge(monkeypatch):
+    _refuse_soul_map_writes(monkeypatch)
+
+    result = resolver._nudge_signal_weights(dict(_NUDGE_ROW), True)
+
+    assert result is resolver.EffectResult.FAILED
+
+
+def test_expert_missing_from_the_weights_is_still_applied(tmp_path, monkeypatch):
+    """No such expert in the soul map is a no-op, not a failed write."""
+    from internal.council import weights
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"adversarial_state": {"council_weights": {"oracle": 1.0}}}))
+    monkeypatch.setattr(weights, "SOUL_MAP_PATH", str(soul))
+    monkeypatch.setattr(weights, "repair_stale_contrarian_weights", lambda *_a, **_k: None)
+
+    result = resolver._nudge_attributed_expert(dict(_NUDGE_ROW), correct=True, stamped_expert="quant")
+
+    assert result is resolver.EffectResult.APPLIED
+
+
+def test_replay_mode_nudges_are_still_applied(monkeypatch):
+    monkeypatch.setattr(resolver, "_in_replay_mode", lambda: True)
+    _refuse_soul_map_writes(monkeypatch)
+
+    assert resolver._nudge_attributed_expert(dict(_NUDGE_ROW), correct=True, stamped_expert="quant") is resolver.EffectResult.APPLIED
+    assert resolver._nudge_signal_weights(dict(_NUDGE_ROW), True) is resolver.EffectResult.APPLIED
+
+
+@pytest.mark.parametrize("staged", [1.0, None])
+def test_raising_impact_nudge_is_failed(monkeypatch, staged):
+    def _broken(*_a, **_k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(resolver, "nudge_impact_strength", _broken)
+    pred = {"id": "r-imp", "netuid": 7}
+
+    result = resolver._apply_impact_guarded(pred, True, staged=staged)
+
+    assert result is resolver.EffectResult.FAILED
+    assert pred.get("impact_strength_after") is None

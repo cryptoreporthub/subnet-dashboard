@@ -171,7 +171,7 @@ class SchedulerRunId:
     value: str
 
 
-_BACKOFF_SKIPS = frozenset({"cycle_in_flight", "cycle_abandoned"})
+_BACKOFF_SKIPS = frozenset({"cycle_in_flight", "previous_cycle_inflight", "cycle_abandoned"})
 
 
 class PersistResult:

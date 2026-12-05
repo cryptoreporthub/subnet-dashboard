@@ -50,3 +50,14 @@ def test_not_owner_skip_keeps_the_refresh_interval(monkeypatch):
 
     assert sched._consecutive_failures == 0
     assert sched._backoff_minutes == 15
+
+
+def test_repeated_previous_cycle_inflight_skips_back_off(monkeypatch):
+    sched, scheduled = _tick(
+        monkeypatch,
+        {"ok": False, "skipped": "previous_cycle_inflight", "resolved_now": 0, "expired_now": 0, "pending": 0},
+    )
+
+    assert sched._consecutive_failures == 3
+    assert sched._backoff_minutes == min(15 * 2**3, sched.max_backoff_minutes)
+    assert scheduled[-1] > scheduled[0]
