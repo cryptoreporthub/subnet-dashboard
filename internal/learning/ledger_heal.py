@@ -241,7 +241,7 @@ def _publish_epoch_archive(dest_dir: str, receipt: Dict[str, Any]) -> str:
 
 
 def _remove_old_uncommitted_stages(dest_dir: str, history: List[Dict[str, Any]]) -> None:
-    recorded = {str(item.get("reset_request_id")) for item in history}
+    recorded = {str(item.get("reset_request_id")) for item in history if isinstance(item, dict)}
     for name in os.listdir(dest_dir):
         if not name.startswith(".staging-") or not name.endswith(".json"):
             continue
@@ -257,11 +257,17 @@ def reconcile_epoch_archives(*, predictions_path: Optional[str] = None, archive_
     try:
         with predictions_store.locked_predictions_file(path=src):
             data = predictions_store.load_predictions(path=src, fail_closed=True)
-            history = data.get("epoch_history") or []
+            raw_history = data.get("epoch_history")
+            if raw_history is not None and not isinstance(raw_history, list):
+                return {"ok": False, "reason": "epoch_history_invalid"}
+            history = raw_history or []
             _remove_old_uncommitted_stages(dest_dir, history)
             # One bad receipt must not stop later epochs from publishing.
             failures: List[Dict[str, Any]] = []
             for receipt in history:
+                if not isinstance(receipt, dict):
+                    failures.append({"reset_request_id": None, "error": "invalid_epoch_receipt"})
+                    continue
                 try:
                     _publish_epoch_archive(dest_dir, receipt)
                 except (OSError, ValueError, KeyError) as exc:
@@ -294,7 +300,12 @@ def archive_predictions_epoch(
     selected: Dict[str, Any] = {}
 
     def clear_epoch(fresh, raw):
-        history = list(fresh.get("epoch_history") or [])
+        raw_history = fresh.get("epoch_history")
+        if raw_history is not None and (
+            not isinstance(raw_history, list) or any(not isinstance(e, dict) for e in raw_history)
+        ):
+            raise ValueError("epoch_history_invalid")
+        history = list(raw_history or [])
         _remove_old_uncommitted_stages(dest_dir, history)
         existing = next((entry for entry in history if entry.get("reset_request_id") == request_id), None)
         if existing:

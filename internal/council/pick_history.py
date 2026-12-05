@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from internal.file_utils import file_lock, safe_write_json
+from internal.judges.postmortems import normalize_prediction_id
 
 logger = logging.getLogger(__name__)
 
@@ -114,7 +115,8 @@ def record_hour_pick(
     if entry_price <= 0:
         return None
 
-    if prediction_id is None:
+    norm_id = normalize_prediction_id(prediction_id)
+    if norm_id is None:
         return None
 
     store = _load_for_write()
@@ -122,7 +124,7 @@ def record_hour_pick(
     finalized = next(
         (
             row for row in store.get("history") or []
-            if isinstance(row, dict) and str(row.get("prediction_id")) == str(prediction_id)
+            if isinstance(row, dict) and normalize_prediction_id(row.get("prediction_id")) == norm_id
         ),
         None,
     )
@@ -132,7 +134,7 @@ def record_hour_pick(
     if (
         isinstance(active, dict)
         and not active.get("finalized")
-        and active.get("prediction_id") == prediction_id
+        and normalize_prediction_id(active.get("prediction_id")) == norm_id
     ):
         return active
     _retire_active(store, reason="replaced")
@@ -170,9 +172,10 @@ def _finalize_hour_pick_locked(prediction: Dict[str, Any]) -> Optional[Dict[str,
     if not isinstance(active, dict) or active.get("finalized"):
         return None
 
-    pred_id = prediction.get("id")
-    if pred_id is not None and active.get("prediction_id") is not None:
-        if str(active["prediction_id"]) != str(pred_id):
+    raw_pred_id, raw_active_id = prediction.get("id"), active.get("prediction_id")
+    if raw_pred_id is not None and raw_active_id is not None:
+        pred_id = normalize_prediction_id(raw_pred_id)
+        if pred_id is None or pred_id != normalize_prediction_id(raw_active_id):
             return None
     elif active.get("netuid") != prediction.get("netuid"):
         return None
@@ -194,17 +197,18 @@ def _finalize_hour_pick_locked(prediction: Dict[str, Any]) -> Optional[Dict[str,
 
 def has_prediction(prediction_id: Any) -> bool:
     """True when this prediction id is the active row or a finalized history row."""
-    if prediction_id is None:
+    norm_id = normalize_prediction_id(prediction_id)
+    if norm_id is None:
         return False
     obs = observe_pick_history()
     if obs.get("kind") == "unreadable":
         raise PickHistoryUnreadable(obs.get("error") or "unreadable pick history")
     store = obs.get("data") or {"active": None, "history": []}
     active = store.get("active")
-    if isinstance(active, dict) and active.get("prediction_id") == prediction_id:
+    if isinstance(active, dict) and normalize_prediction_id(active.get("prediction_id")) == norm_id:
         return True
     for row in store.get("history") or []:
-        if isinstance(row, dict) and row.get("prediction_id") == prediction_id:
+        if isinstance(row, dict) and normalize_prediction_id(row.get("prediction_id")) == norm_id:
             return True
     return False
 
@@ -229,7 +233,7 @@ def settle_hour_pick_history(stored: Any, pick: Dict[str, Any], subnet_row: Dict
         prediction = prediction or pending_hour_prediction(netuid)
         pred_id = prediction.get("id") if isinstance(prediction, dict) else None
         try:
-            if pred_id and not has_prediction(pred_id):
+            if pred_id is not None and not has_prediction(pred_id):
                 try:
                     stored_pick = {
                         "netuid": prediction.get("netuid"),
@@ -250,7 +254,7 @@ def settle_hour_pick_history(stored: Any, pick: Dict[str, Any], subnet_row: Dict
                     return "indeterminate"
             elif pred_id and not has_prediction(pred_id):
                 return "indeterminate"
-            elif not pred_id:
+            elif pred_id is None:
                 return "indeterminate"
         except PickHistoryUnreadable as exc:
             logger.warning("pick_history unreadable: %s", exc)
