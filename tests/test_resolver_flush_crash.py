@@ -407,14 +407,16 @@ def test_an_unreadable_receipts_file_does_not_stop_live_learning(ledger, sinks, 
 
     resolver._resolve_due_predictions(subnets=[])
 
-    assert _counts(sinks) == _once(), "learning must still run when the journal is unreadable"
+    # The per-signal receipt check fails closed (Gemini Q3): with the journal unreadable the
+    # signal nudge does not run, and its marker stays pending. Every other effect still runs.
+    assert _counts(sinks) == {**_once(), "signal_nudge": 0}, "learning must still run when the journal is unreadable"
     marker = _markers(ledger)["r1"]
-    assert marker["pending"] == [], marker
-    assert sorted(marker["indeterminate"]) == ["expert", "finalize", "impact", "scenario", "signal"], marker
+    assert marker["pending"] == ["signal"], marker
+    assert sorted(marker["indeterminate"]) == ["expert", "finalize", "impact", "scenario"], marker
 
     expired_recovery.recover_expired_predictions()
 
-    assert _counts(sinks) == _once(), "the sweep must not run effects while the journal is unreadable"
+    assert _counts(sinks) == {**_once(), "signal_nudge": 0}, "the sweep must not run effects while the journal is unreadable"
 
 
 def test_a_sweep_that_finishes_before_the_flush_starts_is_not_repeated(ledger, sinks, monkeypatch):

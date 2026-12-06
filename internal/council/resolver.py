@@ -1701,9 +1701,18 @@ def _nudge_signal_weights(
             return EffectResult.APPLIED
         scale = float(mult)
         extra = {"band": capture.band, "capture": capture.capture_capped}
+    from internal.learning import expired_recovery
+    from internal.learning.predictions_store import _row_key
+
+    row_key = _row_key(prediction)
     failed = False
     for signal_name in active_signals:
+        sub_effect = f"signal:{signal_name}"
         try:
+            # Fail closed: an unreadable journal raises, so this signal is not nudged and the
+            # effect stays pending. A signal that already holds its receipt is not nudged again.
+            if row_key is not None and expired_recovery.has_effect_receipt(row_key, sub_effect):
+                continue
             with _cycle_persist_guard_safe():
                 if _cycle_writes_revoked_safe():
                     return EffectResult.SKIPPED
@@ -1718,6 +1727,12 @@ def _nudge_signal_weights(
         except Exception:
             failed = True
             logger.warning("signal nudge failed id=%s signal=%s", prediction.get("id"), signal_name, exc_info=True)
+            continue
+        if row_key is not None:
+            try:
+                expired_recovery.write_effect_receipt(row_key, sub_effect)
+            except Exception:
+                logger.exception("signal nudge receipt not written id=%s signal=%s", prediction.get("id"), signal_name)
     return EffectResult.FAILED if failed else EffectResult.APPLIED
 
 def resolve_prediction_at_horizon(

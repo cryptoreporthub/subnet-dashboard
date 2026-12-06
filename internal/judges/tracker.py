@@ -34,6 +34,27 @@ except ImportError:
         pass
 
 
+class _AlreadyNudged(Exception):
+    """This judge already holds its nudge receipt for the row."""
+
+
+def _judge_nudge_effect(judge_name: str) -> str:
+    return f"judge_nudge:{judge_name}"
+
+
+def _write_judge_nudge_receipt(row_key: Any, judge_name: str) -> None:
+    """Receipt one judge's applied (or terminally skipped) nudge. Never raises."""
+    if row_key is None:
+        return
+    from internal.learning import expired_recovery
+
+    try:
+        expired_recovery.write_effect_receipt(row_key, _judge_nudge_effect(judge_name))
+    except Exception:
+        # The weight moved. Without its receipt a later replay of this judge repeats it.
+        logger.exception("judge nudge receipt not written judge=%s key=%s", judge_name, row_key)
+
+
 class _SkipJudgeNudge(Exception):
     """Internal: skip this judge nudge without treating it as an error."""
 
@@ -164,6 +185,10 @@ def on_prediction_resolved(
         portfolios_operation_deadline,
     )
 
+    from internal.learning import expired_recovery
+    from internal.learning.predictions_store import _row_key
+
+    row_key = _row_key(prediction)
     netuid = prediction.get("netuid")
     portfolios_unobservable = False
     for judge in all_judges():
@@ -177,6 +202,12 @@ def on_prediction_resolved(
                 closed = None
         if apply_judge_nudge and (closed or judge.name in retry_nudge):
             try:
+                # Fail closed: an unreadable journal raises here, so the nudge does not run
+                # and the judge is reported failed. The effect stays pending for a retry.
+                if row_key is not None and expired_recovery.has_effect_receipt(
+                    row_key, _judge_nudge_effect(judge.name)
+                ):
+                    raise _AlreadyNudged()
                 from internal.council.grading import is_pump_desk_claim
                 from internal.judges.grading import (
                     judge_nudge_correct,
@@ -185,6 +216,8 @@ def on_prediction_resolved(
                 from internal.judges.weights import nudge_judge
 
                 if is_pump_desk_claim(prediction) or prediction.get("shadow") or prediction.get("counterfactual"):
+                    # Terminal skip: no judge ever nudges this row, so a retry has nothing to redo.
+                    _write_judge_nudge_receipt(row_key, judge.name)
                     raise _SkipJudgeNudge()
                 from internal.council.capture import (
                     capture_from_row,
@@ -228,7 +261,8 @@ def on_prediction_resolved(
                     extra=extra,
                     raise_on_refused=True,
                 )
-            except _SkipJudgeNudge:
+                _write_judge_nudge_receipt(row_key, judge.name)
+            except (_SkipJudgeNudge, _AlreadyNudged):
                 pass
             except Exception:
                 logger.exception("judge nudge failed judge=%s prediction=%s", judge.name, pred_id)
