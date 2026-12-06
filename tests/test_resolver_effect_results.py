@@ -417,3 +417,31 @@ def test_revoked_impact_replay_does_not_nudge_or_receipt(_isolated, monkeypatch)
     assert not expired_recovery.has_effect_receipt(KEY, "impact")
     assert _effects_on_disk(_isolated)["pending"] == ["impact"]
     assert result["ok"] is False
+
+
+def test_impact_trail_failure_does_not_repeat_a_persisted_nudge(_isolated, monkeypatch):
+    """The weight is saved once nudge_impact_strength returns, so a trail failure must not leave the effect pending."""
+    from internal.learning import trail_bus
+
+    calls = []
+    monkeypatch.delenv("IMPACT_STRENGTH", raising=False)
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+    monkeypatch.setattr(resolver, "load_impact_strength", lambda: 1.0, raising=False)
+    monkeypatch.setattr("internal.council.weights.load_impact_strength", lambda: 1.0)
+    monkeypatch.setattr(resolver, "nudge_impact_strength", lambda *_a, **_k: calls.append("nudge") or 1.5)
+
+    def _trail_down(**_kw):
+        raise RuntimeError("trail down")
+
+    monkeypatch.setattr(trail_bus, "emit_impact_strength_change", _trail_down)
+    row = _row()
+    row["learning_effects"]["pending"] = ["impact"]
+    row["impact_tier"] = "small"
+    _write(_isolated, row)
+
+    expired_recovery.recover_expired_predictions()
+    expired_recovery.recover_expired_predictions()
+
+    assert calls == ["nudge"]
+    assert expired_recovery.has_effect_receipt(KEY, "impact")
+    assert _effects_on_disk(_isolated)["pending"] == []

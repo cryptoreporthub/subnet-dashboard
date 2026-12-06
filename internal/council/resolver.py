@@ -1916,7 +1916,6 @@ def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> EffectR
         return EffectResult.APPLIED
     try:
         from internal.council.weights import load_impact_strength
-        from internal.learning.trail_bus import emit_impact_strength_change
 
         impact = prediction.get("market_impact") or prediction.get("impact") or {}
         tier = None
@@ -1927,7 +1926,14 @@ def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> EffectR
         before = float(load_impact_strength())
         after = float(nudge_impact_strength(bool(correct), tier=tier, raise_on_refused=True))
         prediction["impact_strength_after"] = after
-        if abs(after - before) >= 1e-9:
+    except Exception:
+        logger.warning("impact strength nudge failed id=%s", prediction.get("id"), exc_info=True)
+        return EffectResult.FAILED
+    # The weight is saved once the nudge returns. A trail failure must not leave the effect pending.
+    if abs(after - before) >= 1e-9:
+        try:
+            from internal.learning.trail_bus import emit_impact_strength_change
+
             emit_impact_strength_change(
                 before=before,
                 after=after,
@@ -1935,9 +1941,8 @@ def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> EffectR
                 tier=str(tier) if tier else None,
                 prediction_id=str(prediction.get("id") or "") or None,
             )
-    except Exception:
-        logger.warning("impact strength nudge failed id=%s", prediction.get("id"), exc_info=True)
-        return EffectResult.FAILED
+        except Exception:
+            logger.exception("impact strength trail emit failed id=%s", prediction.get("id"))
     return EffectResult.APPLIED
 
 
