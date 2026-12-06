@@ -1486,6 +1486,7 @@ def atomic_finalize_resolution(
     resolved_at: str,
     price_meta: Optional[Dict[str, Any]] = None,
     apply_judge_nudge: bool = True,
+    allow_no_stamp_fallback: bool = False,
 ) -> Dict[str, Any]:
     """J3: one event updates prediction, judges, and trace."""
     _finalize_row_fields(
@@ -1501,7 +1502,12 @@ def atomic_finalize_resolution(
     prior = prediction.pop("side_effect_warnings", None) or []
     retry = tuple(w[len(_JUDGE_NUDGE_FAILED):] for w in prior if str(w).startswith(_JUDGE_NUDGE_FAILED))
     try:
-        warnings = _finalize_effects(prediction, apply_judge_nudge=apply_judge_nudge, retry_nudge=retry)
+        warnings = _finalize_effects(
+            prediction,
+            apply_judge_nudge=apply_judge_nudge,
+            retry_nudge=retry,
+            allow_no_stamp_fallback=allow_no_stamp_fallback,
+        )
     except BaseException:
         if prior:
             prediction["side_effect_warnings"] = prior
@@ -1558,7 +1564,11 @@ def _finalize_pick_with_retry(prediction: Dict[str, Any], attempts: int = 3) -> 
 
 
 def _finalize_effects(
-    prediction: Dict[str, Any], *, apply_judge_nudge: bool, retry_nudge: Tuple[str, ...] = ()
+    prediction: Dict[str, Any],
+    *,
+    apply_judge_nudge: bool,
+    retry_nudge: Tuple[str, ...] = (),
+    allow_no_stamp_fallback: bool = False,
 ) -> List[str]:
     """Judge, trace, trail and pick-history effects of a resolved row. Returns warnings.
 
@@ -1572,9 +1582,12 @@ def _finalize_effects(
         with _cycle_persist_guard_safe():
             if _cycle_writes_revoked_safe():
                 return warnings
-            if retry_nudge:
+            if retry_nudge or allow_no_stamp_fallback:
                 summary = on_prediction_resolved(
-                    prediction, apply_judge_nudge=apply_judge_nudge, retry_nudge=retry_nudge
+                    prediction,
+                    apply_judge_nudge=apply_judge_nudge,
+                    retry_nudge=retry_nudge,
+                    allow_no_stamp_fallback=allow_no_stamp_fallback,
                 )
             else:
                 summary = on_prediction_resolved(prediction, apply_judge_nudge=apply_judge_nudge)

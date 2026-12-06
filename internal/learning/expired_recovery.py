@@ -740,6 +740,7 @@ def recover_expired_predictions(
                                 resolved_at=resolved_at,
                                 price_meta=item.get("meta"),
                                 apply_judge_nudge=replay_judge_nudge,
+                                allow_no_stamp_fallback=replay_judge_nudge,
                             )
                             warnings_after = list(row.get("side_effect_warnings") or [])
                             # A replay under a revoke ran no finalize sink, so it has no evidence to

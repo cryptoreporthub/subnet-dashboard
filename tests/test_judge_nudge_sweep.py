@@ -225,3 +225,50 @@ def test_sweep2_non_terminal_paths_write_no_judge_receipt(monkeypatch):
     assert nudged == []
     for name in NAMES:
         assert not expired_recovery.has_effect_receipt(KEY, f"judge_nudge:{name}")
+
+
+def test_sweep4_pre_receipt_closed_row_is_not_renudged_by_a_live_finalize(monkeypatch):
+    nudged = _record_nudges(monkeypatch)
+    _wire(monkeypatch)
+    row = _row(learning_effects={"pending": ["finalize"], "done": [], "indeterminate": [], "live": True, "judge_nudge": True})
+
+    resolver.atomic_finalize_resolution(
+        row, actual_pct=5.0, outcome="hit", correct=True,
+        resolved_price=105.0, resolved_at="2026-12-01T01:00:00Z", apply_judge_nudge=True,
+    )
+
+    assert nudged == []
+
+
+def test_sweep4_expired_recovery_replay_of_a_live_row_still_nudges_a_lost_stamp(_isolated, monkeypatch):
+    nudged = _record_nudges(monkeypatch)
+    _wire(monkeypatch)
+    row = _row()
+    _write(_isolated, row)
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert result["ok"] is True
+    assert sorted(nudged) == sorted(NAMES)
+
+
+def test_sweep4_reconcile_leaves_a_finalize_pending_row_to_its_finalize(tmp_path, monkeypatch):
+    from internal.learning import prediction_loop
+
+    book = json.loads(open(portfolios.PORTFOLIOS_PATH).read())
+    for name in NAMES:
+        book[name] = {"open_positions": [{"id": "r1", "netuid": 7}], "closed_positions": []}
+    open(portfolios.PORTFOLIOS_PATH, "w").write(json.dumps(book))
+    closed_rows = []
+    monkeypatch.setattr(tracker, "on_prediction_resolved", lambda row, **kw: closed_rows.append((row["id"], kw)))
+    monkeypatch.setattr(prediction_loop, "retry_pending_postmortems", lambda *_a, **_k: 0)
+
+    def run(effects):
+        ledger = tmp_path / "reconcile.json"
+        ledger.write_text(json.dumps({"predictions": [], "resolved": [_row(learning_effects=effects)], "stats": {}}))
+        return prediction_loop.reconcile_judge_positions(predictions_path=str(ledger))
+
+    run({"pending": ["finalize"], "done": []})
+    assert closed_rows == []
+    run({"pending": [], "done": ["finalize"]})
+    assert closed_rows == [("r1", {"apply_judge_nudge": False})]

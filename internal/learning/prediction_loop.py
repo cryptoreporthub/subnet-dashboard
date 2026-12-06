@@ -552,6 +552,11 @@ def reconcile_judge_positions(*, predictions_path: Optional[str] = None) -> int:
                 continue
             if not _gradeable_for_judge_close(row):
                 continue
+            effects = row.get("learning_effects")
+            if isinstance(effects, dict) and "finalize" in (effects.get("pending") or []):
+                # The row's own finalize closes these positions and nudges them. Closing here
+                # first would leave that finalize a closed position with no nudge to apply.
+                continue
             try:
                 on_prediction_resolved(row, apply_judge_nudge=False)
             except (OSError, PortfolioUnreadable):

@@ -142,12 +142,16 @@ def on_prediction_resolved(
     *,
     apply_judge_nudge: bool = True,
     retry_nudge: Iterable[str] = (),
+    allow_no_stamp_fallback: bool = False,
 ) -> Dict[str, Any]:
     """Close judge positions and record postmortems for wrong picks.
 
     Returns a summary of judge outcomes for this prediction. ``summary["judge_nudge_failed"]``
     lists the judges whose nudge raised. A replay passes those names as ``retry_nudge``: the
     position is already closed then, so ``closed`` is None, and the nudge runs for them anyway.
+    ``allow_no_stamp_fallback`` lets a judge that holds the row closed with no receipt nudge although
+    no stamp names it. Only the expired-recovery replay of a live-marker row may set it: on any other
+    path a closed position with no receipt can be a row a pre-receipt deploy already nudged.
     """
     retry_nudge = frozenset(retry_nudge)
     nudge_failed: list = []
@@ -227,7 +231,7 @@ def on_prediction_resolved(
             not judge_unobservable
             and held_before
             and not open_before
-            and (judge.name in retry_nudge or (not retry_nudge and row_key is not None))
+            and (judge.name in retry_nudge or (allow_no_stamp_fallback and not retry_nudge and row_key is not None))
         )
         if apply_judge_nudge and judge.name in retry_nudge and not closed and not retry_owed:
             # Never opened: nothing to nudge and nothing to wait for. Unreadable or still open:
