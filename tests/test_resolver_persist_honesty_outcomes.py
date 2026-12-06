@@ -310,7 +310,8 @@ def test_run_once_revoked_persist_is_skip_not_failure(tmp_path, monkeypatch):
     assert result.get("skipped") == "abandoned_cycle_persist"
     assert result.get("error") is None
     assert result.get("ledger_persist_outcome") == "skipped_abandoned"
-    assert sched._consecutive_failures == 0
+    assert sched._consecutive_failures == 1
+    assert sched._backoff_minutes == sched.refresh_minutes * 2
     assert ledger.read_bytes() == before
 
 
@@ -345,3 +346,22 @@ def test_cycle_ok_requires_successful_ledger_and_summary(ledger, summary, skippe
         "error": None,
     }
     assert resolver_scheduler._cycle_ok(result) is expected
+
+
+def test_q7_abandoned_cycle_persist_does_not_reset_backoff(monkeypatch):
+    sched = _sched()
+    sched._active = True
+    sched._backoff_minutes = 120
+    sched._consecutive_failures = 3
+    monkeypatch.setattr(sched.liveness, "record_skip", lambda reason: None)
+    monkeypatch.setattr(sched, "_schedule_next", lambda *_a, **_k: None)
+    monkeypatch.setattr(sched, "_persist_lifecycle_state", lambda: None)
+    monkeypatch.setattr(sched, "_mark_first_tick", lambda _r: False)
+    cycle = {"ok": False, "skipped": "abandoned_cycle_persist", "resolved_now": 0, "expired_now": 0, "pending": 0}
+    monkeypatch.setattr(sched, "_run_refresh_cycle_with_timeout", lambda: cycle)
+
+    sched._tick(sync_manual=True)
+
+    assert sched._consecutive_failures == 4
+    assert sched._backoff_minutes == min(sched.refresh_minutes * 2**4, sched.max_backoff_minutes)
+    assert sched._backoff_minutes != sched.refresh_minutes
