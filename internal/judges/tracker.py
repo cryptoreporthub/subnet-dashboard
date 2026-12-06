@@ -193,14 +193,26 @@ def on_prediction_resolved(
     portfolios_unobservable = False
     for judge in all_judges():
         judge_unobservable = None
+        # A stamped retry must not nudge a judge that never closed the row. Read where the
+        # position stands before this call closes anything.
+        held_before = open_before = False
         with portfolios_operation_deadline():
             closed = None
             try:
+                if judge.name in retry_nudge:
+                    held_before = holds_closed(judge.name, pred_id, netuid=netuid, row=prediction)
+                    open_before = holds_open(judge.name, pred_id, netuid=netuid, row=prediction)
                 closed = judge.close_position(prediction, actual_pct=actual_pct, outcome=outcome)
             except (PortfolioUnreadable, PortfolioLockTimeout) as exc:
                 judge_unobservable = type(exc).__name__
                 closed = None
-        if apply_judge_nudge and (closed or judge.name in retry_nudge):
+        retry_owed = judge.name in retry_nudge and held_before and not open_before
+        if apply_judge_nudge and judge.name in retry_nudge and not closed and not retry_owed:
+            # Never opened: nothing to nudge and nothing to wait for. Unreadable or still open:
+            # the judge still owes the nudge, so it stays stamped and finalize stays pending.
+            if judge_unobservable or open_before:
+                nudge_failed.append(judge.name)
+        if apply_judge_nudge and (closed or retry_owed):
             try:
                 # Fail closed: an unreadable journal raises here, so the nudge does not run
                 # and the judge is reported failed. The effect stays pending for a retry.

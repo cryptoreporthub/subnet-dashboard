@@ -83,6 +83,12 @@ class _Judge:
 
 def _wire_judges(monkeypatch, names=("oracle", "echo", "pulse"), closes=True):
     monkeypatch.setattr(tracker, "all_judges", lambda: [_Judge(n, closes) for n in names])
+    if not closes:
+        # Already closed: the book holds the closed position. A stamped retry nudges only a judge
+        # that holds the row closed, so it must be in the book, not just stubbed as a None close.
+        book = {n: {"open_positions": [], "closed_positions": [{"id": "r1", "netuid": 7}]} for n in names}
+        with open(portfolios.PORTFOLIOS_PATH, "w", encoding="utf-8") as handle:
+            json.dump(book, handle)
 
 
 def test_revoked_replay_leaves_no_receipt_and_the_effect_pending(_isolated, monkeypatch):
