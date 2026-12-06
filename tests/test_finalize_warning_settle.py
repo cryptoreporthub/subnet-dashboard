@@ -6,6 +6,7 @@ recheck under the apply lock, so the sweep settles the marker without replaying 
 
 from __future__ import annotations
 
+import contextlib
 import json
 
 import pytest
@@ -52,21 +53,34 @@ def test_under_lock_settle_clears_the_retryable_stamp_and_keeps_the_best_effort_
     monkeypatch.setattr(judge_weights, "nudge_judge", lambda name, **_kw: nudged.append(name) or 1.0)
 
     real = expired_recovery.has_effect_receipt
-    raced = []
+    real_lock = expired_recovery._apply_lock
+    held = []
+    checks = []
+
+    @contextlib.contextmanager
+    def tracked_lock(*a, **kw):
+        with real_lock(*a, **kw):
+            held.append(1)
+            try:
+                yield
+            finally:
+                held.pop()
 
     def receipt_lands_after_first_check(key, effect, *a, **kw):
         found = real(key, effect, *a, **kw)
-        if key == KEY and effect == "finalize" and not raced:
-            raced.append(1)
-            expired_recovery.write_effect_receipt(KEY, "finalize")
+        if key == KEY and effect == "finalize":
+            checks.append((bool(held), found))
+            if len(checks) == 1:
+                expired_recovery.write_effect_receipt(KEY, "finalize")
         return found
 
+    monkeypatch.setattr(expired_recovery, "_apply_lock", tracked_lock)
     monkeypatch.setattr(expired_recovery, "has_effect_receipt", receipt_lands_after_first_check)
 
     result = expired_recovery.recover_expired_predictions()
 
     assert result["ok"] is True
-    assert raced == [1]
+    assert checks == [(False, False), (True, True)]
     assert nudged == []
     saved = _saved(ledger)
     assert saved["learning_effects"]["pending"] == []
