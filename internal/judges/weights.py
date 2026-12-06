@@ -74,7 +74,10 @@ def nudge_judge(
     scale: float = 1.0,
     actual_pct: Optional[float] = None,
     extra: Optional[Dict[str, Any]] = None,
+    raise_on_refused: bool = False,
 ) -> Optional[float]:
+    """Nudge one judge weight. A clamped no-op (DECLINED) returns None. A refused write
+    returns None, or raises ``SoulMapWriteRefused`` with ``raise_on_refused``."""
     if not judge_name or judge_name not in DEFAULT_JUDGE_WEIGHTS:
         return None
     from internal.store.soul_map_io import WriteOutcome, write_soul_map
@@ -98,7 +101,14 @@ def nudge_judge(
         updated.update(before=before, after=after)
 
     result = write_soul_map(_mutate, path=resolved_path, raise_on_lock_timeout=False)
+    if result.outcome is WriteOutcome.DECLINED:
+        return None
     if result.outcome is not WriteOutcome.APPLIED:
+        logger.warning("nudge_judge refused judge=%s outcome=%s", judge_name, result.outcome)
+        if raise_on_refused:
+            from internal.council.weights import SoulMapWriteRefused
+
+            raise SoulMapWriteRefused(f"judge weight nudge refused: {result.outcome.value}")
         return None
     before, after = updated["before"], updated["after"]
     if after != before:

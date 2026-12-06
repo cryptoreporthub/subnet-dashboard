@@ -226,6 +226,7 @@ def on_prediction_resolved(
                     scale=scale,
                     actual_pct=actual_pct,
                     extra=extra,
+                    raise_on_refused=True,
                 )
             except _SkipJudgeNudge:
                 pass
