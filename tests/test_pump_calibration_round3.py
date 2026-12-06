@@ -127,3 +127,19 @@ def test_q2_retry_after_failed_evaluation_applies_the_online_update_once(monkeyp
     once = pump_calibration._online_update_blend_weights(pump_calibration.default_calibration(), pred)
     assert once["blend_weights"] != pump_calibration.default_calibration()["blend_weights"]
     assert pump_calibration.load_calibration()["blend_weights"] == once["blend_weights"]
+
+
+def test_bug5_online_update_counter_survives_reload(monkeypatch):
+    monkeypatch.setattr(
+        pump_lead_stats, "build_pump_desk_trust", lambda *_a, **_k: {"early": {"n": 3, "hit_rate": None}}
+    )
+    monkeypatch.setattr(
+        pump_lead_stats, "pump_evidence_snapshot", lambda *_a, **_k: {"ledger": "l", "population": "p", "fingerprint": "f"}
+    )
+
+    pump_calibration.maybe_adapt_after_resolve(prediction=_pump_row("b5-1"))
+    pump_calibration.maybe_adapt_after_resolve(prediction=_pump_row("b5-2"))
+
+    reloaded = pump_calibration.load_calibration()
+    assert reloaded["online_updates"] == 2
+    assert reloaded["last_online_update_at"]

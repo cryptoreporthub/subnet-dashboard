@@ -62,7 +62,8 @@ def load_calibration(path: Optional[str] = None) -> Dict[str, Any]:
         {
             k: v
             for k, v in data.items()
-            if k in out or k in ("adapted_at", "adapted_from_n", "version")
+            if k in out
+            or k in ("adapted_at", "adapted_from_n", "version", "online_updates", "last_online_update_at")
         }
     )
     if isinstance(data.get("phase_entry"), dict):
