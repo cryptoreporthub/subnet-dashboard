@@ -756,6 +756,12 @@ def recover_expired_predictions(
                             if result is not resolver.EffectResult.APPLIED:
                                 # Revoked or a judge nudge failed: no sink evidence, so no receipt.
                                 logger.warning("expired recovery finalize %s, left pending id=%s", result.value, row.get("id"))
+                                if replay_warnings:
+                                    # The next sweep reads this stamp to learn which judges still owe a nudge.
+                                    try:
+                                        move_effects_on_ledger([], warnings={key: replay_warnings})
+                                    except Exception:
+                                        logger.exception("expired recovery could not stamp finalize warnings id=%s", row.get("id"))
                                 close_incomplete.append(row.get("id"))
                                 incomplete.append(row.get("id"))
                                 continue

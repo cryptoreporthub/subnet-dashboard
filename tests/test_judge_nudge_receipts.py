@@ -72,7 +72,8 @@ class _Judge:
 
 
 def _wire(monkeypatch, closes_left=1):
-    monkeypatch.setattr(tracker, "all_judges", lambda: [_Judge(n, closes_left) for n in NAMES])
+    judges = [_Judge(n, closes_left) for n in NAMES]
+    monkeypatch.setattr(tracker, "all_judges", lambda: judges)
 
 
 def test_gemini_repro_q4_unreadable_journal_nudges_nothing_and_leaves_finalize_pending(_isolated, tmp_path, monkeypatch):

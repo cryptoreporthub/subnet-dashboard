@@ -1489,9 +1489,17 @@ def atomic_finalize_resolution(
     # A replay is told which judges still owe a nudge by the warnings the failed run stamped.
     prior = prediction.pop("side_effect_warnings", None) or []
     retry = tuple(w[len(_JUDGE_NUDGE_FAILED):] for w in prior if str(w).startswith(_JUDGE_NUDGE_FAILED))
-    warnings = _finalize_effects(prediction, apply_judge_nudge=apply_judge_nudge, retry_nudge=retry)
+    try:
+        warnings = _finalize_effects(prediction, apply_judge_nudge=apply_judge_nudge, retry_nudge=retry)
+    except BaseException:
+        if prior:
+            prediction["side_effect_warnings"] = prior
+        raise
     if warnings:
         prediction["side_effect_warnings"] = warnings
+    elif prior and _cycle_writes_revoked_safe():
+        # A revoke cuts the sinks short, so an empty report is not evidence. Keep the earlier stamp.
+        prediction["side_effect_warnings"] = prior
     return prediction
 
 
