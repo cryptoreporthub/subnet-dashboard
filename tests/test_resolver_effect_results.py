@@ -383,3 +383,37 @@ def test_refused_impact_write_in_recovery_is_not_receipted(_isolated, monkeypatc
     assert not expired_recovery.has_effect_receipt(KEY, "impact")
     assert _effects_on_disk(_isolated)["pending"] == ["impact"]
     assert result["ok"] is False
+
+
+def test_impact_nudge_returns_an_effect_result(monkeypatch):
+    """The nudge itself reports FAILED or APPLIED, so no caller reads a None as success."""
+    monkeypatch.delenv("IMPACT_STRENGTH", raising=False)
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+    pred = {"id": "r-imp", "netuid": 7, "impact_tier": "small"}
+
+    monkeypatch.setattr(resolver, "nudge_impact_strength", lambda *_a, **_k: 1.5)
+    assert resolver._nudge_impact_strength(dict(pred), True) is resolver.EffectResult.APPLIED
+
+    def _refused(*_a, **_k):
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(resolver, "nudge_impact_strength", _refused)
+    assert resolver._nudge_impact_strength(dict(pred), True) is resolver.EffectResult.FAILED
+
+
+def test_revoked_impact_replay_does_not_nudge_or_receipt(_isolated, monkeypatch):
+    """Recovery replays impact through the same revoke guard as the live flush."""
+    calls = []
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: True)
+    monkeypatch.setattr(resolver, "nudge_impact_strength", lambda *_a, **_k: calls.append("impact") or 1.5)
+    row = _row()
+    row["learning_effects"]["pending"] = ["impact"]
+    row["impact_tier"] = "small"
+    _write(_isolated, row)
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert calls == []
+    assert not expired_recovery.has_effect_receipt(KEY, "impact")
+    assert _effects_on_disk(_isolated)["pending"] == ["impact"]
+    assert result["ok"] is False

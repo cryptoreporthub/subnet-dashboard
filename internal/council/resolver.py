@@ -386,7 +386,7 @@ def _apply_impact_guarded(
     with _cycle_persist_guard_safe():
         if _cycle_writes_revoked_safe():
             return EffectResult.SKIPPED
-        nudged = _nudge_impact_strength(prediction, correct)
+        nudged = _effect_result(_nudge_impact_strength(prediction, correct))
     # Deferred rows only: the saved copy is the staged value. Log when the applied
     # value differs, which happens when an earlier same-tier row was skipped or a
     # concurrent writer moved the soul map. The trail carries the applied value.
@@ -406,7 +406,7 @@ def _apply_impact_guarded(
                 staged,
                 applied,
             )
-    return EffectResult.FAILED if nudged is False else EffectResult.APPLIED
+    return EffectResult.FAILED if nudged is not EffectResult.APPLIED else EffectResult.APPLIED
 
 
 def _stage_or_run_impact(prediction: Dict[str, Any], correct: bool) -> None:
@@ -1908,12 +1908,12 @@ def resolve_prediction_at_horizon(
     return prediction
 
 
-def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> Optional[bool]:
+def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> EffectResult:
     """Let SimiVision dial impact_strength when size tilt over/under-corrects.
 
-    Returns False when the nudge raised, so the caller can report the effect FAILED."""
+    Returns FAILED when the nudge raised or the soul-map write was refused."""
     if _in_replay_mode():
-        return None
+        return EffectResult.APPLIED
     try:
         from internal.council.weights import load_impact_strength
         from internal.learning.trail_bus import emit_impact_strength_change
@@ -1937,8 +1937,8 @@ def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> Optiona
             )
     except Exception:
         logger.warning("impact strength nudge failed id=%s", prediction.get("id"), exc_info=True)
-        return False
-    return None
+        return EffectResult.FAILED
+    return EffectResult.APPLIED
 
 
 def _compute_stats(data: Dict[str, Any]) -> Dict[str, Any]:
