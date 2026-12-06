@@ -299,7 +299,7 @@ def test_run_once_abandoned_cycle_is_skip_not_success(tmp_path, monkeypatch):
     assert retrains == []
 
 
-def test_run_once_revoked_persist_is_skip_not_failure(tmp_path, monkeypatch):
+def test_run_once_revoked_persist_counts_one_backoff_step(tmp_path, monkeypatch):
     from internal.council import resolver
 
     sched, ledger, _soul = _ledger_failure_scheduler(tmp_path, monkeypatch)
