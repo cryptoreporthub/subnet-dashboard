@@ -114,3 +114,26 @@ def test_sweep5_closed_position_read_timeout_is_unobservable_not_a_nudge_failure
     assert nudged == []
     assert summary["portfolios_unobservable"] is True
     assert "judge_nudge_failed" not in summary
+
+
+def _write(ledger, row):
+    ledger.write_text(json.dumps({"predictions": [], "resolved": [row], "stats": {}}))
+
+
+@pytest.mark.parametrize("band_fields", [{"band": "noise"}, {"band": "near_hit", "capture_capped": None}])
+def test_sweep2_capture_skip_receipts_every_judge_with_the_finalize_receipt(_isolated, monkeypatch, band_fields):
+    monkeypatch.setenv("GRADING_MODE", "capture")
+    nudged = _record_nudges(monkeypatch)
+    _wire(monkeypatch, closes_left=1)
+    row = _row(**band_fields)
+    _write(_isolated, row)
+
+    receipted = resolver._run_keyed_effect_once(
+        KEY, "finalize", lambda: resolver._finalize_effects_deferred(row, apply_judge_nudge=True), row
+    )
+
+    assert receipted is True
+    assert nudged == []
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")
+    for name in NAMES:
+        assert expired_recovery.has_effect_receipt(KEY, f"judge_nudge:{name}")

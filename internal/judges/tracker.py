@@ -247,8 +247,6 @@ def on_prediction_resolved(
                 from internal.judges.weights import nudge_judge
 
                 if is_pump_desk_claim(prediction) or prediction.get("shadow") or prediction.get("counterfactual"):
-                    # Terminal skip: no judge ever nudges this row, so a retry has nothing to redo.
-                    _write_judge_nudge_receipt(row_key, judge.name)
                     raise _SkipJudgeNudge()
                 from internal.council.capture import (
                     capture_from_row,
@@ -296,7 +294,11 @@ def on_prediction_resolved(
                     raise_on_refused=True,
                 )
                 _write_judge_nudge_receipt(row_key, judge.name)
-            except (_SkipJudgeNudge, _AlreadyNudged):
+            except _SkipJudgeNudge:
+                # Terminal skip (pump desk, shadow, counterfactual, capture deadband or noise): this
+                # judge never nudges this row, so a retry has nothing to redo.
+                _write_judge_nudge_receipt(row_key, judge.name)
+            except _AlreadyNudged:
                 pass
             except Exception:
                 logger.exception("judge nudge failed judge=%s prediction=%s", judge.name, pred_id)
