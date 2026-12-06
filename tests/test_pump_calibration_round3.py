@@ -94,6 +94,9 @@ def test_bug2b_one_failing_pump_row_does_not_stop_the_next_row(_isolated, monkey
     assert "bug2-pump-2" in seen
     assert expired_recovery.has_effect_receipt(("id", "bug2-pump-2"), "pump")
     assert not expired_recovery.has_effect_receipt(("id", "bug2-pump-1"), "pump")
+    pending = _pending_on_disk(_isolated)
+    assert pending["bug2-pump-1"] == ["pump"]
+    assert "pump" not in pending["bug2-pump-2"]
 
 
 def test_q2_retry_after_failed_evaluation_applies_the_online_update_once(monkeypatch):
