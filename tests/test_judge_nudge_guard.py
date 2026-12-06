@@ -197,3 +197,103 @@ def test_a4_a_row_with_the_global_finalize_receipt_is_settled_without_any_nudge(
 
     assert env.calls == []
     assert env.saved()["learning_effects"]["pending"] == []
+
+
+def test_a_already_closed_in_the_same_sweep_is_not_nudged_again(env):
+    env.positions(open_names=NAMES)
+    env.row()
+    row = env.saved()
+
+    _resolve(row)
+    assert sorted(env.calls) == sorted(NAMES)
+
+    env.calls.clear()
+    stale = {**row, "side_effect_warnings": [f"judge_nudge_failed:{n}" for n in NAMES]}
+    summary = _resolve(stale)
+
+    assert env.calls == []
+    assert "judge_nudge_failed" not in summary
+
+
+def test_c_close_raised_and_still_open_leaves_no_receipt_and_the_next_sweep_retries(env):
+    env.positions(open_names=NAMES)
+    env.row()
+    env.fail_close["oracle"] = True
+
+    first = expired_recovery.recover_expired_predictions()
+
+    assert first["ok"] is not True or env.saved()["learning_effects"]["pending"] == ["finalize"]
+    assert env.saved()["learning_effects"]["pending"] == ["finalize"]
+    assert not expired_recovery.has_effect_receipt(KEY, "finalize")
+    assert not _receipted("oracle")
+    assert "oracle" not in env.calls
+    assert json.loads(env.book.read_text())["oracle"]["open_positions"], "the position must still be open"
+
+    env.fail_close["oracle"] = False
+    env.calls.clear()
+    second = expired_recovery.recover_expired_predictions()
+
+    assert second["ok"] is True
+    assert env.calls.count("oracle") == 1
+    assert _receipted("oracle")
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")
+
+
+def test_d_a_clean_close_nudges_once_and_a_replay_does_not_nudge_again(env):
+    env.positions(open_names=NAMES)
+    env.row()
+
+    first = expired_recovery.recover_expired_predictions()
+    assert first["ok"] is True
+    assert sorted(env.calls) == sorted(NAMES)
+    assert all(_receipted(n) for n in NAMES)
+
+    env.calls.clear()
+    row = env.saved()
+    _resolve({**row, "side_effect_warnings": [f"judge_nudge_failed:{n}" for n in NAMES]})
+    expired_recovery.recover_expired_predictions()
+
+    assert env.calls == []
+
+
+def test_crash_between_the_nudge_and_its_receipt_leaves_the_nudge_applied_and_finalize_pending(env, monkeypatch):
+    env.positions(open_names=NAMES)
+    env.row()
+    real_write = expired_recovery.write_effect_receipt
+
+    def die_on_oracle(row_key, effect):
+        if effect == "judge_nudge:oracle":
+            raise ProcessDied()
+        return real_write(row_key, effect)
+
+    monkeypatch.setattr(expired_recovery, "write_effect_receipt", die_on_oracle)
+
+    with pytest.raises(ProcessDied):
+        expired_recovery.recover_expired_predictions()
+
+    assert env.calls == ["oracle"], "the nudge ran once before the crash"
+    assert not _receipted("oracle")
+    assert not expired_recovery.has_effect_receipt(KEY, "finalize")
+    assert env.saved()["learning_effects"]["pending"] == ["finalize"]
+    assert json.loads(env.book.read_text())["oracle"]["closed_positions"], "the close was durable"
+
+    monkeypatch.setattr(expired_recovery, "write_effect_receipt", real_write)
+    env.calls.clear()
+    expired_recovery.recover_expired_predictions()
+
+    # oracle's close was durable and nothing stamped it, so the sweep does not nudge it again.
+    # echo and pulse close now, so they are nudged, and finalize completes.
+    assert env.calls == ["echo", "pulse"]
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")
+
+
+def test_b_never_opened_judges_do_not_block_the_sweep_from_settling_finalize(env):
+    env.positions(closed_names=("echo", "pulse"))
+    env.row(side_effect_warnings=["judge_nudge_failed:oracle", "judge_nudge_failed:echo"])
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert result["ok"] is True
+    assert env.calls == ["echo"]
+    assert not _receipted("oracle")
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")
