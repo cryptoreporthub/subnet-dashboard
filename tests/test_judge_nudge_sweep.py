@@ -215,6 +215,7 @@ def test_sweep2_non_terminal_paths_write_no_judge_receipt(monkeypatch):
         assert not expired_recovery.has_effect_receipt(KEY, f"judge_nudge:{name}")
 
     nudged = _record_nudges(monkeypatch)
+    _wire(monkeypatch)
     book = json.loads(open(portfolios.PORTFOLIOS_PATH).read())
     for name in NAMES:
         book[name]["open_positions"] = [{"id": "r1", "netuid": 7}]
