@@ -1672,15 +1672,19 @@ def resolve_prediction(
         correct, outcome = grade_prediction(prediction, actual_pct)
         capture = stamp_capture_fields(prediction, actual_pct)
         resolved_at = now.isoformat().replace("+00:00", "Z")
-        expert, _nudge_expert = _stamp_and_nudge_expert(
+        # Failed or skipped effects are stamped pending, so a persisted row is retried by recovery.
+        pending_inline: List[str] = []
+        expert, expert_res = _stamp_and_nudge_expert(
             prediction, correct=bool(correct), capture=capture
         )
+        if _effect_result(expert_res) is not EffectResult.APPLIED:
+            pending_inline.append("expert")
         _ensure_subnet_snapshot(prediction)
         # Impact dial before finalize so prediction_resolved trail includes after value.
         if not _skip_council_learning(prediction):
-            with _cycle_persist_guard_safe():
-                if not _cycle_writes_revoked_safe():
-                    _nudge_impact_strength(prediction, bool(correct))
+            impact_res = _apply_impact_guarded(prediction, bool(correct))
+            if _effect_result(impact_res) is not EffectResult.APPLIED:
+                pending_inline.append("impact")
         atomic_finalize_resolution(
             prediction,
             actual_pct=actual_pct,
@@ -1689,21 +1693,24 @@ def resolve_prediction(
             resolved_price=current_price,
             resolved_at=resolved_at,
         )
+        if _finalize_result(list(prediction.get("side_effect_warnings") or [])) is not EffectResult.APPLIED:
+            pending_inline.append("finalize")
         if not _skip_council_learning(prediction):
-            _record_scenario_outcome(prediction, actual_pct, outcome, bool(correct), expert)
-            _nudge_signal_weights(prediction, bool(correct), capture=capture)
-        else:
-            # ponytail: calibration I/O under guard delays abandon (same trade-off as _save_json).
-            with _cycle_persist_guard_safe():
-                if not _cycle_writes_revoked_safe():
-                    try:
-                        from internal.learning.pump_calibration import (
-                            maybe_adapt_after_resolve,
-                        )
+            scenario_res = _record_scenario_outcome(prediction, actual_pct, outcome, bool(correct), expert)
+            if _effect_result(scenario_res) is not EffectResult.APPLIED:
+                pending_inline.append("scenario")
+            signal_res = _nudge_signal_weights(prediction, bool(correct), capture=capture)
+            if _effect_result(signal_res) is not EffectResult.APPLIED:
+                pending_inline.append("signal")
+        elif is_pump_desk_claim(prediction):
+            if _effect_result(_adapt_pump_calibration(prediction)) is not EffectResult.APPLIED:
+                pending_inline.append("pump")
+        if pending_inline:
+            from internal.learning.expired_recovery import stamp_learning_effects_pending
 
-                        maybe_adapt_after_resolve(prediction=prediction)
-                    except Exception:
-                        pass
+            stamp_learning_effects_pending(
+                prediction, pending_inline, {"live": True, "judge_nudge": True}
+            )
         return prediction
     return resolve_prediction_at_horizon(prediction, now=now)
 
