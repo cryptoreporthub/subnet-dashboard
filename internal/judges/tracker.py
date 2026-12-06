@@ -180,6 +180,7 @@ def on_prediction_resolved(
     from internal.judges.portfolios import (
         PortfolioLockTimeout,
         PortfolioUnreadable,
+        closed_position_for_prediction,
         holds_closed,
         holds_open,
         portfolios_operation_deadline,
@@ -238,11 +239,16 @@ def on_prediction_resolved(
                     nudge_multiplier,
                 )
 
+                # A retry sees the position already closed. Grade it by the pnl the first attempt
+                # saw, which the book keeps on the closed position.
+                pnl_pct = (closed or closed_position_for_prediction(
+                    judge.name, pred_id, netuid=netuid, row=prediction
+                ) or {}).get("pnl_pct")
                 correct = judge_nudge_correct(
                     prediction,
                     judge.name,
                     actual_pct,
-                    pnl_pct=(closed or {}).get("pnl_pct"),
+                    pnl_pct=pnl_pct,
                 )
                 extra = None
                 if capture_mode_enabled():
@@ -263,7 +269,7 @@ def on_prediction_resolved(
                         actual_pct,
                         correct,
                         judge.name,
-                        pnl_pct=(closed or {}).get("pnl_pct"),
+                        pnl_pct=pnl_pct,
                     )
                 nudge_judge(
                     judge.name,

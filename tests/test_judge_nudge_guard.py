@@ -297,3 +297,40 @@ def test_b_never_opened_judges_do_not_block_the_sweep_from_settling_finalize(env
     assert env.calls == ["echo"]
     assert not _receipted("oracle")
     assert expired_recovery.has_effect_receipt(KEY, "finalize")
+
+
+def test_gemini_repro_q5_a_legacy_retry_grades_with_the_pnl_of_the_closed_position(env, monkeypatch):
+    # A legacy row has no judge_scores_at_creation, so the nudge sign and scale come from the position pnl.
+    seen = []
+
+    def nudge(name, correct, **kw):
+        seen.append((name, correct, kw["scale"]))
+        if len(seen) == 1:
+            raise OSError("disk full")
+        return 1.0
+
+    monkeypatch.setattr(judge_weights, "nudge_judge", nudge)
+
+    class _Close(_FileJudge):
+        def close_position(self, *_a, **_k):
+            return {"id": "r1", "netuid": 7, "pnl_pct": -1.5}
+
+    monkeypatch.setattr(tracker, "all_judges", lambda: [_Close("oracle", env.book)])
+    env.book.write_text(json.dumps({"oracle": {"open_positions": [], "closed_positions": [{"id": "r1", "netuid": 7, "pnl_pct": -1.5}]}}))
+    env.row()
+    row = env.saved()
+    row.pop("learning_effects")
+
+    first = tracker.on_prediction_resolved(row, apply_judge_nudge=True)
+    assert first["judge_nudge_failed"] == ["oracle"]
+    # Attempt 1 saw the closed position: it was a loss, so the judge was wrong although the market hit.
+    assert seen[0][1] is False
+
+    class _Already(_Close):
+        def close_position(self, *_a, **_k):
+            return None
+
+    monkeypatch.setattr(tracker, "all_judges", lambda: [_Already("oracle", env.book)])
+    tracker.on_prediction_resolved(row, apply_judge_nudge=True, retry_nudge=("oracle",))
+
+    assert seen[1] == seen[0]
