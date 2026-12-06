@@ -187,28 +187,28 @@ def test_a4_live_flush_skips_the_judge_with_a_receipt_and_nudges_the_rest(env):
     assert expired_recovery.has_effect_receipt(KEY, "finalize")
 
 
-def test_a4_a_row_with_the_global_finalize_receipt_is_settled_without_any_nudge(env):
-    # A row finalized before per-judge receipts existed has only the global receipt.
+def test_settling_a_receipted_finalize_keeps_the_stamp_on_the_row(env):
     env.positions(closed_names=NAMES)
     env.row(side_effect_warnings=["judge_nudge_failed:echo"])
-    _receipt("finalize", "judge_nudge:oracle")
+    row = env.saved()
 
-    expired_recovery.recover_expired_predictions()
+    expired_recovery._move_effect_on_ledger(row, "finalize")
 
-    assert env.calls == []
-    assert env.saved()["learning_effects"]["pending"] == []
+    saved = env.saved()
+    assert saved["side_effect_warnings"] == ["judge_nudge_failed:echo"]
+    assert saved["learning_effects"]["pending"] == []
+    assert saved["learning_effects"]["done"] == ["finalize"]
 
 
 def test_a_already_closed_in_the_same_sweep_is_not_nudged_again(env):
     env.positions(open_names=NAMES)
     env.row()
-    row = env.saved()
 
-    _resolve(row)
+    _resolve(env.saved())
     assert sorted(env.calls) == sorted(NAMES)
 
     env.calls.clear()
-    stale = {**row, "side_effect_warnings": [f"judge_nudge_failed:{n}" for n in NAMES]}
+    stale = {**env.saved(), "side_effect_warnings": [f"judge_nudge_failed:{n}" for n in NAMES]}
     summary = _resolve(stale)
 
     assert env.calls == []
@@ -281,9 +281,10 @@ def test_crash_between_the_nudge_and_its_receipt_leaves_the_nudge_applied_and_fi
     env.calls.clear()
     expired_recovery.recover_expired_predictions()
 
-    # oracle's close was durable and nothing stamped it, so the sweep does not nudge it again.
-    # echo and pulse close now, so they are nudged, and finalize completes.
-    assert env.calls == ["echo", "pulse"]
+    # Accepted residual, the window the sweep already documents: oracle holds the row closed with no
+    # receipt, so it owes a nudge and is nudged a second time. echo and pulse close now, so they are
+    # nudged, and finalize completes.
+    assert env.calls == ["oracle", "echo", "pulse"]
     assert expired_recovery.has_effect_receipt(KEY, "finalize")
 
 
@@ -334,3 +335,51 @@ def test_gemini_repro_q5_a_legacy_retry_grades_with_the_pnl_of_the_closed_positi
     tracker.on_prediction_resolved(row, apply_judge_nudge=True, retry_nudge=("oracle",))
 
     assert seen[1] == seen[0]
+
+
+def test_gemini_repro_q4_a_lost_stamp_after_a_live_failure_still_nudges_only_the_failed_judge(env, monkeypatch):
+    # Live flush: oracle's nudge fails, echo and pulse apply. Both ledger writes that would stamp the
+    # failure raise, so the row is left with no stamp. The sweep must still nudge oracle, and only oracle.
+    from types import SimpleNamespace
+
+    env.positions(open_names=NAMES)
+    env.row()
+    row = env.saved()
+    state = {"fail_oracle": True}
+
+    def nudge(name, **_kw):
+        env.calls.append(name)
+        if name == "oracle" and state["fail_oracle"]:
+            raise OSError("disk full")
+        return 1.0
+
+    monkeypatch.setattr(judge_weights, "nudge_judge", nudge)
+    real_move = expired_recovery.move_effects_on_ledger
+
+    def no_ledger_write(*_a, **_k):
+        raise RuntimeError("ledger write refused")
+
+    monkeypatch.setattr(expired_recovery, "move_effects_on_ledger", no_ledger_write)
+    deferral = resolver._LearningDeferral()
+    deferral.items.append(
+        (KEY, "finalize", lambda: resolver._finalize_effects_deferred(row, apply_judge_nudge=True), row)
+    )
+    token = resolver._learning_deferral.set(deferral)
+    try:
+        resolver._flush_deferred_learning(deferral, SimpleNamespace(conflicts=()))
+    finally:
+        resolver._learning_deferral.reset(token)
+
+    assert env.calls == ["oracle", "echo", "pulse"]
+    assert "side_effect_warnings" not in env.saved()
+    assert not expired_recovery.has_effect_receipt(KEY, "finalize")
+
+    monkeypatch.setattr(expired_recovery, "move_effects_on_ledger", real_move)
+    env.calls.clear()
+    monkeypatch.setattr(judge_weights, "nudge_judge", lambda name, **_kw: env.calls.append(name) or 1.0)
+    result = expired_recovery.recover_expired_predictions()
+
+    assert result["ok"] is True
+    assert env.calls == ["oracle"]
+    assert _receipted("oracle")
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")

@@ -533,7 +533,8 @@ def _run_keyed_effect_once(key: Any, name: str, effect: Any, prediction: Dict[st
     receipt is rechecked under the same lock the sweep holds while it applies an effect.
     An unreadable journal does not stop the effect. The sweep applies nothing while the
     journal is unreadable, so running it now cannot double-apply, and the failed receipt
-    write marks it indeterminate.
+    write marks it indeterminate. A judge or signal nudge is the exception: it checks its own
+    receipt first and fails closed, so its effect stays pending.
     """
     from internal.learning import expired_recovery
 
