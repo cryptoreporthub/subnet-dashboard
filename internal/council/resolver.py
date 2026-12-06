@@ -485,7 +485,7 @@ def _finalize_effects_deferred(prediction: Dict[str, Any], *, apply_judge_nudge:
     return result
 
 
-def _adapt_pump_calibration(prediction: Dict[str, Any]) -> EffectResult:
+def _adapt_pump_calibration(prediction: Optional[Dict[str, Any]] = None) -> EffectResult:
     # ponytail: calibration I/O under guard delays abandon (same trade-off as _save_json).
     with _cycle_persist_guard_safe():
         if _cycle_writes_revoked_safe():
@@ -493,9 +493,14 @@ def _adapt_pump_calibration(prediction: Dict[str, Any]) -> EffectResult:
         try:
             from internal.learning.pump_calibration import maybe_adapt_after_resolve
 
-            maybe_adapt_after_resolve(prediction=prediction)
+            if prediction is not None:
+                maybe_adapt_after_resolve(prediction=prediction)
+            else:
+                maybe_adapt_after_resolve()
         except Exception:
-            logger.warning("pump calibration failed id=%s", prediction.get("id"), exc_info=True)
+            logger.warning(
+                "pump calibration failed id=%s", (prediction or {}).get("id"), exc_info=True
+            )
             return EffectResult.FAILED
     return EffectResult.APPLIED
 
