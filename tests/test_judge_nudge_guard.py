@@ -152,3 +152,48 @@ def test_c_a_stamped_judge_whose_position_is_still_open_is_not_nudged_and_stays_
     assert not _receipted("oracle")
 
 
+
+
+def _receipt(*effects):
+    for effect in effects:
+        expired_recovery.write_effect_receipt(KEY, effect)
+
+
+def test_a4_sweep_skips_the_judge_with_a_receipt_and_nudges_the_one_without(env):
+    env.positions(closed_names=NAMES)
+    env.row(side_effect_warnings=["judge_nudge_failed:oracle", "judge_nudge_failed:echo"])
+    _receipt("judge_nudge:oracle")
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert result["ok"] is True
+    assert env.calls == ["echo"]
+    assert _receipted("echo")
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")
+
+
+def test_a4_live_flush_skips_the_judge_with_a_receipt_and_nudges_the_rest(env):
+    env.positions(open_names=NAMES)
+    env.row()
+    row = env.saved()
+    _receipt("judge_nudge:oracle")
+
+    receipted = resolver._run_keyed_effect_once(
+        KEY, "finalize", lambda: resolver._finalize_effects_deferred(row, apply_judge_nudge=True), row
+    )
+
+    assert receipted is True
+    assert sorted(env.calls) == ["echo", "pulse"]
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")
+
+
+def test_a4_a_row_with_the_global_finalize_receipt_is_settled_without_any_nudge(env):
+    # A row finalized before per-judge receipts existed has only the global receipt.
+    env.positions(closed_names=NAMES)
+    env.row(side_effect_warnings=["judge_nudge_failed:echo"])
+    _receipt("finalize", "judge_nudge:oracle")
+
+    expired_recovery.recover_expired_predictions()
+
+    assert env.calls == []
+    assert env.saved()["learning_effects"]["pending"] == []
