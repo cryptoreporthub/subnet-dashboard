@@ -103,7 +103,11 @@ def replay_predictions(
     portfolios_path: str = PORTFOLIOS_PATH,
     persist: bool = True,
 ) -> Dict[str, Any]:
-    """Re-label all predictions at horizon-end prices; rebuild judge portfolios."""
+    """Re-label all predictions at horizon-end prices; rebuild judge portfolios.
+
+    Raises LedgerPersistSkipped or LedgerPersistFailure when ``persist`` is true and
+    the ledger commit is skipped or fails.
+    """
     data = _load_json(
         predictions_path,
         {"predictions": [], "resolved": [], "stats": {"correct": 0, "wrong": 0, "pending": 0}},

@@ -7,7 +7,6 @@ weights, atomic ledger resolution, and dedupe before resolve.
 
 from __future__ import annotations
 
-import copy
 import enum
 import json
 import logging
@@ -692,7 +691,7 @@ def _load_json(path: str, default: Any, *, fail_closed: bool = False) -> Any:
                 path,
                 checked.error or "",
             )
-            return copy.deepcopy(default) if isinstance(default, dict) else default
+            return deepcopy(default) if isinstance(default, dict) else default
         return default
 
     now = datetime.now(timezone.utc)
@@ -2088,7 +2087,7 @@ def expire_stale_predictions(
         {"predictions": [], "resolved": [], "stats": {"correct": 0, "wrong": 0, "pending": 0}},
         fail_closed=True,
     )
-    before = copy.deepcopy(data)
+    before = deepcopy(data)
     predictions: List[Dict[str, Any]] = list(data.get("predictions", []))
     resolved: List[Dict[str, Any]] = list(data.get("resolved", []))
     now = datetime.now(timezone.utc)
@@ -2223,7 +2222,7 @@ def _resolve_due_predictions_body(
         {"predictions": [], "resolved": [], "stats": {"correct": 0, "wrong": 0, "pending": 0}},
         fail_closed=True,
     )
-    before = copy.deepcopy(data)
+    before = deepcopy(data)
     now = datetime.now(timezone.utc)
     restored_now = _restore_recently_expired_predictions(data, now=now)
     if restored_now:
@@ -2232,7 +2231,7 @@ def _resolve_due_predictions_body(
         _commit_ledger_changes(
             before, data, path=PREDICTIONS_PATH, caller="resolver", trigger="restore"
         )
-        before = copy.deepcopy(data)
+        before = deepcopy(data)
     raw_pending: List[Dict[str, Any]] = list(data.get("predictions", []))
     resolved: List[Dict[str, Any]] = list(data.get("resolved", []))
     pending, duplicate_rows = dedupe_predictions(raw_pending)
