@@ -360,11 +360,7 @@ def _move_effect_on_ledger(
     committed = set(result.committed_keys or ())
     if committed and key not in committed:
         raise RuntimeError("learning effect ledger stamp did not include the row key")
-    row["learning_effects"] = {
-        "pending": list(pending),
-        "done": list(done),
-        "indeterminate": list(indeterminate),
-    }
+    row["learning_effects"] = deepcopy(effects)
 
 
 _MAX_EFFECT_ATTEMPTS = 5
@@ -440,11 +436,7 @@ def _mark_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
     committed = set(result.committed_keys or ())
     if committed and key not in committed:
         raise RuntimeError("learning effect indeterminate stamp did not include the row key")
-    row["learning_effects"] = {
-        "pending": list(pending),
-        "done": list(effects.get("done") or []),
-        "indeterminate": list(indeterminate),
-    }
+    row["learning_effects"] = deepcopy(effects)
 
 
 def recover_expired_predictions(
