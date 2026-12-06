@@ -547,6 +547,8 @@ def _run_keyed_effect_once(key: Any, name: str, effect: Any, prediction: Dict[st
                 logger.warning("receipts unreadable, running learning effect live key=%s effect=%s", key, name)
             try:
                 result = _effect_result(effect())
+            except expired_recovery.LearningEffectReceiptsLockTimeout:
+                raise
             except Exception:
                 logger.exception("deferred resolver learning effect failed")
                 return False
@@ -1582,7 +1584,11 @@ def _finalize_effects(
                 warnings.extend(f"{_JUDGE_NUDGE_FAILED}{n}" for n in summary.get("judge_nudge_failed") or ())
     except Exception as exc:
         from internal.judges.portfolios import PortfolioUnreadable
+        from internal.learning import expired_recovery
 
+        if isinstance(exc, expired_recovery.LearningEffectReceiptsLockTimeout):
+            # A judge receipt hit the lock timeout. Stop the flush or sweep, do not retry per judge.
+            raise
         if isinstance(exc, PortfolioUnreadable):
             logger.exception("atomic_finalize: portfolios unreadable")
             warnings.append("portfolios_unobservable")
@@ -1741,6 +1747,8 @@ def _nudge_signal_weights(
                     extra=extra or None,
                     raise_on_refused=True,
                 )
+        except expired_recovery.LearningEffectReceiptsLockTimeout:
+            raise
         except Exception:
             failed = True
             logger.warning("signal nudge failed id=%s signal=%s", prediction.get("id"), signal_name, exc_info=True)
@@ -1748,6 +1756,8 @@ def _nudge_signal_weights(
         if row_key is not None:
             try:
                 expired_recovery.write_effect_receipt(row_key, sub_effect)
+            except expired_recovery.LearningEffectReceiptsLockTimeout:
+                raise
             except Exception:
                 logger.exception("signal nudge receipt not written id=%s signal=%s", prediction.get("id"), signal_name)
     return EffectResult.FAILED if failed else EffectResult.APPLIED

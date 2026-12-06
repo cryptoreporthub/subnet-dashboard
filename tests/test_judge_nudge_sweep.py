@@ -137,3 +137,90 @@ def test_sweep2_capture_skip_receipts_every_judge_with_the_finalize_receipt(_iso
     assert expired_recovery.has_effect_receipt(KEY, "finalize")
     for name in NAMES:
         assert expired_recovery.has_effect_receipt(KEY, f"judge_nudge:{name}")
+
+
+def _signal_row():
+    return _row(
+        horizon_type="hour",
+        signal_contributions={"rsi": {"score": 0.9}, "volume": {"score": 0.1}},
+        active_signals=["rsi", "volume"],
+    )
+
+
+def _timeout_on(monkeypatch, prefix, *, check=False, write=False):
+    hits = []
+
+    def has(key, effect):
+        if check and effect.startswith(prefix):
+            hits.append(effect)
+            raise expired_recovery.LearningEffectReceiptsLockTimeout("busy")
+        return False
+
+    real_write = expired_recovery.write_effect_receipt
+
+    def put(key, effect):
+        if write and effect.startswith(prefix):
+            hits.append(effect)
+            raise expired_recovery.LearningEffectReceiptsLockTimeout("busy")
+        return real_write(key, effect)
+
+    monkeypatch.setattr(expired_recovery, "has_effect_receipt", has)
+    monkeypatch.setattr(expired_recovery, "write_effect_receipt", put)
+    return hits
+
+
+@pytest.mark.parametrize("phase", ["check", "write"])
+def test_sweep3_judge_receipt_lock_timeout_stops_the_flush_on_the_first_hit(_isolated, monkeypatch, phase):
+    nudged = _record_nudges(monkeypatch)
+    _wire(monkeypatch, closes_left=1)
+    hits = _timeout_on(monkeypatch, "judge_nudge:", check=phase == "check", write=phase == "write")
+    row = _row()
+    _write(_isolated, row)
+
+    with pytest.raises(resolver._FlushStopped):
+        resolver._run_keyed_effect_once(
+            KEY, "finalize", lambda: resolver._finalize_effects_deferred(row, apply_judge_nudge=True), row
+        )
+
+    assert len(hits) == 1
+    assert nudged == (["oracle"] if phase == "write" else [])
+
+
+@pytest.mark.parametrize("phase", ["check", "write"])
+def test_sweep3_signal_receipt_lock_timeout_stops_the_flush_on_the_first_hit(_isolated, monkeypatch, phase):
+    nudged = []
+    monkeypatch.setattr(resolver, "nudge_signal_weight", lambda _h, name, *_a, **_k: nudged.append(name))
+    hits = _timeout_on(monkeypatch, "signal:", check=phase == "check", write=phase == "write")
+    row = _signal_row()
+    _write(_isolated, row)
+
+    with pytest.raises(resolver._FlushStopped):
+        resolver._run_keyed_effect_once(KEY, "signal", lambda: resolver._nudge_signal_weights(row, True), row)
+
+    assert len(hits) == 1
+    assert nudged == (["rsi"] if phase == "write" else [])
+
+
+def test_sweep2_non_terminal_paths_write_no_judge_receipt(monkeypatch):
+    from internal.council.weights import SoulMapWriteRefused
+
+    def refuse(name, **_kw):
+        raise SoulMapWriteRefused("refused")
+
+    monkeypatch.setattr(judge_weights, "nudge_judge", refuse)
+    _wire(monkeypatch, closes_left=1)
+    summary = tracker.on_prediction_resolved(_row(), apply_judge_nudge=True)
+    assert summary["judge_nudge_failed"] == list(NAMES)
+    for name in NAMES:
+        assert not expired_recovery.has_effect_receipt(KEY, f"judge_nudge:{name}")
+
+    nudged = _record_nudges(monkeypatch)
+    book = json.loads(open(portfolios.PORTFOLIOS_PATH).read())
+    for name in NAMES:
+        book[name]["open_positions"] = [{"id": "r1", "netuid": 7}]
+        book[name]["closed_positions"] = []
+    open(portfolios.PORTFOLIOS_PATH, "w").write(json.dumps(book))
+    tracker.on_prediction_resolved(_row(), apply_judge_nudge=True, retry_nudge=NAMES)
+    assert nudged == []
+    for name in NAMES:
+        assert not expired_recovery.has_effect_receipt(KEY, f"judge_nudge:{name}")

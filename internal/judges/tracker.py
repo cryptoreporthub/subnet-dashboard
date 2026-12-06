@@ -43,13 +43,16 @@ def _judge_nudge_effect(judge_name: str) -> str:
 
 
 def _write_judge_nudge_receipt(row_key: Any, judge_name: str) -> None:
-    """Receipt one judge's applied (or terminally skipped) nudge. Never raises."""
+    """Receipt one judge's applied (or terminally skipped) nudge. Raises only on a receipts lock timeout."""
     if row_key is None:
         return
     from internal.learning import expired_recovery
 
     try:
         expired_recovery.write_effect_receipt(row_key, _judge_nudge_effect(judge_name))
+    except expired_recovery.LearningEffectReceiptsLockTimeout:
+        # Stop the flush or sweep here, not once per judge and row.
+        raise
     except Exception:
         # The weight moved. Without its receipt a later replay of this judge repeats it.
         logger.exception("judge nudge receipt not written judge=%s key=%s", judge_name, row_key)
@@ -300,6 +303,8 @@ def on_prediction_resolved(
                 _write_judge_nudge_receipt(row_key, judge.name)
             except _AlreadyNudged:
                 pass
+            except expired_recovery.LearningEffectReceiptsLockTimeout:
+                raise
             except Exception:
                 logger.exception("judge nudge failed judge=%s prediction=%s", judge.name, pred_id)
                 nudge_failed.append(judge.name)
