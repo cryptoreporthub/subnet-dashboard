@@ -260,6 +260,7 @@ def _both_buckets(data: Dict[str, Any]) -> List[Any]:
 def move_effects_on_ledger(
     pairs: List[Tuple[Tuple[Any, ...], str]],
     warnings: Optional[Dict[Tuple[Any, ...], List[str]]] = None,
+    caller: str = "resolver",
 ) -> None:
     """Mark (row_key, effect) pairs done in one ledger write. Their receipts already exist.
 
@@ -303,7 +304,7 @@ def move_effects_on_ledger(
     if wanted_keys - matched:
         # Fail closed: a key the ledger no longer holds would otherwise stay pending silently.
         raise RuntimeError(f"learning effect ledger stamp found no row for {sorted(map(str, wanted_keys - matched))}")
-    result = merge_ledger_changes(before, after, caller="resolver", trigger="learning_effect_receipt")
+    result = merge_ledger_changes(before, after, caller=caller, trigger="learning_effect_receipt")
     if result.outcome is not PersistOutcome.APPLIED:
         reason = result.reason.value if result.reason is not None else str(result.outcome)
         raise RuntimeError(f"learning effect ledger stamp not applied: {reason}")
@@ -764,17 +765,13 @@ def recover_expired_predictions(
                             # evidence, and the earlier stamp stays.
                             result = resolver._finalize_result(warnings_after)
                             replay_warnings = None if resolver._cycle_writes_revoked_safe() else warnings_after
-                            fresh_close_warning = any(
-                                name in warnings_after
-                                for name in ("on_prediction_resolved", "portfolios_unobservable")
-                            )
                             if result is not resolver.EffectResult.APPLIED:
                                 # Revoked or a judge nudge failed: no sink evidence, so no receipt.
                                 logger.warning("expired recovery finalize %s, left pending id=%s", result.value, row.get("id"))
                                 if replay_warnings:
                                     # The next sweep reads this stamp to learn which judges still owe a nudge.
                                     try:
-                                        move_effects_on_ledger([], warnings={key: replay_warnings})
+                                        move_effects_on_ledger([], warnings={key: replay_warnings}, caller="expired_recovery")
                                     except Exception:
                                         logger.exception("expired recovery could not stamp finalize warnings id=%s", row.get("id"))
                                 close_incomplete.append(row.get("id"))
@@ -786,7 +783,7 @@ def recover_expired_predictions(
                                 still_open = True
                             elif obs.get("kind") != "missing":
                                 still_open = _prediction_still_open(row.get("id"), row=row, observation=obs)
-                            if still_open or fresh_close_warning:
+                            if still_open:
                                 close_incomplete.append(row.get("id"))
                                 incomplete.append(row.get("id"))
                                 continue

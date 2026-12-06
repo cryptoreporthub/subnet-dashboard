@@ -293,3 +293,27 @@ def test_sweep6_settling_finalize_without_a_replay_clears_the_stale_nudge_warnin
     assert nudged == []
     assert saved["learning_effects"]["pending"] == []
     assert saved["side_effect_warnings"] == ["record_prediction_resolved"]
+
+
+def test_sweep7_replay_stamps_failed_nudge_warnings_as_expired_recovery(_isolated, monkeypatch):
+    def refuse(name, **_kw):
+        raise RuntimeError("refused")
+
+    monkeypatch.setattr(judge_weights, "nudge_judge", refuse)
+    _wire(monkeypatch)
+    callers = []
+    real = predictions_store.merge_ledger_changes
+
+    def spy(before, after, **kw):
+        callers.append((kw.get("trigger"), kw.get("caller")))
+        return real(before, after, **kw)
+
+    monkeypatch.setattr(predictions_store, "merge_ledger_changes", spy)
+    _write(_isolated, _row())
+
+    expired_recovery.recover_expired_predictions()
+
+    stamped = [c for t, c in callers if t == "learning_effect_receipt"]
+    assert stamped == ["expired_recovery"]
+    saved = json.loads(_isolated.read_text())["resolved"][0]
+    assert saved["side_effect_warnings"] == [f"judge_nudge_failed:{n}" for n in NAMES]
