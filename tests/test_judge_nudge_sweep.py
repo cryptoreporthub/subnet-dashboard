@@ -272,3 +272,24 @@ def test_sweep4_reconcile_leaves_a_finalize_pending_row_to_its_finalize(tmp_path
     assert closed_rows == []
     run({"pending": [], "done": ["finalize"]})
     assert closed_rows == [("r1", {"apply_judge_nudge": False})]
+
+
+@pytest.mark.parametrize("marker", ["receipted", "indeterminate"])
+def test_sweep6_settling_finalize_without_a_replay_clears_the_stale_nudge_warning(_isolated, monkeypatch, marker):
+    nudged = _record_nudges(monkeypatch)
+    _wire(monkeypatch)
+    effects = {"pending": ["finalize"], "done": [], "indeterminate": [], "live": True, "judge_nudge": True}
+    if marker == "indeterminate":
+        effects["indeterminate"] = ["finalize"]
+    else:
+        expired_recovery.write_effect_receipt(KEY, "finalize")
+    row = _row(learning_effects=effects, side_effect_warnings=["judge_nudge_failed:oracle", "record_prediction_resolved"])
+    _write(_isolated, row)
+
+    result = expired_recovery.recover_expired_predictions()
+
+    saved = json.loads(_isolated.read_text())["resolved"][0]
+    assert result["ok"] is True
+    assert nudged == []
+    assert saved["learning_effects"]["pending"] == []
+    assert saved["side_effect_warnings"] == ["record_prediction_resolved"]

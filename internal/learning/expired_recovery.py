@@ -575,6 +575,20 @@ def recover_expired_predictions(
     apply_lock_gave_up = False
     receipts_lock_gave_up = False
 
+    def _settled_warnings(row: Dict[str, Any], effect: str) -> Optional[List[str]]:
+        # A finalize receipt is written only after a clean finalize, so a retryable stamp
+        # (judge_nudge_failed, portfolios_unobservable) left on the row is stale once finalize
+        # settles without a replay. Best-effort sink warnings are real and stay.
+        stamped = row.get("side_effect_warnings")
+        if effect != "finalize" or not stamped:
+            return None
+        from internal.council.resolver import _JUDGE_NUDGE_FAILED, _RETRYABLE_FINALIZE_WARNINGS
+
+        return [
+            w for w in stamped
+            if not (w in _RETRYABLE_FINALIZE_WARNINGS or str(w).startswith(_JUDGE_NUDGE_FAILED))
+        ]
+
     def _note_lock_timeout(row, *, apply_timeout: bool = False, receipts_timeout: bool = False) -> None:
         nonlocal apply_lock_gave_up, receipts_lock_gave_up
         effect_incomplete.append(row.get("id"))
@@ -650,7 +664,7 @@ def recover_expired_predictions(
                             receipts_write_failed.append(row.get("id"))
                             continue
                     try:
-                        _move_effect_on_ledger(row, effect)
+                        _move_effect_on_ledger(row, effect, warnings=_settled_warnings(row, effect))
                     except Exception:
                         logger.exception("expired recovery receipt stamp failed")
                         effect_incomplete.append(row.get("id"))
@@ -692,7 +706,7 @@ def recover_expired_predictions(
                                     receipts_write_failed.append(row.get("id"))
                                     continue
                             try:
-                                _move_effect_on_ledger(row, effect)
+                                _move_effect_on_ledger(row, effect, warnings=_settled_warnings(row, effect))
                             except Exception:
                                 effect_incomplete.append(row.get("id"))
                                 incomplete.append(row.get("id"))
