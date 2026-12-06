@@ -183,6 +183,7 @@ def on_prediction_resolved(
         closed_position_for_prediction,
         holds_closed,
         holds_open,
+        observe_portfolios,
         portfolios_operation_deadline,
     )
 
@@ -197,12 +198,21 @@ def on_prediction_resolved(
         # A stamped retry must not nudge a judge that never closed the row. Read where the
         # position stands before this call closes anything.
         held_before = open_before = False
+        closed_before = None
         with portfolios_operation_deadline():
             closed = None
             try:
                 if apply_judge_nudge and (judge.name in retry_nudge or not retry_nudge):
-                    held_before = holds_closed(judge.name, pred_id, netuid=netuid, row=prediction)
-                    open_before = holds_open(judge.name, pred_id, netuid=netuid, row=prediction)
+                    # One snapshot, so the three reads agree and an unreadable book fails them all.
+                    obs = observe_portfolios()
+                    if obs["kind"] == "unreadable":
+                        raise PortfolioUnreadable(obs.get("error") or "unreadable portfolios")
+                    book = obs["data"]
+                    held_before = holds_closed(judge.name, pred_id, data=book, netuid=netuid, row=prediction)
+                    open_before = holds_open(judge.name, pred_id, data=book, netuid=netuid, row=prediction)
+                    closed_before = closed_position_for_prediction(
+                        judge.name, pred_id, data=book, netuid=netuid, row=prediction
+                    )
                 closed = judge.close_position(prediction, actual_pct=actual_pct, outcome=outcome)
             except (PortfolioUnreadable, PortfolioLockTimeout) as exc:
                 judge_unobservable = type(exc).__name__
@@ -210,7 +220,12 @@ def on_prediction_resolved(
         # A stamp names every judge that owes a nudge, so it wins. With no stamp (a crash or a failed
         # ledger write can lose it), a judge that holds the row closed and has no receipt still owes
         # one. The nudge itself checks the receipt before it applies.
-        retry_owed = held_before and not open_before and (judge.name in retry_nudge or (not retry_nudge and row_key is not None))
+        retry_owed = (
+            not judge_unobservable
+            and held_before
+            and not open_before
+            and (judge.name in retry_nudge or (not retry_nudge and row_key is not None))
+        )
         if apply_judge_nudge and judge.name in retry_nudge and not closed and not retry_owed:
             # Never opened: nothing to nudge and nothing to wait for. Unreadable or still open:
             # the judge still owes the nudge, so it stays stamped and finalize stays pending.
@@ -244,9 +259,7 @@ def on_prediction_resolved(
 
                 # A retry sees the position already closed. Grade it by the pnl the first attempt
                 # saw, which the book keeps on the closed position.
-                pnl_pct = (closed or closed_position_for_prediction(
-                    judge.name, pred_id, netuid=netuid, row=prediction
-                ) or {}).get("pnl_pct")
+                pnl_pct = (closed or closed_before or {}).get("pnl_pct")
                 correct = judge_nudge_correct(
                     prediction,
                     judge.name,
