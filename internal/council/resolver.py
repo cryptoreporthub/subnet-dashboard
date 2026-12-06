@@ -443,11 +443,19 @@ def _drop_queued_after(mark: Optional[Tuple[int, Optional[float]]]) -> None:
     deferral.impact_value = mark[1]
 
 
+# Finalize warning policy. Retryable: a judge close or nudge did not happen, and a later
+# replay can redo it, so finalize stays pending. Best effort (every other warning):
+# record_prediction_resolved, emit_prediction_resolved, pick_history_finalize. These sinks have
+# nothing for a replay to repair, so they are stamped on the row and never fail finalize.
+# ``postmortem_error`` is best effort too: it stays in the judge summary and never becomes a warning.
+_RETRYABLE_FINALIZE_WARNINGS = frozenset({"on_prediction_resolved", "portfolios_unobservable"})
+
+
 def _finalize_result(warnings: List[str]) -> EffectResult:
-    """SKIPPED when a revoke may have cut the sinks short (it is one-way), FAILED on a failed nudge."""
+    """SKIPPED when a revoke may have cut the sinks short (it is one-way), FAILED on a retryable warning."""
     if _cycle_writes_revoked_safe():
         return EffectResult.SKIPPED
-    if any(w.startswith(_JUDGE_NUDGE_FAILED) for w in warnings):
+    if any(w in _RETRYABLE_FINALIZE_WARNINGS or w.startswith(_JUDGE_NUDGE_FAILED) for w in warnings):
         return EffectResult.FAILED
     return EffectResult.APPLIED
 
