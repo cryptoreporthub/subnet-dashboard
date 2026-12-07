@@ -646,3 +646,39 @@ def test_finding2_a_bare_receipt_failure_with_a_failed_mark_does_not_nudge_twice
 
     assert first["ok"] is True and second["ok"] is True
     assert sorted(env.calls) == sorted(NAMES)
+
+
+def _finalize_directly(row, **kw):
+    return resolver.atomic_finalize_resolution(
+        row, actual_pct=3.0, outcome="hit", correct=True, resolved_price=103.0,
+        resolved_at="2026-07-01T12:00:00Z", **kw,
+    )
+
+
+def test_fix3_the_no_stamp_fallback_in_a_missing_book_stays_pending_and_writes_no_finalize_receipt(env):
+    assert not env.book.exists()
+    env.row()
+    row = env.saved()
+
+    out = _finalize_directly(row, allow_no_stamp_fallback=True)
+
+    assert "portfolios_unobservable" in out["side_effect_warnings"]
+    assert resolver._finalize_result(out["side_effect_warnings"]) is not resolver.EffectResult.APPLIED
+    assert env.calls == []
+    assert not expired_recovery.has_effect_receipt(KEY, "finalize")
+
+
+def test_fix3_the_no_stamp_fallback_with_no_position_in_a_readable_book_settles_as_never_opened_and_warns(env, caplog):
+    env.positions()
+    env.row()
+    row = env.saved()
+
+    with caplog.at_level("WARNING"):
+        out = _finalize_directly(row, allow_no_stamp_fallback=True)
+
+    assert not out.get("side_effect_warnings")
+    assert resolver._finalize_result(out.get("side_effect_warnings") or []) is resolver.EffectResult.APPLIED
+    assert env.calls == []
+    assert not any(_receipted(n) for n in NAMES)
+    warned = [r for r in caplog.records if r.levelname == "WARNING" and "never opened" in r.getMessage()]
+    assert warned, "a judge with no position in a readable book must log a WARNING"

@@ -156,3 +156,30 @@ def test_a_flush_does_not_run_an_effect_the_in_memory_row_marks_indeterminate_wh
 
     assert calls == []
     assert receipted is False
+
+
+def test_an_inline_row_with_no_ledger_entry_does_not_run_an_effect_its_memory_marks_indeterminate(_isolated):
+    calls = []
+    _isolated.write_text(json.dumps({"predictions": [], "resolved": [], "stats": {}}))
+    row = _row()
+    row["learning_effects"] = {"pending": [], "done": [], "indeterminate": ["expert"], "live": True}
+
+    receipted = resolver._run_keyed_effect_once(
+        KEY, "expert", lambda: calls.append("expert") or resolver.EffectResult.APPLIED, row
+    )
+
+    assert calls == []
+    assert receipted is False
+
+
+def test_an_inline_row_with_no_ledger_entry_and_no_mark_runs_the_effect(_isolated):
+    calls = []
+    _isolated.write_text(json.dumps({"predictions": [], "resolved": [], "stats": {}}))
+    row = _row()
+    row["learning_effects"] = {"pending": ["expert"], "done": [], "indeterminate": [], "live": True}
+
+    resolver._run_keyed_effect_once(
+        KEY, "expert", lambda: calls.append("expert") or resolver.EffectResult.APPLIED, row
+    )
+
+    assert calls == ["expert"]

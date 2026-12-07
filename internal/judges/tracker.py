@@ -247,14 +247,15 @@ def on_prediction_resolved(
             and not open_before
             and (judge.name in retry_nudge or (allow_no_stamp_fallback and not retry_nudge and row_key is not None))
         )
-        if apply_judge_nudge and judge.name in retry_nudge and not closed and not retry_owed:
+        if apply_judge_nudge and not closed and not retry_owed and (judge.name in retry_nudge or not retry_nudge):
             # Never opened: nothing to nudge and nothing to wait for. Unreadable or still open:
-            # the judge still owes the nudge, so it stays stamped and finalize stays pending.
+            # a stamped judge still owes the nudge, so it stays stamped and finalize stays pending.
             if judge_unobservable or open_before:
-                nudge_failed.append(judge.name)
-            else:
+                if judge.name in retry_nudge:
+                    nudge_failed.append(judge.name)
+            elif not held_before:
                 logger.warning(
-                    "judge stamped judge_nudge_failed holds no position in a readable book, treated as never opened judge=%s prediction=%s",
+                    "judge holds no position in a readable book, treated as never opened judge=%s prediction=%s",
                     judge.name,
                     pred_id,
                 )
