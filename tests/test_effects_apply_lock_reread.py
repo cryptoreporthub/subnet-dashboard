@@ -132,3 +132,11 @@ def test_after_a_regrade_commits_the_flush_adopts_the_new_cycle_markers_not_the_
     assert effects["pending"] == ["finalize"]
     assert effects["indeterminate"] == []
     assert effects["judge_nudge"] is True
+
+
+def test_adopt_ledger_effects_does_not_resurrect_a_settled_sub_effect_into_indeterminate():
+    row = {"learning_effects": {"pending": [], "done": [], "indeterminate": ["signal:rsi", "signal:macd"]}}
+    fresh = {"pending": [], "done": ["signal:rsi"], "indeterminate": []}
+    expired_recovery.adopt_ledger_effects(row, fresh)
+    assert row["learning_effects"]["indeterminate"] == ["signal:macd"]
+    assert row["learning_effects"]["done"] == ["signal:rsi"]

@@ -130,7 +130,8 @@ def adopt_ledger_effects(row: Dict[str, Any], fresh: Optional[Dict[str, Any]]) -
     if not fresh:
         return
     memory = row.get("learning_effects")
-    kept = list(memory.get("indeterminate") or []) if isinstance(memory, dict) else []
+    settled = fresh.get("done") or []
+    kept = [n for n in (memory.get("indeterminate") or []) if n not in settled] if isinstance(memory, dict) else []
     merged = deepcopy(fresh)
     merged["indeterminate"] = list(dict.fromkeys(list(fresh.get("indeterminate") or []) + kept))
     row["learning_effects"] = merged
