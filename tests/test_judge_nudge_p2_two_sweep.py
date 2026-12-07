@@ -210,3 +210,40 @@ def test_case2_duplicate_open_entry_of_an_already_receipted_judge_is_pruned_with
     assert result["ok"] is True
     assert json.loads(env.book.read_text())["oracle"]["open_positions"] == []
     assert sorted(env.calls) == ["echo", "pulse"]
+
+
+def test_case2_unreadable_reread_after_duplicate_prune_is_never_nudged(env, monkeypatch):
+    state = {"pruned": False}
+
+    class _PruneThenUnreadable(_DuplicateOpenJudge):
+        def close_position(self, *a, **k):
+            before = json.loads(self.book_path.read_text())[self.name]["open_positions"]
+            result = super().close_position(*a, **k)
+            state["pruned"] = state["pruned"] or bool(before)
+            return result
+
+    real_observe = portfolios.observe_portfolios
+
+    def observe():
+        # The first read is readable; the one right after the prune is not.
+        if state["pruned"]:
+            state["pruned"] = False
+            return {"kind": "unreadable", "data": None, "error": "re-read failed"}
+        return real_observe()
+
+    monkeypatch.setattr(portfolios, "observe_portfolios", observe)
+    monkeypatch.setattr(
+        tracker, "all_judges", lambda: [_PruneThenUnreadable(n, env.book, env.fail_close) for n in NAMES]
+    )
+    _duplicate_book(env)
+    env.row()
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert result["ok"] is False
+    saved = env.saved()
+    assert saved["learning_effects"]["pending"] == ["finalize"]
+    assert "portfolios_unobservable" in saved["side_effect_warnings"]
+    assert "oracle" not in env.calls
+    assert not _receipted("oracle")
+    assert sorted(env.calls) == ["echo", "pulse"]
