@@ -48,6 +48,10 @@ def test_prompt_mode_restates_rules():
     assert "pstack-worker" in context
     assert "built-in `advisor` tool" in context
     assert "Do not start the `opus-advisor` agent" in context
+    assert (
+        "A background result that arrives after the turn has ended has not been reviewed"
+        in context
+    )
 
 
 def _gemini_items():
@@ -871,3 +875,125 @@ def test_workflow_tool_is_denied_and_matched():
     matchers = [m["matcher"] for m in settings["hooks"]["PreToolUse"]]
     assert any(re.fullmatch(m, "Workflow") for m in matchers)
     assert any(re.fullmatch(m, "Agent") for m in matchers)
+
+
+def bg_launch(tool_id, flag=True):
+    block = {"type": "tool_use", "id": tool_id, "name": "Agent",
+             "input": {"prompt": "x", "subagent_type": "pstack-worker", "run_in_background": flag}}
+    return assistant(block)
+
+
+def launch_result(tool_id, agent_id):
+    text = f"Async agent launched successfully.\nagentId: {agent_id} (internal ID)\nWorking."
+    block = {"type": "tool_result", "tool_use_id": tool_id, "content": [{"type": "text", "text": text}]}
+    return {"type": "user", "message": {"content": [block]}}
+
+
+def completion(agent_id):
+    body = f'<agent-message from="{agent_id}">\n[Subagent hand-back] report'
+    return [
+        {"type": "queue-operation", "operation": "enqueue", "content": body},
+        {"type": "attachment", "attachment": {"type": "queued_command", "prompt": body}},
+    ]
+
+
+def launched(agent_id="aaa111"):
+    """A turn that launched a background worker and then consulted the advisor."""
+    return [user("go"), bg_launch("toolu_1"), launch_result("toolu_1", agent_id), advisor(), tool_result()]
+
+
+def test_stop_blocks_while_a_background_launch_has_no_completion(tmp_path):
+    out = stop(write_transcript(tmp_path, launched()))
+    assert out and out["decision"] == "block"
+    assert "background" in out["reason"]
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_stop_detects_the_launch_from_its_result_not_the_input_flag(tmp_path, flag):
+    turn = [user("go"), bg_launch("toolu_1", flag), launch_result("toolu_1", "aaa111"), advisor(), tool_result()]
+    out = stop(write_transcript(tmp_path, turn))
+    assert out and out["decision"] == "block"
+
+
+def test_stop_ignores_async_launch_text_printed_by_another_tool(tmp_path):
+    echo = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_b",
+            "content": "Async agent launched successfully.\nagentId: zzz999"}]}}
+    turn = [user("go"), assistant(tool_use("Bash", command="cat log")), echo, advisor(), tool_result()]
+    assert stop(write_transcript(tmp_path, turn)) is None
+
+
+def test_stop_late_completion_after_the_escape_still_needs_the_advisor(tmp_path):
+    session = uuid.uuid4().hex
+    turn = launched()
+    for n in range(4):
+        out = stop(write_transcript(tmp_path, turn), active=n > 0, session=session)
+        turn.append(assistant({"type": "text", "text": "waiting"}))
+    assert out and "decision" not in out
+    turn += completion("aaa111")
+    again = stop(write_transcript(tmp_path, turn), session=session)
+    assert again and again["decision"] == "block" and "advisor" in again["reason"]
+    turn += [advisor(), tool_result()]
+    assert stop(write_transcript(tmp_path, turn), active=True, session=session) is None
+
+
+def test_stop_ignores_a_launch_that_failed_to_start(tmp_path):
+    failed = {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "is_error": True, "content": "Denied"}]}}
+    assert stop(write_transcript(tmp_path, [user("go"), bg_launch("toolu_1"), failed, advisor(), tool_result()])) is None
+
+
+def test_stop_ignores_a_foreground_launch(tmp_path):
+    fg = assistant({"type": "tool_use", "id": "toolu_1", "name": "Agent",
+                    "input": {"prompt": "x", "run_in_background": False}})
+    result = {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": "agentId: aaa111\nfinished"}]}}
+    assert stop(write_transcript(tmp_path, [user("go"), fg, result, advisor(), tool_result()])) is None
+
+
+def test_stop_blocks_when_the_completion_matches_another_agent(tmp_path):
+    turn = launched("aaa111") + completion("bbb222")
+    assert (out := stop(write_transcript(tmp_path, turn))) and out["decision"] == "block"
+
+
+def test_stop_blocks_a_completion_that_the_advisor_has_not_seen(tmp_path):
+    turn = launched() + completion("aaa111")
+    out = stop(write_transcript(tmp_path, turn))
+    assert out and out["decision"] == "block"
+    assert "advisor" in out["reason"]
+
+
+def test_stop_allows_once_the_advisor_follows_the_completion(tmp_path):
+    turn = launched() + completion("aaa111") + [advisor(), tool_result()]
+    assert stop(write_transcript(tmp_path, turn)) is None
+
+
+def test_stop_ignores_an_agent_message_quoted_in_a_tool_result(tmp_path):
+    quoted = {"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "toolu_9", "content": '<agent-message from="aaa111">'}]}}
+    turn = launched() + [quoted]
+    assert (out := stop(write_transcript(tmp_path, turn))) and out["decision"] == "block"
+
+
+def test_stop_two_launches_need_two_completions(tmp_path):
+    turn = launched("aaa111") + [bg_launch("toolu_2"), launch_result("toolu_2", "bbb222")]
+    turn += completion("aaa111") + [advisor(), tool_result()]
+    assert (out := stop(write_transcript(tmp_path, turn))) and out["decision"] == "block"
+    turn += completion("bbb222") + [advisor(), tool_result()]
+    assert stop(write_transcript(tmp_path, turn)) is None
+
+
+def test_stop_gives_up_on_a_silent_worker_after_three_blocks(tmp_path):
+    session = uuid.uuid4().hex
+    turn = launched()
+    outs = []
+    for _ in range(4):
+        out = stop(write_transcript(tmp_path, turn), active=bool(outs), session=session)
+        outs.append(out)
+        turn.append(assistant({"type": "text", "text": "waiting"}))
+    assert [o and o.get("decision") for o in outs] == ["block", "block", "block", None]
+    assert "still pending" in outs[3]["reason"]
+
+
+def test_stop_a_new_turn_gets_a_fresh_cap_for_a_pending_launch(tmp_path):
+    turn = launched() + [user("again"), bg_launch("toolu_2"), launch_result("toolu_2", "bbb222"), advisor(), tool_result()]
+    assert (out := stop(write_transcript(tmp_path, turn))) and out["decision"] == "block"

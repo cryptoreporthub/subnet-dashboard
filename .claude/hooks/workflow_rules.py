@@ -10,9 +10,10 @@ One script, three modes, picked by the first argument:
   stop      Stop: block the end of a turn whose last tool work came after
             the last advisor call. Re-checks after each block (so work done on
             the advisor's FIX FIRST is reviewed too), up to MAX_STOP_BLOCKS
-            blocks per turn. It checks foreground work only: background
-            subagent edits are not checked, so the main session must check
-            each background result before it pushes, reports or merges.
+            blocks per turn. It also blocks while a background subagent
+            launched this turn has not reported, and, once one has, until the
+            advisor has been called after its report. Past the cap the turn may
+            end, and the hook says a run is still pending.
 
 Active only in Claude Code cloud sessions (CLAUDE_CODE_REMOTE=true) and never
 under GitHub Actions (GITHUB_ACTIONS=true), so the Claude review and mention
@@ -26,6 +27,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -69,6 +71,20 @@ STOP_REASON = (
     "transcript). Do not start the `opus-advisor` agent. Then act on what it says "
     "and end the turn. If you change anything after it answers, it checks again."
 )
+PENDING_REASON = (
+    "A background subagent you launched this turn has not reported back yet. A "
+    "result that arrives after the turn has ended has not been reviewed. Wait for "
+    "it, check the result, call the built-in `advisor` tool on it, then end the turn."
+)
+UNREVIEWED_REASON = (
+    "A background subagent has reported since your last advisor call. Check its "
+    "result, then call the built-in `advisor` tool (no parameters) so it is "
+    "reviewed before the turn ends."
+)
+GAVE_UP_REASON = (
+    "Stop allowed after the block limit: a background subagent is still pending "
+    "or its result was not reviewed. Check it before you push, report or merge."
+)
 
 # The one list of Gemini items. The pstack-worker agent file
 # quote it word for word, and a test keeps that copy the same.
@@ -80,9 +96,8 @@ GEMINI_ITEMS = (
 
 RULES = (
     "Workflow rules for this repo (hooks back up rule 2, the model gate, and "
-    "rule 3, the end-of-turn check, which does not cover background subagent "
-    "results; "
-    "follow all four yourself):\n"
+    "rule 3, the end-of-turn check, which also holds the turn open for background "
+    "subagents launched this turn; follow all four yourself):\n"
     "1. Poteto mode is on: follow ~/.claude/skills/poteto-mode/SKILL.md and the "
     "pstack skills in ~/.claude/skills.\n"
     "2. Subagents: non-basic tasks (coding, design, debugging, tests, docs, "
@@ -324,20 +339,8 @@ def _is_work(block: dict) -> bool:
     )
 
 
-def turn_summary(turn: list[dict]) -> tuple[bool, bool]:
-    """(did tool work, consulted the advisor after the last work) for one turn.
-
-    ponytail: any advisor call counts, whatever its verdict. A FIX FIRST that
-    is answered with text and no work lets the turn end; the gate makes sure
-    the advisor saw the final state, not that its advice was taken. Reading
-    the verdict would need the agent's reply format to be a contract.
-
-    An advisor call whose result is an error does not count: no review ran.
-    Work clears an earlier advisor call. An advisor call in the same message
-    as work does not count, since the two run side by side and the advisor
-    cannot see that work's result.
-    """
-    failed = {
+def _failed_ids(turn: list[dict]) -> set:
+    return {
         b.get("tool_use_id")
         for entry in turn
         for b in _blocks(entry)
@@ -352,6 +355,22 @@ def turn_summary(turn: list[dict]) -> tuple[bool, bool]:
         )
     }
 
+
+def turn_summary(turn: list[dict]) -> tuple[bool, bool]:
+    """(did tool work, consulted the advisor after the last work) for one turn.
+
+    ponytail: any advisor call counts, whatever its verdict. A FIX FIRST that
+    is answered with text and no work lets the turn end; the gate makes sure
+    the advisor saw the final state, not that its advice was taken. Reading
+    the verdict would need the agent's reply format to be a contract.
+
+    An advisor call whose result is an error does not count: no review ran.
+    Work clears an earlier advisor call. An advisor call in the same message
+    as work does not count, since the two run side by side and the advisor
+    cannot see that work's result.
+    """
+    failed = _failed_ids(turn)
+
     def reviewed(b: dict) -> bool:
         return _is_advisor(b) and not _advisor_errored(b) and b.get("id") not in failed
 
@@ -362,6 +381,111 @@ def turn_summary(turn: list[dict]) -> tuple[bool, bool]:
         elif any(reviewed(b) for b in blocks):
             consulted = True
     return worked, consulted
+
+
+AGENT_ID = re.compile(r"agentId:\s*(\w+)")
+AGENT_MESSAGE = re.compile(r'<agent-message from="([^"]+)"')
+
+
+def _text(value) -> str:
+    """Text of a tool_result content: a string, or a list of text blocks."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        return "\n".join(_text(v.get("text")) for v in value if isinstance(v, dict))
+    return ""
+
+
+def _launched_agent(block: dict) -> str | None:
+    """The agentId in a tool_result that reports an async launch, else None.
+
+    The launch is read from the result, not from the call's run_in_background
+    input, which Claude Code can leave false on a run it backgrounds.
+    """
+    if block.get("type") != "tool_result" or block.get("is_error"):
+        return None
+    text = _text(block.get("content")).lstrip()
+    if not text.startswith("Async agent launched successfully"):
+        return None
+    found = AGENT_ID.search(text)
+    return found.group(1) if found else None
+
+
+def _completions(entries: list[dict]) -> dict:
+    """agent id -> index of its last hand-back message in entries.
+
+    A hand-back reaches the transcript as a queue-operation entry, a
+    queued_command attachment, or a user message. Tool results are not
+    searched: a command that prints the text would count as a report.
+    """
+    done: dict = {}
+    for i, entry in enumerate(entries):
+        kind = entry.get("type")
+        if entry.get("isSidechain"):
+            continue
+        if kind == "queue-operation":
+            text = _text(entry.get("content"))
+        elif kind == "attachment":
+            att = entry.get("attachment")
+            att = att if isinstance(att, dict) else {}
+            if att.get("type") != "queued_command":
+                continue
+            text = _text(att.get("prompt")) + _text(att.get("content"))
+        elif kind == "user" and not any(
+            isinstance(b, dict) and b.get("type") == "tool_result" for b in _blocks(entry)
+        ):
+            content = _message(entry).get("content")
+            text = _text(content)
+        else:
+            continue
+        for agent_id in AGENT_MESSAGE.findall(text):
+            done[agent_id] = i
+    return done
+
+
+def background_state(entries: list[dict], start: int) -> tuple[bool, bool]:
+    """(a launch this turn has not reported, a report this turn has no advisor after it).
+
+    A launch is an Agent call whose result opens "Async agent launched
+    successfully" and names an agentId; its report is matched by that agentId.
+    """
+    done = _completions(entries)
+    agent_calls = {
+        b.get("id")
+        for entry in entries
+        if entry.get("type") == "assistant" and not entry.get("isSidechain")
+        for b in _blocks(entry)
+        if isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") in AGENT_TOOLS
+    }
+    ids = set()
+    pending = False
+    for i, entry in enumerate(entries):
+        if entry.get("type") != "user" or entry.get("isSidechain"):
+            continue
+        for b in _blocks(entry):
+            agent_id = _launched_agent(b) if isinstance(b, dict) else None
+            if agent_id and b.get("tool_use_id") in agent_calls:
+                ids.add(agent_id)
+                if i > start and agent_id not in done:
+                    pending = True
+    turn = entries[start + 1 :]
+    failed = _failed_ids(turn)
+    last_review = max(
+        (
+            start + 1 + n
+            for n, entry in enumerate(turn)
+            for b in _blocks(entry)
+            if isinstance(b, dict)
+            and entry.get("type") == "assistant"
+            and not entry.get("isSidechain")
+            and _is_advisor(b)
+            and not _advisor_errored(b)
+            and b.get("id") not in failed
+        ),
+        default=-1,
+    )
+    unreviewed = any(done[a] > start and done[a] > last_review for a in ids if a in done)
+    return pending, unreviewed
 
 
 def _read_transcript(path: str) -> list[dict]:
@@ -460,7 +584,13 @@ def on_stop(event: dict) -> None:
     if chain is None:
         return
     start, count = chain
+    try:
+        pending, unreviewed = background_state(entries, start)
+    except Exception:
+        pending = unreviewed = False
     if count >= MAX_STOP_BLOCKS:
+        if pending or unreviewed:
+            _emit({"reason": GAVE_UP_REASON, "systemMessage": GAVE_UP_REASON})
         return
     try:
         worked, consulted = turn_summary(entries[start + 1 :])
@@ -469,16 +599,17 @@ def on_stop(event: dict) -> None:
         # review, so the turn blocks (still capped at MAX_STOP_BLOCKS) rather
         # than ending unchecked through main()'s fail-open.
         worked, consulted = True, False
-    if not worked or consulted:
+    if pending:
+        reason = PENDING_REASON
+    elif unreviewed:
+        reason = UNREVIEWED_REASON
+    elif worked and not consulted:
+        reason = STOP_REASON
+    else:
         return
     if not _record_block(event, entries, start, count + 1) and event.get("stop_hook_active"):
         return
-    _emit(
-        {
-            "decision": "block",
-            "reason": STOP_REASON,
-        }
-    )
+    _emit({"decision": "block", "reason": reason})
 
 
 MODES = {"prompt": on_prompt, "subagent": on_subagent, "stop": on_stop}
