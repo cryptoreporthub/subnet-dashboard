@@ -1072,8 +1072,8 @@ class PredictionResolverScheduler:
             )
             return PersistResult(outcome=wr.outcome, detail=wr.detail)
         except Exception as exc:
-            # Only storage failures are typed REPLACE_FAILED. Anything else is a
-            # bug in the caller or the mutator, so it stays loud and distinct.
+            # Storage failures come back typed from write_soul_map. An exception that reaches
+            # here is a bug in the caller or the mutator, so it returns PERSIST_ERROR and is logged.
             logger.exception("summary persist raised outside storage")
             return PersistResult(
                 outcome=WriteOutcome.PERSIST_ERROR,
@@ -1913,8 +1913,8 @@ class PredictionResolverScheduler:
                 )
             return PersistResult(outcome=wr.outcome, detail=wr.detail)
         except Exception as exc:
-            # Only storage failures are typed REPLACE_FAILED. Anything else is a
-            # bug in the caller or the mutator, so it stays loud and distinct.
+            # Storage failures come back typed from write_soul_map. An exception that reaches
+            # here is a bug in the caller or the mutator, so it returns PERSIST_ERROR and is logged.
             logger.exception("summary persist raised outside storage")
             return PersistResult(
                 outcome=WriteOutcome.PERSIST_ERROR,
