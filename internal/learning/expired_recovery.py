@@ -369,7 +369,7 @@ def _move_effect_on_ledger(
     row["learning_effects"] = deepcopy(effects)
 
 
-def _mark_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
+def _mark_effect_indeterminate(row: Dict[str, Any], effect: str, *, allow_missing: bool = False) -> None:
     from internal.learning.predictions_store import load_predictions, merge_ledger_changes, _row_key, PersistOutcome
 
     key = _row_key(row)
@@ -386,7 +386,10 @@ def _mark_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
         if target is not None:
             break
     if target is None:
-        return
+        if allow_missing:
+            # An unpersisted inline row: the caller keeps the mark in memory.
+            return
+        raise RuntimeError(f"learning effect indeterminate stamp found no row for {key}")
     effects = target.setdefault("learning_effects", {"pending": [], "done": [], "indeterminate": []})
     pending = [name for name in (effects.get("pending") or []) if name != effect]
     indeterminate = list(effects.get("indeterminate") or [])
@@ -420,7 +423,7 @@ def mark_applied_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
     """
     for attempt in (1, 2):
         try:
-            _mark_effect_indeterminate(row, effect)
+            _mark_effect_indeterminate(row, effect, allow_missing=True)
             break
         except Exception:
             logger.exception("indeterminate mark failed attempt=%s effect=%s id=%s", attempt, effect, row.get("id"))

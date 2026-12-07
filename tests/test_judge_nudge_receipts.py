@@ -262,7 +262,7 @@ def test_finding2_when_the_indeterminate_mark_also_fails_the_signal_nudge_is_not
     monkeypatch.setattr(resolver, "nudge_signal_weight", lambda _h, name, *_a, **_k: calls.append(name))
     marks = []
 
-    def broken_mark(row, effect):
+    def broken_mark(row, effect, **_kw):
         marks.append(effect)
         raise RuntimeError("ledger lock timeout")
 

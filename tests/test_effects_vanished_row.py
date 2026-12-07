@@ -69,3 +69,16 @@ def test_a_row_that_vanishes_mid_sweep_fails_the_sweep_once_and_the_next_sweep_s
     assert calls == ["B"]
     settled = json.loads(ledger.read_text())["resolved"][0]["learning_effects"]
     assert settled["pending"] == [] and settled["done"] == ["impact"]
+
+
+def test_marking_indeterminate_on_a_persisted_row_the_ledger_lost_raises(ledger):
+    _write(ledger)
+    with pytest.raises(RuntimeError):
+        expired_recovery._mark_effect_indeterminate(_row("gone"), "impact")
+
+
+def test_the_unpersisted_inline_path_still_carries_the_mark_in_memory(ledger):
+    _write(ledger)
+    row = _row("inline")
+    expired_recovery.mark_applied_effect_indeterminate(row, "signal:rsi")
+    assert row["learning_effects"]["indeterminate"] == ["signal:rsi"]
