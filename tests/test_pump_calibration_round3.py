@@ -143,3 +143,28 @@ def test_bug5_online_update_counter_survives_reload(monkeypatch):
     reloaded = pump_calibration.load_calibration()
     assert reloaded["online_updates"] == 2
     assert reloaded["last_online_update_at"]
+
+
+def test_a_raising_pump_effect_does_not_stop_the_next_row(_isolated, monkeypatch):
+    _write(_isolated, _pump_row("bug2-pump-1"), _pump_row("bug2-pump-2"))
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+    real = resolver._adapt_pump_calibration
+    seen = []
+
+    def adapt(prediction=None):
+        seen.append(prediction["id"])
+        if prediction["id"] == "bug2-pump-1":
+            raise RuntimeError("guard blew up")
+        return real(prediction)
+
+    monkeypatch.setattr(resolver, "_adapt_pump_calibration", adapt)
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert seen == ["bug2-pump-1", "bug2-pump-2"]
+    assert result["ok"] is False
+    assert not expired_recovery.has_effect_receipt(("id", "bug2-pump-1"), "pump")
+    assert expired_recovery.has_effect_receipt(("id", "bug2-pump-2"), "pump")
+    pending = _pending_on_disk(_isolated)
+    assert pending["bug2-pump-1"] == ["pump"]
+    assert "pump" not in pending["bug2-pump-2"]

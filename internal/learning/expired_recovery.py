@@ -801,9 +801,13 @@ def recover_expired_predictions(
                                     )
                                 )
                         elif effect == "pump":
-                            result = resolver._effect_result(
-                                resolver._adapt_pump_calibration(row if live_marker else None)
-                            )
+                            try:
+                                result = resolver._effect_result(
+                                    resolver._adapt_pump_calibration(row if live_marker else None)
+                                )
+                            except Exception:
+                                logger.exception("expired recovery pump calibration raised id=%s", row.get("id"))
+                                result = resolver.EffectResult.FAILED
                         if result is not resolver.EffectResult.APPLIED:
                             logger.warning("expired recovery effect %s %s, left pending id=%s", effect, result.value, row.get("id"))
                             effect_incomplete.append(row.get("id"))
