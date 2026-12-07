@@ -71,6 +71,9 @@ GIT_READ_SUBCOMMANDS = {
 }
 GIT_BAD_FLAGS = ("--output", "-O", "--open-files-in-pager", "--ext-diff")
 GH_BAD_FLAGS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}
+# Long options take any unique prefix (gitcli, pflag), so --outp is --output.
+GIT_BAD_LONG = ("--output", "--open-files-in-pager", "--ext-diff")
+GH_BAD_LONG = ("--method", "--field", "--raw-field", "--input")
 PIPE_FILTERS = {"head", "tail", "grep", "jq", "wc", "echo", "sort", "uniq", "cut", "tr"}
 SED_SCRIPT = re.compile(r"\d+(,\d+)?p(;\d+(,\d+)?p)*")
 
@@ -88,6 +91,11 @@ def _filter_ok(cmd: list[str]) -> bool:
     return True
 
 
+def _long_prefix_hit(arg: str, bad_longs: tuple[str, ...]) -> bool:
+    name = arg.split("=", 1)[0]
+    return len(name) > 2 and any(bad.startswith(name) for bad in bad_longs)
+
+
 def _git_ok(args: list[str]) -> bool:
     if args[:1] == ["--no-pager"]:
         args = args[1:]
@@ -95,7 +103,15 @@ def _git_ok(args: list[str]) -> bool:
         args = args[2:]
     if not args or args[0] not in GIT_READ_SUBCOMMANDS:
         return False
-    return not any(a.startswith(GIT_BAD_FLAGS) for a in args)
+    for a in args:
+        if a.startswith(GIT_BAD_FLAGS):
+            return False
+        if a.startswith("--") and _long_prefix_hit(a, GIT_BAD_LONG):
+            return False
+        # A short cluster such as -iOtouch carries -O inside it.
+        if a.startswith("-") and not a.startswith("--") and len(a) > 2 and "O" in a:
+            return False
+    return True
 
 
 def _gh_ok(args: list[str]) -> bool:
@@ -104,7 +120,10 @@ def _gh_ok(args: list[str]) -> bool:
     for a in args:
         if a in GH_BAD_FLAGS or a.startswith(("--method=", "--field=", "--raw-field=", "--input=")):
             return False
-        if not a.startswith("--") and a.startswith(("-X", "-f", "-F")):
+        if a.startswith("--") and _long_prefix_hit(a, GH_BAD_LONG):
+            return False
+        # gh accepts combined shorthand, so -iXDELETE sets the method.
+        if a.startswith("-") and not a.startswith("--") and len(a) > 2 and set("XfF") & set(a):
             return False
         if a.strip("/") == "graphql":
             return False

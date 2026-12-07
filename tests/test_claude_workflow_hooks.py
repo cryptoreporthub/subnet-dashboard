@@ -887,6 +887,9 @@ READ_ONLY_BASH = [
 ]
 
 WRITE_BASH = [
+    "gh api -iXDELETE repos/o/r/git/refs/heads/x",
+    "git log -1 --outp=/tmp/x",
+    "git grep -iOtouch x",
     "git log a#b; rm -rf z",
     "gh api -X PATCH repos/cryptoreporthub/subnet-dashboard/pulls/1683 -f state=closed",
     "git push -u origin HEAD",
