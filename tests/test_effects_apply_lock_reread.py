@@ -140,3 +140,19 @@ def test_adopt_ledger_effects_does_not_resurrect_a_settled_sub_effect_into_indet
     expired_recovery.adopt_ledger_effects(row, fresh)
     assert row["learning_effects"]["indeterminate"] == ["signal:macd"]
     assert row["learning_effects"]["done"] == ["signal:rsi"]
+
+
+def test_a_flush_does_not_run_an_effect_the_in_memory_row_marks_indeterminate_when_the_ledger_does_not(_isolated):
+    calls = []
+    disk = _row()
+    disk["learning_effects"] = {"pending": ["expert"], "done": [], "indeterminate": [], "live": True}
+    _write(_isolated, disk)
+    memory = _row()
+    memory["learning_effects"] = {"pending": [], "done": [], "indeterminate": ["expert"], "live": True}
+
+    receipted = resolver._run_keyed_effect_once(
+        KEY, "expert", lambda: calls.append("ran4") or resolver.EffectResult.APPLIED, memory
+    )
+
+    assert calls == []
+    assert receipted is False

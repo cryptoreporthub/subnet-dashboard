@@ -553,7 +553,7 @@ def _run_keyed_effect_once(key: Any, name: str, effect: Any, prediction: Dict[st
             # is never older than this row: the cycle's stamp was committed before the flush.
             fresh = expired_recovery._ledger_effects(key)
             expired_recovery.adopt_ledger_effects(prediction, fresh)
-            if fresh and name in (fresh.get("indeterminate") or []):
+            if expired_recovery.effect_is_indeterminate(prediction, name):
                 return False
             if fresh and name in (fresh.get("done") or []):
                 return True
