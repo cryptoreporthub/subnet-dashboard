@@ -2826,27 +2826,22 @@ def _record_pick_in_learning_loop(
             logger.warning("HOLD learning record failed (%s): %s", horizon_type, exc)
         return
     try:
-        from internal.learning.prediction_loop import record_pick_prediction
+        from internal.learning.prediction_loop import record_pick
 
         subnet = _subnet_for_pick(subnets, pick)
         if subnet.get("price"):
-            stored = record_pick_prediction(
+            record = record_pick(
                 pick,
                 subnet,
                 horizon_type=horizon_type,
                 market_context=market_context,
             )
-            if stored and horizon_type == "hour":
-                try:
-                    from internal.council import pick_history
+            if horizon_type == "hour":
+                from internal.council import pick_history
 
-                    pick_history.record_hour_pick(
-                        pick,
-                        subnet,
-                        prediction_id=stored.get("id"),
-                    )
-                except Exception as exc:
-                    logger.warning("pick_history record failed: %s", exc)
+                # Same history write and duplicate repair as pick_scheduler.
+                if pick_history.settle_hour_pick_history(record, pick, subnet) == "indeterminate":
+                    logger.warning("hour pick history indeterminate: %s", record.reason)
     except Exception as exc:
         logger.warning("Learning loop record failed (%s pick): %s", horizon_type, exc)
 
