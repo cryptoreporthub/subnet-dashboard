@@ -121,6 +121,7 @@ def _bash_read_only(tool_input: object) -> bool:
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
         lexer.whitespace_split = True
+        lexer.commenters = ""  # bash keeps a mid-word # literal; shlex would drop the rest
         tokens = list(lexer)
     except ValueError:
         return False

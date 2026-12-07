@@ -887,6 +887,7 @@ READ_ONLY_BASH = [
 ]
 
 WRITE_BASH = [
+    "git log a#b; rm -rf z",
     "gh api -X PATCH repos/cryptoreporthub/subnet-dashboard/pulls/1683 -f state=closed",
     "git push -u origin HEAD",
     "git checkout -- data/",
