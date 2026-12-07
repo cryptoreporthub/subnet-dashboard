@@ -133,3 +133,80 @@ def test_case2_duplicate_open_entry_that_survives_close_is_never_nudged(env, mon
     assert first["ok"] is False
     assert "oracle" not in env.calls
     assert not _receipted("oracle")
+
+
+def _case1_faults(env, monkeypatch, unobs, fail):
+    """Sweep-1 faults: `unobs` cannot read its closed position, `fail` raises from its nudge."""
+    state = {"faults": True}
+    real_holds_closed = portfolios.holds_closed
+
+    def holds_closed(name, *a, **k):
+        if state["faults"] and name == unobs:
+            raise portfolios.PortfolioLockTimeout("held")
+        return real_holds_closed(name, *a, **k)
+
+    def nudge(name, **_kw):
+        if state["faults"] and name == fail:
+            raise RuntimeError("nudge blew up")
+        env.calls.append(name)
+        return 1.0
+
+    monkeypatch.setattr(portfolios, "holds_closed", holds_closed)
+    monkeypatch.setattr(judge_weights, "nudge_judge", nudge)
+    return state
+
+
+@pytest.mark.parametrize("unobs, fail", [("pulse", "oracle"), ("oracle", "pulse")])
+def test_case1_unobservable_judge_that_already_has_a_receipt_is_not_nudged_again(env, monkeypatch, unobs, fail):
+    env.positions(closed_names=NAMES)
+    env.row()
+    expired_recovery.write_effect_receipt(KEY, f"judge_nudge:{unobs}")
+    state = _case1_faults(env, monkeypatch, unobs, fail)
+
+    first = expired_recovery.recover_expired_predictions()
+    assert first["ok"] is False
+
+    state["faults"] = False
+    second = expired_recovery.recover_expired_predictions()
+
+    assert second["ok"] is True
+    assert env.saved()["learning_effects"]["done"] == ["finalize"]
+    assert unobs not in env.calls
+    assert sorted(env.calls) == sorted(n for n in NAMES if n != unobs)
+
+
+@pytest.mark.parametrize("unobs, fail", [("pulse", "oracle"), ("oracle", "pulse")])
+def test_case1_unobservable_judge_that_never_opened_settles_without_a_nudge(env, monkeypatch, unobs, fail):
+    env.positions(closed_names=[n for n in NAMES if n != unobs])
+    env.row()
+    state = _case1_faults(env, monkeypatch, unobs, fail)
+
+    first = expired_recovery.recover_expired_predictions()
+    assert first["ok"] is False
+
+    state["faults"] = False
+    second = expired_recovery.recover_expired_predictions()
+
+    assert second["ok"] is True
+    saved = env.saved()
+    assert saved["learning_effects"]["pending"] == []
+    assert saved["learning_effects"]["done"] == ["finalize"]
+    assert not saved.get("side_effect_warnings")
+    assert unobs not in env.calls
+    assert sorted(env.calls) == sorted(n for n in NAMES if n != unobs)
+    assert not _receipted(unobs)
+
+
+def test_case2_duplicate_open_entry_of_an_already_receipted_judge_is_pruned_without_a_nudge(env, monkeypatch):
+    monkeypatch.setattr(
+        tracker, "all_judges", lambda: [_DuplicateOpenJudge(n, env.book, env.fail_close) for n in NAMES]
+    )
+    _duplicate_book(env)
+    env.row()
+    expired_recovery.write_effect_receipt(KEY, "judge_nudge:oracle")
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert result["ok"] is True
+    assert json.loads(env.book.read_text())["oracle"]["open_positions"] == []
+    assert sorted(env.calls) == ["echo", "pulse"]
