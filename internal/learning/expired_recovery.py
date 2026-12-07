@@ -337,7 +337,11 @@ def move_effects_on_ledger(
     if wanted_keys - matched:
         # Fail closed: a key the ledger no longer holds would otherwise stay pending silently.
         raise RuntimeError(f"learning effect ledger stamp found no row for {sorted(map(str, wanted_keys - matched))}")
-    result = merge_ledger_changes(before, after, caller=caller, trigger="learning_effect_receipt")
+    from internal.council.resolver import _compute_stats
+
+    result = merge_ledger_changes(
+        before, after, caller=caller, trigger="learning_effect_receipt", stats_fn=_compute_stats,
+    )
     if result.outcome is not PersistOutcome.APPLIED:
         reason = result.reason.value if result.reason is not None else str(result.outcome)
         raise RuntimeError(f"learning effect ledger stamp not applied: {reason}")
@@ -386,9 +390,12 @@ def _move_effect_on_ledger(
     effects["pending"] = pending
     effects["done"] = done
     effects["indeterminate"] = indeterminate
+    from internal.council.resolver import _compute_stats
     from internal.learning.predictions_store import PersistOutcome
 
-    result = merge_ledger_changes(before, after, caller="expired_recovery", trigger="learning_effect_receipt")
+    result = merge_ledger_changes(
+        before, after, caller="expired_recovery", trigger="learning_effect_receipt", stats_fn=_compute_stats,
+    )
     if result.outcome is not PersistOutcome.APPLIED:
         reason = result.reason.value if result.reason is not None else str(result.outcome)
         raise RuntimeError(f"learning effect ledger stamp not applied: {reason}")
@@ -400,6 +407,7 @@ def _move_effect_on_ledger(
 
 def _mark_effect_indeterminate(row: Dict[str, Any], effect: str, *, allow_missing: bool = False) -> None:
     from internal.learning.predictions_store import load_predictions, merge_ledger_changes, _row_key, PersistOutcome
+    from internal.council.resolver import _compute_stats
 
     key = _row_key(row)
     before = load_predictions(fail_closed=True)
@@ -426,7 +434,9 @@ def _mark_effect_indeterminate(row: Dict[str, Any], effect: str, *, allow_missin
         indeterminate.append(effect)
     effects["pending"] = pending
     effects["indeterminate"] = indeterminate
-    result = merge_ledger_changes(before, after, caller="expired_recovery", trigger="learning_effect_receipt")
+    result = merge_ledger_changes(
+        before, after, caller="expired_recovery", trigger="learning_effect_receipt", stats_fn=_compute_stats,
+    )
     if result.outcome is not PersistOutcome.APPLIED:
         reason = result.reason.value if result.reason is not None else str(result.outcome)
         raise RuntimeError(f"learning effect indeterminate stamp not applied: {reason}")
@@ -479,7 +489,6 @@ def recover_expired_predictions(
         _row_key,
         load_predictions,
         merge_ledger_changes,
-        update_stats,
     )
     from internal.council.price_reference import price_at_resolve_at
     from internal.council import resolver
@@ -933,9 +942,9 @@ def recover_expired_predictions(
 
     if not dry_run and recovered:
         try:
-            update_stats(data)
             result = merge_ledger_changes(
-                before, data, caller="expired_recovery", trigger="expired_recovery"
+                before, data, caller="expired_recovery", trigger="expired_recovery",
+                stats_fn=resolver._compute_stats,
             )
         except Exception as exc:
             return _fail(
