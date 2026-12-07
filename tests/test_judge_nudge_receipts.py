@@ -300,3 +300,28 @@ def test_finding2_the_inline_stamp_keeps_an_indeterminate_signal_when_other_effe
     assert calls == ["rsi", "volume"]
     assert row["learning_effects"]["pending"] == ["scenario"]
     assert row["learning_effects"]["indeterminate"] == ["signal:rsi"]
+
+
+def test_finding2_an_inline_resolve_with_nothing_pending_keeps_the_indeterminate_signal_after_the_row_is_persisted(
+    _isolated, monkeypatch
+):
+    calls = []
+    monkeypatch.setattr(resolver, "nudge_signal_weight", lambda _h, name, *_a, **_k: calls.append(name))
+    monkeypatch.setattr(resolver, "_in_replay_mode", lambda: False)
+    monkeypatch.setattr(resolver, "_stamp_and_nudge_expert", lambda *_a, **_k: ("quant", resolver.EffectResult.APPLIED))
+    monkeypatch.setattr(resolver, "_apply_impact_guarded", lambda *_a, **_k: resolver.EffectResult.APPLIED)
+    monkeypatch.setattr(resolver, "atomic_finalize_resolution", lambda *_a, **_k: [])
+    monkeypatch.setattr(resolver, "_record_scenario_outcome", lambda *_a, **_k: resolver.EffectResult.APPLIED)
+    _flaky_write(monkeypatch, "signal:rsi", OSError("disk full"))
+    row = _signal_row()
+    for graded in ("learning_effects", "status", "outcome", "correct", "actual_pct", "resolved_price", "resolved_at"):
+        row.pop(graded)
+    _isolated.write_text(json.dumps({"predictions": [row], "resolved": [], "stats": {}}))
+
+    resolver.resolve_prediction(row, current_price=103.0)
+
+    assert calls == ["rsi", "volume"]
+    assert row["learning_effects"]["pending"] == [], "nothing is pending, so the inline stamp did not run"
+    _isolated.write_text(json.dumps({"predictions": [], "resolved": [row], "stats": {}}))
+    reloaded = predictions_store.load_predictions(fail_closed=True)["resolved"][0]
+    assert reloaded["learning_effects"]["indeterminate"] == ["signal:rsi"]

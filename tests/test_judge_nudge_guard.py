@@ -608,6 +608,7 @@ def test_finding2_residual_with_no_durable_mark_a_later_sweep_nudges_that_judge_
     # Measured residual, accepted. Needs three things together: the nudge applied, its receipt write
     # failed, AND the indeterminate mark failed twice, with finalize left pending and unstamped. Any one
     # of them landing keeps it to one nudge (see the finding2 tests above).
+    # KNOWN GAP, not intended behaviour. Invert this assertion when the nudge/receipt gap is closed (follow-up: atomic idempotency ledger).
     env.positions(open_names=NAMES)
     env.row()
     monkeypatch.setattr(expired_recovery, "_mark_effect_indeterminate", lambda *_a: (_ for _ in ()).throw(RuntimeError("ledger lock timeout")))
