@@ -29,11 +29,11 @@ def test_new_cycle_restamp_replaces_stale_pending_indeterminate_and_flags():
         row, ["expert", "finalize", "signal"], {"live": True, "judge_nudge": False}
     )
     effects = row["learning_effects"]
-    assert effects["pending"] == ["expert", "finalize", "signal"]
+    # Gemini ruling (PR #1604 comment 7476226844): done is monotonic and a name in done is never re-pended.
+    assert effects["pending"] == ["finalize", "signal"]
     assert effects["indeterminate"] == []
     assert effects["judge_nudge"] is False
-    # A name the new cycle re-pends must not also sit in done, or the sweep reads it as settled.
-    assert effects["done"] == []
+    assert effects["done"] == ["expert"]
 
 
 def test_same_cycle_restamp_keeps_the_indeterminate_sub_effect_its_caller_passes():

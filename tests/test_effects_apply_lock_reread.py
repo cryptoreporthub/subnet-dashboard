@@ -121,12 +121,14 @@ def test_after_a_regrade_commits_the_flush_adopts_the_new_cycle_markers_not_the_
     result = predictions_store.merge_ledger_changes(before, after, caller="resolver", trigger="regrade")
     assert result.outcome is predictions_store.PersistOutcome.APPLIED
 
-    resolver._run_keyed_effect_once(
+    assert resolver._run_keyed_effect_once(
         KEY, "expert", lambda: calls.append("expert") or resolver.EffectResult.APPLIED, regraded
-    )
+    ) is True
 
-    assert calls == ["expert"], "the new cycle owes expert; the prior cycle's done entry does not hide it"
+    # Gemini ruling (PR #1604 comment 7476226844): done is monotonic and a name in done is never re-pended.
+    assert calls == [], "expert is already in done, so the new cycle does not run it again"
     effects = regraded["learning_effects"]
+    assert effects["done"] == ["expert"]
+    assert effects["pending"] == ["finalize"]
     assert effects["indeterminate"] == []
     assert effects["judge_nudge"] is True
-    assert "expert" not in (effects.get("done") or []) or expired_recovery.has_effect_receipt(KEY, "expert")
