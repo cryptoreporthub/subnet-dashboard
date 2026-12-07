@@ -339,7 +339,9 @@ def _move_effect_on_ledger(
         if target is not None:
             break
     if target is None:
-        return
+        # Fail closed: the receipt is written, so a silent return would leave the marker pending.
+        # Unlike _mark_effect_indeterminate, every caller here holds a row loaded from the ledger.
+        raise RuntimeError(f"learning effect ledger stamp found no row for {key}")
     if warnings is not None:
         # A replayed finalize reports its own warnings. Replace what an earlier run stamped.
         if warnings:
