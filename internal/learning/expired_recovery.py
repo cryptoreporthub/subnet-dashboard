@@ -363,47 +363,6 @@ def _move_effect_on_ledger(
     row["learning_effects"] = deepcopy(effects)
 
 
-_MAX_EFFECT_ATTEMPTS = 5
-
-
-def _record_effect_failure_attempt(
-    row: Dict[str, Any], effect: str, warnings: Optional[List[str]] = None
-) -> None:
-    """Count one real failed attempt. The fifth moves the effect from pending to exhausted, with no receipt."""
-    from internal.learning.predictions_store import PersistOutcome, load_predictions, merge_ledger_changes, _row_key
-
-    key = _row_key(row)
-    before = load_predictions(fail_closed=True)
-    after = deepcopy(before)
-    target = None
-    for bucket in ("predictions", "resolved"):
-        for candidate in after.get(bucket) or []:
-            if isinstance(candidate, dict) and _row_key(candidate) == key:
-                target = candidate
-                break
-        if target is not None:
-            break
-    if target is None or not isinstance(target.get("learning_effects"), dict):
-        return
-    if warnings:
-        target["side_effect_warnings"] = list(warnings)
-    effects = target["learning_effects"]
-    attempts = dict(effects.get("attempts") or {})
-    attempts[effect] = int(attempts.get(effect) or 0) + 1
-    effects["attempts"] = attempts
-    if attempts[effect] >= _MAX_EFFECT_ATTEMPTS:
-        effects["pending"] = [n for n in (effects.get("pending") or []) if n != effect]
-        exhausted = list(effects.get("exhausted") or [])
-        if effect not in exhausted:
-            exhausted.append(effect)
-        effects["exhausted"] = exhausted
-    result = merge_ledger_changes(before, after, caller="expired_recovery", trigger="learning_effect_receipt")
-    if result.outcome is not PersistOutcome.APPLIED:
-        reason = result.reason.value if result.reason is not None else str(result.outcome)
-        raise RuntimeError(f"learning effect attempt stamp not applied: {reason}")
-    row["learning_effects"] = deepcopy(effects)
-
-
 def _mark_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
     from internal.learning.predictions_store import load_predictions, merge_ledger_changes, _row_key, PersistOutcome
 
@@ -802,17 +761,12 @@ def recover_expired_predictions(
                             if result is not resolver.EffectResult.APPLIED:
                                 # Revoked or a judge nudge failed: no sink evidence, so no receipt.
                                 logger.warning("expired recovery finalize %s, left pending id=%s", result.value, row.get("id"))
-                                # One ledger write carries the warnings stamp and, on a real failure, the attempt.
-                                # The next sweep reads the stamp to learn which judges still owe a nudge.
-                                failed = result is resolver.EffectResult.FAILED
-                                if replay_warnings or failed:
+                                if replay_warnings:
+                                    # The next sweep reads this stamp to learn which judges still owe a nudge.
                                     try:
-                                        if failed:
-                                            _record_effect_failure_attempt(row, effect, replay_warnings)
-                                        else:
-                                            move_effects_on_ledger([], warnings={key: replay_warnings}, caller="expired_recovery")
+                                        move_effects_on_ledger([], warnings={key: replay_warnings}, caller="expired_recovery")
                                     except Exception:
-                                        logger.exception("expired recovery could not stamp finalize failure id=%s", row.get("id"))
+                                        logger.exception("expired recovery could not stamp finalize warnings id=%s", row.get("id"))
                                 close_incomplete.append(row.get("id"))
                                 incomplete.append(row.get("id"))
                                 continue
