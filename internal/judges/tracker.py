@@ -253,7 +253,7 @@ def on_prediction_resolved(
             if judge_unobservable or open_before:
                 if judge.name in retry_nudge:
                     nudge_failed.append(judge.name)
-            elif not held_before:
+            elif not held_before and (judge.name in retry_nudge or allow_no_stamp_fallback):
                 logger.warning(
                     "judge holds no position in a readable book, treated as never opened judge=%s prediction=%s",
                     judge.name,

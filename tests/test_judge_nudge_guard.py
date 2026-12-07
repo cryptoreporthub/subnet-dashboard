@@ -7,6 +7,7 @@ each sweep reloads the ledger and the receipt journal from disk, so no state sur
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 
@@ -682,3 +683,17 @@ def test_fix3_the_no_stamp_fallback_with_no_position_in_a_readable_book_settles_
     assert not any(_receipted(n) for n in NAMES)
     warned = [r for r in caplog.records if r.levelname == "WARNING" and "never opened" in r.getMessage()]
     assert warned, "a judge with no position in a readable book must log a WARNING"
+
+
+def test_a_live_resolve_with_no_stamp_and_no_position_in_a_readable_book_does_not_warn(env, caplog):
+    env.positions()
+    env.row()
+    row = env.saved()
+
+    with caplog.at_level("DEBUG"):
+        out = _finalize_directly(row, allow_no_stamp_fallback=False)
+
+    assert not out.get("side_effect_warnings")
+    assert env.calls == []
+    noisy = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING and "never opened" in r.getMessage()]
+    assert noisy == []
