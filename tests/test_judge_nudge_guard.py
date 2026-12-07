@@ -439,3 +439,115 @@ def test_gemini_repro_q4_a_lost_stamp_after_a_live_failure_still_nudges_only_the
     assert env.calls == ["oracle"]
     assert _receipted("oracle")
     assert expired_recovery.has_effect_receipt(KEY, "finalize")
+
+
+def _flaky_write(monkeypatch, effect, exc):
+    """Fail the first receipt write for ``effect`` with ``exc``; every other write is real."""
+    real_write = expired_recovery.write_effect_receipt
+    armed = {"on": True}
+
+    def write(row_key, name):
+        if armed["on"] and name == effect:
+            armed["on"] = False
+            raise exc
+        return real_write(row_key, name)
+
+    monkeypatch.setattr(expired_recovery, "write_effect_receipt", write)
+
+
+def _assert_one_nudge_per_judge_and_settled(env):
+    assert sorted(env.calls) == sorted(NAMES)
+    assert all(_receipted(n) for n in NAMES)
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")
+    effects = env.saved()["learning_effects"]
+    assert effects["pending"] == []
+    assert effects["indeterminate"] == []
+
+
+def test_finding2_a_receipt_lock_timeout_after_a_judge_nudge_does_not_nudge_that_judge_again(env, monkeypatch):
+    env.positions(open_names=NAMES)
+    env.row()
+    _flaky_write(monkeypatch, "judge_nudge:oracle", expired_recovery.LearningEffectReceiptsLockTimeout("injected"))
+
+    first = expired_recovery.recover_expired_predictions()
+
+    after_first = env.saved()["learning_effects"]
+    second = expired_recovery.recover_expired_predictions()
+
+    assert sorted(env.calls) == sorted(NAMES), "each judge is nudged exactly once across both sweeps"
+    assert first["ok"] is False
+    assert first["reason"] == "receipts_lock_timeout"
+    assert after_first["pending"] == ["finalize"]
+    assert after_first["indeterminate"] == ["judge_nudge:oracle"]
+    assert second["ok"] is True
+    _assert_one_nudge_per_judge_and_settled(env)
+
+
+def test_finding2_a_failed_receipt_write_after_a_judge_nudge_does_not_nudge_that_judge_again(env, monkeypatch):
+    env.positions(open_names=NAMES)
+    env.row()
+    _flaky_write(monkeypatch, "judge_nudge:oracle", OSError("disk full"))
+    # Something else ends the first sweep with finalize still pending and no stamp, the case where a
+    # replay falls back to nudging every judge that holds the row closed with no receipt.
+    real_has = expired_recovery.has_effect_receipt
+    armed = {"on": True}
+
+    def has(row_key, name):
+        if armed["on"] and name == "judge_nudge:echo":
+            armed["on"] = False
+            raise expired_recovery.LearningEffectReceiptsLockTimeout("injected")
+        return real_has(row_key, name)
+
+    monkeypatch.setattr(expired_recovery, "has_effect_receipt", has)
+
+    first = expired_recovery.recover_expired_predictions()
+
+    after_first = env.saved()["learning_effects"]
+    second = expired_recovery.recover_expired_predictions()
+
+    assert sorted(env.calls) == sorted(NAMES), "each judge is nudged exactly once across both sweeps"
+    assert first["ok"] is False
+    assert after_first["indeterminate"] == ["judge_nudge:oracle"]
+    assert second["ok"] is True
+    _assert_one_nudge_per_judge_and_settled(env)
+
+
+def test_finding2_a_judge_marked_indeterminate_is_not_nudged_even_while_its_receipt_is_unsettled(env):
+    env.positions(closed_names=NAMES)
+    env.row(side_effect_warnings=["judge_nudge_failed:oracle"])
+    row = env.saved()
+    row["learning_effects"]["indeterminate"] = ["judge_nudge:oracle"]
+
+    summary = tracker.on_prediction_resolved(row, apply_judge_nudge=True, retry_nudge=("oracle",))
+
+    assert env.calls == []
+    assert "judge_nudge_failed" not in summary
+    assert not _receipted("oracle")
+
+
+def test_finding2_when_the_indeterminate_mark_also_fails_the_judge_nudge_is_not_repeated_in_this_pass(env, monkeypatch, caplog):
+    # Residual, accepted: the mark is the only durable record of a nudge whose receipt failed. If it
+    # cannot land either, a LATER sweep that reloads the row from the ledger can nudge this judge
+    # again. Within this pass the row carries the mark in memory, the write is tried twice, the
+    # failure is logged at ERROR, and the remaining judges still run.
+    env.positions(open_names=NAMES)
+    env.row()
+    _flaky_write(monkeypatch, "judge_nudge:oracle", OSError("disk full"))
+    marks = []
+
+    def broken_mark(row, effect):
+        marks.append(effect)
+        raise RuntimeError("ledger lock timeout")
+
+    monkeypatch.setattr(expired_recovery, "_mark_effect_indeterminate", broken_mark)
+    row = env.saved()
+
+    with caplog.at_level("ERROR"):
+        summary = tracker.on_prediction_resolved(row, apply_judge_nudge=True)
+
+    assert marks == ["judge_nudge:oracle", "judge_nudge:oracle"]
+    assert sorted(env.calls) == sorted(NAMES)
+    assert "judge_nudge_failed" not in summary
+    assert row["learning_effects"]["indeterminate"] == ["judge_nudge:oracle"]
+    assert any(r.levelname == "ERROR" and "oracle" in r.getMessage() for r in caplog.records)
+    assert not _receipted("oracle")

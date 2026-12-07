@@ -157,3 +157,126 @@ def test_gemini_repro_q3_failed_signal_retries_only_that_signal(tmp_path, monkey
     state["rsi_fails"] = False
     assert resolver._nudge_signal_weights(row, True) is resolver.EffectResult.APPLIED
     assert calls == ["rsi"]
+
+
+def _pending_signal_row():
+    row = _signal_row()
+    row["learning_effects"] = {"pending": ["signal"], "done": [], "indeterminate": [], "live": True}
+    return row
+
+
+def _flaky_write(monkeypatch, effect, exc):
+    real_write = expired_recovery.write_effect_receipt
+    armed = {"on": True}
+
+    def write(row_key, name):
+        if armed["on"] and name == effect:
+            armed["on"] = False
+            raise exc
+        return real_write(row_key, name)
+
+    monkeypatch.setattr(expired_recovery, "write_effect_receipt", write)
+
+
+def test_finding2_a_receipt_lock_timeout_after_a_signal_nudge_does_not_nudge_that_signal_again(_isolated, monkeypatch):
+    calls = []
+    monkeypatch.setattr(resolver, "nudge_signal_weight", lambda _h, name, *_a, **_k: calls.append(name))
+    _write(_isolated, _pending_signal_row())
+    _flaky_write(monkeypatch, "signal:rsi", expired_recovery.LearningEffectReceiptsLockTimeout("injected"))
+
+    first = expired_recovery.recover_expired_predictions()
+    after_first = json.loads(_isolated.read_text())["resolved"][0]["learning_effects"]
+    second = expired_recovery.recover_expired_predictions()
+
+    assert calls == ["rsi", "volume"], "each signal is nudged exactly once across both sweeps"
+    assert first["ok"] is False
+    assert first["reason"] == "receipts_lock_timeout"
+    assert after_first["pending"] == ["signal"]
+    assert after_first["indeterminate"] == ["signal:rsi"]
+    assert second["ok"] is True
+    settled = json.loads(_isolated.read_text())["resolved"][0]["learning_effects"]
+    assert settled["pending"] == [] and settled["indeterminate"] == []
+    for effect in ("signal:rsi", "signal:volume", "signal"):
+        assert expired_recovery.has_effect_receipt(KEY, effect)
+
+
+def test_finding2_a_failed_receipt_write_after_a_signal_nudge_does_not_nudge_that_signal_again(_isolated, monkeypatch):
+    calls = []
+    state = {"volume_fails": True}
+
+    def nudge(_h, name, *_a, **_k):
+        calls.append(name)
+        if name == "volume" and state["volume_fails"]:
+            state["volume_fails"] = False
+            raise OSError("disk full")
+
+    monkeypatch.setattr(resolver, "nudge_signal_weight", nudge)
+    _write(_isolated, _pending_signal_row())
+    _flaky_write(monkeypatch, "signal:rsi", OSError("disk full"))
+
+    first = expired_recovery.recover_expired_predictions()
+    after_first = json.loads(_isolated.read_text())["resolved"][0]["learning_effects"]
+    second = expired_recovery.recover_expired_predictions()
+
+    assert calls == ["rsi", "volume", "volume"], "rsi once; volume failed once and then applied"
+    assert first["ok"] is False
+    assert after_first["pending"] == ["signal"]
+    assert after_first["indeterminate"] == ["signal:rsi"]
+    assert second["ok"] is True
+    settled = json.loads(_isolated.read_text())["resolved"][0]["learning_effects"]
+    assert settled["pending"] == [] and settled["indeterminate"] == []
+    assert expired_recovery.has_effect_receipt(KEY, "signal:rsi")
+
+
+def test_finding2_an_unpersisted_inline_row_carries_the_indeterminate_signal_in_memory(_isolated, monkeypatch):
+    calls = []
+    monkeypatch.setattr(resolver, "nudge_signal_weight", lambda _h, name, *_a, **_k: calls.append(name))
+    row = _signal_row()
+    row["learning_effects"] = {"pending": [], "done": [], "indeterminate": []}
+    _flaky_write(monkeypatch, "signal:rsi", OSError("disk full"))
+
+    assert resolver._nudge_signal_weights(row, True) is resolver.EffectResult.APPLIED
+    assert row["learning_effects"]["indeterminate"] == ["signal:rsi"]
+
+    resolver._nudge_signal_weights(row, True)
+    assert calls == ["rsi", "volume"]
+
+
+def test_finding2_an_indeterminate_signal_is_not_nudged_before_its_receipt_is_settled(monkeypatch):
+    calls = []
+    monkeypatch.setattr(resolver, "nudge_signal_weight", lambda _h, name, *_a, **_k: calls.append(name))
+    row = _signal_row()
+    row["learning_effects"] = {"pending": ["signal"], "done": [], "indeterminate": ["signal:rsi"]}
+
+    assert resolver._nudge_signal_weights(row, True) is resolver.EffectResult.APPLIED
+    assert calls == ["volume"]
+
+
+def test_finding2_when_the_indeterminate_mark_also_fails_the_signal_nudge_is_not_repeated_in_this_pass(
+    _isolated, monkeypatch, caplog
+):
+    # Residual, accepted: with no durable mark, a later sweep that reloads the row from the ledger can
+    # nudge this signal again. Within this pass the row carries the mark in memory, the write is tried
+    # twice, the failure is logged at ERROR, and the remaining signals still run.
+    calls = []
+    monkeypatch.setattr(resolver, "nudge_signal_weight", lambda _h, name, *_a, **_k: calls.append(name))
+    marks = []
+
+    def broken_mark(row, effect):
+        marks.append(effect)
+        raise RuntimeError("ledger lock timeout")
+
+    monkeypatch.setattr(expired_recovery, "_mark_effect_indeterminate", broken_mark)
+    _flaky_write(monkeypatch, "signal:rsi", OSError("disk full"))
+    row = _signal_row()
+    row["learning_effects"] = {"pending": [], "done": [], "indeterminate": []}
+
+    with caplog.at_level("ERROR"):
+        result = resolver._nudge_signal_weights(row, True)
+        resolver._nudge_signal_weights(row, True)
+
+    assert marks == ["signal:rsi", "signal:rsi"]
+    assert result is resolver.EffectResult.APPLIED
+    assert calls == ["rsi", "volume"]
+    assert row["learning_effects"]["indeterminate"] == ["signal:rsi"]
+    assert any(r.levelname == "ERROR" and "rsi" in r.getMessage() for r in caplog.records)
