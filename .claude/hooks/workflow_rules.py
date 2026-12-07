@@ -75,6 +75,12 @@ GH_BAD_FLAGS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input
 GIT_BAD_LONG = ("--output", "--open-files-in-pager", "--ext-diff")
 GH_BAD_LONG = ("--method", "--field", "--raw-field", "--input")
 PIPE_FILTERS = {"head", "tail", "grep", "jq", "wc", "echo", "sort", "uniq", "cut", "tr"}
+SORT_SHORT = re.compile(r"-[rnufbdiMVRhgs]+")
+SORT_LONG = {
+    "--reverse", "--numeric-sort", "--unique", "--ignore-case", "--human-numeric-sort",
+    "--version-sort", "--ignore-leading-blanks", "--dictionary-order", "--stable",
+    "--general-numeric-sort", "--month-sort",
+}
 SED_SCRIPT = re.compile(r"\d+(,\d+)?p(;\d+(,\d+)?p)*")
 
 
@@ -84,10 +90,11 @@ def _filter_ok(cmd: list[str]) -> bool:
         return len(args) == 2 and args[0] == "-n" and bool(SED_SCRIPT.fullmatch(args[1]))
     if name not in PIPE_FILTERS:
         return False
-    if name == "sort":  # -o writes a file, --compress-program runs one
-        return not any(a.startswith(("-o", "--output", "--compress-program")) for a in args)
-    if name == "uniq":  # a second positional is an output file
-        return all(a.startswith("-") or a.isdigit() for a in args)
+    if name == "sort":  # value-taking options (-o, -T, --compress-program) write or run, so allowlist
+        return all(SORT_SHORT.fullmatch(a) or a in SORT_LONG for a in args)
+    if name == "uniq":  # a positional is an input or output file; only -f/-s/-w take a number
+        return all(a.startswith("-") or (i and args[i - 1] in ("-f", "-s", "-w") and a.isdigit())
+                   for i, a in enumerate(args))
     return True
 
 
@@ -104,6 +111,8 @@ def _git_ok(args: list[str]) -> bool:
     if not args or args[0] not in GIT_READ_SUBCOMMANDS:
         return False
     for a in args:
+        if any(c in a for c in "*?["):  # the shell expands a glob after we classify, e.g. a file named --output=x
+            return False
         if a.startswith(GIT_BAD_FLAGS):
             return False
         if a.startswith("--") and _long_prefix_hit(a, GIT_BAD_LONG):

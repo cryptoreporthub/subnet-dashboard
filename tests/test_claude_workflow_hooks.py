@@ -884,6 +884,12 @@ READ_ONLY_BASH = [
     ' gh api repos/cryptoreporthub/subnet-dashboard/pulls/1683/files --jq ".[] | .filename" 2>&1'
     " | head -n 20",
     'gh api repos/o/r/issues/1/comments --jq ".[] | select(.id>7476035735)" 2>&1; echo done',
+    "git log | uniq -c | head -n 3",
+    "git log | uniq -f 1",
+    "git log | sort -rn | head -n 3",
+    "git show dbb4045a:.claude/hooks/workflow_rules.py",
+    "git log --oneline",
+    'gh api repos/cryptoreporthub/subnet-dashboard/pulls/1683 --jq ".[] | .filename"',
 ]
 
 WRITE_BASH = [
@@ -911,6 +917,16 @@ WRITE_BASH = [
     "git log | sed -n '1p;w out'",
     "git log | sed -n -e '1e id'",
     "git log | sort -o out.txt",
+    "git log | uniq 1 2",
+    "git log | uniq out.txt",
+    "git log | uniq -f 1 2",
+    "git log | sort -ro out.txt",
+    "git log | sort --o=out.txt",
+    "git log | sort --output=out.txt",
+    "git log | sort -T /tmp x",
+    "git diff *",
+    "git log -- *.py",
+    "git show HEAD:a?b",
     "git log | xargs rm",
     "git log | bash",
     "git log; rm -rf z",
