@@ -134,6 +134,9 @@ def _gh_ok(args: list[str]) -> bool:
         # gh accepts combined shorthand, so -iXDELETE sets the method.
         if a.startswith("-") and not a.startswith("--") and len(a) > 2 and set("XfF") & set(a):
             return False
+        # The shell expands * and ? before gh runs, so a file named -X could become a flag.
+        if set("*?") & set(a):
+            return False
         if a.strip("/") == "graphql":
             return False
     return True
@@ -144,7 +147,8 @@ def _bash_read_only(tool_input: object) -> bool:
     if not isinstance(tool_input, dict) or tool_input.get("run_in_background"):
         return False
     command = tool_input.get("command")
-    if not isinstance(command, str) or any(c in command for c in "`\n\r") or "$(" in command:
+    # $ and { and ~ expand in the shell (variables, brace lists, home), so the text is not what runs.
+    if not isinstance(command, str) or any(c in command for c in "`\n\r${~") or "$(" in command:
         return False
     try:
         lexer = shlex.shlex(command, posix=True, punctuation_chars=True)

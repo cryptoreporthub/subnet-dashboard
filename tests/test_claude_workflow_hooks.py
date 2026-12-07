@@ -893,6 +893,9 @@ READ_ONLY_BASH = [
 ]
 
 WRITE_BASH = [
+    "git log $OPT",
+    "git log ${OPT}",
+    "gh api *",
     "gh api -iXDELETE repos/o/r/git/refs/heads/x",
     "git log -1 --outp=/tmp/x",
     "git grep -iOtouch x",
