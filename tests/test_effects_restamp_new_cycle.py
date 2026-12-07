@@ -1,0 +1,61 @@
+"""A new grade cycle restamps the learning-effect marker from scratch (PR #1604 round 3, item A).
+
+A same-cycle restamp keeps an indeterminate sub-effect because its caller passes it in ``extras``
+(the inline resolve does). A new cycle passes nothing, so its stale indeterminate list is dropped.
+"""
+
+from __future__ import annotations
+
+import json
+
+from internal.council import replay
+from internal.learning import expired_recovery
+
+
+def _stale():
+    return {
+        "id": "r1", "netuid": 7,
+        "learning_effects": {
+            "pending": ["finalize"], "done": ["expert"], "indeterminate": ["judge_nudge:oracle"],
+            "live": True, "judge_nudge": True,
+        },
+    }
+
+
+def test_new_cycle_restamp_replaces_stale_pending_indeterminate_and_flags():
+    row = _stale()
+    expired_recovery.stamp_learning_effects_pending(
+        row, ["expert", "finalize", "signal"], {"live": True, "judge_nudge": False}
+    )
+    effects = row["learning_effects"]
+    assert effects["pending"] == ["expert", "finalize", "signal"]
+    assert effects["indeterminate"] == []
+    assert effects["judge_nudge"] is False
+    # A name the new cycle re-pends must not also sit in done, or the sweep reads it as settled.
+    assert effects["done"] == []
+
+
+def test_same_cycle_restamp_keeps_the_indeterminate_sub_effect_its_caller_passes():
+    row = _stale()
+    row["learning_effects"]["indeterminate"] = ["signal:rsi"]
+    expired_recovery.stamp_learning_effects_pending(
+        row, ["scenario"], {"live": True, "judge_nudge": True, "indeterminate": ["signal:rsi"]}
+    )
+    effects = row["learning_effects"]
+    assert effects["pending"] == ["scenario"]
+    assert effects["indeterminate"] == ["signal:rsi"]
+
+
+def test_replay_drops_the_stale_marker_and_warnings_of_the_prior_cycle(tmp_path):
+    ledger = tmp_path / "predictions.json"
+    row = _stale()
+    row.update({"status": "resolved", "side_effect_warnings": ["judge_nudge_failed:oracle"], "created_at": "2026-07-01T00:00:00Z"})
+    ledger.write_text(json.dumps({"predictions": [], "resolved": [row], "stats": {}}))
+    out = replay.replay_predictions(
+        predictions_path=str(ledger), portfolios_path=str(tmp_path / "p.json"), persist=False
+    )
+    rows = out["predictions"] + out["resolved"]
+    assert rows, "replay returned no rows"
+    for r in rows:
+        assert "side_effect_warnings" not in r
+        assert "learning_effects" not in r

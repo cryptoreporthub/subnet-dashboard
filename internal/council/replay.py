@@ -125,7 +125,10 @@ def replay_predictions(
                 continue
             pred = dict(raw)
             pred["status"] = "pending"
-            for key in ("outcome", "correct", "actual_pct", "resolved_at", "resolved_price"):
+            for key in (
+                "outcome", "correct", "actual_pct", "resolved_at", "resolved_price",
+                "learning_effects", "side_effect_warnings",
+            ):
                 pred.pop(key, None)
             relabeled.append(resolve_prediction_at_horizon(pred))
 

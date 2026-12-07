@@ -241,11 +241,12 @@ def _stamp_learning_effects_pending(
     extras: Optional[Dict[str, Any]] = None,
 ) -> None:
     existing = row.get("learning_effects")
-    if isinstance(existing, dict) and existing.get("pending"):
-        return
-    done = list((existing or {}).get("done") or []) if isinstance(existing, dict) else []
-    # New grade cycle: do not carry a prior outcome's indeterminate list.
+    # Every call is a new grade cycle: a prior cycle's pending, indeterminate and flags do not carry.
+    # A same-cycle caller that must keep an indeterminate sub-effect passes it in ``extras``.
     pending = list(names) if names is not None else _pending_list(row)
+    prior_done = list((existing or {}).get("done") or []) if isinstance(existing, dict) else []
+    # A name this cycle owes again is not settled, whatever an earlier cycle recorded.
+    done = [name for name in prior_done if name not in pending]
     row["learning_effects"] = {"pending": pending, "done": done, "indeterminate": [], **(extras or {})}
 
 
