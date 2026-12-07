@@ -401,6 +401,37 @@ def _mark_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
     row["learning_effects"] = deepcopy(effects)
 
 
+def effect_is_indeterminate(row: Dict[str, Any], effect: str) -> bool:
+    """True when the row's marker says ``effect`` ran but its receipt is not settled yet."""
+    effects = row.get("learning_effects")
+    return isinstance(effects, dict) and effect in (effects.get("indeterminate") or [])
+
+
+def mark_applied_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
+    """Record that ``effect`` ran and its receipt write failed. Never raises.
+
+    Call it while the apply lock is still held, so no replay sees the effect without the mark.
+    The ledger write is tried twice. The row also carries the mark in memory, which is the only
+    record on an inline row that is not persisted yet, and the only one left if both writes fail.
+    In that last case a later sweep that reloads the row from the ledger can apply the effect again.
+    """
+    for attempt in (1, 2):
+        try:
+            _mark_effect_indeterminate(row, effect)
+            break
+        except Exception:
+            logger.exception("indeterminate mark failed attempt=%s effect=%s id=%s", attempt, effect, row.get("id"))
+    else:
+        logger.error("effect applied but neither its receipt nor its indeterminate mark landed effect=%s id=%s", effect, row.get("id"))
+    effects = row.get("learning_effects")
+    if not isinstance(effects, dict):
+        effects = row["learning_effects"] = {"pending": [], "done": [], "indeterminate": []}
+    marked = list(effects.get("indeterminate") or [])
+    if effect not in marked:
+        marked.append(effect)
+    effects["indeterminate"] = marked
+
+
 def recover_expired_predictions(
     *,
     dry_run: bool = False,
@@ -616,10 +647,11 @@ def recover_expired_predictions(
             scenario_signals = (
                 (effects_row.get("scenario_signals") or {}) if isinstance(effects_row, dict) else {}
             )
-            # Dedup: an effect is processed once. Indeterminate names take the
-            # receipt-only branch even if they also appear in pending.
-            work = pending + [name for name in indeterminate if name not in pending]
+            # Dedup: an effect is processed once. Indeterminate names take the receipt-only
+            # branch even if they also appear in pending, and they go first, so a judge or signal
+            # sub-effect is settled before finalize or signal replays and sees its receipt.
             indeterminate_set = set(indeterminate)
+            work = indeterminate + [name for name in pending if name not in indeterminate_set]
             for effect in list(work):
                 replay_warnings = None
                 # Fail-closed: a None key collides in has_effect_receipt and

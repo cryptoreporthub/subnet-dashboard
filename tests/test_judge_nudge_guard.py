@@ -551,3 +551,23 @@ def test_finding2_when_the_indeterminate_mark_also_fails_the_judge_nudge_is_not_
     assert row["learning_effects"]["indeterminate"] == ["judge_nudge:oracle"]
     assert any(r.levelname == "ERROR" and "oracle" in r.getMessage() for r in caplog.records)
     assert not _receipted("oracle")
+
+
+def test_finding2_a_live_flush_marks_the_judge_before_it_releases_the_apply_lock(env, monkeypatch):
+    # The flush holds the apply lock while the judge nudges. A mark that took the ledger lock in the
+    # opposite order would hang here, so the pass also shows the two locks do not invert.
+    env.positions(open_names=NAMES)
+    env.row()
+    row = env.saved()
+    _flaky_write(monkeypatch, "judge_nudge:oracle", expired_recovery.LearningEffectReceiptsLockTimeout("injected"))
+
+    with pytest.raises(resolver._FlushStopped):
+        resolver._run_keyed_effect_once(
+            KEY, "finalize", lambda: resolver._finalize_effects_deferred(row, apply_judge_nudge=True), row
+        )
+
+    assert env.calls == ["oracle"]
+    assert env.saved()["learning_effects"]["indeterminate"] == ["judge_nudge:oracle"]
+    second = expired_recovery.recover_expired_predictions()
+    assert second["ok"] is True
+    _assert_one_nudge_per_judge_and_settled(env)

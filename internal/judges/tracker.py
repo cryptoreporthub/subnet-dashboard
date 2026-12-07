@@ -42,20 +42,29 @@ def _judge_nudge_effect(judge_name: str) -> str:
     return f"judge_nudge:{judge_name}"
 
 
-def _write_judge_nudge_receipt(row_key: Any, judge_name: str) -> None:
-    """Receipt one judge's applied (or terminally skipped) nudge. Raises only on a receipts lock timeout."""
+def _write_judge_nudge_receipt(row_key: Any, judge_name: str, prediction: Dict[str, Any], *, nudged: bool = True) -> None:
+    """Receipt one judge's applied (or terminally skipped) nudge. Raises only on a receipts lock timeout.
+
+    After an applied nudge, a failed receipt write marks the judge indeterminate before the caller's
+    apply lock is released, so the next sweep settles the receipt and does not nudge it again.
+    """
     if row_key is None:
         return
     from internal.learning import expired_recovery
 
+    effect = _judge_nudge_effect(judge_name)
     try:
-        expired_recovery.write_effect_receipt(row_key, _judge_nudge_effect(judge_name))
+        expired_recovery.write_effect_receipt(row_key, effect)
     except expired_recovery.LearningEffectReceiptsLockTimeout:
+        if nudged:
+            expired_recovery.mark_applied_effect_indeterminate(prediction, effect)
         # Stop the flush or sweep here, not once per judge and row.
         raise
     except Exception:
         # The weight moved. Without its receipt a later replay of this judge repeats it.
         logger.exception("judge nudge receipt not written judge=%s key=%s", judge_name, row_key)
+        if nudged:
+            expired_recovery.mark_applied_effect_indeterminate(prediction, effect)
 
 
 class _SkipJudgeNudge(Exception):
@@ -250,8 +259,9 @@ def on_prediction_resolved(
             try:
                 # Fail closed: an unreadable journal raises here, so the nudge does not run
                 # and the judge is reported failed. The effect stays pending for a retry.
-                if row_key is not None and expired_recovery.has_effect_receipt(
-                    row_key, _judge_nudge_effect(judge.name)
+                if row_key is not None and (
+                    expired_recovery.effect_is_indeterminate(prediction, _judge_nudge_effect(judge.name))
+                    or expired_recovery.has_effect_receipt(row_key, _judge_nudge_effect(judge.name))
                 ):
                     raise _AlreadyNudged()
                 from internal.council.grading import is_pump_desk_claim
@@ -308,11 +318,11 @@ def on_prediction_resolved(
                     extra=extra,
                     raise_on_refused=True,
                 )
-                _write_judge_nudge_receipt(row_key, judge.name)
+                _write_judge_nudge_receipt(row_key, judge.name, prediction)
             except _SkipJudgeNudge:
                 # Terminal skip (pump desk, shadow, counterfactual, capture deadband or noise): this
                 # judge never nudges this row, so a retry has nothing to redo.
-                _write_judge_nudge_receipt(row_key, judge.name)
+                _write_judge_nudge_receipt(row_key, judge.name, prediction, nudged=False)
             except _AlreadyNudged:
                 pass
             except expired_recovery.LearningEffectReceiptsLockTimeout:

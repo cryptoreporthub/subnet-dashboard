@@ -1708,7 +1708,14 @@ def resolve_prediction(
             from internal.learning.expired_recovery import stamp_learning_effects_pending
 
             stamp_learning_effects_pending(
-                prediction, pending_inline, {"live": True, "judge_nudge": True}
+                prediction,
+                pending_inline,
+                {
+                    "live": True,
+                    "judge_nudge": True,
+                    # A nudge applied above whose receipt failed: keep its mark through the stamp.
+                    "indeterminate": list((prediction.get("learning_effects") or {}).get("indeterminate") or []),
+                },
             )
         return prediction
     return resolve_prediction_at_horizon(prediction, now=now)
@@ -1758,6 +1765,8 @@ def _nudge_signal_weights(
         try:
             # Fail closed: an unreadable journal raises, so this signal is not nudged and the
             # effect stays pending. A signal that already holds its receipt is not nudged again.
+            if expired_recovery.effect_is_indeterminate(prediction, sub_effect):
+                continue
             if row_key is not None and expired_recovery.has_effect_receipt(row_key, sub_effect):
                 continue
             with _cycle_persist_guard_safe():
@@ -1781,9 +1790,12 @@ def _nudge_signal_weights(
             try:
                 expired_recovery.write_effect_receipt(row_key, sub_effect)
             except expired_recovery.LearningEffectReceiptsLockTimeout:
+                # The weight moved: mark it before the caller's apply lock is released.
+                expired_recovery.mark_applied_effect_indeterminate(prediction, sub_effect)
                 raise
             except Exception:
                 logger.exception("signal nudge receipt not written id=%s signal=%s", prediction.get("id"), signal_name)
+                expired_recovery.mark_applied_effect_indeterminate(prediction, sub_effect)
     return EffectResult.FAILED if failed else EffectResult.APPLIED
 
 def resolve_prediction_at_horizon(

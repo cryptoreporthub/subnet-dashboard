@@ -280,3 +280,23 @@ def test_finding2_when_the_indeterminate_mark_also_fails_the_signal_nudge_is_not
     assert calls == ["rsi", "volume"]
     assert row["learning_effects"]["indeterminate"] == ["signal:rsi"]
     assert any(r.levelname == "ERROR" and "rsi" in r.getMessage() for r in caplog.records)
+
+
+def test_finding2_the_inline_stamp_keeps_an_indeterminate_signal_when_other_effects_stay_pending(_isolated, monkeypatch):
+    calls = []
+    monkeypatch.setattr(resolver, "nudge_signal_weight", lambda _h, name, *_a, **_k: calls.append(name))
+    monkeypatch.setattr(resolver, "_in_replay_mode", lambda: False)
+    monkeypatch.setattr(resolver, "_stamp_and_nudge_expert", lambda *_a, **_k: ("quant", resolver.EffectResult.APPLIED))
+    monkeypatch.setattr(resolver, "_apply_impact_guarded", lambda *_a, **_k: resolver.EffectResult.APPLIED)
+    monkeypatch.setattr(resolver, "atomic_finalize_resolution", lambda *_a, **_k: [])
+    monkeypatch.setattr(resolver, "_record_scenario_outcome", lambda *_a, **_k: resolver.EffectResult.FAILED)
+    _flaky_write(monkeypatch, "signal:rsi", OSError("disk full"))
+    row = _signal_row()
+    for graded in ("learning_effects", "status", "outcome", "correct", "actual_pct", "resolved_price", "resolved_at"):
+        row.pop(graded)
+
+    resolver.resolve_prediction(row, current_price=103.0)
+
+    assert calls == ["rsi", "volume"]
+    assert row["learning_effects"]["pending"] == ["scenario"]
+    assert row["learning_effects"]["indeterminate"] == ["signal:rsi"]
