@@ -24,6 +24,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -41,7 +43,7 @@ AGENT_TOOLS = {"Agent", "Task"}
 SCRIPTED_AGENT_TOOLS = {"Workflow"}
 # Tools that change nothing, so they don't count as work: bookkeeping, and
 # read-only lookups, so a turn that only reads and answers needs no advisor.
-# Bash always counts, since a command can change anything.
+# Bash counts unless _bash_read_only proves the command read-only.
 NON_WORK_TOOLS = {
     "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch", "Skill",
     "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "NotebookRead",
@@ -53,9 +55,102 @@ NON_WORK_TOOLS = {
 # loaded in place. A skill whose frontmatter sets context: fork (or an agent or
 # model) runs in its own subagent that this gate never sees; no installed skill
 # does today. If one ever does, move Skill out of this set and gate it.
-# ponytail: names are matched exactly, so read-only MCP tools (for example
-# mcp__github__pull_request_read) still count as work and ask for the advisor.
-# That only over-blocks; guessing from verbs like "get" could let a write through.
+# ponytail: names are matched exactly and there is no verb guessing: only the
+# MCP reads listed here are not work; every other MCP tool counts.
+READ_ONLY_MCP_TOOLS = {
+    "mcp__github__pull_request_read", "mcp__github__issue_read",
+    "mcp__github__get_commit", "mcp__github__list_commits",
+    "mcp__github__get_check_run", "mcp__memory__memory_read", "mcp__memory__memory_list",
+    "mcp__Ditto__search_memories", "mcp__Ditto__search_memories_in_subjects",
+    "mcp__Ditto__search_subjects", "mcp__Ditto__search_connector_catalog",
+    "mcp__Ditto__search_models", "mcp__Ditto__fetch_memories",
+}
+
+GIT_READ_SUBCOMMANDS = {
+    "show", "log", "diff", "grep", "ls-remote", "rev-parse", "merge-base", "cat-file", "ls-files",
+}
+GIT_BAD_FLAGS = ("--output", "-O", "--open-files-in-pager", "--ext-diff")
+GH_BAD_FLAGS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}
+PIPE_FILTERS = {"head", "tail", "grep", "jq", "wc", "echo", "sort", "uniq", "cut", "tr"}
+SED_SCRIPT = re.compile(r"\d+(,\d+)?p(;\d+(,\d+)?p)*")
+
+
+def _filter_ok(cmd: list[str]) -> bool:
+    name, args = cmd[0], cmd[1:]
+    if name == "sed":
+        return len(args) == 2 and args[0] == "-n" and bool(SED_SCRIPT.fullmatch(args[1]))
+    if name not in PIPE_FILTERS:
+        return False
+    if name == "sort":  # -o writes a file, --compress-program runs one
+        return not any(a.startswith(("-o", "--output", "--compress-program")) for a in args)
+    if name == "uniq":  # a second positional is an output file
+        return all(a.startswith("-") or a.isdigit() for a in args)
+    return True
+
+
+def _git_ok(args: list[str]) -> bool:
+    if args[:1] == ["--no-pager"]:
+        args = args[1:]
+    if args[:1] == ["-C"]:
+        args = args[2:]
+    if not args or args[0] not in GIT_READ_SUBCOMMANDS:
+        return False
+    return not any(a.startswith(GIT_BAD_FLAGS) for a in args)
+
+
+def _gh_ok(args: list[str]) -> bool:
+    if args[:1] != ["api"]:
+        return False
+    for a in args:
+        if a in GH_BAD_FLAGS or a.startswith(("--method=", "--field=", "--raw-field=", "--input=")):
+            return False
+        if not a.startswith("--") and a.startswith(("-X", "-f", "-F")):
+            return False
+        if a.strip("/") == "graphql":
+            return False
+    return True
+
+
+def _bash_read_only(tool_input: object) -> bool:
+    """True only for a command proven read-only; anything unparsed or unknown is work."""
+    if not isinstance(tool_input, dict) or tool_input.get("run_in_background"):
+        return False
+    command = tool_input.get("command")
+    if not isinstance(command, str) or any(c in command for c in "`\n\r") or "$(" in command:
+        return False
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    if tokens[:1] == ["cd"] and len(tokens) > 3 and tokens[2] == "&&":
+        tokens = tokens[3:]
+    segments: list[list[str]] = [[]]
+    i = 0
+    while i < len(tokens):
+        tok, nxt = tokens[i], (tokens[i + 1] if i + 1 < len(tokens) else None)
+        if (tok, nxt) in ((">", "/dev/null"), (">&", "1")):
+            if segments[-1][-1:] in (["1"], ["2"]):
+                segments[-1].pop()  # the fd number of 2>&1 / 2>/dev/null
+            i += 2
+        elif tok == "|":
+            segments.append([])
+            i += 1
+        elif tok and set(tok) <= set("();<>|&"):
+            return False
+        else:
+            segments[-1].append(tok)
+            i += 1
+    if any(not seg for seg in segments):
+        return False
+    head, filters = segments[0], segments[1:]
+    if head[0] == "git":
+        head_ok = _git_ok(head[1:])
+    else:
+        head_ok = head[0] == "gh" and _gh_ok(head[1:])
+    return head_ok and all(_filter_ok(f) for f in filters)
+
 
 # Blocks per Stop chain (one turn): the first plus two re-checks. The cap stops an endless
 # advisor loop; past it the turn may end without another review.
@@ -319,10 +414,13 @@ def _advisor_errored(block: dict) -> bool:
 
 
 def _is_work(block: dict) -> bool:
+    name = block.get("name")
     return (
         block.get("type") == "tool_use"
         and not _is_advisor(block)
-        and block.get("name") not in NON_WORK_TOOLS
+        and name not in NON_WORK_TOOLS
+        and name not in READ_ONLY_MCP_TOOLS
+        and not (name == "Bash" and _bash_read_only(block.get("input")))
     )
 
 

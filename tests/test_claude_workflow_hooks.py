@@ -860,3 +860,102 @@ def test_workflow_tool_is_denied_and_matched():
     matchers = [m["matcher"] for m in settings["hooks"]["PreToolUse"]]
     assert any(re.fullmatch(m, "Workflow") for m in matchers)
     assert any(re.fullmatch(m, "Agent") for m in matchers)
+
+
+# --- Which Bash calls and MCP tools count as work -----------------------------
+
+def _stop_after(tmp_path, call):
+    """The Stop verdict for a turn whose only tool call is `call`, with no advisor."""
+    path = write_transcript(tmp_path, [user("go"), assistant(call), tool_result()])
+    return stop(path)
+
+
+READ_ONLY_BASH = [
+    "cd /home/user/subnet-dashboard && git show dbb4045a:.claude/hooks/workflow_rules.py"
+    " | sed -n '36,60p;297,368p'",
+    "gh api repos/cryptoreporthub/subnet-dashboard/issues/1604/comments"
+    " --jq '.[] | select(.id>7476035735) | \"\\(.id) \\(.created_at)\"'",
+    "git -C /repo log --oneline | head -n 5",
+    "git diff origin/main --stat 2>&1 | tail -n 3",
+    "git rev-parse HEAD >/dev/null 2>/dev/null",
+    "git ls-remote origin main | cut -f1 | wc -l",
+]
+
+WRITE_BASH = [
+    "gh api -X PATCH repos/cryptoreporthub/subnet-dashboard/pulls/1683 -f state=closed",
+    "git push -u origin HEAD",
+    "git checkout -- data/",
+    "gh api repos/x/y/issues/1/comments -F body=@/tmp/a.md",
+    "echo hi > out.txt",
+    "cat x | tee y",
+    "echo $(rm -rf z)",
+    "echo `rm -rf z`",
+    "sed -i s/a/b/ f",
+    "git -c core.fsmonitor=evil status",
+    "python3 -c 'print(1)'",
+    "git log --output=/tmp/o",
+    "git grep -O'sh -c evil' foo",
+    "git diff --ext-diff",
+    "gh api graphql -f query=x",
+    "gh api repos/x/y --method DELETE",
+    "gh api repos/x/y --input body.json",
+    "git log | sed -n '1p;w out'",
+    "git log | sed -n -e '1e id'",
+    "git log | sort -o out.txt",
+    "git log | xargs rm",
+    "git log | bash",
+    "git log; rm -rf z",
+    "git log & rm -rf z",
+    "git log\nrm -rf z",
+    "git log 'unterminated",
+    "git log >> out.txt",
+    "git log 2>err.txt",
+    "cd /x && rm -rf y",
+    "rm -rf build",
+    "",
+]
+
+
+@pytest.mark.parametrize("command", READ_ONLY_BASH)
+def test_read_only_bash_is_not_work(tmp_path, command):
+    assert _stop_after(tmp_path, tool_use("Bash", command=command)) is None
+
+
+@pytest.mark.parametrize("command", WRITE_BASH)
+def test_writing_bash_is_work(tmp_path, command):
+    assert _stop_after(tmp_path, tool_use("Bash", command=command))["decision"] == "block"
+
+
+def test_background_bash_is_work_even_when_read_only(tmp_path):
+    call = tool_use("Bash", command="git log --oneline", run_in_background=True)
+    assert _stop_after(tmp_path, call)["decision"] == "block"
+
+
+@pytest.mark.parametrize("odd", [None, 5, ["git", "log"], {}])
+def test_bash_without_a_text_command_is_work(tmp_path, odd):
+    assert _stop_after(tmp_path, tool_use("Bash", command=odd))["decision"] == "block"
+
+
+READ_ONLY_MCP = [
+    "mcp__github__pull_request_read", "mcp__github__issue_read", "mcp__github__get_commit",
+    "mcp__github__list_commits", "mcp__github__get_check_run", "mcp__memory__memory_read",
+    "mcp__memory__memory_list", "mcp__Ditto__search_memories", "mcp__Ditto__fetch_memories",
+    "mcp__Ditto__search_subjects", "mcp__Ditto__search_memories_in_subjects",
+]
+WRITE_MCP = [
+    "mcp__github__create_pull_request", "mcp__github__merge_pull_request",
+    "mcp__github__add_issue_comment", "mcp__github__issue_write",
+    "mcp__github__pull_request_read_and_merge", "mcp__github__get_me",
+    "mcp__Ditto__save_memory", "mcp__Ditto__search_memories_and_delete",
+    "mcp__memory__memory_write", "mcp__Slack__slack_send_message",
+]
+
+
+@pytest.mark.parametrize("name", READ_ONLY_MCP)
+def test_allowlisted_mcp_read_is_not_work(tmp_path, name):
+    assert _stop_after(tmp_path, tool_use(name, owner="x")) is None
+
+
+@pytest.mark.parametrize("name", WRITE_MCP)
+def test_other_mcp_tools_are_work(tmp_path, name):
+    assert _stop_after(tmp_path, tool_use(name, owner="x"))["decision"] == "block"
