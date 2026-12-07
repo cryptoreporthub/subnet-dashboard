@@ -8,7 +8,8 @@ from __future__ import annotations
 
 import json
 
-from internal.council import replay
+from internal.council import replay, resolver
+from tests.test_judge_nudge_receipts import _isolated, _signal_row  # noqa: F401
 from internal.learning import expired_recovery
 
 
@@ -59,3 +60,29 @@ def test_replay_drops_the_stale_marker_and_warnings_of_the_prior_cycle(tmp_path)
     for r in rows:
         assert "side_effect_warnings" not in r
         assert "learning_effects" not in r
+
+
+def test_inline_resolve_keeps_a_judge_marked_indeterminate_in_this_cycle_when_other_effects_stay_pending(
+    _isolated, monkeypatch
+):
+    # Only the inline stamp's extras carry the mark through the restamp. Dropping it would
+    # let the next sweep nudge that judge a second time.
+    monkeypatch.setattr(resolver, "_in_replay_mode", lambda: False)
+    monkeypatch.setattr(resolver, "nudge_signal_weight", lambda *_a, **_k: None)
+    monkeypatch.setattr(resolver, "_stamp_and_nudge_expert", lambda *_a, **_k: ("quant", resolver.EffectResult.APPLIED))
+    monkeypatch.setattr(resolver, "_apply_impact_guarded", lambda *_a, **_k: resolver.EffectResult.APPLIED)
+    monkeypatch.setattr(resolver, "_record_scenario_outcome", lambda *_a, **_k: resolver.EffectResult.FAILED)
+
+    def finalize(prediction, **_kw):
+        expired_recovery.mark_applied_effect_indeterminate(prediction, "judge_nudge:oracle")
+        return []
+
+    monkeypatch.setattr(resolver, "atomic_finalize_resolution", finalize)
+    row = _signal_row()
+    for graded in ("learning_effects", "status", "outcome", "correct", "actual_pct", "resolved_price", "resolved_at"):
+        row.pop(graded)
+
+    resolver.resolve_prediction(row, current_price=103.0)
+
+    assert row["learning_effects"]["pending"] == ["scenario"]
+    assert row["learning_effects"]["indeterminate"] == ["judge_nudge:oracle"]
