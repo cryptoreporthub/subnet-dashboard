@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Claude Code hooks that enforce this repo's session workflow.
+"""Claude Code hooks that back up this repo's session workflow rules.
 
 One script, three modes, picked by the first argument:
 
@@ -10,7 +10,9 @@ One script, three modes, picked by the first argument:
   stop      Stop: block the end of a turn whose last tool work came after
             the last advisor call. Re-checks after each block (so work done on
             the advisor's FIX FIRST is reviewed too), up to MAX_STOP_BLOCKS
-            blocks per turn.
+            blocks per turn. It checks foreground work only: background
+            subagent edits are not checked, so the main session must check
+            each background result before it pushes, reports or merges.
 
 Active only in Claude Code cloud sessions (CLAUDE_CODE_REMOTE=true) and never
 under GitHub Actions (GITHUB_ACTIONS=true), so the Claude review and mention
@@ -77,7 +79,9 @@ GEMINI_ITEMS = (
 )
 
 RULES = (
-    "Workflow rules for this repo (hooks back up rules 2 and 3 when they run; "
+    "Workflow rules for this repo (hooks back up rule 2, the model gate, and "
+    "rule 3, the end-of-turn check, which does not cover background subagent "
+    "results; "
     "follow all four yourself):\n"
     "1. Poteto mode is on: follow ~/.claude/skills/poteto-mode/SKILL.md and the "
     "pstack skills in ~/.claude/skills.\n"
@@ -87,7 +91,9 @@ RULES = (
     "(a lookup, a git read, a one-line or one-file edit) you do yourself, or "
     "with a haiku subagent (model: haiku). "
     "Background runs are allowed. Check each subagent's result before you push, "
-    "report or merge anything it produced.\n"
+    "report or merge anything it produced. "
+    "A background result that arrives after the turn has ended has not been "
+    "reviewed: check it before you act on it.\n"
     "3. Before you end a turn that did work, call the built-in `advisor` tool "
     "(no parameters; it sees the whole transcript). Do not start the "
     f"`{ADVISOR_AGENT}` agent: it is not the advisor for this repo.\n"
