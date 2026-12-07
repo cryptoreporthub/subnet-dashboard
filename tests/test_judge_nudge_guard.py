@@ -320,6 +320,11 @@ def test_finding1_a_stamped_judge_with_no_position_in_a_readable_book_is_termina
     warned = [r for r in caplog.records if r.levelname == "WARNING" and "oracle" in r.getMessage()]
     assert warned, "a stamped judge with no position must log a WARNING that names it"
 
+    again = expired_recovery.recover_expired_predictions()
+    assert again["ok"] is True
+    assert env.calls == []
+    assert "finalize" in env.saved()["learning_effects"]["done"]
+
 
 def test_finding1_a_stamped_judge_in_a_missing_book_stays_pending_with_its_warnings(env):
     assert not env.book.exists()
@@ -338,6 +343,12 @@ def test_finding1_a_stamped_judge_in_a_missing_book_stays_pending_with_its_warni
     assert "judge_nudge_failed:oracle" in warnings
     assert "portfolios_unobservable" in warnings
 
+    again = expired_recovery.recover_expired_predictions()
+    assert again["ok"] is False
+    assert env.calls == []
+    assert env.saved()["learning_effects"]["pending"] == ["finalize"]
+    assert env.saved()["side_effect_warnings"] == warnings
+
 
 def test_finding1_a_stamped_judge_in_an_unreadable_book_stays_pending_with_its_warnings(env):
     env.book.write_text("{not json")
@@ -354,6 +365,11 @@ def test_finding1_a_stamped_judge_in_an_unreadable_book_stays_pending_with_its_w
     saved = env.saved()
     assert saved["learning_effects"]["pending"] == ["finalize"]
     assert saved["side_effect_warnings"] == ["judge_nudge_failed:oracle"]
+
+    again = expired_recovery.recover_expired_predictions()
+    assert again["ok"] is False
+    assert env.calls == []
+    assert env.saved() == saved
 
 
 def test_gemini_repro_q5_a_legacy_retry_grades_with_the_pnl_of_the_closed_position(env, monkeypatch):
@@ -571,3 +587,49 @@ def test_finding2_a_live_flush_marks_the_judge_before_it_releases_the_apply_lock
     second = expired_recovery.recover_expired_predictions()
     assert second["ok"] is True
     _assert_one_nudge_per_judge_and_settled(env)
+
+
+def _strand_finalize_after_oracle(monkeypatch):
+    """First sweep: oracle's receipt write fails (OSError), then echo's pre-nudge receipt check times out."""
+    _flaky_write(monkeypatch, "judge_nudge:oracle", OSError("disk full"))
+    real_has = expired_recovery.has_effect_receipt
+    armed = {"on": True}
+
+    def has(row_key, name):
+        if armed["on"] and name == "judge_nudge:echo":
+            armed["on"] = False
+            raise expired_recovery.LearningEffectReceiptsLockTimeout("injected")
+        return real_has(row_key, name)
+
+    monkeypatch.setattr(expired_recovery, "has_effect_receipt", has)
+
+
+def test_finding2_residual_with_no_durable_mark_a_later_sweep_nudges_that_judge_a_second_time(env, monkeypatch):
+    # Measured residual, accepted. Needs three things together: the nudge applied, its receipt write
+    # failed, AND the indeterminate mark failed twice, with finalize left pending and unstamped. Any one
+    # of them landing keeps it to one nudge (see the finding2 tests above).
+    env.positions(open_names=NAMES)
+    env.row()
+    monkeypatch.setattr(expired_recovery, "_mark_effect_indeterminate", lambda *_a: (_ for _ in ()).throw(RuntimeError("ledger lock timeout")))
+    _strand_finalize_after_oracle(monkeypatch)
+
+    first = expired_recovery.recover_expired_predictions()
+    second = expired_recovery.recover_expired_predictions()
+
+    assert first["ok"] is False
+    assert second["ok"] is True
+    assert env.calls.count("oracle") == 2
+    assert env.calls.count("echo") == 1 and env.calls.count("pulse") == 1
+
+
+def test_finding2_a_bare_receipt_failure_with_a_failed_mark_does_not_nudge_twice_when_finalize_completes(env, monkeypatch):
+    env.positions(open_names=NAMES)
+    env.row()
+    monkeypatch.setattr(expired_recovery, "_mark_effect_indeterminate", lambda *_a: (_ for _ in ()).throw(RuntimeError("ledger lock timeout")))
+    _flaky_write(monkeypatch, "judge_nudge:oracle", OSError("disk full"))
+
+    first = expired_recovery.recover_expired_predictions()
+    second = expired_recovery.recover_expired_predictions()
+
+    assert first["ok"] is True and second["ok"] is True
+    assert sorted(env.calls) == sorted(NAMES)
