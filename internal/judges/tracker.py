@@ -212,7 +212,9 @@ def on_prediction_resolved(
                 if apply_judge_nudge and (judge.name in retry_nudge or not retry_nudge):
                     # One snapshot, so the three reads agree and an unreadable book fails them all.
                     obs = observe_portfolios()
-                    if obs["kind"] == "unreadable":
+                    # A stamped judge owes a nudge only if it held a position. A missing book cannot
+                    # say it did not, so it is as unobservable as an unreadable one.
+                    if obs["kind"] == "unreadable" or (obs["kind"] == "missing" and judge.name in retry_nudge):
                         raise PortfolioUnreadable(obs.get("error") or "unreadable portfolios")
                     book = obs["data"]
                     held_before = holds_closed(judge.name, pred_id, data=book, netuid=netuid, row=prediction)
@@ -238,6 +240,12 @@ def on_prediction_resolved(
             # the judge still owes the nudge, so it stays stamped and finalize stays pending.
             if judge_unobservable or open_before:
                 nudge_failed.append(judge.name)
+            else:
+                logger.warning(
+                    "judge stamped judge_nudge_failed holds no position in a readable book, treated as never opened judge=%s prediction=%s",
+                    judge.name,
+                    pred_id,
+                )
         if apply_judge_nudge and (closed or retry_owed):
             try:
                 # Fail closed: an unreadable journal raises here, so the nudge does not run
