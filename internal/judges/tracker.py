@@ -221,9 +221,12 @@ def on_prediction_resolved(
                 if apply_judge_nudge and (judge.name in retry_nudge or not retry_nudge):
                     # One snapshot, so the three reads agree and an unreadable book fails them all.
                     obs = observe_portfolios()
-                    # A stamped judge owes a nudge only if it held a position. A missing book cannot
-                    # say it did not, so it is as unobservable as an unreadable one.
-                    if obs["kind"] == "unreadable" or (obs["kind"] == "missing" and judge.name in retry_nudge):
+                    # A stamped judge, or an unstamped replay that checks every judge, owes a nudge only
+                    # if it held a position. A missing book cannot say it did not, so it is as
+                    # unobservable as an unreadable one.
+                    if obs["kind"] == "unreadable" or (
+                        obs["kind"] == "missing" and (judge.name in retry_nudge or allow_no_stamp_fallback)
+                    ):
                         raise PortfolioUnreadable(obs.get("error") or "unreadable portfolios")
                     book = obs["data"]
                     held_before = holds_closed(judge.name, pred_id, data=book, netuid=netuid, row=prediction)

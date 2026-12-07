@@ -350,6 +350,18 @@ def test_finding1_a_stamped_judge_in_a_missing_book_stays_pending_with_its_warni
     assert env.saved()["side_effect_warnings"] == warnings
 
 
+def test_finding1_an_unstamped_row_in_a_missing_book_stays_pending_and_writes_no_finalize_receipt(env):
+    assert not env.book.exists()
+    env.row()
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert result["ok"] is False
+    assert env.calls == []
+    assert not expired_recovery.has_effect_receipt(KEY, "finalize")
+    assert env.saved()["learning_effects"]["pending"] == ["finalize"]
+
+
 def test_finding1_a_stamped_judge_in_an_unreadable_book_stays_pending_with_its_warnings(env):
     env.book.write_text("{not json")
     env.row(side_effect_warnings=["judge_nudge_failed:oracle"])
