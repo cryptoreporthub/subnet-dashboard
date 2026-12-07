@@ -968,3 +968,56 @@ def test_allowlisted_mcp_read_is_not_work(tmp_path, name):
 @pytest.mark.parametrize("name", WRITE_MCP)
 def test_other_mcp_tools_are_work(tmp_path, name):
     assert _stop_after(tmp_path, tool_use(name, owner="x"))["decision"] == "block"
+
+
+# --- A failing advisor must not trap the turn ---------------------------------
+
+def _errored_advisor():
+    call = {"type": "server_tool_use", "id": "srvtoolu_e", "name": "advisor", "input": {}}
+    result = {"type": "advisor_tool_result", "tool_use_id": "srvtoolu_e",
+              "content": {"type": "advisor_tool_result_error", "error_code": "overloaded"}}
+    return assistant(call, result)
+
+
+def test_stop_ends_unreviewed_once_blocked_and_the_advisor_keeps_erroring(tmp_path):
+    session = uuid.uuid4().hex
+    turn = [user("go"), assistant(tool_use("Bash", command="make")), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), session=session)
+    assert out["decision"] == "block"
+    turn += [block_feedback(out["reason"], "user"), _errored_advisor(), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), active=True, session=session)
+    assert "decision" not in out
+    assert "unreviewed" in out["systemMessage"]
+
+
+def test_stop_still_blocks_a_first_stop_whose_advisor_errored(tmp_path):
+    turn = [user("go"), assistant(tool_use("Bash", command="make")), tool_result(),
+            _errored_advisor(), tool_result()]
+    assert stop(write_transcript(tmp_path, turn))["decision"] == "block"
+
+
+def test_stop_blocks_when_work_followed_the_errored_advisor(tmp_path):
+    session = uuid.uuid4().hex
+    turn = [user("go"), assistant(tool_use("Bash", command="make")), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), session=session)
+    assert out["decision"] == "block"
+    turn += [block_feedback(out["reason"], "user"), _errored_advisor(), tool_result(),
+             assistant(tool_use("Edit", file_path="a.py")), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), active=True, session=session)
+    assert out["decision"] == "block"
+
+
+def test_stop_second_stop_without_any_advisor_call_still_blocks(tmp_path):
+    session = uuid.uuid4().hex
+    turn = [user("go"), assistant(tool_use("Bash", command="make")), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), session=session)
+    turn += [block_feedback(out["reason"], "user"), assistant({"type": "text", "text": "done"})]
+    assert stop(write_transcript(tmp_path, turn), active=True, session=session)["decision"] == "block"
+
+
+def test_stop_second_stop_after_a_good_advisor_ends_silently(tmp_path):
+    session = uuid.uuid4().hex
+    turn = [user("go"), assistant(tool_use("Bash", command="make")), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), session=session)
+    turn += [block_feedback(out["reason"], "user"), advisor(), tool_result()]
+    assert stop(write_transcript(tmp_path, turn), active=True, session=session) is None

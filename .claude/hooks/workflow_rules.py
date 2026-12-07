@@ -432,8 +432,8 @@ def _is_work(block: dict) -> bool:
     )
 
 
-def turn_summary(turn: list[dict]) -> tuple[bool, bool]:
-    """(did tool work, consulted the advisor after the last work) for one turn.
+def turn_summary(turn: list[dict]) -> tuple[bool, bool, bool]:
+    """(did tool work, consulted the advisor after the last work, latest advisor call errored).
 
     ponytail: any advisor call counts, whatever its verdict. A FIX FIRST that
     is answered with text and no work lets the turn end; the gate makes sure
@@ -443,7 +443,9 @@ def turn_summary(turn: list[dict]) -> tuple[bool, bool]:
     An advisor call whose result is an error does not count: no review ran.
     Work clears an earlier advisor call. An advisor call in the same message
     as work does not count, since the two run side by side and the advisor
-    cannot see that work's result.
+    cannot see that work's result. The errored flag likewise only counts when
+    the errored call came after the last work: later work was never offered to
+    the advisor.
     """
     failed = {
         b.get("tool_use_id")
@@ -463,13 +465,14 @@ def turn_summary(turn: list[dict]) -> tuple[bool, bool]:
     def reviewed(b: dict) -> bool:
         return _is_advisor(b) and not _advisor_errored(b) and b.get("id") not in failed
 
-    worked = consulted = False
+    worked = consulted = errored = False
     for blocks in _messages(turn):
         if any(_is_work(b) for b in blocks):
-            worked, consulted = True, False
-        elif any(reviewed(b) for b in blocks):
-            consulted = True
-    return worked, consulted
+            worked, consulted, errored = True, False, False
+        elif any(_is_advisor(b) for b in blocks):
+            ok = any(reviewed(b) for b in blocks)
+            consulted, errored = consulted or ok, not ok
+    return worked, consulted, errored
 
 
 def _read_transcript(path: str) -> list[dict]:
@@ -571,13 +574,17 @@ def on_stop(event: dict) -> None:
     if count >= MAX_STOP_BLOCKS:
         return
     try:
-        worked, consulted = turn_summary(entries[start + 1 :])
+        worked, consulted, errored = turn_summary(entries[start + 1 :])
     except Exception:
         # A transcript the summary can't read is treated as work with no
         # review, so the turn blocks (still capped at MAX_STOP_BLOCKS) rather
         # than ending unchecked through main()'s fail-open.
-        worked, consulted = True, False
+        worked, consulted, errored = True, False, False
     if not worked or consulted:
+        return
+    if count >= 1 and errored:
+        # The advisor itself is failing: end the turn rather than loop on it.
+        _emit({"systemMessage": "Advisor errored; this turn ended unreviewed."})
         return
     if not _record_block(event, entries, start, count + 1) and event.get("stop_hook_active"):
         return
