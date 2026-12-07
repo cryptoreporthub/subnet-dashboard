@@ -879,6 +879,11 @@ READ_ONLY_BASH = [
     "git diff origin/main --stat 2>&1 | tail -n 3",
     "git rev-parse HEAD >/dev/null 2>/dev/null",
     "git ls-remote origin main | cut -f1 | wc -l",
+    'cd /home/user/subnet-dashboard && echo "== PR 1683 ==";'
+    '  gh api repos/cryptoreporthub/subnet-dashboard/pulls/1683 --jq ".title" 2>&1;'
+    ' gh api repos/cryptoreporthub/subnet-dashboard/pulls/1683/files --jq ".[] | .filename" 2>&1'
+    " | head -n 20",
+    'gh api repos/o/r/issues/1/comments --jq ".[] | select(.id>7476035735)" 2>&1; echo done',
 ]
 
 WRITE_BASH = [
@@ -911,6 +916,10 @@ WRITE_BASH = [
     "git log >> out.txt",
     "git log 2>err.txt",
     "cd /x && rm -rf y",
+    "echo ok; rm -rf x",
+    "git status; git -c core.fsmonitor=evil status",
+    "echo a && gh api -X POST repos/o/r/issues/1/comments -F body=@/tmp/x",
+    "git show a:b || rm -rf z",
     "rm -rf build",
     "",
 ]

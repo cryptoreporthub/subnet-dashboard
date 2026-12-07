@@ -124,12 +124,11 @@ def _bash_read_only(tool_input: object) -> bool:
         tokens = list(lexer)
     except ValueError:
         return False
-    if tokens[:1] == ["cd"] and len(tokens) > 3 and tokens[2] == "&&":
-        tokens = tokens[3:]
-    segments: list[list[str]] = [[]]
+    commands: list[list[list[str]]] = [[[]]]  # commands split at ; && ||, each a pipeline of stages
     i = 0
     while i < len(tokens):
         tok, nxt = tokens[i], (tokens[i + 1] if i + 1 < len(tokens) else None)
+        segments = commands[-1]
         if (tok, nxt) in ((">", "/dev/null"), (">&", "1")):
             if segments[-1][-1:] in (["1"], ["2"]):
                 segments[-1].pop()  # the fd number of 2>&1 / 2>/dev/null
@@ -137,18 +136,27 @@ def _bash_read_only(tool_input: object) -> bool:
         elif tok == "|":
             segments.append([])
             i += 1
+        elif tok in (";", "&&", "||"):
+            commands.append([[]])
+            i += 1
         elif tok and set(tok) <= set("();<>|&"):
             return False
         else:
             segments[-1].append(tok)
             i += 1
+    return all(_command_ok(c) for c in commands)
+
+
+def _command_ok(segments: list[list[str]]) -> bool:
     if any(not seg for seg in segments):
         return False
     head, filters = segments[0], segments[1:]
     if head[0] == "git":
         head_ok = _git_ok(head[1:])
+    elif head[0] == "gh":
+        head_ok = _gh_ok(head[1:])
     else:
-        head_ok = head[0] == "gh" and _gh_ok(head[1:])
+        head_ok = head[0] == "echo" or (head[0] == "cd" and len(head) == 2)
     return head_ok and all(_filter_ok(f) for f in filters)
 
 
