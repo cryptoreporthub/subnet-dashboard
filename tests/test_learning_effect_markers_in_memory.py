@@ -43,3 +43,27 @@ def test_in_memory_row_keeps_markers_after_ledger_stamp(ledger, move):
     }
     on_disk = json.loads(ledger.read_text())["resolved"][0]["learning_effects"]
     assert effects == on_disk
+
+
+def test_a_ledger_move_keeps_a_memory_only_indeterminate_mark(ledger):
+    disk = json.loads(ledger.read_text())
+    disk["resolved"][0]["learning_effects"].update(pending=["expert", "signal"], indeterminate=[])
+    ledger.write_text(json.dumps(disk))
+    row = _seeded_row()
+    row["learning_effects"].update(pending=["expert", "signal"], indeterminate=["signal:macd"])
+
+    expired_recovery._move_effect_on_ledger(row, "expert")
+
+    assert row["learning_effects"]["indeterminate"] == ["signal:macd"]
+
+
+def test_an_indeterminate_stamp_keeps_a_memory_only_indeterminate_mark(ledger):
+    disk = json.loads(ledger.read_text())
+    disk["resolved"][0]["learning_effects"].update(pending=["expert", "signal"], indeterminate=[])
+    ledger.write_text(json.dumps(disk))
+    row = _seeded_row()
+    row["learning_effects"].update(pending=["expert", "signal"], indeterminate=["signal:macd"])
+
+    expired_recovery._mark_effect_indeterminate(row, "expert")
+
+    assert sorted(row["learning_effects"]["indeterminate"]) == ["expert", "signal:macd"]

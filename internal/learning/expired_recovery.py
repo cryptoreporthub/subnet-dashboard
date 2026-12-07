@@ -395,7 +395,7 @@ def _move_effect_on_ledger(
     committed = set(result.committed_keys or ())
     if committed and key not in committed:
         raise RuntimeError("learning effect ledger stamp did not include the row key")
-    row["learning_effects"] = deepcopy(effects)
+    adopt_ledger_effects(row, effects)
 
 
 def _mark_effect_indeterminate(row: Dict[str, Any], effect: str, *, allow_missing: bool = False) -> None:
@@ -433,7 +433,7 @@ def _mark_effect_indeterminate(row: Dict[str, Any], effect: str, *, allow_missin
     committed = set(result.committed_keys or ())
     if committed and key not in committed:
         raise RuntimeError("learning effect indeterminate stamp did not include the row key")
-    row["learning_effects"] = deepcopy(effects)
+    adopt_ledger_effects(row, effects)
 
 
 def effect_is_indeterminate(row: Dict[str, Any], effect: str) -> bool:
