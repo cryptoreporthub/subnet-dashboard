@@ -293,8 +293,11 @@ def move_effects_on_ledger(
             # A row that must take an effect stamp counts as found only if it can hold one.
             if key in wanted_keys and (not names or isinstance(effects, dict)):
                 matched.add(key)
-            if warnings and warnings.get(key):
-                candidate["side_effect_warnings"] = list(warnings[key])
+            if warnings and key in warnings:
+                if warnings[key]:
+                    candidate["side_effect_warnings"] = list(warnings[key])
+                else:
+                    candidate.pop("side_effect_warnings", None)
             if not names or not isinstance(effects, dict):
                 continue
             effects["pending"] = [n for n in (effects.get("pending") or []) if n not in names]

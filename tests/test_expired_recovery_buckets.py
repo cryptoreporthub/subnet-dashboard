@@ -62,3 +62,13 @@ def test_sweep_settles_a_receipted_effect_held_by_a_pending_bucket_row(_isolated
     effects = json.loads(_isolated.read_text())["predictions"][0]["learning_effects"]
     assert result["ok"] is True
     assert effects["pending"] == [] and effects["done"] == ["pump"]
+
+
+def test_move_effects_clears_stored_warnings_for_an_empty_warnings_list(_isolated):
+    row = _row()
+    row["side_effect_warnings"] = ["judge_nudge_failed:oracle"]
+    _write(_isolated, predictions=[row])
+
+    expired_recovery.move_effects_on_ledger([], warnings={KEY: []})
+
+    assert "side_effect_warnings" not in json.loads(_isolated.read_text())["predictions"][0]
