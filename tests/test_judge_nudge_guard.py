@@ -35,6 +35,8 @@ class _FileJudge:
             raise RuntimeError("close blew up")
         try:
             book = json.loads(self.book_path.read_text())
+        except FileNotFoundError:
+            return None
         except ValueError as exc:
             raise portfolios.PortfolioUnreadable(str(exc)) from exc
         judge = book[self.name]
@@ -298,6 +300,60 @@ def test_b_never_opened_judges_do_not_block_the_sweep_from_settling_finalize(env
     assert env.calls == ["echo"]
     assert not _receipted("oracle")
     assert expired_recovery.has_effect_receipt(KEY, "finalize")
+
+
+def test_finding1_a_stamped_judge_with_no_position_in_a_readable_book_is_terminal_and_warns(env, caplog):
+    env.positions()
+    env.row(side_effect_warnings=["judge_nudge_failed:oracle"])
+
+    with caplog.at_level("WARNING"):
+        result = expired_recovery.recover_expired_predictions()
+
+    assert result["ok"] is True
+    assert env.calls == []
+    assert not _receipted("oracle")
+    assert expired_recovery.has_effect_receipt(KEY, "finalize")
+    saved = env.saved()
+    assert saved["learning_effects"]["pending"] == []
+    assert "finalize" in saved["learning_effects"]["done"]
+    assert "judge_nudge_failed:oracle" not in (saved.get("side_effect_warnings") or [])
+    warned = [r for r in caplog.records if r.levelname == "WARNING" and "oracle" in r.getMessage()]
+    assert warned, "a stamped judge with no position must log a WARNING that names it"
+
+
+def test_finding1_a_stamped_judge_in_a_missing_book_stays_pending_with_its_warnings(env):
+    assert not env.book.exists()
+    env.row(side_effect_warnings=["judge_nudge_failed:oracle"])
+
+    result = expired_recovery.recover_expired_predictions()
+
+    assert result["ok"] is False
+    assert result["reason"] == "judge_close_incomplete"
+    assert env.calls == []
+    assert not _receipted("oracle")
+    assert not expired_recovery.has_effect_receipt(KEY, "finalize")
+    saved = env.saved()
+    assert saved["learning_effects"]["pending"] == ["finalize"]
+    warnings = saved.get("side_effect_warnings") or []
+    assert "judge_nudge_failed:oracle" in warnings
+    assert "portfolios_unobservable" in warnings
+
+
+def test_finding1_a_stamped_judge_in_an_unreadable_book_stays_pending_with_its_warnings(env):
+    env.book.write_text("{not json")
+    env.row(side_effect_warnings=["judge_nudge_failed:oracle"])
+
+    result = expired_recovery.recover_expired_predictions()
+
+    # The sweep refuses an unreadable book before it runs any effect, so the row is untouched.
+    assert result["ok"] is False
+    assert result["reason"] == "portfolio_unobservable"
+    assert env.calls == []
+    assert not _receipted("oracle")
+    assert not expired_recovery.has_effect_receipt(KEY, "finalize")
+    saved = env.saved()
+    assert saved["learning_effects"]["pending"] == ["finalize"]
+    assert saved["side_effect_warnings"] == ["judge_nudge_failed:oracle"]
 
 
 def test_gemini_repro_q5_a_legacy_retry_grades_with_the_pnl_of_the_closed_position(env, monkeypatch):
