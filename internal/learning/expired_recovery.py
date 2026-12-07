@@ -108,6 +108,34 @@ def _ledger_effect_state(key, effect) -> str:
     return "absent"
 
 
+def _ledger_effects(key) -> Optional[Dict[str, Any]]:
+    """The marker the ledger holds for a row, or None when the ledger has no such row or marker."""
+    from internal.learning.predictions_store import load_predictions, _row_key
+
+    data = load_predictions(fail_closed=True)
+    for row in _both_buckets(data):
+        if isinstance(row, dict) and _row_key(row) == key:
+            effects = row.get("learning_effects")
+            return deepcopy(effects) if isinstance(effects, dict) else None
+    return None
+
+
+def adopt_ledger_effects(row: Dict[str, Any], fresh: Optional[Dict[str, Any]]) -> None:
+    """Replace the row's in-memory marker with the ledger's, under the apply lock.
+
+    A sweep or flush may have marked a sub-effect indeterminate since this row was loaded. An
+    in-memory mark whose ledger write failed is memory-only, so it is kept. A row the ledger
+    does not hold (an inline row, not persisted yet) keeps its own marker.
+    """
+    if not fresh:
+        return
+    memory = row.get("learning_effects")
+    kept = list(memory.get("indeterminate") or []) if isinstance(memory, dict) else []
+    merged = deepcopy(fresh)
+    merged["indeterminate"] = list(dict.fromkeys(list(fresh.get("indeterminate") or []) + kept))
+    row["learning_effects"] = merged
+
+
 class LearningEffectReceiptsUnreadable(Exception):
     """Raised when the effect-receipt journal exists but cannot be read."""
 
@@ -712,6 +740,8 @@ def recover_expired_predictions(
                                 state = "receipted"
                             else:
                                 state = _ledger_effect_state(key, effect)
+                                if state == "pending":
+                                    adopt_ledger_effects(row, _ledger_effects(key))
                         except LearningEffectReceiptsLockTimeout:
                             logger.exception("expired recovery under-lock recheck lock timeout")
                             _note_lock_timeout(row, receipts_timeout=True)

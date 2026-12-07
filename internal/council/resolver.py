@@ -549,6 +549,14 @@ def _run_keyed_effect_once(key: Any, name: str, effect: Any, prediction: Dict[st
                     return True
             except expired_recovery.LearningEffectReceiptsUnreadable:
                 logger.warning("receipts unreadable, running learning effect live key=%s effect=%s", key, name)
+            # A sweep may have settled or marked this effect since the row was loaded. The ledger
+            # is never older than this row: the cycle's stamp was committed before the flush.
+            fresh = expired_recovery._ledger_effects(key)
+            expired_recovery.adopt_ledger_effects(prediction, fresh)
+            if fresh and name in (fresh.get("indeterminate") or []):
+                return False
+            if fresh and name in (fresh.get("done") or []):
+                return True
             try:
                 result = _effect_result(effect())
             except expired_recovery.LearningEffectReceiptsLockTimeout:
