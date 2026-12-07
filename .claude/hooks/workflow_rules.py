@@ -83,11 +83,11 @@ RULES = (
     "pstack skills in ~/.claude/skills.\n"
     "2. Subagents: non-basic tasks (coding, design, debugging, tests, docs, "
     f"multi-file research) go to a Sonnet pstack subagent: the `{WORKER_AGENT}` "
-    "agent (or another agent with model sonnet), in the foreground. Basic tasks "
+    "agent (or another agent with model sonnet). Basic tasks "
     "(a lookup, a git read, a one-line or one-file edit) you do yourself, or "
     "with a haiku subagent (model: haiku). "
-    "Background runs are denied. This overrides poteto mode's "
-    "`run_in_background: true` default.\n"
+    "Background runs are allowed. Check each subagent's result before you push, "
+    "report or merge anything it produced.\n"
     "3. Before you end a turn that did work, call the built-in `advisor` tool "
     "(no parameters; it sees the whole transcript). Do not start the "
     f"`{ADVISOR_AGENT}` agent: it is not the advisor for this repo.\n"
@@ -143,14 +143,6 @@ def subagent_verdict(tool_input: dict) -> str | None:
     model = _field(tool_input, "model").lower()
     # The 1M-context variant runs the same model, so check it as the base name.
     model = model.removesuffix("[1m]")
-    # A background run returns at once and its own steps are sidechain entries
-    # the Stop gate skips: a background advisor would count as a review not yet
-    # done, and a background worker's edits would land after the review.
-    if tool_input.get("run_in_background"):
-        return (
-            "Denied: run subagents in the foreground, so their work is back before "
-            "the turn ends. Several foreground calls in one message still run in parallel."
-        )
     if agent == ADVISOR_AGENT:
         # Not a review on any model: the built-in advisor tool is the reviewer.
         return (

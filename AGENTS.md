@@ -103,7 +103,8 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   `pr-review` and `architect`. In cloud sessions (`CLAUDE_CODE_REMOTE=true`),
   `.claude/hooks/` installs the pstack skills and the Ditto CLI at session start and
   enforces the workflow rules (subagent models, and a built-in `advisor` check before a
-  turn that did work ends). Basic lookups and one-file edits stay with the main
+  turn that did work ends). Subagents may run in the background; check each result
+  before you push, report or merge anything it produced. Basic lookups and one-file edits stay with the main
   session or a Haiku subagent.
 - Merges and deploys need an explicit go from the user. Every PR needs a Gemini
   review of its final head before the merge go-ahead.

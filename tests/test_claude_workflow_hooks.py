@@ -117,9 +117,20 @@ def test_sonnet_1m_variant_is_allowed(model):
     ],
 )
 @pytest.mark.parametrize("background", [False, True])
-def test_only_foreground_subagents_may_launch(tool_input, background):
+def test_background_subagents_may_launch(tool_input, background):
     call = agent_call(**tool_input, **({"run_in_background": True} if background else {}))
-    assert denied(run_hook("subagent", call)) == background
+    assert run_hook("subagent", call) is None
+
+
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"subagent_type": "opus-advisor"},
+        {"subagent_type": "general-purpose", "model": "opus"},
+    ],
+)
+def test_background_does_not_bypass_the_model_gate(tool_input):
+    assert denied(run_hook("subagent", agent_call(**tool_input, run_in_background=True)))
 
 
 @pytest.mark.parametrize("odd", [5, ["opus-advisor"], {}, "whole input"])
