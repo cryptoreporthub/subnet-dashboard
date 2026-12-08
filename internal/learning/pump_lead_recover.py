@@ -398,15 +398,41 @@ def recover_overdue_pump_leads(
     )
     from internal.council.learning_effects import pending_pump_learning, reconcile_pump_learning
 
+    def _learning_counts(
+        before_counts: Optional[Dict[str, int]],
+        after_counts: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, int]:
+        zero = {
+            "applied": 0, "recovered": 0, "indeterminate": 0,
+            "indeterminate_historic": 0, "failed": 0, "busy": 0,
+        }
+        b = before_counts or zero
+        a = after_counts or zero
+        out = {
+            f"learning_{name}": b.get(name, 0) + a.get(name, 0)
+            for name in ("applied", "recovered", "indeterminate", "failed", "busy")
+        }
+        out["learning_indeterminate_historic"] = max(
+            b.get("indeterminate_historic", 0), a.get("indeterminate_historic", 0)
+        )
+        return out
+
+    learning_before: Optional[Dict[str, int]] = None
     try:
         cycle_run_id = str(uuid.uuid4())
         learning_before = (
             reconcile_pump_learning(resolved_path, cycle_run_id=cycle_run_id)
-            if not dry_run else {"applied": 0, "recovered": 0, "indeterminate": 0, "failed": 0, "busy": 0}
+            if not dry_run else {
+                "applied": 0, "recovered": 0, "indeterminate": 0,
+                "indeterminate_historic": 0, "failed": 0, "busy": 0,
+            }
         )
         data = load_predictions(path=resolved_path, fail_closed=True)
     except (PredictionsLedgerUnreadable, OSError) as exc:
-        return {"ok": False, "reason": "ledger_unreadable", "error": str(exc)}
+        err: Dict[str, Any] = {"ok": False, "reason": "ledger_unreadable", "error": str(exc)}
+        if learning_before is not None:
+            err.update(_learning_counts(learning_before))
+        return err
     before = deepcopy(data)
     pending: List[Dict[str, Any]] = list(data.get("predictions") or [])
     resolved: List[Dict[str, Any]] = list(data.get("resolved") or [])
@@ -529,6 +555,7 @@ def recover_overdue_pump_leads(
             "reason": "persist_refused",
             "persist_outcome": persisted.outcome.value,
             "persist_reason": persisted.reason.value if persisted.reason is not None else None,
+            **_learning_counts(learning_before),
         }
     committed = set(persisted.committed_keys)
     committed_grades = [row for row in graded if _row_key(row) in committed]
@@ -545,12 +572,14 @@ def recover_overdue_pump_leads(
             resolved_path, cycle_run_id=cycle_run_id, recovered=False
         )
     except (PredictionsLedgerUnreadable, OSError) as exc:
-        return {**summary, "ok": False, "reason": "learning_reconcile_failed", "error": str(exc)}
-    for name in ("applied", "recovered", "indeterminate", "failed", "busy"):
-        summary[f"learning_{name}"] = learning_before[name] + learning_after[name]
-    summary["learning_indeterminate_historic"] = max(
-        learning_before["indeterminate_historic"], learning_after["indeterminate_historic"]
-    )
+        return {
+            **summary,
+            **_learning_counts(learning_before),
+            "ok": False,
+            "reason": "learning_reconcile_failed",
+            "error": str(exc),
+        }
+    summary.update(_learning_counts(learning_before, learning_after))
     if summary["learning_indeterminate"] or summary["learning_failed"] or summary["learning_busy"]:
         summary["ok"] = False
         summary.setdefault("reason", "learning_incomplete")
