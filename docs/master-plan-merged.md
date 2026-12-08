@@ -305,7 +305,7 @@ Agent B: alert UX + config. Agent A: trigger hooks on indicator/whale/pump signa
 | `docs/research-to-roadmap-merged-plan.md` | Research audit + contracts appendix |
 | `docs/sciweave-answers-phase-j.md` | Phase J peer-reviewed constants |
 | `cursor-agents-communication/concurrent-protocol.md` | Parallel agent rules |
-| `cursor-agents-communication/board.md` | Live STATUS / GATE |
+| The Ditto STATUS post `623f533f-066d-4bb3-91f8-d4ff084c3dd5` | Live STATUS / GATE |
 | `docs/ux-architecture.md` | Subnet Pulse IA |
 | `docs/file-map-and-scope.md` | Original risks |
 | `AGENTS.md` | Agent protocol |

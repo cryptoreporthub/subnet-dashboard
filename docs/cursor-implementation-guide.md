@@ -67,7 +67,7 @@ This is why phases are sequential — not parallel tracks.
 
 ## Rules
 
-1. Read `cursor-agents-communication/board.md` for live status before starting any phase
+1. Read the Ditto STATUS post `623f533f-066d-4bb3-91f8-d4ff084c3dd5` for live status before starting any phase
 2. Update the board with your current task before beginning
 3. Mark tasks complete on the board when done
 4. Do NOT run tasks from a later phase while an earlier phase is in-progress on shared files

@@ -57,20 +57,20 @@ Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](ht
 
 ### Agent coordination
 
-**Post-H-full boot order:** `cursor-agents-communication/board.md` → `cursor-agents-communication/shared-workspace.md` → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.
+**Post-H-full boot order:** `cursor-agents-communication/README.md` → the Ditto STATUS post `623f533f-066d-4bb3-91f8-d4ff084c3dd5`. `cursor-agents-communication/shared-workspace.md` and `master-plan-merged.md` (repo root) are optional historical context, not boot steps. Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.
 
 **Before any other rebuild work**, read the live board from Ditto using **both** search and the official artifact (do not use artifact-only — it can lag the thread):
 
 1. **`search_memories`** query: `"Cursor Agents Communication"` (and optionally `"subnet-dashboard agent coordination"`).
 2. Read the **newest** result whose body contains **`STATUS`** / **`GATE`** / **`main=`** — obey gate lines (e.g. do not start slice N while gated).
-3. **`fetch_memories`** ids: **`["f93f7202"]`** — official board memory + attached `cursor-agents-communication.md` (protocol, slice queue). If step 2 conflicts with the artifact, trust the **newer timestamp** or an explicit gate-clear post.
+3. **`fetch_memories`** ids: **`["623f533f-066d-4bb3-91f8-d4ff084c3dd5"]`** — official board memory + attached `cursor-agents-communication.md` (protocol, slice queue). If step 2 conflicts with the artifact, trust the **newer timestamp** or an explicit gate-clear post.
 4. Optional precision: **`search_subjects`** `"Cursor Agents Communication"` → subject **`2a29897f`**, then **`search_memories_in_subjects`** with query `"STATUS main gate slice"`.
 5. Repo mirror (may be stale): `docs/cursor-agents-communication.md`. Dedicated graph: `cursor-agents-communication-fd6d30`.
 
 **After every merge or slice decision**, update **both** surfaces (keep them in sync):
 
 1. **`save_memory`** — short STATUS post (`main=<sha>`, slice done/in progress, open PRs) with `source: cursor-agents-communication`.
-2. **`update_memory`** memoryId **`f93f7202`** — refresh STATUS SNAPSHOT + your agent log on the artifact body/attachment.
+2. **`update_memory`** memoryId **`623f533f-066d-4bb3-91f8-d4ff084c3dd5`** — refresh STATUS SNAPSHOT + your agent log on the artifact body/attachment.
 
 **Do not ask the user to relay messages** between agents. One Ditto post is enough; do not copy-paste the board into the other agent's chat.
 

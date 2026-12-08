@@ -10,7 +10,7 @@ SOURCE-OF-TRUTH DOCS (read before starting)
 - docs/IMPLEMENTATION_PLAN.md  -> agreed split; A3 and A4 are Cursor-owned
 - docs/GITHUB_TOOLING.md       -> security posture context
 - docs/cursor-implementation-guide.md -> your own workflow (board, commit-per-task, pytest)
-- docs/cursor-agents-communication/board.md -> live status
+- The Ditto STATUS post 623f533f-066d-4bb3-91f8-d4ff084c3dd5 -> live status
 
 SHARED REFERENCE BLOCK (prepend to both prompts)
 ------------------------------------------------
@@ -26,7 +26,7 @@ CONFLICT NOTE: cursor-implementation-guide.md lists "Fix X-Frame-Options invalid
 rewrite server.py (>12k chars), so per IMPLEMENTATION_PLAN.md A3 it is YOURS. The plan
 supersedes that one line.
 
-WORKFLOW: update docs/cursor-agents-communication/board.md before starting; commit per task;
+WORKFLOW: read live status from the Ditto STATUS post 623f533f-066d-4bb3-91f8-d4ff084c3dd5 before starting; commit per task;
 run pytest + python -m pytest tests/test_smoke.py before marking done; request human review.
 
 ==========================================================

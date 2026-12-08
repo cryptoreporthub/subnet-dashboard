@@ -26,7 +26,7 @@ LOCKED SLICE ORDER (do not reorder, do not skip):
     K3-2 merge  ->  K3-2b data wire  ->  USER PHONE SIGN-OFF  ->  K3-3 ...
 You own K3-2 merge and K3-2b. You do NOT own K3-3 yet. STOP after P2 (see STOP GATE).
 
-WORKFLOW: update docs/cursor-agents-communication/board.md before starting; commit per
+WORKFLOW: read live status from the Ditto STATUS post 623f533f-066d-4bb3-91f8-d4ff084c3dd5 before starting; commit per
 task; run pytest + python -m pytest tests/test_smoke.py before marking done; CI gates 1-8
 must stay green (GATE 5 skipped is normal for docs-only).
 
@@ -102,7 +102,7 @@ CONSTRAINTS:
   the dpick.shortlist key exists with correct types (list, int netuids, float/int conviction).
 
 Commit: feat(learning): wire dpick.shortlist into /api/mindmap/summary (K3-2b)
-Board: update docs/cursor-agents-communication/board.md.
+Board: post to the Ditto STATUS memory 623f533f-066d-4bb3-91f8-d4ff084c3dd5.
 
 ====================================================================
 STOP GATE — USER PHONE SIGN-OFF

@@ -49,7 +49,7 @@
 | **Plan** | `cursor-agents-communication/s21-living-brain-plan.md` |
 | **Next** | L14 full visual share card · §22 TBD |
 
-> Repo mirror may lag Ditto. Trust `cursor-agents-communication/STATUS.md` + `board.md` in git.
+> Repo mirror may lag Ditto. Trust the Ditto STATUS post `623f533f-066d-4bb3-91f8-d4ff084c3dd5`.
 
 ## Slice queue
 

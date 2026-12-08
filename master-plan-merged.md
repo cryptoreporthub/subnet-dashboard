@@ -1,3 +1,5 @@
+> **Historical snapshot, not live.** Live status is the Ditto STATUS post 623f533f-066d-4bb3-91f8-d4ff084c3dd5.
+
 # Subnet Dashboard Master Plan
 
 **Last updated:** 2026-07-16T09:15:00Z  

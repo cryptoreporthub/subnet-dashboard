@@ -4,7 +4,7 @@ Git mirror of the live coordination board. **Read these files from the repo** �
 
 ## Read order (Cursor Cloud agents + Ditto)
 
-1. **`board.md`** — current STATUS, gates, branches, PRs
+1. **The Ditto STATUS post `623f533f-066d-4bb3-91f8-d4ff084c3dd5`** — current STATUS, gates, branches, PRs
 2. **`shared-workspace.md`** — handoff order, workspace ready rules
 3. **`master-plan-merged.md`** (repo root) — short phase order
 4. **`docs/master-plan-merged.md`** — extended contracts (§9 = Phase L)
@@ -12,10 +12,10 @@ Git mirror of the live coordination board. **Read these files from the repo** �
 
 Legacy sprint history: **`concurrent-protocol.md`** (J ∥ H-thin — superseded for H-full/L split).
 
-Do **not** use `fetch_memories(["f93f7202"])` for board state this sprint.
+Read **`fetch_memories(["623f533f-066d-4bb3-91f8-d4ff084c3dd5"])`** for STATUS this sprint.
 
 ## Update after every PR open/merge
 
-Edit **`board.md`** on your branch before merge (or immediate follow-up commit).
+Update the Ditto STATUS post **`623f533f-066d-4bb3-91f8-d4ff084c3dd5`** after merge.
 
 > Older plans and handoffs here may cite `model-guide.md` or `.cursor/rules/subagent-models.mdc`. Both were deleted on 2026-12-04; treat those citations as history.

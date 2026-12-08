@@ -1,6 +1,6 @@
 # Subnet Dashboard Coordination Board
 
-> **Historical Aug 5 coordination snapshot — do not delete.** Live STATUS/GATE for this sprint is maintained in this file (`board.md`) — see `README.md` read order (item 1), and `docs/master-plan-merged.md` ("Live STATUS / GATE"); legacy `concurrent-protocol.md` (§9) is superseded for current work. The former `mission-control-log.md` mirror is retired; its contents remain in git history.
+> **Snapshot, not live.** Table as of 2026-08-03 (main 7b07b64). Live STATUS is the Ditto STATUS post 623f533f-066d-4bb3-91f8-d4ff084c3dd5. Do not add live STATUS to this file.
 
 **Last updated:** 2026-08-05T19:05:00Z  
 **main:** `7b07b64` (#844–#847 merged) · **Phase 3 CSS purge:** **DONE** — `ui-legacy.css` stub; `ui.css` sole spine  
