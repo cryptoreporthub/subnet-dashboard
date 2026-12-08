@@ -23,7 +23,6 @@ DITTO_LOGIN = "ditto-code[bot]"
 OWNER_APP_ALLOWLIST = frozenset({"antigravity-for-github"})
 
 _HEX = "0123456789abcdef"
-_FENCE = "```"
 _STALE = re.compile(r"\A\s*<details>\s*<summary>Stale comment</summary>", re.DOTALL)
 _VERDICT_PREFIX = re.compile(r"(?i)^verdict\s*:\s*")
 _OWNER_LINE = re.compile(
@@ -122,12 +121,17 @@ def _match_word(
     return None, rest
 
 
+def _is_fence(line: str) -> bool:
+    stripped = line.strip()
+    return stripped.startswith("```") or stripped.startswith("~~~")
+
+
 def _visible_lines(body: str) -> list[str]:
     visible: list[str] = []
     fenced = False
     for line in (body or "").splitlines():
         stripped = line.strip()
-        if stripped.startswith(_FENCE):
+        if _is_fence(stripped):
             fenced = not fenced
             continue
         if fenced or stripped.startswith(">"):
@@ -214,11 +218,7 @@ def _owner_comment(
     first = _first_nonblank(body)
     failures: list[tuple[str, str]] = []
     found = None
-    if (
-        first
-        and not first.strip().startswith(_FENCE)
-        and not first.strip().startswith(">")
-    ):
+    if first and not _is_fence(first) and not first.strip().startswith(">"):
         parsed = _parse_owner_line(first, head)
         if parsed and parsed[0] == "other-sha":
             return None, []
@@ -391,28 +391,6 @@ def _apply_bot(picks, unparseable, item, head) -> None:
             picks[role] = _Pick(stamp, item_id, Verdict.BLOCK)
 
 
-def _apply_bot_comment(picks, item, head) -> None:
-    """A comment has no commit_id. Count it only when the verdict SHA is the head."""
-    login = _login(item)
-    body = item.get("body") or ""
-    parsed = (
-        _parse_cursor_body(body, head)
-        if login == CURSOR_LOGIN
-        else _parse_ditto_body(body, head)
-    )
-    if not parsed or parsed[0] != "verdict" or len(parsed) < 3:
-        return
-    sha = parsed[2]
-    if not sha or not _sha_binds(sha, head):
-        return
-    role = "cursor" if login == CURSOR_LOGIN else "ditto"
-    stamp = _stamp(item)
-    item_id = int(item.get("id") or 0)
-    current = picks.get(role)
-    if current is None or (stamp, item_id) >= (current.stamp, current.item_id):
-        picks[role] = _Pick(stamp, item_id, parsed[1])
-
-
 def evaluate(
     items: list[dict], head_sha: str, head_committed_at: str | None = None
 ) -> Result:
@@ -452,15 +430,12 @@ def evaluate(
         if _stale(body):
             continue
         commit_id = item.get("commit_id")
-        if commit_id:
-            if not _commit_is_head(commit_id, head):
-                continue
-            state = (item.get("state") or "").upper()
-            if not body.strip() and state in {"APPROVED", "COMMENTED"}:
-                continue
-            _apply_bot(picks, unparseable, item, head)
+        if not commit_id or not _commit_is_head(commit_id, head):
             continue
-        _apply_bot_comment(picks, item, head)
+        state = (item.get("state") or "").upper()
+        if not body.strip() and state in {"APPROVED", "COMMENTED"}:
+            continue
+        _apply_bot(picks, unparseable, item, head)
     return _finish(head, picks, unparseable, not_first)
 
 

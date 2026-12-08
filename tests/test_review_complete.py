@@ -135,6 +135,13 @@ def test_verdict_inside_a_code_fence_does_not_count():
     assert result.conclusion != "failure"
 
 
+def test_tilde_fence_hides_a_verdict_the_same_way_as_a_backtick_fence():
+    body = f"~~~\nREPLIT: PASS @ {HEAD}\n~~~\n"
+    result = RC.evaluate([comment(body)], HEAD)
+    assert "replit" not in result.verdicts
+    assert result.conclusion != "failure"
+
+
 def test_other_login_does_not_count():
     result = RC.evaluate(
         [comment(f"REPLIT: PASS @ {HEAD}", login="someone-else")],
@@ -780,34 +787,62 @@ def test_block_without_a_sha_is_sticky():
     assert last.verdicts["cursor"] == "PASS"
 
 
-def test_bot_issue_comments_bind_by_the_verdict_sha():
-    """Item 3. A comment with no commit_id counts only when its SHA is the head."""
-    cursor_hit = comment(f"VERDICT: PASS @ {HEAD}", login="cursor[bot]", id=20)
-    assert "commit_id" not in cursor_hit
-    assert RC.evaluate([cursor_hit], HEAD).verdicts["cursor"] == "PASS"
+def test_bot_issue_comment_naming_the_head_does_not_count():
+    """A Cursor or Ditto verdict counts only from a PR review at the head."""
+    cursor_comment = comment(f"VERDICT: PASS @ {HEAD}", login="cursor[bot]", id=20)
+    assert "commit_id" not in cursor_comment
+    cursor = RC.evaluate(
+        [
+            comment(f"REPLIT: PASS @ {HEAD}", id=1),
+            comment(f"GEMINI: PASS @ {HEAD}", id=2),
+            review(
+                login="ditto-code[bot]",
+                state="APPROVED",
+                body=f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->",
+                id=4,
+            ),
+            cursor_comment,
+        ],
+        HEAD,
+    )
+    assert cursor.conclusion == "in_progress"
+    assert "cursor" not in cursor.verdicts
+    assert "waiting on: cursor" in cursor.title
 
-    cursor_miss = comment(f"VERDICT: BLOCK @ {OLD}", login="cursor[bot]", id=21)
-    missed = RC.evaluate([cursor_miss], HEAD)
-    assert "cursor" not in missed.verdicts
-    assert missed.conclusion == "in_progress"
-    assert missed.title == "waiting on: replit, gemini, cursor, ditto"
-
-    ditto_hit = comment(
+    ditto_comment = comment(
         f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->",
         login="ditto-code[bot]",
         id=22,
     )
-    assert RC.evaluate([ditto_hit], HEAD).verdicts["ditto"] == "PASS"
-
-    ditto_miss = comment(
-        f"<!-- ditto-review-verdict:v1:REQUEST_CHANGES:{OLD} -->",
-        login="ditto-code[bot]",
-        id=23,
+    ditto = RC.evaluate(
+        [
+            comment(f"REPLIT: PASS @ {HEAD}", id=1),
+            comment(f"GEMINI: PASS @ {HEAD}", id=2),
+            review(body=f"VERDICT: PASS @ {HEAD}", id=3),
+            ditto_comment,
+        ],
+        HEAD,
     )
-    missed = RC.evaluate([ditto_miss], HEAD)
-    assert "ditto" not in missed.verdicts
-    assert missed.conclusion == "in_progress"
-    assert "waiting on:" in missed.title
+    assert ditto.conclusion == "in_progress"
+    assert "ditto" not in ditto.verdicts
+    assert "waiting on: ditto" in ditto.title
+
+
+def test_ci_gates_matches_the_owner_parser_and_keeps_the_removed_table():
+    text = (REPO / "docs" / "ci-gates.md").read_text(encoding="utf-8")
+    assert "## Removed (2026-07-24)" in text
+    assert (
+        "| `ci-check.yml` | Duplicated contract tests under a second workflow name |"
+        in text
+    )
+    assert (
+        "| `phase-k.yml` | Eight gates with overlap (duplicate health/subnets), "
+        "non-blocking lint theater, GATE 7/8 no-ops |" in text
+    )
+    assert "full 40-hex head SHA after `@`" in text
+    assert "7 to 40 hex SHA that is a prefix of the head" not in text
+    assert "`@` or `at` both count" not in text
+    assert "review.commit_id" in text
 
 
 def test_gemini_block_is_not_counted_as_waiting():

@@ -19,6 +19,13 @@ The runtime step does not call `GET /version`. The app still serves `/version`.
 
 An exit 124 from the hydration step counts as a pass only when the output has a `[0-9]+ passed` line and none of `[0-9]+ failed`, `[0-9]+ error`, `[0-9]+ errors`, `ERROR collecting`, or a `FAILED ` line. A timeout after a failed test stays a failure.
 
+## Removed (2026-07-24)
+
+| Old workflow | Why removed |
+|--------------|-------------|
+| `ci-check.yml` | Duplicated contract tests under a second workflow name |
+| `phase-k.yml` | Eight gates with overlap (duplicate health/subnets), non-blocking lint theater, GATE 7/8 no-ops |
+
 ## `main` deploy path
 
 [`.github/workflows/fly.yml`](../.github/workflows/fly.yml) runs only on `workflow_dispatch`. Push-to-main deploy was disabled after the 2026-08-19 incident. Deploy Guard (static checks plus the endpoint contract) still runs inside that dispatch, before `flyctl deploy`.
@@ -48,7 +55,7 @@ The evaluator maps one internal result, `PASS`, `PASS-WITH-NITS`, or `BLOCK`. `P
 | `PASS-WITH-NITS`, `PASS WITH NIT`, `PASS WITH NITS`, `APPROVED WITH NITS` | pass with nits |
 | `BLOCK`, `CHANGES REQUESTED`, `ISSUES FOUND`, `REVISE`, `MODIFY`, `FAIL` | block |
 
-Replit and Gemini bind on a 7 to 40 hex SHA that is a prefix of the head. `@` or `at` both count. Backticks around the SHA count. A trailing period counts. A known word with a SHA that is shorter than 7 characters or not hex is an unparseable verdict line, which fails the check.
+Replit and Gemini bind on the full 40-hex head SHA after `@`. `at` does not count, and a 7-character prefix does not count. Backticks around the SHA count. A trailing period counts.
 
 Cursor (`cursor[bot]`) and Ditto (`ditto-code[bot]`) bind on `review.commit_id` equal to the head. When the Cursor `VERDICT:` line or the Ditto `ditto-review-verdict:v1:<ACTION>:<SHA>` marker also carries a SHA, that SHA must be a 7 to 40 hex prefix of the head. A marker for an older SHA is not a verdict at the head. The newest head-bound verdict wins. An older SHA cannot mask one at the head.
 
