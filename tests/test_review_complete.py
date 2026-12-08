@@ -1029,3 +1029,125 @@ def test_ci_gates_verdict_examples_match_the_parser():
             role = "gemini" if "GEMINI" in example.upper() else "replit"
         result = RC.evaluate([item], HEAD)
         assert result.verdicts.get(role) == expected, row
+
+
+def test_owner_line_without_a_sha_is_ignored_before_the_head():
+    """A no-SHA owner line counts only after the head commit."""
+    head_at = "2026-12-02T00:00:00Z"
+    old = comment(
+        "GEMINI: waiting on CI",
+        id=8,
+        created_at="2026-12-01T00:00:00Z",
+    )
+    result = RC.evaluate(
+        passes() + [old],
+        HEAD,
+        head_committed_at=head_at,
+    )
+    assert result.verdicts["gemini"] == "PASS"
+    assert "unparseable" not in result.title
+    assert result.conclusion == "success"
+
+    late = comment(
+        "GEMINI: waiting on CI",
+        id=9,
+        created_at="2026-12-03T00:00:00Z",
+    )
+    failed = RC.evaluate([late], HEAD, head_committed_at=head_at)
+    assert failed.conclusion == "failure"
+    assert failed.verdicts.get("gemini") != "PASS"
+
+
+def test_owner_role_and_verdict_words_are_case_insensitive():
+    blocked = RC.evaluate(
+        [comment(f"REPLIT: PASS @ {HEAD}\nreplit: block @ {HEAD} oops\n")],
+        HEAD,
+    )
+    assert blocked.verdicts["replit"] == "BLOCK"
+    assert blocked.conclusion == "failure"
+
+    passed = RC.evaluate([comment(f"gemini: pass @ {HEAD}\n")], HEAD)
+    assert passed.verdicts["gemini"] == "PASS"
+
+
+def test_newer_head_review_without_a_verdict_clears_an_older_pass():
+    """The newest head review with no verdict leaves that role pending."""
+    cases = (
+        (
+            "cursor",
+            "cursor[bot]",
+            f"VERDICT: PASS @ {HEAD}",
+            "```\n" f"VERDICT: PASS @ {HEAD}\n",
+        ),
+        (
+            "ditto",
+            "ditto-code[bot]",
+            f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->",
+            "```\n" f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->\n",
+        ),
+    )
+    for role, login, older_body, fence in cases:
+        items = [
+            comment(f"REPLIT: PASS @ {HEAD}", id=1),
+            comment(f"GEMINI: PASS @ {HEAD}", id=2),
+            review(
+                login=login,
+                body=older_body,
+                id=10,
+                submitted_at="2026-12-01T00:00:00Z",
+                state="COMMENTED",
+            ),
+            review(
+                login=login,
+                body=fence,
+                id=11,
+                submitted_at="2026-12-02T00:00:00Z",
+                state="COMMENTED",
+            ),
+        ]
+        if role == "cursor":
+            items.append(
+                review(
+                    login="ditto-code[bot]",
+                    state="APPROVED",
+                    body=f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->",
+                    id=12,
+                )
+            )
+        else:
+            items.append(review(body=f"VERDICT: PASS @ {HEAD}", id=12))
+        result = RC.evaluate(items, HEAD)
+        assert role not in result.verdicts, role
+        assert result.conclusion == "in_progress", role
+        assert f"{role}: newest review has no verdict" in result.title, role
+        assert result.conclusion != "success"
+
+
+def test_ditto_marker_is_only_a_case_insensitive_comment_line():
+    low = review(
+        login="ditto-code[bot]",
+        state="COMMENTED",
+        body=f"<!-- ditto-review-verdict:v1:approve:{HEAD} -->\n",
+    )
+    assert RC.evaluate([low], HEAD).verdicts["ditto"] == "PASS"
+
+    quoted = review(
+        login="ditto-code[bot]",
+        state="COMMENTED",
+        body=f"See <!-- ditto-review-verdict:v1:APPROVE:{HEAD} --> in the note.\n",
+    )
+    result = RC.evaluate([quoted], HEAD)
+    assert "ditto" not in result.verdicts
+
+
+def test_fence_with_an_info_string_hides_a_verdict():
+    bodies = (
+        "```text\n" f"VERDICT: PASS @ {HEAD}\n" "```\n",
+        "~~~python\n" f"VERDICT: PASS @ {HEAD}\n" "~~~\n",
+    )
+    for body in bodies:
+        items = passes()
+        items[2] = review(body=body, state="COMMENTED", id=3)
+        result = RC.evaluate(items, HEAD)
+        assert "cursor" not in result.verdicts, body
+        assert result.conclusion != "success"

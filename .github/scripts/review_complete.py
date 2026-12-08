@@ -27,19 +27,23 @@ _STALE = re.compile(r"\A\s*<details>\s*<summary>Stale comment</summary>", re.DOT
 _VERDICT_PREFIX = re.compile(r"(?i)^verdict\s*:\s*")
 _OWNER_LINE = re.compile(
     r"^(REPLIT|GEMINI)\s*:\s*(PASS|PASS-WITH-NITS|BLOCK)\s*@\s*"
-    r"([0-9a-fA-F]{40})\.?\s*$"
+    r"([0-9a-fA-F]{40})\.?\s*$",
+    re.IGNORECASE,
 )
-_OWNER_PREFIX = re.compile(r"^(REPLIT|GEMINI)\s*:")
+_OWNER_PREFIX = re.compile(r"^(REPLIT|GEMINI)\s*:", re.IGNORECASE)
 _CURSOR_LINE = re.compile(r"(?i)^VERDICT\s*:\s*(.*)$")
 _EVIDENCE_PREFIX = re.compile(r"(?i)^verdict evidence line:\s*")
 _DITTO_MARKER = re.compile(
-    r"^<!--\s*ditto-review-verdict:v1:([A-Za-z_]+):([0-9a-fA-F]{7,40})\s*-->$"
+    r"^<!--\s*ditto-review-verdict:v1:([A-Za-z_]+):([0-9a-fA-F]{7,40})\s*-->$",
+    re.IGNORECASE,
 )
 _DITTO_BLOCK_NO_SHA = re.compile(
-    r"^<!--\s*ditto-review-verdict:v1:REQUEST_CHANGES\s*-->$"
+    r"^<!--\s*ditto-review-verdict:v1:REQUEST_CHANGES\s*-->$",
+    re.IGNORECASE,
 )
+# Own-line HTML comment only. A marker quoted mid-sentence does not count.
 _DITTO_LOOSE = re.compile(
-    r"ditto-review-verdict:v1:([A-Za-z_]+)(?::([0-9a-fA-F]{7,40}))?",
+    r"^<!--\s*ditto-review-verdict:v1:([A-Za-z_]+)(?::([0-9a-fA-F]{7,40}))?.*?-->\s*$",
     re.IGNORECASE,
 )
 # After the verdict word, a Cursor line may carry an optional parenthetical,
@@ -217,7 +221,7 @@ def _parse_owner_line(line: str, head: str) -> tuple:
             return (
                 "verdict",
                 matched.group(1).lower(),
-                _OWNER_VERDICT[matched.group(2)],
+                _OWNER_VERDICT[matched.group(2).upper()],
                 sha,
             )
         return ("other-sha",)
@@ -228,7 +232,10 @@ def _parse_owner_line(line: str, head: str) -> tuple:
 
 def _bare_block(line: str) -> bool:
     text = _strip_md(line).strip()
-    return re.fullmatch(r"(REPLIT|GEMINI)\s*:\s*BLOCK\.?", text) is not None
+    return (
+        re.fullmatch(r"(REPLIT|GEMINI)\s*:\s*BLOCK\.?", text, re.IGNORECASE)
+        is not None
+    )
 
 
 def _owner_line_action(text: str, head: str, stamp, head_committed_at) -> tuple:
@@ -241,6 +248,10 @@ def _owner_line_action(text: str, head: str, stamp, head_committed_at) -> tuple:
     sha = _sha_in(text)
     if sha and not _sha_binds(sha, head) and not _mentions_head(text, head):
         return ("ignore",)
+    # No SHA at all: only a comment newer than the head, or a missing head time.
+    if not sha and not _mentions_head(text, head):
+        if not _bare_block_counts(stamp, head_committed_at):
+            return ("ignore",)
     parsed = _parse_owner_line(text, head)
     if parsed and parsed[0] == "verdict":
         return ("verdict", parsed[1], parsed[2], parsed[3])
@@ -367,14 +378,14 @@ def _parse_ditto_body(body: str, head: str) -> tuple:
     head_block = False
     for line in _visible_lines(body):
         text = line.strip()
-        if "ditto-review-verdict:" not in text:
-            continue
         if _DITTO_BLOCK_NO_SHA.match(text):
             chosen = ("verdict", Verdict.BLOCK, None)
             head_block = True
             continue
         matched = _DITTO_MARKER.match(text)
-        loose = _DITTO_LOOSE.search(text)
+        loose = _DITTO_LOOSE.match(text)
+        if matched is None and loose is None:
+            continue
         action = ""
         sha = None
         if matched:
@@ -431,7 +442,7 @@ def _stale(body: str) -> bool:
 class _Pick:
     stamp: str
     item_id: int
-    verdict: Verdict
+    verdict: Verdict | None
 
 
 def _apply_bot(picks, unparseable, item, head) -> None:
@@ -448,18 +459,16 @@ def _apply_bot(picks, unparseable, item, head) -> None:
     if parsed and parsed[0] == "unparseable":
         unparseable.append(parsed[1])
         return
+    verdict = None
     if parsed and parsed[0] == "verdict":
         verdict = parsed[1]
         if state == "CHANGES_REQUESTED" or verdict is Verdict.BLOCK:
             verdict = Verdict.BLOCK
-        current = picks.get(role)
-        if current is None or (stamp, item_id) >= (current.stamp, current.item_id):
-            picks[role] = _Pick(stamp, item_id, verdict)
-        return
-    if state == "CHANGES_REQUESTED":
-        current = picks.get(role)
-        if current is None or (stamp, item_id) >= (current.stamp, current.item_id):
-            picks[role] = _Pick(stamp, item_id, Verdict.BLOCK)
+    elif state == "CHANGES_REQUESTED":
+        verdict = Verdict.BLOCK
+    current = picks.get(role)
+    if current is None or (stamp, item_id) >= (current.stamp, current.item_id):
+        picks[role] = _Pick(stamp, item_id, verdict)
 
 
 def evaluate(
@@ -513,18 +522,25 @@ def evaluate(
 def _finish(
     head: str, picks: dict[str, _Pick], unparseable: list[str], not_first: bool
 ) -> Result:
-    verdicts = {role: pick.verdict.value for role, pick in picks.items()}
+    active = {
+        role: pick for role, pick in picks.items() if pick.verdict is not None
+    }
+    cleared = [
+        role for role in ROLES if picks.get(role) and picks[role].verdict is None
+    ]
+    verdicts = {role: pick.verdict.value for role, pick in active.items()}
     blocking = [
         role
         for role in ROLES
-        if picks.get(role) and picks[role].verdict is Verdict.BLOCK
+        if active.get(role) and active[role].verdict is Verdict.BLOCK
     ]
-    waiting = [role for role in ROLES if role not in picks]
+    waiting = [role for role in ROLES if role not in active]
     nits = [
         role
         for role in ROLES
-        if picks.get(role) and picks[role].verdict is Verdict.PASS_WITH_NITS
+        if active.get(role) and active[role].verdict is Verdict.PASS_WITH_NITS
     ]
+    reasons = [f"{role}: newest review has no verdict" for role in cleared]
     parts: list[str] = []
     if unparseable:
         parts.append("unparseable verdict line")
@@ -538,6 +554,8 @@ def _finish(
     elif waiting:
         conclusion = "in_progress"
         title = "waiting on: " + ", ".join(waiting)
+        if reasons:
+            title = title + "; " + "; ".join(reasons)
     else:
         conclusion = "success"
         title = "review-complete"
