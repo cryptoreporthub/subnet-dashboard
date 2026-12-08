@@ -402,22 +402,29 @@ def recover_overdue_pump_leads(
         before_counts: Optional[Dict[str, int]],
         after_counts: Optional[Dict[str, int]] = None,
     ) -> Dict[str, int]:
-        zero = {
-            "applied": 0, "recovered": 0, "indeterminate": 0,
-            "indeterminate_historic": 0, "failed": 0, "busy": 0,
-        }
-        b = before_counts or zero
+        if before_counts is None:
+            return {}
+        keys = (
+            "applied", "recovered", "indeterminate",
+            "indeterminate_historic", "failed", "busy",
+        )
+        # Terminal transitions sum across completed passes. Point-in-time failed/busy
+        # come from the last completed pass (pass 2 when it ran, else pass 1).
         if after_counts is None:
-            return {f"learning_{name}": b.get(name, 0) for name in zero}
+            return {f"learning_{name}": before_counts.get(name, 0) for name in keys}
         return {
-            "learning_applied": b.get("applied", 0) + after_counts.get("applied", 0),
-            "learning_recovered": b.get("recovered", 0) + after_counts.get("recovered", 0),
-            "learning_indeterminate": b.get("indeterminate", 0) + after_counts.get("indeterminate", 0),
+            "learning_applied": before_counts.get("applied", 0) + after_counts.get("applied", 0),
+            "learning_recovered": before_counts.get("recovered", 0) + after_counts.get("recovered", 0),
+            "learning_indeterminate": before_counts.get("indeterminate", 0) + after_counts.get("indeterminate", 0),
             "learning_failed": after_counts.get("failed", 0),
             "learning_busy": after_counts.get("busy", 0),
+            # reconcile_pump_learning counts rows marked indeterminate in pass 1 as
+            # indeterminate_historic in pass 2 (internal/council/learning_effects.py,
+            # around lines 78-80); subtract pass-1 transitions so they are not
+            # reported as both new and historic on the same call.
             "learning_indeterminate_historic": max(
-                b.get("indeterminate_historic", 0),
-                after_counts.get("indeterminate_historic", 0) - b.get("indeterminate", 0),
+                before_counts.get("indeterminate_historic", 0),
+                after_counts.get("indeterminate_historic", 0) - before_counts.get("indeterminate", 0),
             ),
         }
 
@@ -431,8 +438,7 @@ def recover_overdue_pump_leads(
         data = load_predictions(path=resolved_path, fail_closed=True)
     except (PredictionsLedgerUnreadable, OSError) as exc:
         err: Dict[str, Any] = {"ok": False, "reason": "ledger_unreadable", "error": str(exc)}
-        if learning_before is not None:
-            err.update(_learning_counts(learning_before))
+        err.update(_learning_counts(learning_before))
         return err
     before = deepcopy(data)
     pending: List[Dict[str, Any]] = list(data.get("predictions") or [])

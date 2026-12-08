@@ -422,6 +422,34 @@ def test_new_indeterminate_in_before_is_not_also_historic(tmp_path, monkeypatch)
     assert result["learning_indeterminate_historic"] == 0
 
 
+def test_new_and_preexisting_indeterminate_counted_across_two_calls(tmp_path, monkeypatch):
+    def row(row_id, key, state):
+        return {
+            "id": row_id, "netuid": 1, "status": "resolved", "outcome": "hit", "correct": True,
+            "learning": {
+                "key": key, "kind": "pump", "state": state,
+                "owner": {"boot_id": "dead-boot", "cycle_run_id": "old"},
+                "done": [], "warnings": [],
+            },
+        }
+
+    path = tmp_path / "predictions.json"
+    path.write_text(json.dumps({
+        "predictions": [],
+        "resolved": [row("pump-1", "k1", "indeterminate"), row("pump-2", "k2", "claimed")],
+        "stats": {},
+    }))
+    monkeypatch.setattr(price_reference, "_load_cache", lambda *_a, **_kw: {})
+    monkeypatch.setattr(pump_lead_recover, "update_pump_horizon_outcomes", lambda *_a, **_kw: 0)
+    first = pump_lead_recover.recover_overdue_pump_leads(path=str(path), hydrate=False)
+    assert first["learning_indeterminate"] == 1
+    assert first["learning_indeterminate_historic"] == 1
+    second = pump_lead_recover.recover_overdue_pump_leads(path=str(path), hydrate=False)
+    assert second["learning_indeterminate"] == 0
+    assert second["learning_indeterminate_historic"] == 2
+    assert second["ok"] is True
+
+
 def test_dry_run_ledger_unreadable_reports_no_learning_counts(tmp_path, monkeypatch):
     path = tmp_path / "predictions.json"
     path.write_text(json.dumps({"predictions": [], "resolved": [], "stats": {}}))
