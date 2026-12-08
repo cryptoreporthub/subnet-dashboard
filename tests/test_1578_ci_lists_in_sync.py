@@ -23,33 +23,33 @@ GATED_ONLY = {
 
 
 TEST_PATH = r"tests/test_[\w]+\.py"
-COMMAND = re.compile(r"^\s*(exec )?python -m pytest -q \\$")
+PYTEST_CALL = 'python -m pytest --rootdir=. -c /dev/null -o pythonpath="$ROOT" -q \\'
+COMMAND = re.compile(rf"^\s*(exec )?{re.escape(PYTEST_CALL)}$")
 ARGUMENT = re.compile(rf"^\s*({TEST_PATH})(::\w+)?( \\)?$")
-FORWARD_ARGS = '"$@"'
 JUNIT_ARG = "--junitxml=reports/unit1-junit.xml \\"
 
 
 def _command_block(text):
     """The backslash-continued pytest command, exactly as the shell reads it.
 
-    The first line must be exactly 'python -m pytest -q \\' (the script may prefix
-    'exec'), and every line after it must be one bare test path, until the first line
-    that does not end in a backslash. Anything else is rejected: a comment, a flag such
-    as --co or -k, a node id, a quoted path, or a wrapper. In bash a comment on a
+    The first line must be exactly PYTEST_CALL (the script may prefix 'exec'), and
+    every line after it must be one bare test path, until the first line that does not
+    end in a backslash. Anything else is rejected: a comment, a flag such as --co or
+    -k, a node id, a quoted path, a forwarded "$@", or a wrapper. In bash a comment on a
     continuation line ends the command there, so a commented last argument is silently
     not run, and flags change which tests run without changing which paths are listed.
     """
     lines = text.splitlines()
     starts = [i for i, line in enumerate(lines) if COMMAND.match(line)]
-    assert starts, "no 'python -m pytest -q \\' command line found"
-    assert len(starts) == 1, "more than one 'python -m pytest -q \\' command line"
+    assert starts, "no pinned pytest command line found"
+    assert len(starts) == 1, "more than one pinned pytest command line"
     index = starts[0]
     block = [lines[index]]
     while block[-1].endswith("\\") and index + 1 < len(lines):
         index += 1
         line = lines[index]
         assert "#" not in line, f"comment inside the pytest argument list: {line.strip()!r}"
-        assert ARGUMENT.match(line) or line.strip() in (FORWARD_ARGS, JUNIT_ARG), (
+        assert ARGUMENT.match(line) or line.strip() == JUNIT_ARG, (
             f"unexpected content in the pytest argument list: {line.strip()!r}"
         )
         block.append(line)
@@ -160,20 +160,20 @@ def test_an_inline_comment_after_an_argument_fails_the_guard():
 
 
 def test_a_comment_on_the_pytest_line_itself_fails_the_guard():
-    broken = _gated().replace("python -m pytest -q \\", "python -m pytest -q  # slice \\", 1)
+    broken = _gated().replace(PYTEST_CALL, PYTEST_CALL.replace("-q \\", "-q  # slice \\"), 1)
     assert broken != _gated()
-    with pytest.raises(AssertionError, match="no 'python -m pytest -q"):
+    with pytest.raises(AssertionError, match="no pinned pytest command line"):
         _pytest_arguments(broken)
 
 
 @pytest.mark.parametrize(
     "mutate",
     [
-        lambda t: t.replace("python -m pytest -q \\", "python -m pytest -q --co \\", 1),
-        lambda t: t.replace("python -m pytest -q \\", "python -m pytest -q -k nothing \\", 1),
-        lambda t: t.replace("python -m pytest -q \\", "true || python -m pytest -q \\", 1),
-        lambda t: t.replace("python -m pytest -q \\", "echo python -m pytest -q \\", 1),
-        lambda t: t.replace("python -m pytest -q \\", "python -m pytest -q ; true \\", 1),
+        lambda t: t.replace(PYTEST_CALL, PYTEST_CALL.replace("-q \\", "-q --co \\"), 1),
+        lambda t: t.replace(PYTEST_CALL, PYTEST_CALL.replace("-q \\", "-q -k nothing \\"), 1),
+        lambda t: t.replace(PYTEST_CALL, "true || " + PYTEST_CALL, 1),
+        lambda t: t.replace(PYTEST_CALL, "echo " + PYTEST_CALL, 1),
+        lambda t: t.replace(PYTEST_CALL, PYTEST_CALL.replace("-q \\", "-q ; true \\"), 1),
     ],
     ids=["--co", "-k", "true-or", "echo", "semicolon"],
 )
@@ -221,7 +221,7 @@ def test_a_space_after_a_backslash_fails_the_guard():
 
 def test_a_second_pytest_command_line_fails_the_guard():
     with pytest.raises(AssertionError, match="more than one"):
-        _pytest_arguments(_gated() + "\npython -m pytest -q \\\n  tests/test_x.py\n")
+        _pytest_arguments(_gated() + "\n" + PYTEST_CALL + "\n  tests/test_x.py\n")
 
 
 def _missing_files(paths):
@@ -246,9 +246,10 @@ SCRIPT_PREAMBLE = [
     'cd "$ROOT"',
     "export DISABLE_BACKGROUND_SCANS=1",
     "python scripts/check_score_snapshot_seed.py",
+    "unset PYTEST_ADDOPTS PYTEST_PLUGINS",
     "rm -f reports/unit1-junit.xml",
 ]
-SCRIPT_COMMAND = "exec python -m pytest -q \\"
+SCRIPT_COMMAND = "exec " + PYTEST_CALL
 SCRIPT_JUNIT = "  --junitxml=reports/unit1-junit.xml \\"
 SCRIPT_FORBIDDEN = re.compile(r"\bexit\b|\|\||set\s+\+|\btrap\b|\bsource\b|^\s*\.\s", re.MULTILINE)
 
@@ -278,7 +279,7 @@ def test_the_real_script_passes_the_pin():
 SCRIPT_BYPASSES = {
     "exit-0-before-pytest": (lambda t: t.replace(SCRIPT_COMMAND + "\n", "exit 0\n" + SCRIPT_COMMAND + "\n", 1), "forbidden"),
     "no-set-euo-pipefail": (lambda t: t.replace("set -euo pipefail\n", "", 1), "preamble"),
-    "no-exec": (lambda t: t.replace(SCRIPT_COMMAND, "python -m pytest -q \\", 1), "exactly"),
+    "no-exec": (lambda t: t.replace(SCRIPT_COMMAND, PYTEST_CALL, 1), "exactly"),
     "set-plus-e": (lambda t: t.replace("set -euo pipefail\n", "set -euo pipefail\nset +e\n", 1), "forbidden"),
     "or-true-after-seed-check": (lambda t: t.replace("seed.py\n", "seed.py || true\n", 1).replace("check_score_snapshot_seed.py\n", "check_score_snapshot_seed.py || true\n", 1), "forbidden"),
     "trap": (lambda t: t.replace("set -euo pipefail\n", "set -euo pipefail\ntrap 'exit 0' EXIT\n", 1), "forbidden"),
@@ -287,6 +288,9 @@ SCRIPT_BYPASSES = {
     "no-rm-of-stale-junit": (lambda t: t.replace("rm -f reports/unit1-junit.xml\n", "", 1), "preamble"),
     "junit-written-elsewhere": (lambda t: t.replace("--junitxml=reports/unit1-junit.xml", "--junitxml=/dev/null", 1), "junit line"),
     "no-junit-flag": (lambda t: t.replace(SCRIPT_JUNIT + "\n", "", 1), "junit line"),
+    "forwards-script-args": (lambda t: t.replace("tests/test_graded_chat.py\n", 'tests/test_graded_chat.py \\\n  "$@"\n', 1), "unexpected content"),
+    "no-unset-of-pytest-env": (lambda t: t.replace("unset PYTEST_ADDOPTS PYTEST_PLUGINS\n", "", 1), "preamble"),
+    "no-null-config": (lambda t: t.replace(" -c /dev/null", "", 1), "exactly"),
     "second-env-export": (lambda t: t.replace("export DISABLE_BACKGROUND_SCANS=1\n", "export DISABLE_BACKGROUND_SCANS=1\nexport PYTEST_ADDOPTS=--co\n", 1), "preamble"),
 }
 
@@ -332,7 +336,7 @@ EXPECTED_WORKFLOW = {
                 },
                 {
                     "name": "Unit 1 test count",
-                    "run": "python scripts/check_unit1_count.py reports/unit1-junit.xml",
+                    "run": "python -P scripts/check_unit1_count.py reports/unit1-junit.xml",
                 },
             ],
         }
@@ -381,19 +385,21 @@ def test_a_flow_style_spelling_of_the_same_workflow_passes_the_guard():
         ('          DISABLE_BACKGROUND_SCANS: "1"\n', '          DISABLE_BACKGROUND_SCANS: "1"\n          PYTEST_ADDOPTS: --co\n'),
         ("permissions:\n", 'env:\n  PYTEST_ADDOPTS: "-k nothing"\n\npermissions:\n'),
         ("bash scripts/gated_unit1_pytest.sh", "bash scripts/gated_unit1_pytest.sh || true"),
-        ("python scripts/check_unit1_count.py reports/unit1-junit.xml", "python scripts/check_unit1_count.py reports/unit1-junit.xml || true"),
-        ("python scripts/check_unit1_count.py reports/unit1-junit.xml", "python scripts/check_unit1_count.py /dev/null"),
+        ("python -P scripts/check_unit1_count.py reports/unit1-junit.xml", "python -P scripts/check_unit1_count.py reports/unit1-junit.xml || true"),
+        ("python -P scripts/check_unit1_count.py reports/unit1-junit.xml", "python -P scripts/check_unit1_count.py /dev/null"),
         ("      - name: Unit 1 test count\n", "      - name: Unit 1 test count\n        if: false\n"),
         ("      - name: Unit 1 test count\n", "      - name: Unit 1 test count\n        continue-on-error: true\n"),
         ("pip install pytest httpx pyyaml", "pip install pytest httpx"),
+        ("python -P scripts/check_unit1_count.py", "python scripts/check_unit1_count.py"),
     ],
     ids=[
         "pr-branches", "push-branches",
         "trailing-comment-extra-ignore", "job-if-false", "step-if-false",
         "step-continue-on-error", "job-continue-on-error",
         "step-pytest-addopts", "workflow-pytest-addopts",
-        "script-or-true", "pyyaml-not-installed",
-        "count-step-or-true", "count-step-wrong-file", "count-step-if-false", "count-step-continue-on-error",
+        "script-or-true", "count-step-or-true",
+        "count-step-wrong-file", "count-step-if-false", "count-step-continue-on-error",
+        "pyyaml-not-installed", "count-step-without-dash-p",
     ],
 )
 def test_a_workflow_edit_that_can_disable_the_gate_fails_the_guard(old, new):
@@ -483,11 +489,13 @@ def test_a_node_id_is_allowed_only_on_the_paths_the_script_narrows_on_purpose():
 PYTEST_STEERING = re.compile(r"addopts|collect_ignore|pytest_collection_modifyitems|pytest_plugins")
 
 
-# Early warning only: a string search cannot cover every pytest setting (pytest.toml,
-# python_functions, a pytest_configure hook that sets config.option.keyword). The
-# enforcement is scripts/check_unit1_count.py, which counts what ran from the junit file.
+# The gate runs pytest with -c /dev/null, so pytest.ini, pyproject.toml and the like
+# cannot steer it. A conftest.py still loads, so this reads only the root and tests/
+# conftest files, as an early warning. A string search cannot cover every hook (a
+# pytest_pyfunc_call that skips test bodies passes it): scripts/check_unit1_count.py
+# counts what ran from the junit file, and conftest hooks are left to PR review.
 def test_no_pytest_config_or_conftest_steers_collection():
-    candidates = [ROOT / n for n in ("pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "conftest.py")]
+    candidates = [ROOT / "conftest.py"]
     candidates += sorted((ROOT / "tests").rglob("conftest.py"))
     steering = {
         str(p.relative_to(ROOT)): PYTEST_STEERING.findall(p.read_text(encoding="utf-8"))
@@ -501,7 +509,7 @@ def test_no_pytest_config_or_conftest_steers_collection():
 
 CHECKER = ROOT / "scripts/check_unit1_count.py"
 CHECKER_SHA256 = "62cab1ac3e943be28184de57d064aa774be2ff0f0b1018a12b3e033bb1836676"
-COUNT_STEP = {"name": "Unit 1 test count", "run": "python scripts/check_unit1_count.py reports/unit1-junit.xml"}
+COUNT_STEP = {"name": "Unit 1 test count", "run": "python -P scripts/check_unit1_count.py reports/unit1-junit.xml"}
 
 
 def test_the_count_step_is_the_last_step_of_the_job():
