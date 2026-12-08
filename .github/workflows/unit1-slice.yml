@@ -38,3 +38,5 @@ jobs:
           DISABLE_BACKGROUND_SCANS: "1"
         run: |
           bash scripts/gated_unit1_pytest.sh
+      - name: Unit 1 test count
+        run: python scripts/check_unit1_count.py reports/unit1-junit.xml

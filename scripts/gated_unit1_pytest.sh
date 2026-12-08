@@ -5,7 +5,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 export DISABLE_BACKGROUND_SCANS=1
 python scripts/check_score_snapshot_seed.py
+rm -f reports/unit1-junit.xml
 exec python -m pytest -q \
+  --junitxml=reports/unit1-junit.xml \
   tests/test_soul_map_io.py \
   tests/test_soul_map_io_failure.py \
   tests/test_endpoint_contract.py \

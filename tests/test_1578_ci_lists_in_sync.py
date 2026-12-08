@@ -26,6 +26,7 @@ TEST_PATH = r"tests/test_[\w]+\.py"
 COMMAND = re.compile(r"^\s*(exec )?python -m pytest -q \\$")
 ARGUMENT = re.compile(rf"^\s*({TEST_PATH})(::\w+)?( \\)?$")
 FORWARD_ARGS = '"$@"'
+JUNIT_ARG = "--junitxml=reports/unit1-junit.xml \\"
 
 
 def _command_block(text):
@@ -48,7 +49,7 @@ def _command_block(text):
         index += 1
         line = lines[index]
         assert "#" not in line, f"comment inside the pytest argument list: {line.strip()!r}"
-        assert ARGUMENT.match(line) or line.strip() == FORWARD_ARGS, (
+        assert ARGUMENT.match(line) or line.strip() in (FORWARD_ARGS, JUNIT_ARG), (
             f"unexpected content in the pytest argument list: {line.strip()!r}"
         )
         block.append(line)
@@ -245,8 +246,10 @@ SCRIPT_PREAMBLE = [
     'cd "$ROOT"',
     "export DISABLE_BACKGROUND_SCANS=1",
     "python scripts/check_score_snapshot_seed.py",
+    "rm -f reports/unit1-junit.xml",
 ]
 SCRIPT_COMMAND = "exec python -m pytest -q \\"
+SCRIPT_JUNIT = "  --junitxml=reports/unit1-junit.xml \\"
 SCRIPT_FORBIDDEN = re.compile(r"\bexit\b|\|\||set\s+\+|\btrap\b|\bsource\b|^\s*\.\s", re.MULTILINE)
 
 
@@ -259,6 +262,9 @@ def _script_guard(text):
     assert lines[:n] == SCRIPT_PREAMBLE, f"script preamble differs from the pinned lines: {lines[:n]}"
     assert lines[n:n + 1] == [SCRIPT_COMMAND], (
         f"the pytest call must be exactly {SCRIPT_COMMAND!r} right after the preamble"
+    )
+    assert lines[n + 1:n + 2] == [SCRIPT_JUNIT], (
+        f"the junit line must be exactly {SCRIPT_JUNIT!r} right after the pytest call"
     )
     block = _command_block(text)
     _pytest_arguments(text)
@@ -278,6 +284,9 @@ SCRIPT_BYPASSES = {
     "trap": (lambda t: t.replace("set -euo pipefail\n", "set -euo pipefail\ntrap 'exit 0' EXIT\n", 1), "forbidden"),
     "source": (lambda t: t.replace("export DISABLE_BACKGROUND_SCANS=1\n", "source /dev/null\nexport DISABLE_BACKGROUND_SCANS=1\n", 1), "forbidden"),
     "command-after-the-list": (lambda t: t + "echo done\n", "unexpected|lines after"),
+    "no-rm-of-stale-junit": (lambda t: t.replace("rm -f reports/unit1-junit.xml\n", "", 1), "preamble"),
+    "junit-written-elsewhere": (lambda t: t.replace("--junitxml=reports/unit1-junit.xml", "--junitxml=/dev/null", 1), "junit line"),
+    "no-junit-flag": (lambda t: t.replace(SCRIPT_JUNIT + "\n", "", 1), "junit line"),
     "second-env-export": (lambda t: t.replace("export DISABLE_BACKGROUND_SCANS=1\n", "export DISABLE_BACKGROUND_SCANS=1\nexport PYTEST_ADDOPTS=--co\n", 1), "preamble"),
 }
 
@@ -321,6 +330,10 @@ EXPECTED_WORKFLOW = {
                     "env": {"DISABLE_BACKGROUND_SCANS": "1"},
                     "run": "bash scripts/gated_unit1_pytest.sh\n",
                 },
+                {
+                    "name": "Unit 1 test count",
+                    "run": "python scripts/check_unit1_count.py reports/unit1-junit.xml",
+                },
             ],
         }
     },
@@ -330,8 +343,8 @@ EXPECTED_WORKFLOW = {
 def _workflow_guard(workflow):
     """Parse the workflow as YAML and require the exact pinned document.
 
-    The job is the checkout, setup-python, the dependency install and one call to the
-    pinned script. Parsing resolves quoting, flow style, anchors and aliases, so any
+    The job is the checkout, setup-python, the dependency install, one call to the
+    pinned script and the count check on the junit file it writes. Parsing resolves quoting, flow style, anchors and aliases, so any
     added key, step, shell, defaults, env or inline command changes the parsed value.
     """
     doc = yaml.safe_load(workflow)
@@ -368,6 +381,10 @@ def test_a_flow_style_spelling_of_the_same_workflow_passes_the_guard():
         ('          DISABLE_BACKGROUND_SCANS: "1"\n', '          DISABLE_BACKGROUND_SCANS: "1"\n          PYTEST_ADDOPTS: --co\n'),
         ("permissions:\n", 'env:\n  PYTEST_ADDOPTS: "-k nothing"\n\npermissions:\n'),
         ("bash scripts/gated_unit1_pytest.sh", "bash scripts/gated_unit1_pytest.sh || true"),
+        ("python scripts/check_unit1_count.py reports/unit1-junit.xml", "python scripts/check_unit1_count.py reports/unit1-junit.xml || true"),
+        ("python scripts/check_unit1_count.py reports/unit1-junit.xml", "python scripts/check_unit1_count.py /dev/null"),
+        ("      - name: Unit 1 test count\n", "      - name: Unit 1 test count\n        if: false\n"),
+        ("      - name: Unit 1 test count\n", "      - name: Unit 1 test count\n        continue-on-error: true\n"),
         ("pip install pytest httpx pyyaml", "pip install pytest httpx"),
     ],
     ids=[
@@ -376,6 +393,7 @@ def test_a_flow_style_spelling_of_the_same_workflow_passes_the_guard():
         "step-continue-on-error", "job-continue-on-error",
         "step-pytest-addopts", "workflow-pytest-addopts",
         "script-or-true", "pyyaml-not-installed",
+        "count-step-or-true", "count-step-wrong-file", "count-step-if-false", "count-step-continue-on-error",
     ],
 )
 def test_a_workflow_edit_that_can_disable_the_gate_fails_the_guard(old, new):
@@ -406,7 +424,8 @@ def _mutated_workflow(change):
 
 
 def _last_step(doc):
-    return doc["jobs"]["unit1-slice"]["steps"][-1]
+    """The step that runs the gate script (the count check follows it)."""
+    return doc["jobs"]["unit1-slice"]["steps"][-2]
 
 
 def _prefix_run(prefix, suffix=""):
@@ -430,6 +449,7 @@ WORKFLOW_BYPASSES = {
     "workflow-defaults-shell": (lambda doc: doc.update(defaults=SHELL_TRUE), "workflow-level defaults"),
     "job-defaults-shell": (_set_job_key("defaults", SHELL_TRUE), "job-level defaults"),
     "step-shell": (lambda doc: _last_step(doc).update(shell="true {0}"), "overrides the shell"),
+    "count-step-removed": (lambda doc: doc["jobs"]["unit1-slice"]["steps"].pop(), "assert"),
     "earlier-step-writes-pytest-addopts": (
         lambda doc: doc["jobs"]["unit1-slice"]["steps"].insert(
             0, {"run": 'echo "PYTEST_ADDOPTS=--co" >> "$GITHUB_ENV"'}
@@ -463,6 +483,9 @@ def test_a_node_id_is_allowed_only_on_the_paths_the_script_narrows_on_purpose():
 PYTEST_STEERING = re.compile(r"addopts|collect_ignore|pytest_collection_modifyitems|pytest_plugins")
 
 
+# Early warning only: a string search cannot cover every pytest setting (pytest.toml,
+# python_functions, a pytest_configure hook that sets config.option.keyword). The
+# enforcement is scripts/check_unit1_count.py, which counts what ran from the junit file.
 def test_no_pytest_config_or_conftest_steers_collection():
     candidates = [ROOT / n for n in ("pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "conftest.py")]
     candidates += sorted((ROOT / "tests").rglob("conftest.py"))
@@ -472,3 +495,23 @@ def test_no_pytest_config_or_conftest_steers_collection():
         if p.is_file()
     }
     assert {k: v for k, v in steering.items() if v} == {}
+
+
+# --- the count check: what actually ran is counted outside pytest ---------------------
+
+CHECKER = ROOT / "scripts/check_unit1_count.py"
+CHECKER_SHA256 = "62cab1ac3e943be28184de57d064aa774be2ff0f0b1018a12b3e033bb1836676"
+COUNT_STEP = {"name": "Unit 1 test count", "run": "python scripts/check_unit1_count.py reports/unit1-junit.xml"}
+
+
+def test_the_count_step_is_the_last_step_of_the_job():
+    assert yaml.safe_load(_workflow())["jobs"]["unit1-slice"]["steps"][-1] == COUNT_STEP
+
+
+def test_the_checker_is_the_pinned_file():
+    """Lowering MIN_PASSED or weakening a check changes the hash: that edit is visible in review."""
+    import hashlib
+
+    text = CHECKER.read_text(encoding="utf-8")
+    assert "MIN_PASSED = 1005\n" in text
+    assert hashlib.sha256(CHECKER.read_bytes()).hexdigest() == CHECKER_SHA256
