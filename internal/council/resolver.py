@@ -7,7 +7,7 @@ weights, atomic ledger resolution, and dedupe before resolve.
 
 from __future__ import annotations
 
-import copy
+import enum
 import json
 import logging
 import math
@@ -45,14 +45,35 @@ from internal.council.price_reference import (
     resolver_hydration_budget,
 )
 from internal.council.watchdog import check_resolver_watchdog
-from internal.council.weights import load_weights, nudge_impact_strength, nudge_signal_weight, save_weights
+from internal.council.weights import (
+    SoulMapWriteRefused,
+    load_weights,
+    nudge_impact_strength,
+    nudge_signal_weight,
+    save_weights,
+)
 from internal.indicators.price_fetcher import gecko_cache_entry_usable
 
 try:
+    from internal.judges.portfolios import all_portfolios
+    from internal.judges.postmortems import normalize_prediction_id
     from internal.judges.tracker import on_prediction_resolved
 except Exception:  # pragma: no cover
+    logger.exception("judges unavailable: resolver continues without judge close or postmortems")
+
     def on_prediction_resolved(*_args, **_kwargs):
         return {}
+
+    def all_portfolios():
+        return {}
+
+    def normalize_prediction_id(raw):
+        if raw is None or isinstance(raw, bool):
+            return None
+        if isinstance(raw, str):
+            stripped = raw.strip()
+            return stripped or None
+        return str(raw).strip() or None
 
 try:
     from internal.council import scenario_memory
@@ -224,6 +245,22 @@ def _in_replay_mode() -> bool:
     return _replay_mode.get()
 
 
+class EffectResult(enum.Enum):
+    """What one learning effect did. Only APPLIED may be receipted as done."""
+
+    APPLIED = "applied"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+def _effect_result(value: Any) -> EffectResult:
+    # An effect that returns nothing (a stub) ran to completion.
+    return value if isinstance(value, EffectResult) else EffectResult.APPLIED
+
+
+_JUDGE_NUDGE_FAILED = "judge_nudge_failed:"
+
+
 class _LearningDeferral:
     """Learning effects queued behind one ledger save.
 
@@ -237,6 +274,8 @@ class _LearningDeferral:
         self.judge_nudge: Dict[Any, bool] = {}
         # Side-effect warnings the finalize effect reported after the save, by row key.
         self.warnings: Dict[Any, List[str]] = {}
+        # The grade-time indicator signals each row's scenario effect was queued with, by row key.
+        self.scenario_signals: Dict[Any, Dict[str, Any]] = {}
         self.impact_value: Optional[float] = None
 
 
@@ -291,9 +330,11 @@ def _stamp_deferred_learning_pending(deferral: Optional[_LearningDeferral], rows
         names = queued.get(key)
         if names:
             # live and judge_nudge let the sweep replay finalize and pump as they were queued.
-            stamp_learning_effects_pending(
-                row, names, {"live": True, "judge_nudge": bool(deferral.judge_nudge.get(key, False))}
-            )
+            # scenario_signals lets it replay the scenario effect with the signals it was graded with.
+            extras: Dict[str, Any] = {"live": True, "judge_nudge": bool(deferral.judge_nudge.get(key, False))}
+            if deferral.scenario_signals.get(key):
+                extras["scenario_signals"] = dict(deferral.scenario_signals[key])
+            stamp_learning_effects_pending(row, names, extras)
 
 
 def _impact_tier(prediction: Dict[str, Any]) -> Optional[str]:
@@ -336,7 +377,7 @@ def _stage_impact_strength(prediction: Dict[str, Any], correct: bool, deferral: 
 
 def _apply_impact_guarded(
     prediction: Dict[str, Any], correct: bool, staged: Optional[float] = None
-) -> None:
+) -> EffectResult:
     if staged is not None:
         # Clear the staged value. The nudge stamps the applied value only when it applies,
         # so a field still None afterwards means nothing was applied.
@@ -344,8 +385,8 @@ def _apply_impact_guarded(
     # The check and the write sit under the release guard, as before, so an abandon waits for both.
     with _cycle_persist_guard_safe():
         if _cycle_writes_revoked_safe():
-            return
-        _nudge_impact_strength(prediction, correct)
+            return EffectResult.SKIPPED
+        nudged = _effect_result(_nudge_impact_strength(prediction, correct))
     # Deferred rows only: the saved copy is the staged value. Log when the applied
     # value differs, which happens when an earlier same-tier row was skipped or a
     # concurrent writer moved the soul map. The trail carries the applied value.
@@ -357,6 +398,7 @@ def _apply_impact_guarded(
                 prediction.get("id"),
                 staged,
             )
+            return EffectResult.FAILED
         elif abs(float(applied) - float(staged)) > 1e-4:
             logger.warning(
                 "impact staged value differs from applied row=%s staged=%s applied=%s",
@@ -364,6 +406,7 @@ def _apply_impact_guarded(
                 staged,
                 applied,
             )
+    return EffectResult.FAILED if nudged is not EffectResult.APPLIED else EffectResult.APPLIED
 
 
 def _stage_or_run_impact(prediction: Dict[str, Any], correct: bool) -> None:
@@ -399,10 +442,28 @@ def _drop_queued_after(mark: Optional[Tuple[int, Optional[float]]]) -> None:
     deferral.impact_value = mark[1]
 
 
-def _finalize_effects_deferred(prediction: Dict[str, Any], *, apply_judge_nudge: bool) -> None:
+# Finalize warning policy. Retryable: a judge close or nudge did not happen, and a later
+# replay can redo it, so finalize stays pending. Best effort (every other warning):
+# record_prediction_resolved, emit_prediction_resolved, pick_history_finalize. These sinks have
+# nothing for a replay to repair, so they are stamped on the row and never fail finalize.
+# ``postmortem_error`` is best effort too: it stays in the judge summary and never becomes a warning.
+_RETRYABLE_FINALIZE_WARNINGS = frozenset({"on_prediction_resolved", "portfolios_unobservable"})
+
+
+def _finalize_result(warnings: List[str]) -> EffectResult:
+    """SKIPPED when a revoke may have cut the sinks short (it is one-way), FAILED on a retryable warning."""
+    if _cycle_writes_revoked_safe():
+        return EffectResult.SKIPPED
+    if any(w in _RETRYABLE_FINALIZE_WARNINGS or w.startswith(_JUDGE_NUDGE_FAILED) for w in warnings):
+        return EffectResult.FAILED
+    return EffectResult.APPLIED
+
+
+def _finalize_effects_deferred(prediction: Dict[str, Any], *, apply_judge_nudge: bool) -> EffectResult:
     warnings = _finalize_effects(prediction, apply_judge_nudge=apply_judge_nudge)
+    result = _finalize_result(warnings)
     if not warnings:
-        return
+        return result
     if _learning_deferral.get() is None:
         # Immediate caller (replay, regrade): the row is not saved yet, so stamp it as before.
         prediction["side_effect_warnings"] = warnings
@@ -420,18 +481,27 @@ def _finalize_effects_deferred(prediction: Dict[str, Any], *, apply_judge_nudge:
             prediction.get("id"),
             warnings,
         )
+    return result
 
 
-def _adapt_pump_calibration(prediction: Dict[str, Any]) -> None:
+def _adapt_pump_calibration(prediction: Optional[Dict[str, Any]] = None) -> EffectResult:
     # ponytail: calibration I/O under guard delays abandon (same trade-off as _save_json).
     with _cycle_persist_guard_safe():
-        if not _cycle_writes_revoked_safe():
-            try:
-                from internal.learning.pump_calibration import maybe_adapt_after_resolve
+        if _cycle_writes_revoked_safe():
+            return EffectResult.SKIPPED
+        try:
+            from internal.learning.pump_calibration import maybe_adapt_after_resolve
 
+            if prediction is not None:
                 maybe_adapt_after_resolve(prediction=prediction)
-            except Exception:
-                pass
+            else:
+                maybe_adapt_after_resolve()
+        except Exception:
+            logger.warning(
+                "pump calibration failed id=%s", (prediction or {}).get("id"), exc_info=True
+            )
+            return EffectResult.FAILED
+    return EffectResult.APPLIED
 
 
 class _FlushStopped(Exception):
@@ -467,7 +537,8 @@ def _run_keyed_effect_once(key: Any, name: str, effect: Any, prediction: Dict[st
     receipt is rechecked under the same lock the sweep holds while it applies an effect.
     An unreadable journal does not stop the effect. The sweep applies nothing while the
     journal is unreadable, so running it now cannot double-apply, and the failed receipt
-    write marks it indeterminate.
+    write marks it indeterminate. A judge or signal nudge is the exception: it checks its own
+    receipt first and fails closed, so its effect stays pending.
     """
     from internal.learning import expired_recovery
 
@@ -478,15 +549,26 @@ def _run_keyed_effect_once(key: Any, name: str, effect: Any, prediction: Dict[st
                     return True
             except expired_recovery.LearningEffectReceiptsUnreadable:
                 logger.warning("receipts unreadable, running learning effect live key=%s effect=%s", key, name)
+            # A sweep may have settled or marked this effect since the row was loaded. The ledger
+            # is never older than this row: the cycle's stamp was committed before the flush.
+            fresh = expired_recovery._ledger_effects(key)
+            expired_recovery.adopt_ledger_effects(prediction, fresh)
+            if expired_recovery.effect_is_indeterminate(prediction, name):
+                return False
+            if fresh and name in (fresh.get("done") or []):
+                return True
             try:
-                effect()
+                result = _effect_result(effect())
+            except expired_recovery.LearningEffectReceiptsLockTimeout:
+                raise
             except Exception:
                 logger.exception("deferred resolver learning effect failed")
                 return False
-            # A normal return counts as applied. An effect that swallows its own error, or
-            # that skips itself because a revoke landed after the flush's own check, also
-            # returns normally, so it is receipted as done and never retried. Fixing that
-            # needs every effect to report applied or skipped.
+            if result is not EffectResult.APPLIED:
+                # Skipped (a revoke landed) or failed: no receipt, so the marker stays pending.
+                if result is EffectResult.FAILED:
+                    logger.warning("learning effect failed, left pending key=%s effect=%s", key, name)
+                return False
             return _write_receipt_for_applied_effect(key, name, prediction)
     except (
         expired_recovery.LearningEffectApplyLockTimeout,
@@ -617,7 +699,7 @@ def _load_json(path: str, default: Any, *, fail_closed: bool = False) -> Any:
                 path,
                 checked.error or "",
             )
-            return copy.deepcopy(default) if isinstance(default, dict) else default
+            return deepcopy(default) if isinstance(default, dict) else default
         return default
 
     now = datetime.now(timezone.utc)
@@ -882,7 +964,7 @@ def _nudge_attributed_expert(
     correct: bool,
     capture: Optional[CaptureResult] = None,
     stamped_expert: Optional[str] = None,
-) -> Optional[str]:
+) -> EffectResult:
     """Nudge the same expert that was stamped. Call only after a successful persist."""
     from internal.council.signal_expert import expert_for_replay_row
     from internal.learning.evidence import evidence_population
@@ -898,9 +980,13 @@ def _nudge_attributed_expert(
     )
     if nudge_expert and not _skip_council_learning(prediction):
         with _cycle_persist_guard_safe():
-            if not _cycle_writes_revoked_safe():
+            if _cycle_writes_revoked_safe():
+                return EffectResult.SKIPPED
+            try:
                 _nudge_weights(bool(correct), nudge_expert, capture=capture)
-    return nudge_expert
+            except SoulMapWriteRefused:
+                return EffectResult.FAILED
+    return EffectResult.APPLIED
 
 
 def _stamp_and_nudge_expert(
@@ -908,15 +994,15 @@ def _stamp_and_nudge_expert(
     *,
     correct: bool,
     capture: Optional[CaptureResult] = None,
-) -> Tuple[Optional[str], Optional[str]]:
+) -> Tuple[Optional[str], EffectResult]:
     """Stamp rich attribution on the row; nudge the SAME attributed expert so
     attribution stamping and weight nudging stay in agreement (fixes quant
     sink / dark_horse starvation where legacy string normalization diverged)."""
     stamped_expert, _expert_source = _stamp_expert_attribution(prediction)
-    nudge_expert = _nudge_attributed_expert(
+    result = _nudge_attributed_expert(
         prediction, correct=bool(correct), capture=capture, stamped_expert=stamped_expert
     )
-    return stamped_expert, nudge_expert
+    return stamped_expert, result
 
 
 def _nudge_weights(
@@ -945,7 +1031,7 @@ def _nudge_weights(
         extra = {"band": capture.band, "capture": capture.capture_capped}
 
     before = float(load_weights().get(expert, 1.0))
-    after = nudge_expert(expert, nudge_correct, scale=scale)
+    after = nudge_expert(expert, nudge_correct, scale=scale, raise_on_refused=True)
     if after is None:
         return
     try:
@@ -1276,7 +1362,7 @@ def _record_scenario_outcome(
     *,
     rsi_signal: Any = None,
     volume_signal: Any = None,
-) -> None:
+) -> EffectResult:
     # The grade-time signals are removed from the row right after grading, so a deferred
     # caller passes them in. Callers that pass nothing read them from the row, as before.
     if rsi_signal is None:
@@ -1284,7 +1370,7 @@ def _record_scenario_outcome(
     if volume_signal is None:
         volume_signal = prediction.get("_volume_signal")
     if prediction.get("outcome") in {"duplicate", "expired", "ungradeable"}:
-        return
+        return EffectResult.APPLIED
     try:
         features = {
             "direction": prediction.get("direction"),
@@ -1318,7 +1404,7 @@ def _record_scenario_outcome(
         }
         with _cycle_persist_guard_safe():
             if _cycle_writes_revoked_safe():
-                return
+                return EffectResult.SKIPPED
             scenario = scenario_memory.record_outcome(
                 name=prediction.get("name", "unknown"),
                 outcome="correct" if correct else "wrong",
@@ -1336,7 +1422,9 @@ def _record_scenario_outcome(
             except Exception:
                 pass
     except Exception:
-        pass
+        logger.warning("scenario outcome failed id=%s", prediction.get("id"), exc_info=True)
+        return EffectResult.FAILED
+    return EffectResult.APPLIED
 
 
 def _snapshot_is_thin(snap: Any) -> bool:
@@ -1410,6 +1498,7 @@ def atomic_finalize_resolution(
     resolved_at: str,
     price_meta: Optional[Dict[str, Any]] = None,
     apply_judge_nudge: bool = True,
+    allow_no_stamp_fallback: bool = False,
 ) -> Dict[str, Any]:
     """J3: one event updates prediction, judges, and trace."""
     _finalize_row_fields(
@@ -1421,9 +1510,25 @@ def atomic_finalize_resolution(
         resolved_at=resolved_at,
         price_meta=price_meta,
     )
-    warnings = _finalize_effects(prediction, apply_judge_nudge=apply_judge_nudge)
+    # A replay is told which judges still owe a nudge by the warnings the failed run stamped.
+    prior = prediction.pop("side_effect_warnings", None) or []
+    retry = tuple(w[len(_JUDGE_NUDGE_FAILED):] for w in prior if str(w).startswith(_JUDGE_NUDGE_FAILED))
+    try:
+        warnings = _finalize_effects(
+            prediction,
+            apply_judge_nudge=apply_judge_nudge,
+            retry_nudge=retry,
+            allow_no_stamp_fallback=allow_no_stamp_fallback,
+        )
+    except BaseException:
+        if prior:
+            prediction["side_effect_warnings"] = prior
+        raise
     if warnings:
         prediction["side_effect_warnings"] = warnings
+    elif prior and _cycle_writes_revoked_safe():
+        # A revoke cuts the sinks short, so an empty report is not evidence. Keep the earlier stamp.
+        prediction["side_effect_warnings"] = prior
     return prediction
 
 
@@ -1470,8 +1575,18 @@ def _finalize_pick_with_retry(prediction: Dict[str, Any], attempts: int = 3) -> 
             )
 
 
-def _finalize_effects(prediction: Dict[str, Any], *, apply_judge_nudge: bool) -> List[str]:
-    """Judge, trace, trail and pick-history effects of a resolved row. Returns warnings."""
+def _finalize_effects(
+    prediction: Dict[str, Any],
+    *,
+    apply_judge_nudge: bool,
+    retry_nudge: Tuple[str, ...] = (),
+    allow_no_stamp_fallback: bool = False,
+) -> List[str]:
+    """Judge, trace, trail and pick-history effects of a resolved row. Returns warnings.
+
+    A failed judge nudge is reported as ``judge_nudge_failed:<judge>``. ``retry_nudge`` names
+    the judges a replay must nudge again although their position is already closed.
+    """
     warnings: List[str] = []
 
     # Revocation is sticky for a cycle, so one revoked check ends the whole finalize.
@@ -1479,12 +1594,26 @@ def _finalize_effects(prediction: Dict[str, Any], *, apply_judge_nudge: bool) ->
         with _cycle_persist_guard_safe():
             if _cycle_writes_revoked_safe():
                 return warnings
-            summary = on_prediction_resolved(prediction, apply_judge_nudge=apply_judge_nudge)
+            if retry_nudge or allow_no_stamp_fallback:
+                summary = on_prediction_resolved(
+                    prediction,
+                    apply_judge_nudge=apply_judge_nudge,
+                    retry_nudge=retry_nudge,
+                    allow_no_stamp_fallback=allow_no_stamp_fallback,
+                )
+            else:
+                summary = on_prediction_resolved(prediction, apply_judge_nudge=apply_judge_nudge)
             if isinstance(summary, dict) and summary.get("portfolios_unobservable"):
                 warnings.append("portfolios_unobservable")
+            if isinstance(summary, dict):
+                warnings.extend(f"{_JUDGE_NUDGE_FAILED}{n}" for n in summary.get("judge_nudge_failed") or ())
     except Exception as exc:
         from internal.judges.portfolios import PortfolioUnreadable
+        from internal.learning import expired_recovery
 
+        if isinstance(exc, expired_recovery.LearningEffectReceiptsLockTimeout):
+            # A judge receipt hit the lock timeout. Stop the flush or sweep, do not retry per judge.
+            raise
         if isinstance(exc, PortfolioUnreadable):
             logger.exception("atomic_finalize: portfolios unreadable")
             warnings.append("portfolios_unobservable")
@@ -1550,15 +1679,19 @@ def resolve_prediction(
         correct, outcome = grade_prediction(prediction, actual_pct)
         capture = stamp_capture_fields(prediction, actual_pct)
         resolved_at = now.isoformat().replace("+00:00", "Z")
-        expert, _nudge_expert = _stamp_and_nudge_expert(
+        # Failed or skipped effects are stamped pending, so a persisted row is retried by recovery.
+        pending_inline: List[str] = []
+        expert, expert_res = _stamp_and_nudge_expert(
             prediction, correct=bool(correct), capture=capture
         )
+        if _effect_result(expert_res) is not EffectResult.APPLIED:
+            pending_inline.append("expert")
         _ensure_subnet_snapshot(prediction)
         # Impact dial before finalize so prediction_resolved trail includes after value.
         if not _skip_council_learning(prediction):
-            with _cycle_persist_guard_safe():
-                if not _cycle_writes_revoked_safe():
-                    _nudge_impact_strength(prediction, bool(correct))
+            impact_res = _apply_impact_guarded(prediction, bool(correct))
+            if _effect_result(impact_res) is not EffectResult.APPLIED:
+                pending_inline.append("impact")
         atomic_finalize_resolution(
             prediction,
             actual_pct=actual_pct,
@@ -1567,21 +1700,31 @@ def resolve_prediction(
             resolved_price=current_price,
             resolved_at=resolved_at,
         )
+        if _finalize_result(list(prediction.get("side_effect_warnings") or [])) is not EffectResult.APPLIED:
+            pending_inline.append("finalize")
         if not _skip_council_learning(prediction):
-            _record_scenario_outcome(prediction, actual_pct, outcome, bool(correct), expert)
-            _nudge_signal_weights(prediction, bool(correct), capture=capture)
-        else:
-            # ponytail: calibration I/O under guard delays abandon (same trade-off as _save_json).
-            with _cycle_persist_guard_safe():
-                if not _cycle_writes_revoked_safe():
-                    try:
-                        from internal.learning.pump_calibration import (
-                            maybe_adapt_after_resolve,
-                        )
+            scenario_res = _record_scenario_outcome(prediction, actual_pct, outcome, bool(correct), expert)
+            if _effect_result(scenario_res) is not EffectResult.APPLIED:
+                pending_inline.append("scenario")
+            signal_res = _nudge_signal_weights(prediction, bool(correct), capture=capture)
+            if _effect_result(signal_res) is not EffectResult.APPLIED:
+                pending_inline.append("signal")
+        elif is_pump_desk_claim(prediction):
+            if _effect_result(_adapt_pump_calibration(prediction)) is not EffectResult.APPLIED:
+                pending_inline.append("pump")
+        if pending_inline:
+            from internal.learning.expired_recovery import stamp_learning_effects_pending
 
-                        maybe_adapt_after_resolve(prediction=prediction)
-                    except Exception:
-                        pass
+            stamp_learning_effects_pending(
+                prediction,
+                pending_inline,
+                {
+                    "live": True,
+                    "judge_nudge": True,
+                    # A nudge applied above whose receipt failed: keep its mark through the stamp.
+                    "indeterminate": list((prediction.get("learning_effects") or {}).get("indeterminate") or []),
+                },
+            )
         return prediction
     return resolve_prediction_at_horizon(prediction, now=now)
 
@@ -1591,16 +1734,16 @@ def _nudge_signal_weights(
     correct: bool,
     *,
     capture: Optional[CaptureResult] = None,
-) -> None:
+) -> EffectResult:
     if _in_replay_mode():
-        return
+        return EffectResult.APPLIED
     if capture_mode_enabled() and capture is not None:
         if capture_nudge_correct(capture) is None:
-            return
+            return EffectResult.APPLIED
     signal_contributions = prediction.get("signal_contributions")
     horizon_type = prediction.get("horizon_type", "hour")
     if not isinstance(signal_contributions, dict):
-        return
+        return EffectResult.APPLIED
     active_signals = prediction.get("active_signals", [])
     if not active_signals:
         active_signals = [
@@ -1613,28 +1756,55 @@ def _nudge_signal_weights(
     if capture_mode_enabled() and capture is not None:
         flag = capture_nudge_correct(capture)
         if flag is None:
-            return
+            return EffectResult.APPLIED
         nudge_correct = bool(flag)
         mult = nudge_multiplier(capture)
         if mult is None:
-            return
+            return EffectResult.APPLIED
         scale = float(mult)
         extra = {"band": capture.band, "capture": capture.capture_capped}
+    from internal.learning import expired_recovery
+    from internal.learning.predictions_store import _row_key
+
+    row_key = _row_key(prediction)
+    failed = False
     for signal_name in active_signals:
+        sub_effect = f"signal:{signal_name}"
         try:
+            # Fail closed: an unreadable journal raises, so this signal is not nudged and the
+            # effect stays pending. A signal that already holds its receipt is not nudged again.
+            if expired_recovery.effect_is_indeterminate(prediction, sub_effect):
+                continue
+            if row_key is not None and expired_recovery.has_effect_receipt(row_key, sub_effect):
+                continue
             with _cycle_persist_guard_safe():
                 if _cycle_writes_revoked_safe():
-                    return
+                    return EffectResult.SKIPPED
                 nudge_signal_weight(
                     horizon_type,
                     signal_name,
                     nudge_correct,
                     scale=scale,
                     extra=extra or None,
+                    raise_on_refused=True,
                 )
+        except expired_recovery.LearningEffectReceiptsLockTimeout:
+            raise
         except Exception:
-            pass
-
+            failed = True
+            logger.warning("signal nudge failed id=%s signal=%s", prediction.get("id"), signal_name, exc_info=True)
+            continue
+        if row_key is not None:
+            try:
+                expired_recovery.write_effect_receipt(row_key, sub_effect)
+            except expired_recovery.LearningEffectReceiptsLockTimeout:
+                # The weight moved: mark it before the caller's apply lock is released.
+                expired_recovery.mark_applied_effect_indeterminate(prediction, sub_effect)
+                raise
+            except Exception:
+                logger.exception("signal nudge receipt not written id=%s signal=%s", prediction.get("id"), signal_name)
+                expired_recovery.mark_applied_effect_indeterminate(prediction, sub_effect)
+    return EffectResult.FAILED if failed else EffectResult.APPLIED
 
 def resolve_prediction_at_horizon(
     prediction: Dict[str, Any],
@@ -1689,7 +1859,9 @@ def resolve_prediction_at_horizon(
     correct, outcome = grade_prediction(prediction, actual_pct)
     capture = stamp_capture_fields(prediction, actual_pct)
     resolved_at = resolve_at.isoformat().replace("+00:00", "Z")
-    # Revocation can land after the entry check, so every learning write re-checks.
+    # Revocation can land after the entry check. Check once more before anything queues,
+    # so an early return leaves no effect behind.
+    _ensure_subnet_snapshot(prediction, subnet_row=subnet_row)
     if _cycle_writes_revoked_safe():
         return prediction
     # Stamp now (the stamp is part of the row). The weight nudge queues behind the save.
@@ -1703,9 +1875,6 @@ def resolve_prediction_at_horizon(
         "expert",
     )
 
-    _ensure_subnet_snapshot(prediction, subnet_row=subnet_row)
-    if _cycle_writes_revoked_safe():
-        return prediction
     # Impact is staged before the save and written after it, so the row carries the
     # value and the trail still sees it. Effects below queue in the original order.
     if not _skip_council_learning(prediction):
@@ -1729,6 +1898,13 @@ def resolve_prediction_at_horizon(
         # Read the grade-time signals now: the caller removes them from the row after grading.
         rsi_at_grade = prediction.get("_rsi_signal")
         volume_at_grade = prediction.get("_volume_signal")
+        deferral = _learning_deferral.get()
+        if deferral is not None and (rsi_at_grade or volume_at_grade):
+            from internal.learning.predictions_store import _row_key
+
+            deferral.scenario_signals[_row_key(prediction)] = {
+                k: v for k, v in (("rsi", rsi_at_grade), ("volume", volume_at_grade)) if v
+            }
         _run_or_defer(
             prediction,
             lambda: _record_scenario_outcome(
@@ -1747,18 +1923,19 @@ def resolve_prediction_at_horizon(
             lambda: _nudge_signal_weights(prediction, bool(correct), capture=capture),
             "signal",
         )
-    else:
+    elif is_pump_desk_claim(prediction):
         _run_or_defer(prediction, lambda: _adapt_pump_calibration(prediction), "pump")
     return prediction
 
 
-def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> None:
-    """Let SimiVision dial impact_strength when size tilt over/under-corrects."""
+def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> EffectResult:
+    """Let SimiVision dial impact_strength when size tilt over/under-corrects.
+
+    Returns FAILED when the nudge raised or the soul-map write was refused."""
     if _in_replay_mode():
-        return
+        return EffectResult.APPLIED
     try:
         from internal.council.weights import load_impact_strength
-        from internal.learning.trail_bus import emit_impact_strength_change
 
         impact = prediction.get("market_impact") or prediction.get("impact") or {}
         tier = None
@@ -1767,9 +1944,16 @@ def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> None:
         if not tier:
             tier = prediction.get("impact_tier")
         before = float(load_impact_strength())
-        after = float(nudge_impact_strength(bool(correct), tier=tier))
+        after = float(nudge_impact_strength(bool(correct), tier=tier, raise_on_refused=True))
         prediction["impact_strength_after"] = after
-        if abs(after - before) >= 1e-9:
+    except Exception:
+        logger.warning("impact strength nudge failed id=%s", prediction.get("id"), exc_info=True)
+        return EffectResult.FAILED
+    # The weight is saved once the nudge returns. A trail failure must not leave the effect pending.
+    if abs(after - before) >= 1e-9:
+        try:
+            from internal.learning.trail_bus import emit_impact_strength_change
+
             emit_impact_strength_change(
                 before=before,
                 after=after,
@@ -1777,8 +1961,9 @@ def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> None:
                 tier=str(tier) if tier else None,
                 prediction_id=str(prediction.get("id") or "") or None,
             )
-    except Exception:
-        pass
+        except Exception:
+            logger.exception("impact strength trail emit failed id=%s", prediction.get("id"))
+    return EffectResult.APPLIED
 
 
 def _compute_stats(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -1927,7 +2112,7 @@ def expire_stale_predictions(
         {"predictions": [], "resolved": [], "stats": {"correct": 0, "wrong": 0, "pending": 0}},
         fail_closed=True,
     )
-    before = copy.deepcopy(data)
+    before = deepcopy(data)
     predictions: List[Dict[str, Any]] = list(data.get("predictions", []))
     resolved: List[Dict[str, Any]] = list(data.get("resolved", []))
     now = datetime.now(timezone.utc)
@@ -1969,19 +2154,48 @@ def expire_stale_predictions(
     }
 
 
+def _row_prediction_id(row: Any) -> Optional[str]:
+    if not isinstance(row, dict):
+        return None
+    return normalize_prediction_id(row.get("id"))
+
+
+def _warn_idless_open_positions() -> None:
+    count = 0
+    try:
+        for judge in all_portfolios().values():
+            if not isinstance(judge, dict):
+                continue
+            for pos in judge.get("open_positions") or []:
+                if not isinstance(pos, dict):
+                    continue
+                if normalize_prediction_id(pos.get("id")) is None:
+                    count += 1
+    except Exception:
+        logger.exception("failed counting open positions with no prediction id")
+    if count:
+        logger.warning("open positions with no prediction id: %s", count)
+
+
 def _merge_regraded_resolved(
-    resolved: List[Dict[str, Any]], fresh: List[Dict[str, Any]]
+    resolved: List[Dict[str, Any]], fresh: Optional[List[Dict[str, Any]]] = None
 ) -> List[Dict[str, Any]]:
     """Re-sync rows regrade_expired_predictions updated on disk (RF-3 follow-up)."""
+    if fresh is None:
+        fresh = _load_json(PREDICTIONS_PATH, {}).get("resolved") or []
     by_id = {
-        str(row.get("id")): row
+        nid: row
         for row in fresh
-        if isinstance(row, dict) and row.get("id")
+        if (nid := _row_prediction_id(row)) is not None
     }
     if not by_id:
         return resolved
     return [
-        by_id[str(row.get("id"))] if row.get("id") and str(row.get("id")) in by_id else row
+        (
+            by_id[nid]
+            if (nid := _row_prediction_id(row)) is not None and nid in by_id
+            else row
+        )
         for row in resolved
     ]
 
@@ -2027,12 +2241,13 @@ def _resolve_due_predictions_body(
     tolerance: float = 0.5,
 ) -> Dict[str, Any]:
     """Resolve predictions whose horizon has elapsed and persist the result."""
+    _warn_idless_open_positions()
     data = _load_json(
         PREDICTIONS_PATH,
         {"predictions": [], "resolved": [], "stats": {"correct": 0, "wrong": 0, "pending": 0}},
         fail_closed=True,
     )
-    before = copy.deepcopy(data)
+    before = deepcopy(data)
     now = datetime.now(timezone.utc)
     restored_now = _restore_recently_expired_predictions(data, now=now)
     if restored_now:
@@ -2041,7 +2256,7 @@ def _resolve_due_predictions_body(
         _commit_ledger_changes(
             before, data, path=PREDICTIONS_PATH, caller="resolver", trigger="restore"
         )
-        before = copy.deepcopy(data)
+        before = deepcopy(data)
     raw_pending: List[Dict[str, Any]] = list(data.get("predictions", []))
     resolved: List[Dict[str, Any]] = list(data.get("resolved", []))
     pending, duplicate_rows = dedupe_predictions(raw_pending)
@@ -2144,6 +2359,8 @@ def _resolve_due_predictions_body(
                         continue
                     # Cache was cold or the row remained pending — signal that,
                     # not genuine expiry, before the existing expiry handling.
+                    # Nothing graded, so nothing it queued may run.
+                    _drop_queued_after(_late_mark)
                     pred["price_data_unavailable"] = True
                 except Exception:
                     # The row is expired below, so no learning from this grade may run.
@@ -2160,6 +2377,7 @@ def _resolve_due_predictions_body(
             if signals.get("volume"):
                 pred["_volume_signal"] = signals["volume"]
             before_status = pred.get("status")
+            _grade_mark = _queue_mark()
             resolve_prediction_at_horizon(
                 pred,
                 now=now,
@@ -2167,6 +2385,8 @@ def _resolve_due_predictions_body(
                 subnet_row=subnet_by_uid.get(uid),
                 cache=cache,
             )
+            if pred.get("status") not in {"resolved", "ungradeable"}:
+                _drop_queued_after(_grade_mark)
             pred.pop("_rsi_signal", None)
             pred.pop("_volume_signal", None)
             if pred.get("status") == "pending" and before_status == "pending":
@@ -2337,6 +2557,7 @@ def _regrade_expired_predictions_body(
             # The first row that reaches grading gets the batch snapshot.
             cache = _load_json(PRICE_CACHE_PATH, {})
         attempt_now = resolve_at + timedelta(minutes=5)
+        _regrade_mark = _queue_mark()
         result = resolve_prediction_at_horizon(
             copy,
             now=attempt_now,
@@ -2348,6 +2569,8 @@ def _regrade_expired_predictions_body(
             result.get("outcome") not in {"duplicate", "expired", "ungradeable"}
             and result.get("actual_pct") is not None
         )
+        if not grading_succeeded:
+            _drop_queued_after(_regrade_mark)
         if grading_succeeded:
             resolved[idx] = result
             regraded.append(result)

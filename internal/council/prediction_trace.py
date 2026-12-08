@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any, Dict, List, Optional
 
 from internal.council.grading import prediction_direction
@@ -93,6 +94,16 @@ def record_prediction_created(
         return payload
 
 
+def _resolve_trace_id(prediction_id: Any) -> Optional[str]:
+    from internal.judges.postmortems import normalize_prediction_id
+
+    norm = normalize_prediction_id(prediction_id)
+    key = norm if norm is not None else (str(prediction_id).strip() if prediction_id is not None else "")
+    if not key:
+        return None
+    return f"tr_res_{hashlib.sha256(str(key).encode('utf-8')).hexdigest()[:16]}"
+
+
 def record_prediction_resolved(
     prediction: Dict[str, Any],
     *,
@@ -104,9 +115,12 @@ def record_prediction_resolved(
         from internal.trace.engine import record_lineage
 
         # A replayed resolution (abandoned cycle, then revived) must not add a second row.
-        if payload.get("prediction_id") is not None and trace_store.has_decision_row(
-            "prediction_resolve", payload.get("prediction_id"), path=store_path
-        ):
+        pred_id = payload.get("prediction_id")
+        det_id = _resolve_trace_id(pred_id)
+        if det_id is not None and trace_store.get_record(det_id, path=store_path) is not None:
+            return payload
+        # Rows written before the deterministic id carry a timestamp id.
+        if pred_id is not None and trace_store.has_decision_row("prediction_resolve", pred_id, path=store_path):
             return payload
 
         return record_lineage(
@@ -118,6 +132,7 @@ def record_prediction_resolved(
             store_path=store_path,
             emit_trail=False,
             update_soul_map=False,
+            trace_id=det_id,
         )
     except Exception:
         return payload

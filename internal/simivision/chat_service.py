@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from datastore.learning_engine import LearningEngine
+from internal.council.daily_pick_engine import _find_today
+from internal.file_utils import daily_picks_path
 from internal.integrations import clients as integration_clients
 from internal.integrations.clients import (
     chutes_chat_model,
@@ -189,7 +191,10 @@ def build_investigation_context(
 ) -> Dict[str, Any]:
     """Structured tool results for chat prompts (plan §3.3)."""
     from internal.investigation.service import build_investigation_report
+    from internal.ss58 import is_valid_ss58
 
+    if wallet is not None and not is_valid_ss58(wallet):
+        wallet = None
     report = build_investigation_report(message, netuid=netuid, wallet=wallet)
     tools_used: List[Dict[str, Any]] = []
     q = (message or "").lower()
@@ -207,7 +212,9 @@ def build_investigation_context(
             if wallet or "owner" in q:
                 from internal.investigation.service import investigate_owner_check
 
-                wallets = [wallet] if wallet else []
+                from internal.ss58 import is_valid_ss58
+
+                wallets = [wallet] if wallet and is_valid_ss58(wallet) else []
                 tools_used.append({"tool": "get_subnet_owner", "result": investigate_owner_check(n, wallets)})
 
     if wallet:
@@ -384,8 +391,13 @@ def build_chat_context() -> Dict[str, Any]:
     stats = engine.get_stats()
     expert_weights = stats.get("expert_weights", {})
 
-    daily_pick_data = _safe_load_json("data", "daily_picks.json", default=[{}])
-    daily_pick = daily_pick_data[0] if daily_pick_data else {}
+    daily_pick_data = _safe_load_json(*os.path.split(daily_picks_path()), default=[])
+    records = (
+        [row for row in daily_pick_data if isinstance(row, dict)]
+        if isinstance(daily_pick_data, list)
+        else []
+    )
+    daily_pick = _find_today(records) or (records[-1] if records else {})
 
     ctx = {
         "source": source,

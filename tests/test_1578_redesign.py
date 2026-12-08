@@ -1155,7 +1155,7 @@ def test_malformed_but_parseable_pick_history_is_not_rewritten(tmp_path, monkeyp
     assert hist_path.read_bytes() == before
 
 
-def test_tracker_idless_postmortem_gate_uses_row_identity(tmp_path, monkeypatch):
+def test_tracker_skips_idless_resolution_without_touching_positions(tmp_path, monkeypatch):
     pm_dir = tmp_path / "postmortems"
     pm_dir.mkdir()
     monkeypatch.setattr(postmortems, "POSTMORTEMS_DIR", str(pm_dir))
@@ -1190,13 +1190,37 @@ def test_tracker_idless_postmortem_gate_uses_row_identity(tmp_path, monkeypatch)
     portfolios.open_position("oracle", day)
     portfolios.open_position("oracle", hour)
     summary = tracker.on_prediction_resolved(hour, apply_judge_nudge=False)
-    assert summary.get("wrong") is True
-    oracle = (summary.get("judges") or {}).get("oracle") or {}
-    assert oracle.get("postmortem") is not None
+    assert summary.get("skipped") is True
+    assert postmortems.list_for_judge("oracle") == []
     book = json.loads(port_path.read_text())
-    opens = (book.get("oracle") or {}).get("open_positions") or []
-    assert len(opens) == 1
-    assert opens[0].get("horizon_type") == "day"
+    oracle_book = book.get("oracle") or {}
+    assert oracle_book.get("closed_positions") == []
+    assert sorted(p.get("horizon_type") for p in oracle_book.get("open_positions") or []) == ["day", "hour"]
+
+
+def test_close_position_for_an_idless_hour_row_leaves_the_day_position_open(tmp_path, monkeypatch):
+    port_path = tmp_path / "judge_portfolios.json"
+    monkeypatch.setattr(portfolios, "PORTFOLIOS_PATH", str(port_path))
+    day = {
+        "id": None,
+        "netuid": 7,
+        "direction": "up",
+        "predicted_pct": 5.0,
+        "reference_price": 100.0,
+        "horizon_hours": 24,
+        "horizon_type": "day",
+        "created_at": "2026-07-01T00:00:00Z",
+    }
+    hour = {**day, "horizon_hours": 1, "horizon_type": "hour", "created_at": "2026-07-01T10:00:00Z"}
+    portfolios.open_position("oracle", day)
+    portfolios.open_position("oracle", hour)
+
+    portfolios.close_position("oracle", hour, actual_pct=-2.0, outcome="miss")
+
+    open_types = sorted(
+        p.get("horizon_type") for p in json.loads(port_path.read_text())["oracle"]["open_positions"]
+    )
+    assert "day" in open_types
 
 
 def test_receipt_reads_use_shared_lock(tmp_path, monkeypatch):
@@ -1934,3 +1958,21 @@ def test_pick_history_torn_save_leaves_prior_file_intact(tmp_path, monkeypatch):
     assert hist_path.read_bytes() == before
     assert pick_history.observe_pick_history()["kind"] == "readable"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["pick_history.json"]
+
+
+def test_rebuild_twice_records_one_postmortem_for_an_idless_miss(tmp_path, monkeypatch):
+    from internal.council.replay import rebuild_judge_portfolios_from_stream
+
+    port_path = tmp_path / "judge_portfolios.json"
+    pm_dir = tmp_path / "postmortems"
+    pm_dir.mkdir()
+    monkeypatch.setattr(portfolios, "PORTFOLIOS_PATH", str(port_path))
+    monkeypatch.setattr(postmortems, "POSTMORTEMS_DIR", str(pm_dir))
+    idless = _gradeable(None, outcome="miss", actual_pct=-4.0, correct=False)
+    idless["created_at"] = "2026-07-01T10:30:00Z"
+
+    for _ in range(2):
+        rebuild_judge_portfolios_from_stream([idless], portfolios_path=str(port_path))
+
+    for name in ("oracle", "echo", "pulse"):
+        assert postmortems.list_for_judge(name) == [], name

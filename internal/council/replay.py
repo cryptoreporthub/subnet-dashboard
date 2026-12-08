@@ -79,7 +79,12 @@ def rebuild_judge_portfolios_from_stream(
                 stored_correct = pred.get("correct")
                 if stored_correct is None:
                     stored_correct = str(outcome or "").lower() == "hit"
-                if not stored_correct and outcome not in {"expired", "ungradeable", "unknown", None}:
+                # An id-less row cannot be deduplicated, so every rebuild would add a copy.
+                if (
+                    postmortems.normalize_prediction_id(pred.get("id")) is not None
+                    and not stored_correct
+                    and outcome not in {"expired", "ungradeable", "unknown", None}
+                ):
                     for name in ("oracle", "echo", "pulse"):
                         try:
                             postmortems.record(name, pred, actual_pct=actual_pct)
@@ -98,7 +103,11 @@ def replay_predictions(
     portfolios_path: str = PORTFOLIOS_PATH,
     persist: bool = True,
 ) -> Dict[str, Any]:
-    """Re-label all predictions at horizon-end prices; rebuild judge portfolios."""
+    """Re-label all predictions at horizon-end prices; rebuild judge portfolios.
+
+    Raises LedgerPersistSkipped or LedgerPersistFailure when ``persist`` is true and
+    the ledger commit is skipped or fails.
+    """
     data = _load_json(
         predictions_path,
         {"predictions": [], "resolved": [], "stats": {"correct": 0, "wrong": 0, "pending": 0}},
@@ -116,7 +125,10 @@ def replay_predictions(
                 continue
             pred = dict(raw)
             pred["status"] = "pending"
-            for key in ("outcome", "correct", "actual_pct", "resolved_at", "resolved_price"):
+            for key in (
+                "outcome", "correct", "actual_pct", "resolved_at", "resolved_price",
+                "learning_effects", "side_effect_warnings",
+            ):
                 pred.pop(key, None)
             relabeled.append(resolve_prediction_at_horizon(pred))
 

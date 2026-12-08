@@ -519,6 +519,7 @@ def test_daily_tick_still_picks_when_reconcile_times_out(monkeypatch):
 def test_postmortem_retries_after_durable_close(tmp_path, monkeypatch):
     """A postmortem write failure after a durable close is retried; no duplicate."""
     from internal.judges import postmortems, tracker
+    from internal.judges.postmortems import PostmortemLockTimeout
 
     port_path = tmp_path / "judge_portfolios.json"
     pm_dir = tmp_path / "postmortems"
@@ -541,7 +542,7 @@ def test_postmortem_retries_after_durable_close(tmp_path, monkeypatch):
     def flaky(judge_name, prediction, actual_pct=None):
         if judge_name == "oracle" and calls["oracle"] == 0:
             calls["oracle"] += 1
-            raise OSError("postmortem write failed")
+            raise PostmortemLockTimeout("postmortem write failed")
         if judge_name == "oracle":
             calls["oracle"] += 1
         return real(judge_name, prediction, actual_pct)
@@ -609,7 +610,7 @@ def test_hour_history_written_when_portfolio_open_is_incomplete(tmp_path, monkey
         [{"netuid": 7, "price": 12}],
         {},
     )
-    assert outcome == "indeterminate"
+    assert outcome == "committed_positions_pending"
     assert history_ids == ["hour-1"]
     # Retry with the same prediction id must not append a second history row.
     outcome2 = pick_scheduler._record_hour_pick(
@@ -617,7 +618,7 @@ def test_hour_history_written_when_portfolio_open_is_incomplete(tmp_path, monkey
         [{"netuid": 7, "price": 12}],
         {},
     )
-    assert outcome2 == "indeterminate"
+    assert outcome2 == "committed_positions_pending"
     assert history_ids == ["hour-1", "hour-1"]
     store = pick_history._load()
     assert store.get("active", {}).get("prediction_id") == "hour-1"

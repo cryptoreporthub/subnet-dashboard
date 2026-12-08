@@ -19,6 +19,7 @@ import fcntl
 
 from internal.council.daily_pick import select_daily_pick
 from internal.council.stage_trace import stage
+from internal.file_utils import daily_picks_path
 from internal.council.scenario_memory import classify_regime
 from internal.council.rotation_tracker import get_rotation_summary
 from internal.council.publish_gate import (
@@ -34,7 +35,7 @@ DAILY_PICKS_PATH = os.path.join("data", "daily_picks.json")
 
 
 def _load(path: Optional[str] = None) -> List[Dict[str, Any]]:
-    path = path or DAILY_PICKS_PATH
+    path = daily_picks_path(path, DAILY_PICKS_PATH)
     try:
         with open(path, "r") as f:
             data = json.load(f)
@@ -100,7 +101,7 @@ def _save(records: List[Dict[str, Any]], path: Optional[str] = None) -> bool:
     whose build_started_at is later, and cannot drop history loaded by the
     winner. Same check-then-write as score snapshot publish.
     """
-    path = path or DAILY_PICKS_PATH
+    path = daily_picks_path(path, DAILY_PICKS_PATH)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     incoming_today = _find_today(records)
     with _locked_daily_picks(path):

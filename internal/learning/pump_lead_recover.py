@@ -398,15 +398,48 @@ def recover_overdue_pump_leads(
     )
     from internal.council.learning_effects import pending_pump_learning, reconcile_pump_learning
 
+    def _learning_counts(
+        before_counts: Optional[Dict[str, int]],
+        after_counts: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, int]:
+        if before_counts is None:
+            return {}
+        keys = (
+            "applied", "recovered", "indeterminate",
+            "indeterminate_historic", "failed", "busy",
+        )
+        # Terminal transitions sum across completed passes. Point-in-time failed/busy
+        # come from the last completed pass (pass 2 when it ran, else pass 1).
+        if after_counts is None:
+            return {f"learning_{name}": before_counts.get(name, 0) for name in keys}
+        return {
+            "learning_applied": before_counts.get("applied", 0) + after_counts.get("applied", 0),
+            "learning_recovered": before_counts.get("recovered", 0) + after_counts.get("recovered", 0),
+            "learning_indeterminate": before_counts.get("indeterminate", 0) + after_counts.get("indeterminate", 0),
+            "learning_failed": after_counts.get("failed", 0),
+            "learning_busy": after_counts.get("busy", 0),
+            # reconcile_pump_learning counts rows marked indeterminate in pass 1 as
+            # indeterminate_historic in pass 2 (internal/council/learning_effects.py,
+            # around lines 78-80); subtract pass-1 transitions so they are not
+            # reported as both new and historic on the same call.
+            "learning_indeterminate_historic": max(
+                before_counts.get("indeterminate_historic", 0),
+                after_counts.get("indeterminate_historic", 0) - before_counts.get("indeterminate", 0),
+            ),
+        }
+
+    learning_before: Optional[Dict[str, int]] = None
     try:
         cycle_run_id = str(uuid.uuid4())
         learning_before = (
             reconcile_pump_learning(resolved_path, cycle_run_id=cycle_run_id)
-            if not dry_run else {"applied": 0, "recovered": 0, "indeterminate": 0, "failed": 0, "busy": 0}
+            if not dry_run else None
         )
         data = load_predictions(path=resolved_path, fail_closed=True)
     except (PredictionsLedgerUnreadable, OSError) as exc:
-        return {"ok": False, "reason": "ledger_unreadable", "error": str(exc)}
+        err: Dict[str, Any] = {"ok": False, "reason": "ledger_unreadable", "error": str(exc)}
+        err.update(_learning_counts(learning_before))
+        return err
     before = deepcopy(data)
     pending: List[Dict[str, Any]] = list(data.get("predictions") or [])
     resolved: List[Dict[str, Any]] = list(data.get("resolved") or [])
@@ -524,7 +557,13 @@ def recover_overdue_pump_leads(
         stats_fn=_compute_stats,
     )
     if persisted.outcome is not PersistOutcome.APPLIED:
-        return {"ok": False, "reason": "persist_refused", "persist_outcome": persisted.outcome.value}
+        return {
+            "ok": False,
+            "reason": "persist_refused",
+            "persist_outcome": persisted.outcome.value,
+            "persist_reason": persisted.reason.value if persisted.reason is not None else None,
+            **_learning_counts(learning_before),
+        }
     committed = set(persisted.committed_keys)
     committed_grades = [row for row in graded if _row_key(row) in committed]
     summary["graded"] = len(committed_grades)
@@ -540,12 +579,14 @@ def recover_overdue_pump_leads(
             resolved_path, cycle_run_id=cycle_run_id, recovered=False
         )
     except (PredictionsLedgerUnreadable, OSError) as exc:
-        return {**summary, "ok": False, "reason": "learning_reconcile_failed", "error": str(exc)}
-    for name in ("applied", "recovered", "indeterminate", "failed", "busy"):
-        summary[f"learning_{name}"] = learning_before[name] + learning_after[name]
-    summary["learning_indeterminate_historic"] = max(
-        learning_before["indeterminate_historic"], learning_after["indeterminate_historic"]
-    )
+        return {
+            **summary,
+            **_learning_counts(learning_before),
+            "ok": False,
+            "reason": "learning_reconcile_failed",
+            "error": str(exc),
+        }
+    summary.update(_learning_counts(learning_before, learning_after))
     if summary["learning_indeterminate"] or summary["learning_failed"] or summary["learning_busy"]:
         summary["ok"] = False
         summary.setdefault("reason", "learning_incomplete")

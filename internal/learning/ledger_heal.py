@@ -17,6 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from internal.file_utils import daily_picks_path as _resolve_picks_path
 from internal.learning.loop_health import _daily_pick_today, _day_ledger_present
 from internal.learning import predictions_store
 
@@ -32,7 +33,7 @@ def _utcnow() -> datetime:
 
 
 def _today_record(path: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    picks_path = path or DAILY_PICKS_PATH
+    picks_path = _resolve_picks_path(path, DAILY_PICKS_PATH)
     today = _utcnow().date().isoformat()
     try:
         with open(picks_path, "r", encoding="utf-8") as handle:
@@ -97,7 +98,7 @@ def heal_daily_pick_ledger(
     predictions_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Backfill missing day ledger row for today's published LONG."""
-    picks_path = daily_picks_path or DAILY_PICKS_PATH
+    picks_path = _resolve_picks_path(daily_picks_path, DAILY_PICKS_PATH)
     pred_path = predictions_path or predictions_store.PREDICTIONS_PATH
 
     from internal.store.soul_map_io import read_blob_checked
@@ -197,7 +198,18 @@ def _sync_directory(path: str) -> None:
 
 
 def _publish_epoch_archive(dest_dir: str, receipt: Dict[str, Any]) -> str:
-    final = os.path.join(dest_dir, receipt["archive_name"])
+    from internal.accuracy_lift.measure import ARCHIVE_NAME
+
+    name, request_id = receipt["archive_name"], receipt["reset_request_id"]
+    if not isinstance(name, str) or not ARCHIVE_NAME.fullmatch(name):
+        raise ValueError("invalid_archive_name")
+    try:
+        canonical_id = str(uuid.UUID(request_id))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("invalid_reset_request_id") from None
+    if canonical_id != request_id:
+        raise ValueError("invalid_reset_request_id")
+    final = os.path.join(dest_dir, name)
     stage = os.path.join(dest_dir, f".staging-{receipt['reset_request_id']}.json")
     lock_path = os.path.join(dest_dir, ".publish.lock")
     with open(lock_path, "a+", encoding="utf-8") as lock:
@@ -229,7 +241,7 @@ def _publish_epoch_archive(dest_dir: str, receipt: Dict[str, Any]) -> str:
 
 
 def _remove_old_uncommitted_stages(dest_dir: str, history: List[Dict[str, Any]]) -> None:
-    recorded = {str(item.get("reset_request_id")) for item in history}
+    recorded = {str(item.get("reset_request_id")) for item in history if isinstance(item, dict)}
     for name in os.listdir(dest_dir):
         if not name.startswith(".staging-") or not name.endswith(".json"):
             continue
@@ -245,11 +257,17 @@ def reconcile_epoch_archives(*, predictions_path: Optional[str] = None, archive_
     try:
         with predictions_store.locked_predictions_file(path=src):
             data = predictions_store.load_predictions(path=src, fail_closed=True)
-            history = data.get("epoch_history") or []
+            raw_history = data.get("epoch_history")
+            if raw_history is not None and not isinstance(raw_history, list):
+                return {"ok": False, "reason": "epoch_history_invalid"}
+            history = raw_history or []
             _remove_old_uncommitted_stages(dest_dir, history)
             # One bad receipt must not stop later epochs from publishing.
             failures: List[Dict[str, Any]] = []
             for receipt in history:
+                if not isinstance(receipt, dict):
+                    failures.append({"reset_request_id": None, "error": "invalid_epoch_receipt"})
+                    continue
                 try:
                     _publish_epoch_archive(dest_dir, receipt)
                 except (OSError, ValueError, KeyError) as exc:
@@ -282,7 +300,12 @@ def archive_predictions_epoch(
     selected: Dict[str, Any] = {}
 
     def clear_epoch(fresh, raw):
-        history = list(fresh.get("epoch_history") or [])
+        raw_history = fresh.get("epoch_history")
+        if raw_history is not None and (
+            not isinstance(raw_history, list) or any(not isinstance(e, dict) for e in raw_history)
+        ):
+            raise ValueError("epoch_history_invalid")
+        history = list(raw_history or [])
         _remove_old_uncommitted_stages(dest_dir, history)
         existing = next((entry for entry in history if entry.get("reset_request_id") == request_id), None)
         if existing:
@@ -300,13 +323,15 @@ def archive_predictions_epoch(
         if os.path.exists(final) and _archive_digest(final) != sha:
             raise ValueError("archive_hash_mismatch")
         stage = os.path.join(dest_dir, f".staging-{request_id}.json")
-        if os.path.exists(stage) and _archive_digest(stage) != sha:
-            raise ValueError("archive_stage_conflict")
-        if not os.path.exists(stage):
-            with open(stage, "xb") as handle:
+        if not os.path.exists(stage) or _archive_digest(stage) != sha:
+            # Uncommitted here (request_id is not in epoch_history), so a stage left by a
+            # failed attempt for an older ledger is stale. Replace it atomically.
+            scratch = os.path.join(dest_dir, f".stage-tmp-{request_id}.json")
+            with open(scratch, "wb") as handle:
                 handle.write(raw)
                 handle.flush()
                 os.fsync(handle.fileno())
+            os.replace(scratch, stage)
             _sync_directory(dest_dir)
         selected.update({
             "reset_request_id": request_id, "archive_name": name,
@@ -370,7 +395,7 @@ def heal_succeeded(summary: Dict[str, Any]) -> bool:
 
 
 def _downgrade_today_to_hold(*, reason: str, daily_picks_path: Optional[str] = None) -> bool:
-    picks_path = daily_picks_path or DAILY_PICKS_PATH
+    picks_path = _resolve_picks_path(daily_picks_path, DAILY_PICKS_PATH)
     today = _utcnow().date().isoformat()
     from internal.council.daily_pick_engine import _locked_daily_picks
 

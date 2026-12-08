@@ -74,19 +74,21 @@ def test_one_bad_epoch_receipt_does_not_block_later_epochs(tmp_path):
     dest.mkdir()
     newer = b'{"predictions": [], "resolved": []}'
     newer_sha = hashlib.sha256(newer).hexdigest()
-    (dest / ".staging-r2.json").write_bytes(newer)
+    newer_id = "6f1c2a4e-9b7d-4e8a-8c31-2d5f7a9b0c11"
+    newer_name = "pre-epoch-2026-08-18T120001Z-6f1c2a4e.json"
+    (dest / f".staging-{newer_id}.json").write_bytes(newer)
     ledger = tmp_path / "predictions.json"
     ledger.write_text(json.dumps({
         "predictions": [], "resolved": [], "stats": {},
         "epoch_history": [
             {"reset_request_id": "r1", "archive_name": "pre-epoch-old.json", "archive_sha256": "0" * 64},
-            {"reset_request_id": "r2", "archive_name": "pre-epoch-new.json", "archive_sha256": newer_sha},
+            {"reset_request_id": newer_id, "archive_name": newer_name, "archive_sha256": newer_sha},
         ],
     }))
 
     result = ledger_heal.reconcile_epoch_archives(predictions_path=str(ledger), archive_dir=str(dest))
 
-    assert (dest / "pre-epoch-new.json").read_bytes() == newer, "newer epoch was not published"
+    assert (dest / newer_name).read_bytes() == newer, "newer epoch was not published"
     assert result["ok"] is False
     assert [f["reset_request_id"] for f in result["failures"]] == ["r1"]
 

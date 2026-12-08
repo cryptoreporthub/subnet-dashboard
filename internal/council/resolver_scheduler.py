@@ -171,6 +171,11 @@ class SchedulerRunId:
     value: str
 
 
+_BACKOFF_SKIPS = frozenset(
+    {"cycle_in_flight", "previous_cycle_inflight", "cycle_abandoned", "abandoned_cycle_persist"}
+)
+
+
 class PersistResult:
     """Typed outcome for soul_map writes (M1)."""
 
@@ -189,6 +194,7 @@ class PersistResult:
 
     @property
     def committed(self) -> bool:
+        """True only for APPLIED. A DECLINED write is not committed, though callers treat it as ok."""
         return self.outcome is WriteOutcome.APPLIED
 
     def __repr__(self) -> str:  # pragma: no cover - debug only
@@ -939,7 +945,8 @@ class PredictionResolverScheduler:
             if result.get("ok"):
                 self._consecutive_failures = 0
                 self._backoff_minutes = self.refresh_minutes
-            elif result.get("error"):
+            elif result.get("error") or result.get("skipped") in _BACKOFF_SKIPS:
+                # A cycle that never finished (still in flight, or abandoned) backs off like a failure.
                 self._consecutive_failures += 1
                 if persist_outcome == WriteOutcome.OWNERSHIP_UNKNOWN.value:
                     self._backoff_minutes = self.refresh_minutes
@@ -1065,8 +1072,8 @@ class PredictionResolverScheduler:
             )
             return PersistResult(outcome=wr.outcome, detail=wr.detail)
         except Exception as exc:
-            # Only storage failures are typed REPLACE_FAILED. Anything else is a
-            # bug in the caller or the mutator, so it stays loud and distinct.
+            # Storage failures come back typed from write_soul_map. An exception that reaches
+            # here is a bug in the caller or the mutator, so it returns PERSIST_ERROR and is logged.
             logger.exception("summary persist raised outside storage")
             return PersistResult(
                 outcome=WriteOutcome.PERSIST_ERROR,
@@ -1906,8 +1913,8 @@ class PredictionResolverScheduler:
                 )
             return PersistResult(outcome=wr.outcome, detail=wr.detail)
         except Exception as exc:
-            # Only storage failures are typed REPLACE_FAILED. Anything else is a
-            # bug in the caller or the mutator, so it stays loud and distinct.
+            # Storage failures come back typed from write_soul_map. An exception that reaches
+            # here is a bug in the caller or the mutator, so it returns PERSIST_ERROR and is logged.
             logger.exception("summary persist raised outside storage")
             return PersistResult(
                 outcome=WriteOutcome.PERSIST_ERROR,
