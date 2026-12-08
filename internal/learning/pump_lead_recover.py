@@ -407,25 +407,26 @@ def recover_overdue_pump_leads(
             "indeterminate_historic": 0, "failed": 0, "busy": 0,
         }
         b = before_counts or zero
-        a = after_counts or zero
-        out = {
-            f"learning_{name}": b.get(name, 0) + a.get(name, 0)
-            for name in ("applied", "recovered", "indeterminate", "failed", "busy")
+        if after_counts is None:
+            return {f"learning_{name}": b.get(name, 0) for name in zero}
+        return {
+            "learning_applied": b.get("applied", 0) + after_counts.get("applied", 0),
+            "learning_recovered": b.get("recovered", 0) + after_counts.get("recovered", 0),
+            "learning_indeterminate": b.get("indeterminate", 0) + after_counts.get("indeterminate", 0),
+            "learning_failed": after_counts.get("failed", 0),
+            "learning_busy": after_counts.get("busy", 0),
+            "learning_indeterminate_historic": max(
+                b.get("indeterminate_historic", 0),
+                after_counts.get("indeterminate_historic", 0) - b.get("indeterminate", 0),
+            ),
         }
-        out["learning_indeterminate_historic"] = max(
-            b.get("indeterminate_historic", 0), a.get("indeterminate_historic", 0)
-        )
-        return out
 
     learning_before: Optional[Dict[str, int]] = None
     try:
         cycle_run_id = str(uuid.uuid4())
         learning_before = (
             reconcile_pump_learning(resolved_path, cycle_run_id=cycle_run_id)
-            if not dry_run else {
-                "applied": 0, "recovered": 0, "indeterminate": 0,
-                "indeterminate_historic": 0, "failed": 0, "busy": 0,
-            }
+            if not dry_run else None
         )
         data = load_predictions(path=resolved_path, fail_closed=True)
     except (PredictionsLedgerUnreadable, OSError) as exc:

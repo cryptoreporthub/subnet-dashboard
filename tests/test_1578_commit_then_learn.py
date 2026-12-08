@@ -1,3 +1,4 @@
+import fcntl
 import glob
 import json
 import os
@@ -336,3 +337,106 @@ def test_ledger_unreadable_preserves_learning_before_indeterminate_count(tmp_pat
     assert result["ok"] is False
     assert result["reason"] == "ledger_unreadable"
     assert result["learning_indeterminate"] == 1
+
+
+def _leave_pending_learning_row(tmp_path, monkeypatch):
+    path = _pump_ledger(tmp_path, monkeypatch)
+    monkeypatch.setattr(pump_calibration, "maybe_adapt_after_resolve", lambda **_kw: None)
+    real_write = predictions_store._write_predictions_unlocked
+
+    def crash_after_commit(data, **kwargs):
+        real_write(data, **kwargs)
+        if any(row.get("learning", {}).get("state") == "pending" for row in data["resolved"]):
+            raise SystemExit("crash after ledger commit")
+
+    monkeypatch.setattr(predictions_store, "_write_predictions_unlocked", crash_after_commit)
+    with pytest.raises(SystemExit):
+        pump_lead_recover.recover_overdue_pump_leads(path=str(path), hydrate=False)
+    monkeypatch.setattr(predictions_store, "_write_predictions_unlocked", real_write)
+    assert json.loads(path.read_text())["resolved"][0]["learning"]["state"] == "pending"
+    return path
+
+
+def _refused():
+    return predictions_store.PersistResult(
+        predictions_store.PersistOutcome.REFUSED, predictions_store.PersistReason.LOCK_TIMEOUT
+    )
+
+
+def test_busy_row_is_counted_once_per_call(tmp_path, monkeypatch):
+    path = _leave_pending_learning_row(tmp_path, monkeypatch)
+    with open(f"{path}.learning.lock", "a+") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            result = pump_lead_recover.recover_overdue_pump_leads(path=str(path), hydrate=False)
+        finally:
+            fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+    assert result["ok"] is False
+    assert result["learning_busy"] == 1
+
+
+def test_failed_row_is_counted_once_per_call(tmp_path, monkeypatch):
+    path = _leave_pending_learning_row(tmp_path, monkeypatch)
+    monkeypatch.setattr(learning_effects, "_change_learning", lambda *_a, **_kw: _refused())
+    result = pump_lead_recover.recover_overdue_pump_leads(path=str(path), hydrate=False)
+    assert result["ok"] is False
+    assert result["learning_failed"] == 1
+
+
+def test_transient_before_failure_recovered_in_after_is_not_failed(tmp_path, monkeypatch):
+    path = _leave_pending_learning_row(tmp_path, monkeypatch)
+    real_change = learning_effects._change_learning
+    calls = 0
+
+    def flaky(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return _refused() if calls == 1 else real_change(*args, **kwargs)
+
+    monkeypatch.setattr(learning_effects, "_change_learning", flaky)
+    result = pump_lead_recover.recover_overdue_pump_leads(path=str(path), hydrate=False)
+    assert json.loads(path.read_text())["resolved"][0]["learning"]["state"] == "applied"
+    assert result["learning_applied"] == 1
+    assert result["learning_failed"] == 0
+    assert result["ok"] is True
+
+
+def test_new_indeterminate_in_before_is_not_also_historic(tmp_path, monkeypatch):
+    path = tmp_path / "predictions.json"
+    path.write_text(json.dumps({
+        "predictions": [],
+        "resolved": [{
+            "id": "pump-1", "netuid": 1, "status": "resolved", "outcome": "hit", "correct": True,
+            "learning": {
+                "key": "k1", "kind": "pump", "state": "claimed",
+                "owner": {"boot_id": "dead-boot", "cycle_run_id": "old"},
+                "done": [], "warnings": [],
+            },
+        }],
+        "stats": {},
+    }))
+    monkeypatch.setattr(price_reference, "_load_cache", lambda *_a, **_kw: {})
+    monkeypatch.setattr(pump_lead_recover, "update_pump_horizon_outcomes", lambda *_a, **_kw: 0)
+    result = pump_lead_recover.recover_overdue_pump_leads(path=str(path), hydrate=False)
+    assert result["learning_indeterminate"] == 1
+    assert result["learning_indeterminate_historic"] == 0
+
+
+def test_dry_run_ledger_unreadable_reports_no_learning_counts(tmp_path, monkeypatch):
+    path = tmp_path / "predictions.json"
+    path.write_text(json.dumps({"predictions": [], "resolved": [], "stats": {}}))
+
+    def unreadable(*_a, **_kw):
+        raise predictions_store.PredictionsLedgerUnreadable("gone")
+
+    monkeypatch.setattr(predictions_store, "load_predictions", unreadable)
+    result = pump_lead_recover.recover_overdue_pump_leads(path=str(path), dry_run=True, hydrate=False)
+    assert result["reason"] == "ledger_unreadable"
+    assert [k for k in result if k.startswith("learning_")] == []
+
+
+def test_dry_run_clean_ledger_characterisation_omits_learning_counts(tmp_path, monkeypatch):
+    path = _pump_ledger(tmp_path, monkeypatch)
+    result = pump_lead_recover.recover_overdue_pump_leads(path=str(path), dry_run=True, hydrate=False)
+    assert result["ok"] is True
+    assert [k for k in result if k.startswith("learning_")] == []
