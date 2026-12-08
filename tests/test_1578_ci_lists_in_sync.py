@@ -70,38 +70,22 @@ def _pytest_arguments(text):
     return set(paths)
 
 
-def _split_workflow(workflow):
-    parts = re.split(r"^jobs:\s*$", workflow, maxsplit=1, flags=re.MULTILINE)
-    assert len(parts) == 2, "no top-level jobs: key found"
-    return parts[0], parts[1]
+def _listed():
+    return _pytest_arguments(_gated())
 
 
-def _selections():
-    workflow = WORKFLOW.read_text(encoding="utf-8")
-    triggers, job = _split_workflow(workflow)
-    return (
-        triggers,
-        _pytest_arguments(job),
-        _pytest_arguments(GATED.read_text(encoding="utf-8")),
-    )
+def test_the_workflow_carries_no_test_list():
+    """One list: the script owns it, the workflow only calls the script."""
+    assert "tests/test_" not in _workflow()
 
 
-def test_workflow_and_gated_test_lists_match():
-    _, workflow, gated = _selections()
-    assert workflow - gated == set()
-    assert gated - workflow == set(GATED_ONLY)
-    assert all(GATED_ONLY.values())
-
-
-def test_sync_and_judge_failure_modules_are_in_both_test_lists():
-    _, workflow, gated = _selections()
+def test_sync_and_judge_failure_modules_are_in_the_test_list():
     for module in (
         TEST_FILE,
         "tests/test_judge_failure_keeps_pick.py",
         "tests/test_judge_failure_reconciles_later.py",
     ):
-        assert module in workflow, module
-        assert module in gated, module
+        assert module in _listed(), module
 
 
 STACK_MODULES = (
@@ -127,10 +111,8 @@ STACK_MODULES = (
 )
 
 
-def test_modules_added_by_the_1578_stack_are_in_both_test_lists():
-    _, workflow, gated = _selections()
-    assert set(STACK_MODULES) - workflow == set()
-    assert set(STACK_MODULES) - gated == set()
+def test_modules_added_by_the_1578_stack_are_in_the_test_list():
+    assert set(STACK_MODULES) - _listed() == set()
 
 
 def _argument_lines(text):
@@ -138,7 +120,7 @@ def _argument_lines(text):
 
 
 def _ordinary_lines(text):
-    """Argument lines for tests the real files run whole, not only a node id."""
+    """Argument lines for tests the real script runs whole, not only a node id."""
     return [
         i
         for i, line in enumerate(text.split("\n"))
@@ -159,29 +141,26 @@ def _gated():
     return GATED.read_text(encoding="utf-8")
 
 
-def _job():
-    return _split_workflow(WORKFLOW.read_text(encoding="utf-8"))[1]
+def _workflow():
+    return WORKFLOW.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("text", [_gated, _job], ids=["gated", "workflow"])
 @pytest.mark.parametrize("which", [0, 5, -1], ids=["first", "middle", "last"])
-def test_a_commented_out_argument_fails_the_guard(text, which):
-    broken = _edited(text(), which, lambda line: line.replace(line.strip(), "# " + line.strip()))
+def test_a_commented_out_argument_fails_the_guard(which):
+    broken = _edited(_gated(), which, lambda line: line.replace(line.strip(), "# " + line.strip()))
     with pytest.raises(AssertionError, match="comment inside the pytest argument list"):
         _pytest_arguments(broken)
 
 
-@pytest.mark.parametrize("text", [_gated, _job], ids=["gated", "workflow"])
-def test_an_inline_comment_after_an_argument_fails_the_guard(text):
-    broken = _edited(text(), 5, lambda line: line + "  # flaky", _ordinary_lines)
+def test_an_inline_comment_after_an_argument_fails_the_guard():
+    broken = _edited(_gated(), 5, lambda line: line + "  # flaky", _ordinary_lines)
     with pytest.raises(AssertionError, match="comment inside the pytest argument list"):
         _pytest_arguments(broken)
 
 
-@pytest.mark.parametrize("text", [_gated, _job], ids=["gated", "workflow"])
-def test_a_comment_on_the_pytest_line_itself_fails_the_guard(text):
-    broken = text().replace("python -m pytest -q \\", "python -m pytest -q  # slice \\", 1)
-    assert broken != text()
+def test_a_comment_on_the_pytest_line_itself_fails_the_guard():
+    broken = _gated().replace("python -m pytest -q \\", "python -m pytest -q  # slice \\", 1)
+    assert broken != _gated()
     with pytest.raises(AssertionError, match="no 'python -m pytest -q"):
         _pytest_arguments(broken)
 
@@ -197,10 +176,9 @@ def test_a_comment_on_the_pytest_line_itself_fails_the_guard(text):
     ],
     ids=["--co", "-k", "true-or", "echo", "semicolon"],
 )
-@pytest.mark.parametrize("text", [_gated, _job], ids=["gated", "workflow"])
-def test_a_flag_or_wrapper_on_the_pytest_line_fails_the_guard(text, mutate):
-    broken = mutate(text())
-    assert broken != text()
+def test_a_flag_or_wrapper_on_the_pytest_line_fails_the_guard(mutate):
+    broken = mutate(_gated())
+    assert broken != _gated()
     with pytest.raises(AssertionError):
         _pytest_arguments(broken)
 
@@ -216,44 +194,33 @@ def test_a_flag_or_wrapper_on_the_pytest_line_fails_the_guard(text, mutate):
     ],
     ids=["node-id", "quoted", "--deselect", "--ignore", "or-true"],
 )
-@pytest.mark.parametrize("text", [_gated, _job], ids=["gated", "workflow"])
-def test_an_argument_that_is_not_a_bare_test_path_fails_the_guard(text, change):
-    broken = _edited(text(), 5, change, _ordinary_lines)
-    assert broken != text()
+def test_an_argument_that_is_not_a_bare_test_path_fails_the_guard(change):
+    broken = _edited(_gated(), 5, change, _ordinary_lines)
+    assert broken != _gated()
     with pytest.raises(
         AssertionError, match="unexpected content|narrows a test path"
     ):
         _pytest_arguments(broken)
 
 
-@pytest.mark.parametrize("text", [_gated, _job], ids=["gated", "workflow"])
-def test_a_duplicated_path_fails_the_guard(text):
-    lines = text().split("\n")
-    ordinary = _ordinary_lines(text())
+def test_a_duplicated_path_fails_the_guard():
+    lines = _gated().split("\n")
+    ordinary = _ordinary_lines(_gated())
     lines[ordinary[1]] = lines[ordinary[0]]
     with pytest.raises(AssertionError, match="listed twice"):
         _pytest_arguments("\n".join(lines))
 
 
-@pytest.mark.parametrize("text", [_gated, _job], ids=["gated", "workflow"])
-def test_a_space_after_a_backslash_fails_the_guard(text):
+def test_a_space_after_a_backslash_fails_the_guard():
     """Bash does not continue the line, so the rest of the list would not run."""
-    broken = _edited(text(), 5, lambda line: line + " ", _ordinary_lines)
+    broken = _edited(_gated(), 5, lambda line: line + " ", _ordinary_lines)
     with pytest.raises(AssertionError, match="unexpected content in the pytest argument list"):
         _pytest_arguments(broken)
 
 
-def test_a_jobs_word_in_a_comment_does_not_confuse_the_split():
-    workflow = "# jobs: are defined below\n" + WORKFLOW.read_text(encoding="utf-8")
-    triggers, job = _split_workflow(workflow)
-    assert "pull_request:" in triggers, "the trigger section must still be the part before jobs:"
-    assert "python -m pytest -q" in job and "python -m pytest -q" not in triggers
-
-
 def test_a_second_pytest_command_line_fails_the_guard():
-    job = _job()
     with pytest.raises(AssertionError, match="more than one"):
-        _pytest_arguments(job + "\n          python -m pytest -q \\\n            tests/test_x.py\n")
+        _pytest_arguments(_gated() + "\npython -m pytest -q \\\n  tests/test_x.py\n")
 
 
 def _missing_files(paths):
@@ -261,55 +228,131 @@ def _missing_files(paths):
 
 
 def test_every_listed_test_file_exists():
-    _, workflow, gated = _selections()
-    assert _missing_files(workflow | gated) == []
+    assert _missing_files(_listed()) == []
 
 
 def test_a_listed_test_file_that_does_not_exist_is_reported():
     assert _missing_files({"tests/test_does_not_exist_zzz.py"}) == ["tests/test_does_not_exist_zzz.py"]
 
 
+# --- the script: everything before and after the test list is pinned ------------------
+
+SCRIPT_PREAMBLE = [
+    "#!/usr/bin/env bash",
+    "# Unit 1 soul-map write-honesty \u2014 PR gate (expand when touching predictions ledger).",
+    "set -euo pipefail",
+    'ROOT="$(cd "$(dirname "$0")/.." && pwd)"',
+    'cd "$ROOT"',
+    "export DISABLE_BACKGROUND_SCANS=1",
+    "python scripts/check_score_snapshot_seed.py",
+]
+SCRIPT_COMMAND = "exec python -m pytest -q \\"
+SCRIPT_FORBIDDEN = re.compile(r"\bexit\b|\|\||set\s+\+|\btrap\b|\bsource\b|^\s*\.\s", re.MULTILINE)
+
+
+def _script_guard(text):
+    """The script must be exactly: the pinned preamble, one exec'd pytest call, nothing after."""
+    found = SCRIPT_FORBIDDEN.search(text)
+    assert found is None, f"forbidden construct in the script: {found.group().strip()!r}"
+    lines = text.splitlines()
+    n = len(SCRIPT_PREAMBLE)
+    assert lines[:n] == SCRIPT_PREAMBLE, f"script preamble differs from the pinned lines: {lines[:n]}"
+    assert lines[n:n + 1] == [SCRIPT_COMMAND], (
+        f"the pytest call must be exactly {SCRIPT_COMMAND!r} right after the preamble"
+    )
+    block = _command_block(text)
+    _pytest_arguments(text)
+    assert n + len(block) == len(lines), f"lines after the pytest argument list: {lines[n + len(block):]}"
+
+
+def test_the_real_script_passes_the_pin():
+    _script_guard(_gated())
+
+
+SCRIPT_BYPASSES = {
+    "exit-0-before-pytest": (lambda t: t.replace(SCRIPT_COMMAND + "\n", "exit 0\n" + SCRIPT_COMMAND + "\n", 1), "forbidden"),
+    "no-set-euo-pipefail": (lambda t: t.replace("set -euo pipefail\n", "", 1), "preamble"),
+    "no-exec": (lambda t: t.replace(SCRIPT_COMMAND, "python -m pytest -q \\", 1), "exactly"),
+    "set-plus-e": (lambda t: t.replace("set -euo pipefail\n", "set -euo pipefail\nset +e\n", 1), "forbidden"),
+    "or-true-after-seed-check": (lambda t: t.replace("seed.py\n", "seed.py || true\n", 1).replace("check_score_snapshot_seed.py\n", "check_score_snapshot_seed.py || true\n", 1), "forbidden"),
+    "trap": (lambda t: t.replace("set -euo pipefail\n", "set -euo pipefail\ntrap 'exit 0' EXIT\n", 1), "forbidden"),
+    "source": (lambda t: t.replace("export DISABLE_BACKGROUND_SCANS=1\n", "source /dev/null\nexport DISABLE_BACKGROUND_SCANS=1\n", 1), "forbidden"),
+    "command-after-the-list": (lambda t: t + "echo done\n", "unexpected|lines after"),
+    "second-env-export": (lambda t: t.replace("export DISABLE_BACKGROUND_SCANS=1\n", "export DISABLE_BACKGROUND_SCANS=1\nexport PYTEST_ADDOPTS=--co\n", 1), "preamble"),
+}
+
+
+@pytest.mark.parametrize("change, reason", SCRIPT_BYPASSES.values(), ids=SCRIPT_BYPASSES.keys())
+def test_a_script_bypass_fails_the_guard(change, reason):
+    broken = change(_gated())
+    assert broken != _gated()
+    with pytest.raises(AssertionError, match=reason):
+        _script_guard(broken)
+
+
+# --- the workflow: the whole parsed document is pinned --------------------------------
+
 DOCS_ONLY = ["docs/**", "**/*.md"]
-NEUTRALISERS = ("set +e", "|| true", "PYTEST_ADDOPTS")
+EXPECTED_WORKFLOW = {
+    "name": "Unit 1 slice",
+    "on": {
+        "pull_request": {"branches": ["main"], "paths-ignore": DOCS_ONLY},
+        "push": {"branches": ["main"], "paths-ignore": DOCS_ONLY},
+    },
+    "permissions": {"contents": "read"},
+    "jobs": {
+        "unit1-slice": {
+            "name": "unit1-slice",
+            "runs-on": "ubuntu-latest",
+            "timeout-minutes": 10,
+            "steps": [
+                {"uses": "actions/checkout@v4"},
+                {
+                    "name": "Set up Python 3.12",
+                    "uses": "actions/setup-python@v5",
+                    "with": {"python-version": "3.12", "cache": "pip"},
+                },
+                {
+                    "name": "Install dependencies",
+                    "run": "pip install -r requirements.txt\npip install pytest httpx pyyaml\n",
+                },
+                {
+                    "name": "Unit 1 predictions and soul-map slice",
+                    "env": {"DISABLE_BACKGROUND_SCANS": "1"},
+                    "run": "bash scripts/gated_unit1_pytest.sh\n",
+                },
+            ],
+        }
+    },
+}
 
 
 def _workflow_guard(workflow):
-    """Parse the workflow as YAML and assert nothing can silently skip or soften the gate.
+    """Parse the workflow as YAML and require the exact pinned document.
 
-    A regex over the raw text cannot see quoting style, trailing comments, branch
-    filters, if: / continue-on-error: keys, or shell and env tricks that neutralise
-    the pytest step; the parsed document can.
+    The job is the checkout, setup-python, the dependency install and one call to the
+    pinned script. Parsing resolves quoting, flow style, anchors and aliases, so any
+    added key, step, shell, defaults, env or inline command changes the parsed value.
     """
     doc = yaml.safe_load(workflow)
-    on = doc.get("on", doc.get(True))  # YAML 1.1 reads the bare key `on` as True
-    assert set(on) == {"pull_request", "push"}, f"unexpected triggers: {sorted(on)}"
-    for name, trigger in on.items():
-        assert trigger == {"branches": ["main"], "paths-ignore": DOCS_ONLY}, (
-            f"{name} trigger must be exactly branches [main] and the docs-only paths-ignore: {trigger}"
-        )
-    assert "PYTEST_ADDOPTS" not in str(doc.get("env", {})), "workflow-level PYTEST_ADDOPTS"
-    pytest_steps = []
-    for job_name, job in doc["jobs"].items():
-        for scope, node in [(job_name, job)] + [(f"{job_name} step", s) for s in job["steps"]]:
-            assert "if" not in node, f"{scope} has an if: condition"
-            assert "continue-on-error" not in node, f"{scope} has continue-on-error"
-        assert "PYTEST_ADDOPTS" not in str(job.get("env", {})), f"{job_name} sets PYTEST_ADDOPTS"
-        pytest_steps += [s for s in job["steps"] if "python -m pytest" in s.get("run", "")]
-    assert len(pytest_steps) == 1, "expected exactly one pytest step"
-    step = pytest_steps[0]
-    assert "shell" not in step, "the pytest step overrides the shell"
-    for bad in NEUTRALISERS:
-        assert bad not in step["run"], f"the pytest step contains {bad!r}"
-        assert bad not in str(step.get("env", {})), f"the pytest step env contains {bad!r}"
+    assert isinstance(doc, dict), "the workflow is not a mapping"
+    if True in doc:  # YAML 1.1 reads the bare key `on` as True
+        doc["on"] = doc.pop(True)
+    assert "defaults" not in doc, "workflow-level defaults can swap the shell"
+    jobs = doc.get("jobs")
+    assert isinstance(jobs, dict) and set(jobs) == {"unit1-slice"}, "the only job must be unit1-slice"
+    job = jobs["unit1-slice"]
+    assert "defaults" not in job, "job-level defaults can swap the shell"
+    assert all("shell" not in step for step in job["steps"]), "a step overrides the shell"
+    assert doc == EXPECTED_WORKFLOW
 
 
-def _workflow():
-    return WORKFLOW.read_text(encoding="utf-8")
-
-
-def test_both_triggers_run_on_everything_but_the_docs_only_allowlist():
-    """No hand-listed paths: a change outside docs/** and **/*.md runs the gate."""
+def test_the_real_workflow_is_the_pinned_job():
     _workflow_guard(_workflow())
+
+
+def test_a_flow_style_spelling_of_the_same_workflow_passes_the_guard():
+    _workflow_guard(yaml.safe_dump(yaml.safe_load(_workflow()), default_flow_style=True))
 
 
 @pytest.mark.parametrize(
@@ -322,15 +365,17 @@ def test_both_triggers_run_on_everything_but_the_docs_only_allowlist():
         ("      - uses: actions/checkout@v4\n", "      - if: false\n        uses: actions/checkout@v4\n"),
         ("      - name: Unit 1 predictions and soul-map slice\n", "      - name: Unit 1 predictions and soul-map slice\n        continue-on-error: true\n"),
         ("    timeout-minutes: 10\n", "    timeout-minutes: 10\n    continue-on-error: true\n"),
-        ("          python -m pytest -q \\\n", "          set +e\n          python -m pytest -q \\\n"),
         ('          DISABLE_BACKGROUND_SCANS: "1"\n', '          DISABLE_BACKGROUND_SCANS: "1"\n          PYTEST_ADDOPTS: --co\n'),
         ("permissions:\n", 'env:\n  PYTEST_ADDOPTS: "-k nothing"\n\npermissions:\n'),
+        ("bash scripts/gated_unit1_pytest.sh", "bash scripts/gated_unit1_pytest.sh || true"),
+        ("pip install pytest httpx pyyaml", "pip install pytest httpx"),
     ],
     ids=[
         "pr-branches", "push-branches",
         "trailing-comment-extra-ignore", "job-if-false", "step-if-false",
-        "step-continue-on-error", "job-continue-on-error", "set+e",
+        "step-continue-on-error", "job-continue-on-error",
         "step-pytest-addopts", "workflow-pytest-addopts",
+        "script-or-true", "pyyaml-not-installed",
     ],
 )
 def test_a_workflow_edit_that_can_disable_the_gate_fails_the_guard(old, new):
@@ -354,24 +399,76 @@ def test_a_harmless_yaml_spelling_of_the_same_allowlist_passes_the_guard(old, ne
     _workflow_guard(broken)
 
 
-def test_pytest_or_true_fails_the_guard():
-    broken = _workflow().replace(
-        "            tests/test_predictions_store_patch_contract.py \\\n",
-        "            tests/test_predictions_store_patch_contract.py || true\n          echo \\\n",
-        1,
-    )
-    with pytest.raises(AssertionError):
+def _mutated_workflow(change):
+    doc = yaml.safe_load(_workflow())
+    change(doc)
+    return yaml.safe_dump(doc, sort_keys=False)
+
+
+def _last_step(doc):
+    return doc["jobs"]["unit1-slice"]["steps"][-1]
+
+
+def _prefix_run(prefix, suffix=""):
+    def change(doc):
+        step = _last_step(doc)
+        step["run"] = prefix + step["run"] + suffix
+    return change
+
+
+def _set_job_key(key, value):
+    def change(doc):
+        doc["jobs"]["unit1-slice"][key] = value
+    return change
+
+
+SHELL_TRUE = {"run": {"shell": "true {0}"}}
+WORKFLOW_BYPASSES = {
+    "exit-0-before-the-script": (_prefix_run("exit 0\n"), "assert"),
+    "if-false-wrapper": (_prefix_run("if false; then\n", "\nfi\n"), "assert"),
+    "set-off-errexit-then-true": (_prefix_run("set +o errexit\ntrue\n"), "assert"),
+    "workflow-defaults-shell": (lambda doc: doc.update(defaults=SHELL_TRUE), "workflow-level defaults"),
+    "job-defaults-shell": (_set_job_key("defaults", SHELL_TRUE), "job-level defaults"),
+    "step-shell": (lambda doc: _last_step(doc).update(shell="true {0}"), "overrides the shell"),
+    "earlier-step-writes-pytest-addopts": (
+        lambda doc: doc["jobs"]["unit1-slice"]["steps"].insert(
+            0, {"run": 'echo "PYTEST_ADDOPTS=--co" >> "$GITHUB_ENV"'}
+        ),
+        "assert",
+    ),
+}
+
+
+@pytest.mark.parametrize("change, reason", WORKFLOW_BYPASSES.values(), ids=WORKFLOW_BYPASSES.keys())
+def test_a_workflow_bypass_fails_the_guard(change, reason):
+    broken = _mutated_workflow(change)
+    assert broken != _mutated_workflow(lambda doc: None)
+    with pytest.raises(AssertionError, match=reason):
         _workflow_guard(broken)
 
 
 def test_the_real_files_pass_the_strict_command_shape():
-    _pytest_arguments(_job())
     _pytest_arguments(_gated())
 
 
 def test_a_node_id_is_allowed_only_on_the_paths_the_script_narrows_on_purpose():
-    gated = _gated()
     narrowed = [
-        line for line in gated.split("\n") if ARGUMENT.match(line) and ARGUMENT.match(line).group(2)
+        line for line in _gated().split("\n") if ARGUMENT.match(line) and ARGUMENT.match(line).group(2)
     ]
     assert all(ARGUMENT.match(line).group(1) in GATED_ONLY for line in narrowed)
+
+
+# --- pytest configuration cannot change what runs -------------------------------------
+
+PYTEST_STEERING = re.compile(r"addopts|collect_ignore|pytest_collection_modifyitems|pytest_plugins")
+
+
+def test_no_pytest_config_or_conftest_steers_collection():
+    candidates = [ROOT / n for n in ("pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini", "conftest.py")]
+    candidates += sorted((ROOT / "tests").rglob("conftest.py"))
+    steering = {
+        str(p.relative_to(ROOT)): PYTEST_STEERING.findall(p.read_text(encoding="utf-8"))
+        for p in candidates
+        if p.is_file()
+    }
+    assert {k: v for k, v in steering.items() if v} == {}
