@@ -107,6 +107,12 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   session or a Haiku subagent.
 - Merges and deploys need an explicit go from the user. Every PR needs a Gemini
   review of its final head before the merge go-ahead.
+- Replit and Gemini PR review comments start with the verdict. Line 1 is exactly
+  `REPLIT: PASS|PASS-WITH-NITS|BLOCK @ <40-hex head sha>` or
+  `GEMINI: PASS|PASS-WITH-NITS|BLOCK @ <40-hex head sha>`. No bold, no backticks,
+  no prefix text, then a blank line. Use the full head SHA that was reviewed.
+  A `REPLIT:` or `GEMINI:` line anywhere but line 1 fails the review-complete
+  check. Do not start a non-verdict comment with `REPLIT:` or `GEMINI:`.
 
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was

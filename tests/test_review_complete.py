@@ -1,0 +1,589 @@
+"""Attack tests for the review-complete evaluator. No network."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+SCRIPT = REPO / ".github" / "scripts" / "review_complete.py"
+FIXTURES = json.loads(
+    (
+        Path(__file__).resolve().parent / "fixtures" / "review_complete_payloads.json"
+    ).read_text(encoding="utf-8")
+)
+
+HEAD = "a" * 40
+OLD = "b" * 40
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("review_complete", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["review_complete"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+RC = _load()
+
+
+def comment(body, **kwargs):
+    app = kwargs.get("app", None)
+    return {
+        "id": kwargs.get("id", 1),
+        "user": {"login": kwargs.get("login", "cryptoreporthub")},
+        "body": body,
+        "created_at": kwargs.get("created_at", "2026-12-01T00:00:00Z"),
+        "updated_at": kwargs.get("updated_at", "2026-12-01T00:00:00Z"),
+        "performed_via_github_app": app,
+    }
+
+
+def review(**kwargs):
+    return {
+        "id": kwargs.get("id", 10),
+        "user": {"login": kwargs.get("login", "cursor[bot]")},
+        "body": kwargs.get("body", ""),
+        "state": kwargs.get("state", "COMMENTED"),
+        "commit_id": kwargs.get("commit_id", HEAD),
+        "submitted_at": kwargs.get("submitted_at", "2026-12-01T00:00:00Z"),
+    }
+
+
+def passes(head=HEAD):
+    return [
+        comment(f"REPLIT: PASS @ {head}", id=1),
+        comment(f"GEMINI: PASS @ {head}", id=2, created_at="2026-12-01T00:00:01Z"),
+        review(
+            body=f"VERDICT: PASS @ {head}", id=3, submitted_at="2026-12-01T00:00:02Z"
+        ),
+        review(
+            login="ditto-code[bot]",
+            state="APPROVED",
+            body=f"Ditto: approved\n\n<!-- ditto-review-verdict:v1:APPROVE:{head} -->",
+            id=4,
+            submitted_at="2026-12-01T00:00:03Z",
+        ),
+    ]
+
+
+def test_all_four_passes_succeed():
+    result = RC.evaluate(passes(), HEAD)
+    assert result.conclusion == "success"
+    assert result.title == "review-complete"
+    assert result.verdicts == {
+        "replit": "PASS",
+        "gemini": "PASS",
+        "cursor": "PASS",
+        "ditto": "PASS",
+    }
+    assert f"head={HEAD}" in result.summary
+
+
+def test_pass_with_nits_is_a_pass_and_named_in_the_summary():
+    items = passes()
+    items[0] = comment(f"REPLIT: PASS-WITH-NITS @ {HEAD}", id=1)
+    result = RC.evaluate(items, HEAD)
+    assert result.conclusion == "success"
+    assert result.verdicts["replit"] == "PASS-WITH-NITS"
+    assert "nits: replit" in result.summary
+
+
+def test_pass_at_older_sha_does_not_count_after_a_push():
+    result = RC.evaluate([comment(f"REPLIT: PASS @ {OLD}")], HEAD)
+    assert result.conclusion == "in_progress"
+    assert "replit" not in result.verdicts
+    assert result.conclusion != "success"
+
+
+def test_newer_block_at_an_older_sha_does_not_mask_a_pass_at_head():
+    items = [
+        comment(f"REPLIT: PASS @ {HEAD}", id=1, created_at="2026-12-01T00:00:00Z"),
+        comment(f"REPLIT: BLOCK @ {OLD}", id=2, created_at="2026-12-03T00:00:00Z"),
+    ]
+    result = RC.evaluate(items, HEAD)
+    assert result.verdicts["replit"] == "PASS"
+    assert "blocking" not in result.title
+
+
+def test_short_or_nonhex_sha_is_unparseable_and_not_a_pass():
+    older = comment(f"REPLIT: PASS @ {HEAD}", id=1, created_at="2026-12-01T00:00:00Z")
+    for broken in (f"REPLIT: PASS @ {'a' * 4}", "REPLIT: PASS @ zzzzzzz"):
+        result = RC.evaluate(
+            [older, comment(broken, id=2, created_at="2026-12-02T00:00:00Z")],
+            HEAD,
+        )
+        assert result.conclusion == "failure"
+        assert "unparseable verdict line" in result.title
+        assert result.conclusion != "success"
+
+
+def test_quoted_verdict_does_not_count():
+    result = RC.evaluate([comment(f"> REPLIT: PASS @ {HEAD}")], HEAD)
+    assert "replit" not in result.verdicts
+    assert result.conclusion == "in_progress"
+
+
+def test_verdict_inside_a_code_fence_does_not_count():
+    body = f"```\nREPLIT: PASS @ {HEAD}\n```\n"
+    result = RC.evaluate([comment(body)], HEAD)
+    assert "replit" not in result.verdicts
+    assert result.conclusion != "failure"
+
+
+def test_other_login_does_not_count():
+    result = RC.evaluate(
+        [comment(f"REPLIT: PASS @ {HEAD}", login="someone-else")],
+        HEAD,
+    )
+    assert "replit" not in result.verdicts
+
+
+def test_newer_block_after_a_pass_fails():
+    items = [
+        comment(f"REPLIT: PASS @ {HEAD}", id=1, created_at="2026-12-01T00:00:00Z"),
+        comment(f"REPLIT: BLOCK @ {HEAD}", id=2, created_at="2026-12-02T00:00:00Z"),
+    ]
+    result = RC.evaluate(items, HEAD)
+    assert result.conclusion == "failure"
+    assert result.verdicts["replit"] == "BLOCK"
+    assert "blocking: replit" in result.title
+
+
+def test_edited_body_is_what_counts():
+    """The API returns the edited body. A PASS that now reads BLOCK fails."""
+    result = RC.evaluate([comment(f"REPLIT: BLOCK @ {HEAD}")], HEAD)
+    assert result.verdicts["replit"] == "BLOCK"
+    assert result.conclusion == "failure"
+
+
+def test_updated_at_does_not_let_an_older_pass_override_a_newer_block():
+    items = [
+        comment(
+            f"REPLIT: PASS @ {HEAD}",
+            id=1,
+            created_at="2026-12-01T00:00:00Z",
+            updated_at="2026-12-09T00:00:00Z",
+        ),
+        comment(
+            f"REPLIT: BLOCK @ {HEAD}",
+            id=2,
+            created_at="2026-12-03T00:00:00Z",
+            updated_at="2026-12-03T00:00:01Z",
+        ),
+    ]
+    result = RC.evaluate(items, HEAD)
+    assert result.verdicts["replit"] == "BLOCK"
+
+
+def test_same_timestamp_higher_id_wins():
+    items = [
+        comment(f"REPLIT: PASS @ {HEAD}", id=1, created_at="2026-12-01T00:00:00Z"),
+        comment(f"REPLIT: BLOCK @ {HEAD}", id=2, created_at="2026-12-01T00:00:00Z"),
+    ]
+    assert RC.evaluate(items, HEAD).verdicts["replit"] == "BLOCK"
+
+
+def test_dismissed_review_and_absent_comment_drop_out():
+    items = [
+        review(
+            state="DISMISSED",
+            body=f"VERDICT: CHANGES REQUESTED @ {HEAD}",
+            id=9,
+        )
+    ]
+    result = RC.evaluate(items, HEAD)
+    assert "cursor" not in result.verdicts
+    assert "blocking" not in result.title
+
+
+def test_missing_gemini_is_in_progress_and_names_gemini():
+    items = [item for item in passes() if "GEMINI:" not in item["body"]]
+    result = RC.evaluate(items, HEAD)
+    assert result.conclusion == "in_progress"
+    assert result.title == "waiting on: gemini"
+
+
+def test_unknown_ditto_action_is_missing_not_a_pass():
+    items = passes()
+    items[3] = review(
+        login="ditto-code[bot]",
+        state="COMMENTED",
+        body=f"<!-- ditto-review-verdict:v1:COMMENT:{HEAD} -->",
+        id=4,
+    )
+    result = RC.evaluate(items, HEAD)
+    assert "ditto" not in result.verdicts
+    assert result.conclusion == "in_progress"
+    assert "ditto" in result.title
+    assert "unparseable" not in result.title
+
+
+def test_ditto_approve_on_line_3_passes_and_request_changes_blocks():
+    approve = review(
+        login="ditto-code[bot]",
+        state="APPROVED",
+        body=(
+            "Ditto: approved, no blocking findings.\n\n"
+            f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->"
+        ),
+        id=4,
+    )
+    items = passes()
+    items[3] = approve
+    assert RC.evaluate(items, HEAD).verdicts["ditto"] == "PASS"
+
+    items[3] = review(
+        login="ditto-code[bot]",
+        state="CHANGES_REQUESTED",
+        body=(
+            "Ditto: changes requested.\n\n"
+            f"<!-- ditto-review-verdict:v1:REQUEST_CHANGES:{HEAD} -->"
+        ),
+        id=4,
+    )
+    blocked = RC.evaluate(items, HEAD)
+    assert blocked.verdicts["ditto"] == "BLOCK"
+    assert blocked.conclusion == "failure"
+
+
+def test_ditto_changes_requested_state_blocks_even_with_an_approve_marker():
+    items = passes()
+    items[3] = review(
+        login="ditto-code[bot]",
+        state="CHANGES_REQUESTED",
+        body=f"note\n\n<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->",
+        id=4,
+    )
+    result = RC.evaluate(items, HEAD)
+    assert result.verdicts["ditto"] == "BLOCK"
+    assert result.conclusion == "failure"
+
+
+def test_ditto_approved_state_with_request_changes_marker_blocks():
+    real = FIXTURES["reviews"]["6218284072"]
+    body = real["body"].replace("APPROVE:", "REQUEST_CHANGES:")
+    items = passes(real["commit_id"])
+    items[3] = review(
+        login="ditto-code[bot]",
+        state="APPROVED",
+        body=body,
+        commit_id=real["commit_id"],
+        id=real["id"],
+    )
+    result = RC.evaluate(items, real["commit_id"])
+    assert result.verdicts["ditto"] == "BLOCK"
+
+
+def test_real_ditto_approve_and_request_changes_payloads():
+    approve = FIXTURES["reviews"]["6218284072"]
+    result = RC.evaluate([approve], approve["commit_id"])
+    assert result.verdicts["ditto"] == "PASS"
+
+    changes = FIXTURES["reviews"]["5661535212"]
+    result = RC.evaluate([changes], changes["commit_id"])
+    assert result.verdicts["ditto"] == "BLOCK"
+
+
+def test_cursor_live_formats_and_blocking_words():
+    live = FIXTURES["reviews"]["6164935956"]
+    assert live["body"].splitlines()[0].startswith("<!-- CURSOR_AUTOMATION_ID:")
+    result = RC.evaluate([live], live["commit_id"])
+    assert result.verdicts["cursor"] == "PASS"
+
+    for word in ("CHANGES REQUESTED", "ISSUES FOUND", "FAIL"):
+        blocked = RC.evaluate(
+            [review(body=f"VERDICT: {word} @ {HEAD}", state="COMMENTED")],
+            HEAD,
+        )
+        assert blocked.verdicts["cursor"] == "BLOCK"
+
+
+def test_cursor_sentence_does_not_count_and_the_last_line_wins():
+    prose = (
+        f"The post says VERDICT: PASS @ {HEAD} in the middle of a sentence, "
+        "which is not a verdict line."
+    )
+    result = RC.evaluate([review(body=prose, state="COMMENTED")], HEAD)
+    assert "cursor" not in result.verdicts
+
+    body = f"VERDICT: PASS @ {HEAD}\n\nVERDICT: CHANGES REQUESTED @ {HEAD}\n"
+    result = RC.evaluate([review(body=body, state="COMMENTED")], HEAD)
+    assert result.verdicts["cursor"] == "BLOCK"
+
+
+def test_empty_approved_cursor_review_is_ignored():
+    real = FIXTURES["reviews"]["6164225367"]
+    assert real["body"] == ""
+    assert real["state"] == "APPROVED"
+    result = RC.evaluate([real], real["commit_id"])
+    assert "cursor" not in result.verdicts
+
+
+def test_bot_changes_requested_without_a_marker_blocks():
+    result = RC.evaluate(
+        [review(state="CHANGES_REQUESTED", body="Please fix the race.")],
+        HEAD,
+    )
+    assert result.verdicts["cursor"] == "BLOCK"
+    assert result.conclusion == "failure"
+
+    ditto = review(
+        login="ditto-code[bot]",
+        state="CHANGES_REQUESTED",
+        body="Blocking findings, marker missing.",
+    )
+    assert RC.evaluate([ditto], HEAD).verdicts["ditto"] == "BLOCK"
+
+
+def test_commit_at_head_with_an_older_embedded_sha_is_not_a_verdict():
+    """#1679 review 6185498747: commit_id 7aa8ea83, VERDICT SHA 1f5942eb."""
+    real = FIXTURES["reviews"]["6185498747"]
+    assert "1f5942eb1c8bc987fa133388cfaa8cab44de5f19" in real["body"]
+    assert real["commit_id"].startswith("7aa8ea83")
+    stale = RC.evaluate([real], real["commit_id"])
+    assert "cursor" not in stale.verdicts
+
+    body = "`VERDICT: PASS @ 1f5942eb1c8bc987fa133388cfaa8cab44de5f19`\n"
+    styled = review(body=body, commit_id=HEAD, state="COMMENTED")
+    result = RC.evaluate([styled], HEAD)
+    assert "cursor" not in result.verdicts
+    assert result.conclusion != "success"
+
+
+def test_multiline_stale_wrapper_is_skipped():
+    real = FIXTURES["reviews"]["6185498747"]
+    assert real["body"].startswith("<details>\n<summary>Stale comment</summary>")
+    result = RC.evaluate([real], HEAD)
+    assert "cursor" not in result.verdicts
+
+
+def test_cursor_evidence_line_prefix_parses():
+    real = FIXTURES["reviews"]["6217990282"]
+    line = next(
+        row for row in real["body"].splitlines() if "Verdict evidence line" in row
+    )
+    sha = "244ab445ec4d8b6faa810e5509f9b153f4ed0099"
+    assert sha in line
+    result = RC.evaluate(
+        [review(body=line + "\n", commit_id=sha, state="COMMENTED")],
+        sha,
+    )
+    assert result.verdicts["cursor"] == "PASS"
+
+
+def test_bold_gemini_block_on_line_1_blocks_and_line_2_fails():
+    blocked = RC.evaluate([comment(f"**GEMINI: BLOCK @ {HEAD}**\n\nreason\n")], HEAD)
+    assert blocked.verdicts["gemini"] == "BLOCK"
+    assert blocked.conclusion == "failure"
+
+    late = RC.evaluate(
+        [comment(f"Thanks for the review.\n\nGEMINI: PASS @ {HEAD}\n")],
+        HEAD,
+    )
+    assert late.conclusion == "failure"
+    assert "verdict line must be the first non-blank line" in late.title
+    assert late.verdicts.get("gemini") != "PASS"
+
+
+def test_verdict_after_a_closing_fence_must_be_the_first_line():
+    body = f"```\nnotes\n```\nGEMINI: PASS @ {HEAD}\n"
+    result = RC.evaluate([comment(body)], HEAD)
+    assert result.conclusion == "failure"
+    assert "first non-blank" in result.title
+
+
+def test_claude_app_owner_comment_does_not_count():
+    recorded = FIXTURES["comments"]["7516774860"]
+    assert recorded["performed_via_github_app"]["slug"] == "claude"
+    items = passes()
+    items[1] = comment(
+        f"GEMINI: PASS @ {HEAD}",
+        id=2,
+        app={"slug": "claude"},
+        created_at="2026-12-01T00:00:01Z",
+    )
+    result = RC.evaluate(items, HEAD)
+    assert "gemini" not in result.verdicts
+    assert result.title == "waiting on: gemini"
+
+    allowed = passes()
+    allowed[1] = comment(
+        f"GEMINI: PASS @ {HEAD}",
+        id=2,
+        app={"slug": "antigravity-for-github"},
+        created_at="2026-12-01T00:00:01Z",
+    )
+    assert RC.evaluate(allowed, HEAD).conclusion == "success"
+
+
+def test_backticked_replit_sha_from_1605_parses():
+    recorded = FIXTURES["comments"]["7513836132"]
+    sha = "e813e7f6c7547d647c46972f9de8e9270645d410"
+    assert f"`{sha}`" in recorded["body"].splitlines()[0]
+    at_reviewed = RC.evaluate([recorded], sha)
+    assert at_reviewed.verdicts["replit"] == "PASS"
+    at_later_head = RC.evaluate([recorded], FIXTURES["heads"]["1605"])
+    assert "replit" not in at_later_head.verdicts
+
+
+def test_1671_double_changes_requested_blocks_that_sha_and_not_the_final_head():
+    first = FIXTURES["comments"]["7362644459"]
+    second = FIXTURES["comments"]["7362914041"]
+    approved = FIXTURES["comments"]["7370425689"]
+    old = "53f718153d788c4c9c504716adacea81cc179fbf"
+    assert old in first["body"] and old in second["body"]
+    blocked = RC.evaluate([first, second], old)
+    assert blocked.verdicts["replit"] == "BLOCK"
+    final = RC.evaluate([first, second, approved], FIXTURES["heads"]["1671"])
+    assert final.verdicts["replit"] == "PASS"
+
+
+def test_historical_synonyms_map_onto_the_one_enum():
+    cases = {
+        "APPROVED": "PASS",
+        "APPROVED WITH NITS": "PASS-WITH-NITS",
+        "PASS WITH NITS": "PASS-WITH-NITS",
+        "PASS WITH NIT": "PASS-WITH-NITS",
+        "CHANGES REQUESTED": "BLOCK",
+        "REVISE": "BLOCK",
+        "MODIFY": "BLOCK",
+        "ACCEPT": "PASS",
+    }
+    for word, expected in cases.items():
+        body = f"replit: **{word}** at `{HEAD}`."
+        result = RC.evaluate([comment(body)], HEAD)
+        assert result.verdicts["replit"] == expected, word
+
+
+def test_status_correction_does_not_clear_a_changes_requested_at_head():
+    items = [
+        comment(
+            f"REPLIT: CHANGES REQUESTED @ {HEAD}",
+            id=1,
+            created_at="2026-12-04T19:52:46Z",
+        ),
+        comment(
+            f"REPLIT: CHECK STATUS CORRECTION @ {HEAD}",
+            id=2,
+            created_at="2026-12-04T19:53:10Z",
+        ),
+    ]
+    result = RC.evaluate(items, HEAD)
+    assert result.verdicts["replit"] == "BLOCK"
+
+
+def test_login_match_is_case_insensitive():
+    items = passes()
+    items[0] = comment(f"REPLIT: PASS @ {HEAD}", login="CryptoReportHub", id=1)
+    items[2] = review(login="CURSOR[bot]", body=f"VERDICT: PASS @ {HEAD}", id=3)
+    assert RC.evaluate(items, HEAD).conclusion == "success"
+
+
+def test_dry_run_prints_a_row_and_refuses_writes(capsys):
+    def fetch(path):
+        if path.endswith("/pulls/5"):
+            return {
+                "number": 5,
+                "state": "open",
+                "draft": False,
+                "merged_at": None,
+                "head": {"sha": HEAD},
+                "base": {"ref": "main"},
+            }
+        if path.endswith("/comments?per_page=100"):
+            return [comment(f"REPLIT: PASS @ {HEAD}")]
+        if path.endswith("/reviews?per_page=100"):
+            return []
+        raise AssertionError(path)
+
+    assert RC.main(["--dry-run", "--pr", "5"], fetch=fetch) == 0
+    out = capsys.readouterr().out
+    assert "\n5\t" in out
+    assert "in_progress" in out
+    assert "waiting on: gemini" in out
+    assert "gate blocking-verdict-at-head-as-success=0" in out
+    assert RC.main(["--pr", "5"], fetch=fetch) == 2
+    assert RC.main(["--dry-run", "--pr", "5", "--all-open"], fetch=fetch) == 2
+
+
+def test_dry_run_all_open_skips_drafts_and_non_main(capsys):
+    calls = []
+
+    def fetch(path):
+        calls.append(path)
+        if "pulls?state=open" in path:
+            return [
+                {
+                    "number": 1,
+                    "draft": True,
+                    "base": {"ref": "main"},
+                    "head": {"sha": HEAD},
+                    "state": "open",
+                    "merged_at": None,
+                },
+                {
+                    "number": 2,
+                    "draft": False,
+                    "base": {"ref": "feature"},
+                    "head": {"sha": HEAD},
+                    "state": "open",
+                    "merged_at": None,
+                },
+                {
+                    "number": 3,
+                    "draft": False,
+                    "base": {"ref": "main"},
+                    "head": {"sha": HEAD},
+                    "state": "open",
+                    "merged_at": None,
+                },
+            ]
+        if path.endswith("/pulls/3"):
+            return {
+                "number": 3,
+                "draft": False,
+                "base": {"ref": "main"},
+                "head": {"sha": HEAD},
+                "state": "open",
+                "merged_at": None,
+            }
+        if path.endswith("/comments?per_page=100") or path.endswith(
+            "/reviews?per_page=100"
+        ):
+            return []
+        raise AssertionError(path)
+
+    assert RC.main(["--dry-run", "--all-open"], fetch=fetch) == 0
+    out = capsys.readouterr().out
+    assert "\n3\t" in out
+    assert "\n1\t" not in out
+    assert "\n2\t" not in out
+
+
+def test_fetch_flattens_paginated_lists(monkeypatch):
+    payload = json.dumps([[{"id": 1}], [{"id": 2}]])
+
+    class Proc:
+        returncode = 0
+        stdout = payload
+        stderr = ""
+
+    monkeypatch.setattr(RC.subprocess, "run", lambda *args, **kwargs: Proc())
+    assert RC.github_fetch("repos/o/r/issues/1/comments?per_page=100") == [
+        {"id": 1},
+        {"id": 2},
+    ]
+
+
+def test_progress_comment_is_not_a_ditto_verdict():
+    body = f"<!-- ditto-review-progress:v1:running:{HEAD} -->\n"
+    result = RC.evaluate(
+        [review(login="ditto-code[bot]", state="COMMENTED", body=body)],
+        HEAD,
+    )
+    assert "ditto" not in result.verdicts
+    assert "unparseable" not in result.title

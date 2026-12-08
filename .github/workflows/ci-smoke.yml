@@ -116,7 +116,9 @@ jobs:
             tests/test_issue_1637_panel_postmortem.py \
             tests/test_mindmap_state_cache.py \
             tests/test_api_errors.py \
-            tests/test_raw_errors_issue_1.py -q 2>&1 | tee ci-test-output.txt
+            tests/test_raw_errors_issue_1.py \
+            tests/test_review_complete.py \
+            tests/test_ci_smoke_hydration.py -q 2>&1 | tee ci-test-output.txt
       - name: Upload test output artifact
         if: failure()
         continue-on-error: true
@@ -158,7 +160,13 @@ jobs:
           cat "$out"
           if [ "$ec" -eq 0 ]; then exit 0; fi
           # Tests can pass then hang on TestClient/lifespan thread shutdown.
-          if [ "$ec" -eq 124 ] && grep -qE '[0-9]+ passed' "$out"; then
+          # exit 124 counts as a pass only when pytest reported passes and no failures.
+          if [ "$ec" -eq 124 ] \
+            && grep -qE '[0-9]+ passed' "$out" \
+            && ! grep -qE '[0-9]+ (failed|error|errors)' "$out" \
+            && ! grep -q 'ERROR collecting' "$out" \
+            && ! grep -q 'FAILED ' "$out"
+          then
             echo "WARN: pytest hung after passing; treating as pass (interpreter shutdown)"
             exit 0
           fi

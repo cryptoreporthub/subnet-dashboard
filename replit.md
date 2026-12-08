@@ -44,3 +44,11 @@ All external API keys are **optional** — the app degrades gracefully without t
 ## User preferences
 
 - **Mobile-first design**: this is a mobile-first site. Build and verify UI against narrow/phone viewports first, then scale up to desktop — not the reverse. When changing layout/visuals, confirm nothing breaks or clips at phone width.
+
+## PR review verdict format
+
+Line 1 of every Replit PR review comment is exactly `REPLIT: PASS|PASS-WITH-NITS|BLOCK @ <40-char head sha>`. No bold, no backticks, and no prefix text. Then a blank line.
+
+`<VERDICT>` is `PASS`, `PASS-WITH-NITS`, or `BLOCK`. Use the 40-character head SHA you actually reviewed, not an older commit and not the merge commit.
+
+Never start a non-verdict comment with `REPLIT:` or `GEMINI:`. A `REPLIT:` or `GEMINI:` line anywhere but line 1 fails the review-complete check.
