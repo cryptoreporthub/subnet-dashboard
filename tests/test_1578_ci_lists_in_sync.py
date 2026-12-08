@@ -2,6 +2,7 @@ from pathlib import Path
 import re
 
 import pytest
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -268,14 +269,99 @@ def test_a_listed_test_file_that_does_not_exist_is_reported():
     assert _missing_files({"tests/test_does_not_exist_zzz.py"}) == ["tests/test_does_not_exist_zzz.py"]
 
 
+DOCS_ONLY = ["docs/**", "**/*.md"]
+NEUTRALISERS = ("set +e", "|| true", "PYTEST_ADDOPTS")
+
+
+def _workflow_guard(workflow):
+    """Parse the workflow as YAML and assert nothing can silently skip or soften the gate.
+
+    A regex over the raw text cannot see quoting style, trailing comments, branch
+    filters, if: / continue-on-error: keys, or shell and env tricks that neutralise
+    the pytest step; the parsed document can.
+    """
+    doc = yaml.safe_load(workflow)
+    on = doc.get("on", doc.get(True))  # YAML 1.1 reads the bare key `on` as True
+    assert set(on) == {"pull_request", "push"}, f"unexpected triggers: {sorted(on)}"
+    for name, trigger in on.items():
+        assert trigger == {"branches": ["main"], "paths-ignore": DOCS_ONLY}, (
+            f"{name} trigger must be exactly branches [main] and the docs-only paths-ignore: {trigger}"
+        )
+    assert "PYTEST_ADDOPTS" not in str(doc.get("env", {})), "workflow-level PYTEST_ADDOPTS"
+    pytest_steps = []
+    for job_name, job in doc["jobs"].items():
+        for scope, node in [(job_name, job)] + [(f"{job_name} step", s) for s in job["steps"]]:
+            assert "if" not in node, f"{scope} has an if: condition"
+            assert "continue-on-error" not in node, f"{scope} has continue-on-error"
+        assert "PYTEST_ADDOPTS" not in str(job.get("env", {})), f"{job_name} sets PYTEST_ADDOPTS"
+        pytest_steps += [s for s in job["steps"] if "python -m pytest" in s.get("run", "")]
+    assert len(pytest_steps) == 1, "expected exactly one pytest step"
+    step = pytest_steps[0]
+    assert "shell" not in step, "the pytest step overrides the shell"
+    for bad in NEUTRALISERS:
+        assert bad not in step["run"], f"the pytest step contains {bad!r}"
+        assert bad not in str(step.get("env", {})), f"the pytest step env contains {bad!r}"
+
+
+def _workflow():
+    return WORKFLOW.read_text(encoding="utf-8")
+
+
 def test_both_triggers_run_on_everything_but_the_docs_only_allowlist():
     """No hand-listed paths: a change outside docs/** and **/*.md runs the gate."""
-    triggers, _, _ = _selections()
-    assert "paths:" not in triggers, "a paths: allowlist drifts; use paths-ignore"
-    assert triggers.count("paths-ignore: &unit1_slice_ignore") == 1
-    assert triggers.count("paths-ignore: *unit1_slice_ignore") == 1
-    ignored = re.findall(r'^\s*-\s*"([^"]+)"\s*$', triggers, flags=re.MULTILINE)
-    assert ignored == ["docs/**", "**/*.md"]
+    _workflow_guard(_workflow())
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ("pull_request:\n    branches: [main]", "pull_request:\n    branches: [dev]"),
+        ("push:\n    branches: [main]", "push:\n    branches: [release]"),
+        ('      - "**/*.md"\n', '      - "**/*.md"   # trailing comment\n      - "tests/**"\n'),
+        ("    steps:\n", "    if: false\n    steps:\n"),
+        ("      - uses: actions/checkout@v4\n", "      - if: false\n        uses: actions/checkout@v4\n"),
+        ("      - name: Unit 1 predictions and soul-map slice\n", "      - name: Unit 1 predictions and soul-map slice\n        continue-on-error: true\n"),
+        ("    timeout-minutes: 10\n", "    timeout-minutes: 10\n    continue-on-error: true\n"),
+        ("          python -m pytest -q \\\n", "          set +e\n          python -m pytest -q \\\n"),
+        ('          DISABLE_BACKGROUND_SCANS: "1"\n', '          DISABLE_BACKGROUND_SCANS: "1"\n          PYTEST_ADDOPTS: --co\n'),
+        ("permissions:\n", 'env:\n  PYTEST_ADDOPTS: "-k nothing"\n\npermissions:\n'),
+    ],
+    ids=[
+        "pr-branches", "push-branches",
+        "trailing-comment-extra-ignore", "job-if-false", "step-if-false",
+        "step-continue-on-error", "job-continue-on-error", "set+e",
+        "step-pytest-addopts", "workflow-pytest-addopts",
+    ],
+)
+def test_a_workflow_edit_that_can_disable_the_gate_fails_the_guard(old, new):
+    broken = _workflow().replace(old, new, 1)
+    assert broken != _workflow()
+    with pytest.raises(AssertionError):
+        _workflow_guard(broken)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ('      - "docs/**"\n', "      - docs/**   # docs\n"),
+        ('      - "**/*.md"\n', "      - '**/*.md'\n"),
+    ],
+    ids=["unquoted-with-comment", "single-quoted"],
+)
+def test_a_harmless_yaml_spelling_of_the_same_allowlist_passes_the_guard(old, new):
+    broken = _workflow().replace(old, new, 1)
+    assert broken != _workflow()
+    _workflow_guard(broken)
+
+
+def test_pytest_or_true_fails_the_guard():
+    broken = _workflow().replace(
+        "            tests/test_predictions_store_patch_contract.py \\\n",
+        "            tests/test_predictions_store_patch_contract.py || true\n          echo \\\n",
+        1,
+    )
+    with pytest.raises(AssertionError):
+        _workflow_guard(broken)
 
 
 def test_the_real_files_pass_the_strict_command_shape():

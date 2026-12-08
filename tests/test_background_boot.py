@@ -1,6 +1,6 @@
 """Phase B — web/worker split boot gating."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -497,7 +497,5 @@ def test_boot_heal_runs_when_epoch_archive_reconcile_raises(monkeypatch):
     order.attach_mock(heal, "heal")
 
     background_boot._start_resolver()
-
-    from unittest.mock import call
 
     assert order.mock_calls == [call.reconcile(), call.heal(dry_run=False)]
