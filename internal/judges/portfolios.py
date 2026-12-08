@@ -239,6 +239,31 @@ def holds_closed(judge_name: str, pred_id: Any, *, data: Optional[Dict[str, Any]
     return any(_position_matches(pos, pred_id, netuid, row=row) for pos in judge.get("closed_positions") or [])
 
 
+def closed_position_for_prediction(
+    judge_name: str,
+    pred_id: Any,
+    *,
+    data: Optional[Dict[str, Any]] = None,
+    netuid: Any = None,
+    row: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """The closed position this judge holds for the row, or None. Unreadable raises like holds_closed."""
+    if data is None:
+        obs = observe_portfolios()
+        if obs["kind"] == "missing":
+            return None
+        if obs["kind"] != "readable":
+            raise PortfolioUnreadable(obs.get("error") or "unreadable portfolios")
+        data = obs["data"]
+    if pred_id is None and netuid is None:
+        return None
+    judge = data.get(str(judge_name).lower()) or {}
+    for pos in reversed(judge.get("closed_positions") or []):
+        if _position_matches(pos, pred_id, netuid, row=row):
+            return pos
+    return None
+
+
 def _closed_row_from_prediction(
     judge_name: str,
     prediction: Dict[str, Any],
