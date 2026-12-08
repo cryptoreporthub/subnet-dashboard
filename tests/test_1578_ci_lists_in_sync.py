@@ -508,7 +508,7 @@ def test_no_pytest_config_or_conftest_steers_collection():
 # --- the count check: what actually ran is counted outside pytest ---------------------
 
 CHECKER = ROOT / "scripts/check_unit1_count.py"
-CHECKER_SHA256 = "87c54e72cbd6a5c4b1da4e41b5fd2784cb20f49dbb28cf2977cac4f814554142"
+CHECKER_SHA256 = "b600c710d062fae442289caf235d999ff27a1cd4b74741376c48e72b42f3f2ed"
 COUNT_STEP = {"name": "Unit 1 test count", "run": "python -P scripts/check_unit1_count.py reports/unit1-junit.xml"}
 
 

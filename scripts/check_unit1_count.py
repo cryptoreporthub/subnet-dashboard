@@ -2,8 +2,10 @@
 
 Usage: python scripts/check_unit1_count.py reports/unit1-junit.xml
 
-pytest configuration (addopts, python_functions, a conftest hook) can deselect tests
-and still exit 0, so the count is checked outside pytest, from the junit file.
+A deselect in pytest configuration or in a conftest hook can shrink the run and still
+exit 0, so the count is checked outside pytest, from the junit file. This does not stop
+a conftest that adds other tests to reach the floor, or a hook that rewrites the junit
+file. Those are left to PR review (see tests/test_1578_ci_lists_in_sync.py).
 """
 import sys
 import xml.etree.ElementTree as ET
