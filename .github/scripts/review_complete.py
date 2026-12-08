@@ -38,6 +38,10 @@ _DITTO_MARKER = re.compile(
 _DITTO_BLOCK_NO_SHA = re.compile(
     r"^<!--\s*ditto-review-verdict:v1:REQUEST_CHANGES\s*-->$"
 )
+_DITTO_LOOSE = re.compile(
+    r"ditto-review-verdict:v1:([A-Za-z_]+)(?::([0-9a-fA-F]{7,40}))?",
+    re.IGNORECASE,
+)
 # After the verdict word, a Cursor line may carry an optional parenthetical,
 # an optional @ SHA, and a trailing period. A sentence after that is not a line.
 _CURSOR_TAIL = re.compile(
@@ -66,12 +70,6 @@ _CURSOR_WORDS: tuple[tuple[str, Verdict], ...] = (
     ("FAIL", Verdict.BLOCK),
     ("BLOCK", Verdict.BLOCK),
 )
-
-_DITTO_ACTIONS = {
-    "APPROVE": Verdict.PASS,
-    "REQUEST_CHANGES": Verdict.BLOCK,
-}
-
 
 @dataclass(frozen=True)
 class Result:
@@ -121,20 +119,49 @@ def _match_word(
     return None, rest
 
 
-def _is_fence(line: str) -> bool:
+def _fence_marker(line: str) -> tuple[str, int, str] | None:
+    """A CommonMark fence run: 3+ backticks or tildes, then the rest of the line."""
     stripped = line.strip()
-    return stripped.startswith("```") or stripped.startswith("~~~")
+    if len(stripped) < 3 or stripped[0] not in "`~":
+        return None
+    char = stripped[0]
+    length = 0
+    for item in stripped:
+        if item != char:
+            break
+        length += 1
+    if length < 3:
+        return None
+    return char, length, stripped[length:]
 
 
 def _visible_lines(body: str) -> list[str]:
+    """Drop fenced and quoted lines.
+
+    A fence opens on 3+ backticks or tildes. It closes only on the same
+    character, at least as long as the opener, with nothing after it.
+    """
     visible: list[str] = []
-    fenced = False
+    open_char = ""
+    open_len = 0
     for line in (body or "").splitlines():
-        stripped = line.strip()
-        if _is_fence(stripped):
-            fenced = not fenced
+        marker = _fence_marker(line)
+        if open_len:
+            if (
+                marker
+                and marker[0] == open_char
+                and marker[1] >= open_len
+                and marker[2].strip() == ""
+            ):
+                open_char = ""
+                open_len = 0
             continue
-        if fenced or stripped.startswith(">"):
+        if marker and (marker[0] == "~" or "`" not in marker[2]):
+            open_char = marker[0]
+            open_len = marker[1]
+            continue
+        stripped = line.strip()
+        if stripped.startswith(">"):
             continue
         if stripped:
             visible.append(line)
@@ -161,8 +188,23 @@ def _mentions_head(text: str, head: str) -> bool:
     )
 
 
-def _after_head(created_at: str | None, head_committed_at: str | None) -> bool:
-    return bool(created_at and head_committed_at and created_at > head_committed_at)
+def _sha_in(text: str) -> str | None:
+    matched = re.search(r"@\s*([0-9a-fA-F]{7,40})(?![0-9a-fA-F])", text)
+    return matched.group(1) if matched else None
+
+
+def _bare_block_counts(stamp: str | None, head_committed_at: str | None) -> bool:
+    """A bare BLOCK counts after the head, and whenever the head time is unknown."""
+    if not head_committed_at:
+        return True
+    return bool(stamp and stamp > head_committed_at)
+
+
+def _phrase_boundary(rest: str, phrase: str) -> bool:
+    if rest[: len(phrase)].upper() != phrase.upper():
+        return False
+    nxt = rest[len(phrase) : len(phrase) + 1]
+    return nxt in ("", "@") or nxt.isspace()
 
 
 def _parse_owner_line(line: str, head: str) -> tuple:
@@ -189,58 +231,90 @@ def _bare_block(line: str) -> bool:
     return re.fullmatch(r"(REPLIT|GEMINI)\s*:\s*BLOCK\.?", text) is not None
 
 
-def _owner_failure(line: str, head: str, created_at, head_committed_at):
-    """A head-binding bad line, or a bare BLOCK posted after the head commit."""
-    parsed = _parse_owner_line(line, head)
-    if not parsed or parsed[0] == "other-sha":
-        return None
-    text = _strip_md(line)
-    if parsed[0] == "verdict":
-        return ("not-first", "verdict line must be the first non-blank line")
-    if _mentions_head(text, head) or (
-        _bare_block(line) and _after_head(created_at, head_committed_at)
-    ):
-        return ("unparseable", parsed[1])
-    return None
+def _owner_line_action(text: str, head: str, stamp, head_committed_at) -> tuple:
+    """One stripped owner line: ignore, a strict verdict, a BLOCK, or both failure tags."""
+    matched = _OWNER_PREFIX.match(text)
+    if not matched:
+        return ("ignore",)
+    role = matched.group(1).lower()
+    rest = _OWNER_PREFIX.sub("", text, count=1).strip()
+    sha = _sha_in(text)
+    if sha and not _sha_binds(sha, head) and not _mentions_head(text, head):
+        return ("ignore",)
+    parsed = _parse_owner_line(text, head)
+    if parsed and parsed[0] == "verdict":
+        return ("verdict", parsed[1], parsed[2], parsed[3])
+    if parsed and parsed[0] == "other-sha":
+        return ("ignore",)
+    if _phrase_boundary(rest, "BLOCK"):
+        if _bare_block(text):
+            if _bare_block_counts(stamp, head_committed_at):
+                return ("unparseable", f"owner: {text[:160]}")
+            return ("ignore",)
+        if (sha and _sha_binds(sha, head)) or _mentions_head(text, head) or not sha:
+            return ("block", role)
+        return ("ignore",)
+    if _phrase_boundary(rest, "PASS-WITH-NITS") or _phrase_boundary(rest, "PASS"):
+        # A short or missing SHA on a PASS line stays out of the failure path.
+        if _mentions_head(text, head):
+            return ("unparseable-block", role, f"owner: {text[:160]}")
+        return ("ignore",)
+    if _mentions_head(text, head) or (sha and _sha_binds(sha, head)) or not sha:
+        return ("unparseable-block", role, f"owner: {text[:160]}")
+    return ("ignore",)
 
 
 def _owner_comment(
     body: str,
     head: str,
-    created_at: str | None,
+    stamp: str | None,
     head_committed_at: str | None,
 ) -> tuple:
     """Return (role, Verdict, sha) or None, plus failure tags for this body.
 
-    A line that names another SHA is ignored. Failures are lines that bind
-    this head, or a bare BLOCK posted after the head commit.
+    Every owner line is read. A line that names another SHA is ignored.
+    A BLOCK that names this head, a prefix of it, or no SHA is sticky.
     """
-    first = _first_nonblank(body)
     failures: list[tuple[str, str]] = []
     found = None
-    if first and not _is_fence(first) and not first.strip().startswith(">"):
-        parsed = _parse_owner_line(first, head)
-        if parsed and parsed[0] == "other-sha":
-            return None, []
-        if parsed and parsed[0] == "verdict":
-            found = parsed[1:]
-        elif parsed and parsed[0] == "unparseable":
-            failure = _owner_failure(first, head, created_at, head_committed_at)
-            if failure and failure[0] == "unparseable":
-                failures.append(failure)
-    skipped_first = False
+    blocked = False
+    first = _first_nonblank(body)
     first_norm = _strip_md(first).strip() if first else None
+    skipped_first = False
     for line in _visible_lines(body):
-        if (
-            not skipped_first
-            and first_norm is not None
-            and _strip_md(line).strip() == first_norm
-        ):
+        norm = _strip_md(line).strip()
+        is_line1 = False
+        if not skipped_first and first_norm is not None and norm == first_norm:
             skipped_first = True
+            is_line1 = True
+        action = _owner_line_action(norm, head, stamp, head_committed_at)
+        kind = action[0]
+        if kind == "ignore":
             continue
-        failure = _owner_failure(line, head, created_at, head_committed_at)
-        if failure:
-            failures.append(failure)
+        if kind == "verdict":
+            if action[2] is Verdict.BLOCK:
+                found = action[1:]
+                blocked = True
+                continue
+            if blocked:
+                continue
+            if is_line1 and found is None:
+                found = action[1:]
+            else:
+                failures.append(
+                    ("not-first", "verdict line must be the first non-blank line")
+                )
+            continue
+        if kind == "block":
+            found = (action[1], Verdict.BLOCK, head)
+            blocked = True
+            continue
+        if kind == "unparseable":
+            failures.append(("unparseable", action[1]))
+            continue
+        failures.append(("unparseable", action[2]))
+        found = (action[1], Verdict.BLOCK, head)
+        blocked = True
     return found, failures
 
 
@@ -255,13 +329,13 @@ def _normalize_cursor_line(line: str) -> str | None:
     return text
 
 
-def _keep_head_block(chosen: tuple, head_block: bool, tag: tuple) -> tuple:
-    """A BLOCK in the body stays. Later lines cannot clear it."""
-    return chosen if head_block else tag
-
-
 def _parse_cursor_body(body: str, head: str) -> tuple:
-    """A BLOCK in a body is sticky; otherwise the last standalone verdict wins."""
+    """A BLOCK in a body is sticky; otherwise the last strict pass wins.
+
+    A line that starts with VERDICT: and is not a strict PASS or
+    PASS-WITH-NITS bound to the head is a BLOCK when it names the head or
+    names no SHA. Trailing text does not skip the line. Another SHA is ignored.
+    """
     chosen: tuple = ()
     head_block = False
     for line in _visible_lines(body):
@@ -269,64 +343,61 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
         if normalized is None:
             continue
         rest = _CURSOR_LINE.match(normalized).group(1).strip()
-        verdict, after = _match_word(rest, _CURSOR_WORDS)
-        tail = _CURSOR_TAIL.match(after.strip())
-        if verdict is None or tail is None:
-            if re.fullmatch(r"(?i)\S+(\s+@\s+\S+)?\.?", rest) and len(rest) <= 80:
-                chosen = _keep_head_block(
-                    chosen,
-                    head_block,
-                    ("unparseable", f"cursor: {normalized.strip()[:160]}"),
-                )
-            continue
-        sha = tail.group("sha")
-        if verdict is Verdict.BLOCK and (not sha or _sha_binds(sha, head)):
-            chosen = ("verdict", verdict, sha)
-            head_block = True
-            continue
-        if head_block:
-            continue
+        verdict, _after = _match_word(rest, _CURSOR_WORDS)
+        tail = _CURSOR_TAIL.match(_after.strip()) if verdict else None
+        sha = tail.group("sha") if tail else _sha_in(rest)
         if sha and not _sha_binds(sha, head):
-            chosen = ("other-sha",)
             continue
-        chosen = ("verdict", verdict, sha)
+        strict_pass = verdict in (Verdict.PASS, Verdict.PASS_WITH_NITS) and (
+            tail is not None and (not sha or _sha_binds(sha, head))
+        )
+        if strict_pass and not head_block:
+            chosen = ("verdict", verdict, sha)
+            continue
+        if head_block and strict_pass:
+            continue
+        chosen = ("verdict", Verdict.BLOCK, sha)
+        head_block = True
     return chosen
 
 
 def _parse_ditto_body(body: str, head: str) -> tuple:
+    """Same fail-closed rule as Cursor, on ditto-review-verdict markers."""
     chosen: tuple = ()
     head_block = False
     for line in _visible_lines(body):
         text = line.strip()
-        if "ditto-review-progress:" in text:
+        if "ditto-review-verdict:" not in text:
             continue
         if _DITTO_BLOCK_NO_SHA.match(text):
             chosen = ("verdict", Verdict.BLOCK, None)
             head_block = True
             continue
         matched = _DITTO_MARKER.match(text)
-        if matched is None:
-            if "ditto-review-verdict:" in text:
-                chosen = _keep_head_block(
-                    chosen, head_block, ("unparseable", f"ditto: {text[:160]}")
-                )
+        loose = _DITTO_LOOSE.search(text)
+        action = ""
+        sha = None
+        if matched:
+            action = matched.group(1).upper()
+            sha = matched.group(2)
+        elif loose:
+            action = loose.group(1).upper()
+            sha = loose.group(2)
+        if sha and not _sha_binds(sha, head):
             continue
-        action = matched.group(1).upper()
-        sha = matched.group(2)
-        verdict = _DITTO_ACTIONS.get(action)
-        if verdict is None:
-            chosen = _keep_head_block(chosen, head_block, ("unknown",))
+        strict_pass = (
+            matched is not None
+            and action == "APPROVE"
+            and bool(sha)
+            and _sha_binds(sha, head)
+        )
+        if strict_pass and not head_block:
+            chosen = ("verdict", Verdict.PASS, sha)
             continue
-        if _sha_binds(sha, head) and verdict is Verdict.BLOCK:
-            chosen = ("verdict", verdict, sha)
-            head_block = True
+        if head_block and strict_pass:
             continue
-        if head_block:
-            continue
-        if not _sha_binds(sha, head):
-            chosen = ("other-sha",)
-            continue
-        chosen = ("verdict", verdict, sha)
+        chosen = ("verdict", Verdict.BLOCK, sha)
+        head_block = True
     return chosen
 
 
@@ -414,7 +485,7 @@ def evaluate(
             if not _owner_allowed(item):
                 continue
             found, failures = _owner_comment(
-                body, head, item.get("created_at"), head_committed_at
+                body, head, _stamp(item), head_committed_at
             )
             for kind, detail in failures:
                 if kind == "unparseable":

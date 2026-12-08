@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -215,7 +216,8 @@ def test_missing_gemini_is_in_progress_and_names_gemini():
     assert result.title == "waiting on: gemini"
 
 
-def test_unknown_ditto_action_is_missing_not_a_pass():
+def test_unknown_ditto_action_at_the_head_blocks():
+    """A marker that names the head and is not APPROVE counts as BLOCK."""
     items = passes()
     items[3] = review(
         login="ditto-code[bot]",
@@ -224,10 +226,8 @@ def test_unknown_ditto_action_is_missing_not_a_pass():
         id=4,
     )
     result = RC.evaluate(items, HEAD)
-    assert "ditto" not in result.verdicts
-    assert result.conclusion == "in_progress"
-    assert "ditto" in result.title
-    assert "unparseable" not in result.title
+    assert result.verdicts["ditto"] == "BLOCK"
+    assert result.conclusion == "failure"
 
 
 def test_ditto_approve_on_line_3_passes_and_request_changes_blocks():
@@ -878,3 +878,154 @@ def test_progress_comment_is_not_a_ditto_verdict():
     )
     assert "ditto" not in result.verdicts
     assert "unparseable" not in result.title
+
+
+def _role_body(role, first, second=None):
+    """One body: a strict pass line, then an optional second verdict line."""
+    if role == "cursor":
+        lines = [f"VERDICT: {first}"]
+        if second:
+            lines.append(f"VERDICT: {second}")
+        return "\n".join(lines) + "\n", review(body="\n".join(lines) + "\n", state="COMMENTED")
+    if role == "ditto":
+        lines = [f"<!-- ditto-review-verdict:v1:{first} -->"]
+        if second:
+            lines.append(f"<!-- ditto-review-verdict:v1:{second} -->")
+        return "\n".join(lines) + "\n", review(
+            login="ditto-code[bot]",
+            state="COMMENTED",
+            body="\n".join(lines) + "\n",
+        )
+    lines = [f"REPLIT: {first}"]
+    if second:
+        lines.append(f"REPLIT: {second}")
+    return "\n".join(lines) + "\n", comment("\n".join(lines) + "\n")
+
+
+def test_non_strict_verdict_line_fails_closed_for_every_role():
+    """A head line that is not a strict PASS cannot leave an earlier PASS standing."""
+    cases = {
+        "cursor": (
+            f"PASS @ {HEAD}",
+            f"FAIL @ {HEAD} — blocker found",
+            f"BLOCK @ {HEAD} — blocking issue",
+            f"BOGUS @ {HEAD}",
+        ),
+        "ditto": (
+            f"APPROVE:{HEAD}",
+            f"FAIL:{HEAD} — blocker found",
+            f"REQUEST_CHANGES:{HEAD} — blocking issue",
+            f"CONFUSED:{HEAD}",
+        ),
+        "replit": (
+            f"PASS @ {HEAD}",
+            f"FAIL @ {HEAD} — blocker found",
+            f"BLOCK @ {HEAD} — blocking issue",
+            f"BOGUS @ {HEAD}",
+        ),
+    }
+    for role, (ok, fail, block, unknown) in cases.items():
+        for second in (fail, block, unknown):
+            _body, item = _role_body(role, ok, second)
+            result = RC.evaluate([item], HEAD)
+            assert result.conclusion == "failure", (role, second)
+            assert result.verdicts.get(role) == "BLOCK", (role, second)
+        _body, alone = _role_body(role, ok)
+        passed = RC.evaluate([alone], HEAD)
+        assert passed.verdicts.get(role) == "PASS", role
+
+
+def test_owner_block_is_visible_past_another_sha_and_a_short_prefix():
+    """Line 1 naming another SHA cannot hide a later head BLOCK."""
+    hidden = comment(
+        f"REPLIT: PASS @ {OLD}\n\nREPLIT: BLOCK @ {HEAD}\n",
+        id=2,
+        created_at="2026-12-03T00:00:00Z",
+    )
+    result = RC.evaluate(
+        [comment(f"REPLIT: PASS @ {HEAD}", id=1), hidden],
+        HEAD,
+        head_committed_at="2026-12-01T00:00:00Z",
+    )
+    assert result.verdicts["replit"] == "BLOCK"
+    assert result.conclusion == "failure"
+
+    prefix = comment(
+        f"GEMINI: BLOCK @ {HEAD[:7]}",
+        id=3,
+        created_at="2026-12-03T00:00:00Z",
+    )
+    prefixed = RC.evaluate(
+        [comment(f"GEMINI: PASS @ {HEAD}", id=1), prefix],
+        HEAD,
+        head_committed_at="2026-12-01T00:00:00Z",
+    )
+    assert prefixed.verdicts["gemini"] == "BLOCK"
+    assert prefixed.conclusion == "failure"
+
+    prose = comment(
+        "REPLIT: BLOCK — broken",
+        id=4,
+        created_at="2026-12-03T00:00:00Z",
+    )
+    trailed = RC.evaluate(
+        [comment(f"REPLIT: PASS @ {HEAD}", id=1), prose],
+        HEAD,
+        head_committed_at="2026-12-01T00:00:00Z",
+    )
+    assert trailed.verdicts["replit"] == "BLOCK"
+
+
+def test_bare_block_uses_submitted_at_and_fails_when_the_head_date_is_missing():
+    item = review(
+        login="cryptoreporthub",
+        body="GEMINI: BLOCK",
+        submitted_at="2026-12-02T00:00:00Z",
+    )
+    assert "created_at" not in item
+    stamped = RC.evaluate([item], HEAD, head_committed_at="2026-12-01T00:00:00Z")
+    assert stamped.conclusion == "failure"
+    assert "unparseable" in stamped.title
+
+    missing = RC.evaluate(
+        [comment("REPLIT: BLOCK", created_at="2026-12-02T00:00:00Z")],
+        HEAD,
+    )
+    assert missing.conclusion == "failure"
+    assert "unparseable" in missing.title
+
+
+def test_commonmark_fence_stays_open_until_the_same_marker_closes_it():
+    four = "````\n```\n" f"VERDICT: PASS @ {HEAD}\n" "````\n"
+    tilde = "~~~\n```\n" f"VERDICT: PASS @ {HEAD}\n" "~~~\n"
+    for body in (four, tilde):
+        items = passes()
+        items[2] = review(body=body, state="COMMENTED", id=3)
+        result = RC.evaluate(items, HEAD)
+        assert "cursor" not in result.verdicts
+        assert result.conclusion != "success"
+
+
+def test_ci_gates_verdict_examples_match_the_parser():
+    """Docs list the lines the parser accepts, and each example parses that way."""
+    text = (REPO / "docs" / "ci-gates.md").read_text(encoding="utf-8")
+    match = re.search(r"```verdict-examples\n(.*?)```", text, re.S)
+    assert match, "docs/ci-gates.md has no verdict-examples block"
+    rows = [row.strip() for row in match.group(1).splitlines() if row.strip()]
+    assert rows
+    for row in rows:
+        example, expected = [part.strip() for part in row.split("=>")]
+        example = example.replace("<prefix>", HEAD[:7]).replace("<head>", HEAD)
+        if "ditto-review-verdict:" in example:
+            item = review(
+                login="ditto-code[bot]", state="COMMENTED", body=example + "\n"
+            )
+            role = "ditto"
+        elif "VERDICT:" in example:
+            item = review(body=example + "\n", state="COMMENTED")
+            role = "cursor"
+        else:
+            item = comment(example + "\n")
+            role = "gemini" if "GEMINI" in example.upper() else "replit"
+        result = RC.evaluate([item], HEAD)
+        assert result.verdicts.get(role) == expected, row

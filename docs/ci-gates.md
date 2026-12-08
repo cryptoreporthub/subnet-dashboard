@@ -32,38 +32,40 @@ An exit 124 from the hydration step counts as a pass only when the output has a 
 
 ## Review-complete check (shadow)
 
-`.github/scripts/review_complete.py` is the read-only evaluator. `evaluate(items, head_sha)` decides one result for the current head. The CLI (`--dry-run --pr`, `--all-open`, `--merged-since`) only reads GitHub and prints a table. It does not write check-runs.
+`.github/scripts/review_complete.py` is the read-only evaluator. `evaluate(items, head_sha, head_committed_at=None)` decides one result for the current head. The CLI (`--dry-run --pr`, `--all-open`, `--merged-since`) only reads GitHub and prints a table. It does not write check-runs.
 
 The workflow that posts the `review-complete` check is a later change. When it ships, the check is a **non-required shadow** check. It stays off the required list until at least two weeks and at least ten real pull requests in shadow show zero false wedges.
 
 ### Verdict formats
 
-Line 1 of a Replit or Gemini review comment, with no bold, no backticks, and no prefix text, then a blank line:
+The parser reads one internal result, `PASS`, `PASS-WITH-NITS`, or `BLOCK`. `PASS-WITH-NITS` counts as a pass, and the nit is named in the summary. A strict pass is that word bound to the head with no trailing prose. Any other in-scope verdict line counts as `BLOCK`. A BLOCK in a body is sticky; otherwise the last strict pass wins.
 
-```text
-REPLIT: PASS|PASS-WITH-NITS|BLOCK @ <40-hex head sha>
-GEMINI: PASS|PASS-WITH-NITS|BLOCK @ <40-hex head sha>
+Owner lines (`REPLIT` or `GEMINI`) are read on every line. Markdown that is stripped first: bold (`**` or `__`), a leading `#`, and backticks. Accepted words are `PASS`, `PASS-WITH-NITS`, and `BLOCK`. A `PASS` or `PASS-WITH-NITS` binds on the full 40-hex head SHA after `@`. A trailing period counts. Backticks around the SHA count. A `BLOCK` binds on a 7 to 40 hex prefix of the head after `@`, including when the line has trailing prose. A `BLOCK` with no SHA binds when the comment is newer than the head commit, or when that commit time is missing. A line that names some other SHA is not a verdict at this head.
+
+Cursor (`cursor[bot]`) lines start with `VERDICT:` after the same bold and backtick stripping, plus a leading list marker and an optional `Verdict evidence line:` prefix. Accepted words are `PASS`, `PASS-WITH-NITS`, `PASS WITH NITS`, `BLOCK`, `FAIL`, `CHANGES REQUESTED`, and `ISSUES FOUND`. A SHA on the line is a 7 to 40 hex prefix of the head. Backticks and bold count.
+
+Ditto (`ditto-code[bot]`) markers are `<!-- ditto-review-verdict:v1:APPROVE:<SHA> -->` (pass) and `<!-- ditto-review-verdict:v1:REQUEST_CHANGES:<SHA> -->` (block). The SHA is a 7 to 40 hex prefix of the head.
+
+Cursor and Ditto verdicts come only from pull request reviews whose `review.commit_id` equals the head. A marker for an older SHA is not a verdict at the head. The newest head-bound review wins. An older SHA cannot mask one at the head. A review whose body starts with `<details>` then `<summary>Stale comment</summary>` (a newline between the tags is fine) is skipped. An empty `APPROVED` or `COMMENTED` review is skipped. `state == CHANGES_REQUESTED` blocks, including when the marker says `APPROVE`. A non-dismissed, non-stale `CHANGES_REQUESTED` review from either bot at the head with no parseable marker blocks.
+
+```verdict-examples
+REPLIT: PASS @ <head> => PASS
+GEMINI: PASS-WITH-NITS @ <head> => PASS-WITH-NITS
+GEMINI: BLOCK @ <head> => BLOCK
+GEMINI: BLOCK @ <prefix> => BLOCK
+`REPLIT: PASS @ <head>` => PASS
+**GEMINI: BLOCK @ <head>** => BLOCK
+VERDICT: PASS @ <head> => PASS
+VERDICT: PASS-WITH-NITS @ <head> => PASS-WITH-NITS
+VERDICT: PASS WITH NITS @ <head> => PASS-WITH-NITS
+VERDICT: BLOCK @ <head> => BLOCK
+VERDICT: FAIL @ <head> => BLOCK
+VERDICT: CHANGES REQUESTED @ <head> => BLOCK
+VERDICT: ISSUES FOUND @ <head> => BLOCK
+**Verdict evidence line:** `VERDICT: PASS @ <head>` => PASS
+<!-- ditto-review-verdict:v1:APPROVE:<head> --> => PASS
+<!-- ditto-review-verdict:v1:REQUEST_CHANGES:<head> --> => BLOCK
 ```
-
-Use the full head SHA that was reviewed. A `REPLIT:` or `GEMINI:` line anywhere but line 1 fails the check. Do not start a non-verdict comment with either prefix.
-
-The evaluator maps one internal result, `PASS`, `PASS-WITH-NITS`, or `BLOCK`. `PASS-WITH-NITS` counts as a pass, and the nit is named in the summary. Owner comments also accept the words already used on this repo, so an old line does not fall open to an older pass:
-
-| Words | Result |
-|---|---|
-| `PASS`, `APPROVED`, `ACCEPT`, `PASS / ACCEPT` | pass |
-| `PASS-WITH-NITS`, `PASS WITH NIT`, `PASS WITH NITS`, `APPROVED WITH NITS` | pass with nits |
-| `BLOCK`, `CHANGES REQUESTED`, `ISSUES FOUND`, `REVISE`, `MODIFY`, `FAIL` | block |
-
-Replit and Gemini bind on the full 40-hex head SHA after `@`. `at` does not count, and a 7-character prefix does not count. Backticks around the SHA count. A trailing period counts.
-
-Cursor (`cursor[bot]`) and Ditto (`ditto-code[bot]`) bind on `review.commit_id` equal to the head. When the Cursor `VERDICT:` line or the Ditto `ditto-review-verdict:v1:<ACTION>:<SHA>` marker also carries a SHA, that SHA must be a 7 to 40 hex prefix of the head. A marker for an older SHA is not a verdict at the head. The newest head-bound verdict wins. An older SHA cannot mask one at the head.
-
-Cursor whole-line words are `PASS`, `PASS-WITH-NITS`, `PASS WITH NITS`, `CHANGES REQUESTED`, `ISSUES FOUND`, `FAIL`, and `BLOCK`. Bold, backticks, and a `Verdict evidence line:` prefix are stripped. A `VERDICT:` mention in the middle of a sentence does not count. A BLOCK in a body is sticky; otherwise the last standalone verdict wins. A review whose body starts with `<details>` then `<summary>Stale comment</summary>` (a newline between the tags is fine) is skipped. An empty `APPROVED` or `COMMENTED` review is skipped.
-
-Ditto `APPROVE` passes. `REQUEST_CHANGES` blocks. Any other action is missing, not a pass. `state == CHANGES_REQUESTED` also blocks, including when the marker says `APPROVE`. A non-dismissed, non-stale `CHANGES_REQUESTED` review from either bot at the head with no parseable marker blocks.
-
-A line that starts with `REPLIT:` or `GEMINI:` and is not one of the words above is not a verdict. It does not clear a real block at the same head.
 
 ### Owner app allowlist
 
