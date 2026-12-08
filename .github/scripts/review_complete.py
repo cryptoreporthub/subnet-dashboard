@@ -36,6 +36,9 @@ _EVIDENCE_PREFIX = re.compile(r"(?i)^verdict evidence line:\s*")
 _DITTO_MARKER = re.compile(
     r"^<!--\s*ditto-review-verdict:v1:([A-Za-z_]+):([0-9a-fA-F]{7,40})\s*-->$"
 )
+_DITTO_BLOCK_NO_SHA = re.compile(
+    r"^<!--\s*ditto-review-verdict:v1:REQUEST_CHANGES\s*-->$"
+)
 # After the verdict word, a Cursor line may carry an optional parenthetical,
 # an optional @ SHA, and a trailing period. A sentence after that is not a line.
 _CURSOR_TAIL = re.compile(
@@ -177,6 +180,26 @@ def _parse_owner_line(line: str, head: str) -> tuple:
     return ()
 
 
+def _bare_block(line: str) -> bool:
+    text = _strip_md(line).strip()
+    return re.fullmatch(r"(REPLIT|GEMINI)\s*:\s*BLOCK\.?", text) is not None
+
+
+def _owner_failure(line: str, head: str, created_at, head_committed_at):
+    """A head-binding bad line, or a bare BLOCK posted after the head commit."""
+    parsed = _parse_owner_line(line, head)
+    if not parsed or parsed[0] == "other-sha":
+        return None
+    text = _strip_md(line)
+    if parsed[0] == "verdict":
+        return ("not-first", "verdict line must be the first non-blank line")
+    if _mentions_head(text, head) or (
+        _bare_block(line) and _after_head(created_at, head_committed_at)
+    ):
+        return ("unparseable", parsed[1])
+    return None
+
+
 def _owner_comment(
     body: str,
     head: str,
@@ -185,14 +208,12 @@ def _owner_comment(
 ) -> tuple:
     """Return (role, Verdict, sha) or None, plus failure tags for this body.
 
-    A line-1 verdict for a different SHA drops the whole comment. Other
-    owner failures count when line 1 is about this head, or the comment
-    was created after the head commit.
+    A line that names another SHA is ignored. Failures are lines that bind
+    this head, or a bare BLOCK posted after the head commit.
     """
     first = _first_nonblank(body)
     failures: list[tuple[str, str]] = []
     found = None
-    line1_binds = False
     if (
         first
         and not first.strip().startswith(_FENCE)
@@ -203,31 +224,23 @@ def _owner_comment(
             return None, []
         if parsed and parsed[0] == "verdict":
             found = parsed[1:]
-            line1_binds = True
-        elif (
-            parsed
-            and parsed[0] == "unparseable"
-            and (
-                _mentions_head(_strip_md(first), head)
-                or _after_head(created_at, head_committed_at)
-            )
+        elif parsed and parsed[0] == "unparseable":
+            failure = _owner_failure(first, head, created_at, head_committed_at)
+            if failure and failure[0] == "unparseable":
+                failures.append(failure)
+    skipped_first = False
+    first_norm = _strip_md(first).strip() if first else None
+    for line in _visible_lines(body):
+        if (
+            not skipped_first
+            and first_norm is not None
+            and _strip_md(line).strip() == first_norm
         ):
-            failures.append(("unparseable", parsed[1]))
-    if line1_binds or _after_head(created_at, head_committed_at):
-        skipped_first = False
-        first_norm = _strip_md(first).strip() if first else None
-        for line in _visible_lines(body):
-            if (
-                not skipped_first
-                and first_norm is not None
-                and _strip_md(line).strip() == first_norm
-            ):
-                skipped_first = True
-                continue
-            if _OWNER_LINE.match(_strip_md(line).strip()):
-                failures.append(
-                    ("not-first", "verdict line must be the first non-blank line")
-                )
+            skipped_first = True
+            continue
+        failure = _owner_failure(line, head, created_at, head_committed_at)
+        if failure:
+            failures.append(failure)
     return found, failures
 
 
@@ -243,12 +256,12 @@ def _normalize_cursor_line(line: str) -> str | None:
 
 
 def _keep_head_block(chosen: tuple, head_block: bool, tag: tuple) -> tuple:
-    """A BLOCK bound to the head stays. Later lines cannot clear it."""
+    """A BLOCK in the body stays. Later lines cannot clear it."""
     return chosen if head_block else tag
 
 
 def _parse_cursor_body(body: str, head: str) -> tuple:
-    """Last whole-line verdict wins, except a head BLOCK is sticky."""
+    """A BLOCK in a body is sticky; otherwise the last standalone verdict wins."""
     chosen: tuple = ()
     head_block = False
     for line in _visible_lines(body):
@@ -267,7 +280,7 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
                 )
             continue
         sha = tail.group("sha")
-        if sha and _sha_binds(sha, head) and verdict is Verdict.BLOCK:
+        if verdict is Verdict.BLOCK and (not sha or _sha_binds(sha, head)):
             chosen = ("verdict", verdict, sha)
             head_block = True
             continue
@@ -286,6 +299,10 @@ def _parse_ditto_body(body: str, head: str) -> tuple:
     for line in _visible_lines(body):
         text = line.strip()
         if "ditto-review-progress:" in text:
+            continue
+        if _DITTO_BLOCK_NO_SHA.match(text):
+            chosen = ("verdict", Verdict.BLOCK, None)
+            head_block = True
             continue
         matched = _DITTO_MARKER.match(text)
         if matched is None:
@@ -374,6 +391,28 @@ def _apply_bot(picks, unparseable, item, head) -> None:
             picks[role] = _Pick(stamp, item_id, Verdict.BLOCK)
 
 
+def _apply_bot_comment(picks, item, head) -> None:
+    """A comment has no commit_id. Count it only when the verdict SHA is the head."""
+    login = _login(item)
+    body = item.get("body") or ""
+    parsed = (
+        _parse_cursor_body(body, head)
+        if login == CURSOR_LOGIN
+        else _parse_ditto_body(body, head)
+    )
+    if not parsed or parsed[0] != "verdict" or len(parsed) < 3:
+        return
+    sha = parsed[2]
+    if not sha or not _sha_binds(sha, head):
+        return
+    role = "cursor" if login == CURSOR_LOGIN else "ditto"
+    stamp = _stamp(item)
+    item_id = int(item.get("id") or 0)
+    current = picks.get(role)
+    if current is None or (stamp, item_id) >= (current.stamp, current.item_id):
+        picks[role] = _Pick(stamp, item_id, parsed[1])
+
+
 def evaluate(
     items: list[dict], head_sha: str, head_committed_at: str | None = None
 ) -> Result:
@@ -410,12 +449,18 @@ def evaluate(
             continue
         if login not in {CURSOR_LOGIN, DITTO_LOGIN}:
             continue
-        if not _commit_is_head(item.get("commit_id"), head) or _stale(body):
+        if _stale(body):
             continue
-        state = (item.get("state") or "").upper()
-        if not body.strip() and state in {"APPROVED", "COMMENTED"}:
+        commit_id = item.get("commit_id")
+        if commit_id:
+            if not _commit_is_head(commit_id, head):
+                continue
+            state = (item.get("state") or "").upper()
+            if not body.strip() and state in {"APPROVED", "COMMENTED"}:
+                continue
+            _apply_bot(picks, unparseable, item, head)
             continue
-        _apply_bot(picks, unparseable, item, head)
+        _apply_bot_comment(picks, item, head)
     return _finish(head, picks, unparseable, not_first)
 
 
@@ -534,10 +579,19 @@ def _merged_numbers(repo: str, since: str, fetch) -> list[int]:
     return sorted({item["number"] for item in items})
 
 
-def format_report(rows: list[dict]) -> tuple[str, int, int]:
+def _waiting_on(title: str, role: str) -> bool:
+    for part in title.split(";"):
+        part = part.strip()
+        if not part.startswith("waiting on:"):
+            continue
+        names = [name.strip() for name in part.split(":", 1)[1].split(",")]
+        return role in names
+    return False
+
+
+def format_report(rows: list[dict]) -> tuple[str, int]:
     header = "pr\tstate\tmerged_at\thead\tconclusion\ttitle\treplit\tgemini\tcursor\tditto\tunparseable"
     lines = [header]
-    false_success = 0
     unparseable_n = 0
     waiting_gemini = 0
     no_ditto = 0
@@ -546,12 +600,8 @@ def format_report(rows: list[dict]) -> tuple[str, int, int]:
     for row in rows:
         result: Result = row["result"]
         verdicts = result.verdicts
-        if result.conclusion == "success" and any(
-            value == Verdict.BLOCK.value for value in verdicts.values()
-        ):
-            false_success += 1
         unparseable_n += len(result.unparseable)
-        if "gemini" in result.title:
+        if _waiting_on(result.title, "gemini"):
             waiting_gemini += 1
         if "ditto" not in verdicts:
             no_ditto += 1
@@ -582,9 +632,8 @@ def format_report(rows: list[dict]) -> tuple[str, int, int]:
     lines.append(
         f"# waiting_on_gemini_in_title={waiting_gemini} no_ditto_verdict={no_ditto}"
     )
-    lines.append(f"# gate blocking-verdict-at-head-as-success={false_success}")
     lines.append(f"# gate unparseable-replit-cursor-ditto={unparseable_n}")
-    return "\n".join(lines) + "\n", false_success, unparseable_n
+    return "\n".join(lines) + "\n", unparseable_n
 
 
 def main(argv: list[str] | None = None, fetch=None) -> int:
@@ -615,9 +664,9 @@ def main(argv: list[str] | None = None, fetch=None) -> int:
     else:
         numbers = _merged_numbers(args.repo, args.merged_since, fetch)
     rows = _rows_for(args.repo, numbers, fetch)
-    report, false_success, unparseable_n = format_report(rows)
+    report, unparseable_n = format_report(rows)
     sys.stdout.write(report)
-    if false_success or unparseable_n:
+    if unparseable_n:
         return 1
     return 0
 

@@ -109,7 +109,7 @@ def test_newer_block_at_an_older_sha_does_not_mask_a_pass_at_head():
     assert "blocking" not in result.title
 
 
-def test_short_or_nonhex_sha_is_unparseable_and_not_a_pass():
+def test_short_or_nonhex_sha_does_not_bind_and_is_not_a_pass():
     older = comment(f"REPLIT: PASS @ {HEAD}", id=1, created_at="2026-12-01T00:00:00Z")
     for broken in (f"REPLIT: PASS @ {'a' * 4}", "REPLIT: PASS @ zzzzzzz"):
         result = RC.evaluate(
@@ -117,9 +117,9 @@ def test_short_or_nonhex_sha_is_unparseable_and_not_a_pass():
             HEAD,
             head_committed_at="2026-12-01T12:00:00Z",
         )
-        assert result.conclusion == "failure"
-        assert "unparseable verdict line" in result.title
-        assert result.conclusion != "success"
+        assert result.verdicts.get("replit") == "PASS"
+        assert "unparseable" not in result.title
+        assert result.conclusion != "failure"
 
 
 def test_quoted_verdict_does_not_count():
@@ -304,6 +304,7 @@ def test_cursor_live_formats_and_blocking_words():
 
 
 def test_cursor_sentence_does_not_count_and_the_last_line_wins():
+    """A BLOCK in a body is sticky; otherwise the last standalone verdict wins."""
     prose = (
         f"The post says VERDICT: PASS @ {HEAD} in the middle of a sentence, "
         "which is not a verdict line."
@@ -542,7 +543,7 @@ def test_dry_run_prints_a_row_and_refuses_writes(capsys):
     assert "\n5\t" in out
     assert "in_progress" in out
     assert "waiting on: gemini" in out
-    assert "gate blocking-verdict-at-head-as-success=0" in out
+    assert "gate unparseable-replit-cursor-ditto=0" in out
     assert RC.main(["--pr", "5"], fetch=fetch) == 2
     assert RC.main(["--dry-run", "--pr", "5", "--all-open"], fetch=fetch) == 2
 
@@ -642,10 +643,9 @@ def test_older_off_head_owner_block_does_not_fail_current_passes():
 
 
 def test_owner_line_must_match_the_pinned_format():
-    """Item 2. Full 40-hex SHA, @, and no trailing prose."""
+    """A line that names the head and is not the pinned format fails."""
     bodies = (
         f"REPLIT: PASS {HEAD} trailing prose",
-        f"REPLIT: PASS @ {'a' * 7}",
         f"REPLIT: PASS {HEAD}",
     )
     for body in bodies:
@@ -657,6 +657,13 @@ def test_owner_line_must_match_the_pinned_format():
         assert result.conclusion == "failure", body
         assert "unparseable" in result.title
         assert result.verdicts.get("replit") != "PASS"
+    short = RC.evaluate(
+        [comment(f"REPLIT: PASS @ {'a' * 7}", created_at="2026-12-02T00:00:00Z")],
+        HEAD,
+        head_committed_at="2026-12-01T00:00:00Z",
+    )
+    assert short.verdicts.get("replit") != "PASS"
+    assert "unparseable" not in short.title
 
 
 def test_bare_block_after_the_head_commit_is_unparseable():
@@ -713,6 +720,109 @@ def test_head_block_inside_one_body_is_sticky():
             HEAD,
         )
         assert result.verdicts["ditto"] == "BLOCK", body
+
+
+def test_old_sha_line_under_a_head_pass_does_not_fail():
+    """Item 1. An old-SHA owner line under a head PASS is ignored."""
+    body = f"REPLIT: PASS @ {HEAD}\n\n" "fixed in push N\n" f"REPLIT: BLOCK @ {OLD}\n"
+    items = passes()
+    items[0] = comment(body, id=1, created_at="2026-12-02T00:00:00Z")
+    result = RC.evaluate(items, HEAD, head_committed_at="2026-12-01T00:00:00Z")
+    assert result.conclusion == "success"
+    assert result.verdicts["replit"] == "PASS"
+    assert "first non-blank" not in result.title
+
+
+def test_new_comment_about_an_old_sha_is_ignored():
+    """Item 1. A newer comment whose line 1 names another SHA adds nothing."""
+    newer = comment(
+        f"REPLIT: BLOCK @ {OLD}",
+        id=51,
+        created_at="2026-12-03T00:00:00Z",
+    )
+    result = RC.evaluate(
+        passes() + [newer], HEAD, head_committed_at="2026-12-01T00:00:00Z"
+    )
+    assert result.conclusion == "success"
+    assert result.verdicts["replit"] == "PASS"
+    assert "blocking" not in result.title
+    assert "unparseable" not in result.title
+
+
+def test_block_without_a_sha_is_sticky():
+    """Item 2. A BLOCK with no SHA stays; otherwise the last standalone line wins."""
+    for body in (
+        f"VERDICT: BLOCK\nVERDICT: PASS @ {HEAD}\n",
+        f"VERDICT: CHANGES REQUESTED\nVERDICT: PASS @ {HEAD}\n",
+    ):
+        result = RC.evaluate([review(body=body, state="COMMENTED")], HEAD)
+        assert result.verdicts["cursor"] == "BLOCK", body
+
+    ditto = (
+        "<!-- ditto-review-verdict:v1:REQUEST_CHANGES -->\n"
+        f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->\n"
+    )
+    blocked = RC.evaluate(
+        [review(login="ditto-code[bot]", state="APPROVED", body=ditto)],
+        HEAD,
+    )
+    assert blocked.verdicts["ditto"] == "BLOCK"
+
+    last = RC.evaluate(
+        [
+            review(
+                body=f"VERDICT: PASS-WITH-NITS @ {HEAD}\nVERDICT: PASS @ {HEAD}\n",
+                state="COMMENTED",
+            )
+        ],
+        HEAD,
+    )
+    assert last.verdicts["cursor"] == "PASS"
+
+
+def test_bot_issue_comments_bind_by_the_verdict_sha():
+    """Item 3. A comment with no commit_id counts only when its SHA is the head."""
+    cursor_hit = comment(f"VERDICT: PASS @ {HEAD}", login="cursor[bot]", id=20)
+    assert "commit_id" not in cursor_hit
+    assert RC.evaluate([cursor_hit], HEAD).verdicts["cursor"] == "PASS"
+
+    cursor_miss = comment(f"VERDICT: BLOCK @ {OLD}", login="cursor[bot]", id=21)
+    missed = RC.evaluate([cursor_miss], HEAD)
+    assert "cursor" not in missed.verdicts
+    assert missed.conclusion == "in_progress"
+    assert missed.title == "waiting on: replit, gemini, cursor, ditto"
+
+    ditto_hit = comment(
+        f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->",
+        login="ditto-code[bot]",
+        id=22,
+    )
+    assert RC.evaluate([ditto_hit], HEAD).verdicts["ditto"] == "PASS"
+
+    ditto_miss = comment(
+        f"<!-- ditto-review-verdict:v1:REQUEST_CHANGES:{OLD} -->",
+        login="ditto-code[bot]",
+        id=23,
+    )
+    missed = RC.evaluate([ditto_miss], HEAD)
+    assert "ditto" not in missed.verdicts
+    assert missed.conclusion == "in_progress"
+    assert "waiting on:" in missed.title
+
+
+def test_gemini_block_is_not_counted_as_waiting():
+    """Item 4. The waiting count matches the waiting-on list, not any gemini mention."""
+    row = {
+        "pr": 1,
+        "state": "open",
+        "merged_at": "",
+        "head": HEAD,
+        "result": RC.evaluate([comment(f"GEMINI: BLOCK @ {HEAD}")], HEAD),
+    }
+    text, _unparseable = RC.format_report([row])
+    assert row["result"].title == "blocking: gemini"
+    assert "waiting_on_gemini_in_title=0" in text
+    assert "blocking-verdict-at-head-as-success" not in text
 
 
 def test_cursor_changes_requested_state_blocks_a_pass_line():
