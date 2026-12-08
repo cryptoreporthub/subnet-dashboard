@@ -115,6 +115,7 @@ def test_short_or_nonhex_sha_is_unparseable_and_not_a_pass():
         result = RC.evaluate(
             [older, comment(broken, id=2, created_at="2026-12-02T00:00:00Z")],
             HEAD,
+            head_committed_at="2026-12-01T12:00:00Z",
         )
         assert result.conclusion == "failure"
         assert "unparseable verdict line" in result.title
@@ -383,6 +384,7 @@ def test_bold_gemini_block_on_line_1_blocks_and_line_2_fails():
     late = RC.evaluate(
         [comment(f"Thanks for the review.\n\nGEMINI: PASS @ {HEAD}\n")],
         HEAD,
+        head_committed_at="2026-11-01T00:00:00Z",
     )
     assert late.conclusion == "failure"
     assert "verdict line must be the first non-blank line" in late.title
@@ -391,7 +393,9 @@ def test_bold_gemini_block_on_line_1_blocks_and_line_2_fails():
 
 def test_verdict_after_a_closing_fence_must_be_the_first_line():
     body = f"```\nnotes\n```\nGEMINI: PASS @ {HEAD}\n"
-    result = RC.evaluate([comment(body)], HEAD)
+    result = RC.evaluate(
+        [comment(body)], HEAD, head_committed_at="2026-11-01T00:00:00Z"
+    )
     assert result.conclusion == "failure"
     assert "first non-blank" in result.title
 
@@ -430,36 +434,65 @@ def test_backticked_replit_sha_from_1605_parses():
     assert "replit" not in at_later_head.verdicts
 
 
-def test_1671_double_changes_requested_blocks_that_sha_and_not_the_final_head():
+def test_1671_loose_lines_fail_that_sha_and_do_not_wedge_the_final_head():
     first = FIXTURES["comments"]["7362644459"]
     second = FIXTURES["comments"]["7362914041"]
     approved = FIXTURES["comments"]["7370425689"]
     old = "53f718153d788c4c9c504716adacea81cc179fbf"
+    final_head = FIXTURES["heads"]["1671"]
     assert old in first["body"] and old in second["body"]
-    blocked = RC.evaluate([first, second], old)
-    assert blocked.verdicts["replit"] == "BLOCK"
-    final = RC.evaluate([first, second, approved], FIXTURES["heads"]["1671"])
+    at_old = RC.evaluate([first, second], old, head_committed_at="2026-12-02T23:00:00Z")
+    assert at_old.conclusion == "failure"
+    assert "unparseable" in at_old.title
+    assert at_old.verdicts.get("replit") != "PASS"
+
+    at_approved = RC.evaluate(
+        [approved], final_head, head_committed_at="2026-12-03T06:00:00Z"
+    )
+    assert at_approved.conclusion == "failure"
+    assert "unparseable" in at_approved.title
+
+    strict = comment(
+        f"REPLIT: PASS @ {final_head}",
+        id=99,
+        created_at="2026-12-03T14:00:00Z",
+    )
+    final = RC.evaluate(
+        [first, second, strict],
+        final_head,
+        head_committed_at="2026-12-03T13:00:00Z",
+    )
     assert final.verdicts["replit"] == "PASS"
+    assert final.conclusion != "failure"
 
 
-def test_historical_synonyms_map_onto_the_one_enum():
-    cases = {
-        "APPROVED": "PASS",
-        "APPROVED WITH NITS": "PASS-WITH-NITS",
-        "PASS WITH NITS": "PASS-WITH-NITS",
-        "PASS WITH NIT": "PASS-WITH-NITS",
-        "CHANGES REQUESTED": "BLOCK",
-        "REVISE": "BLOCK",
-        "MODIFY": "BLOCK",
-        "ACCEPT": "PASS",
-    }
-    for word, expected in cases.items():
-        body = f"replit: **{word}** at `{HEAD}`."
-        result = RC.evaluate([comment(body)], HEAD)
-        assert result.verdicts["replit"] == expected, word
+def test_loose_owner_synonyms_are_unparseable():
+    for word in (
+        "APPROVED",
+        "APPROVED WITH NITS",
+        "PASS WITH NITS",
+        "PASS WITH NIT",
+        "CHANGES REQUESTED",
+        "REVISE",
+        "MODIFY",
+        "ACCEPT",
+    ):
+        result = RC.evaluate(
+            [
+                comment(
+                    f"REPLIT: {word} @ {HEAD}",
+                    created_at="2026-12-02T00:00:00Z",
+                )
+            ],
+            HEAD,
+            head_committed_at="2026-12-01T00:00:00Z",
+        )
+        assert result.conclusion == "failure", word
+        assert "unparseable" in result.title
+        assert result.verdicts.get("replit") != "PASS"
 
 
-def test_status_correction_does_not_clear_a_changes_requested_at_head():
+def test_status_correction_does_not_become_a_pass():
     items = [
         comment(
             f"REPLIT: CHANGES REQUESTED @ {HEAD}",
@@ -472,8 +505,10 @@ def test_status_correction_does_not_clear_a_changes_requested_at_head():
             created_at="2026-12-04T19:53:10Z",
         ),
     ]
-    result = RC.evaluate(items, HEAD)
-    assert result.verdicts["replit"] == "BLOCK"
+    result = RC.evaluate(items, HEAD, head_committed_at="2026-12-04T19:00:00Z")
+    assert result.conclusion == "failure"
+    assert "unparseable" in result.title
+    assert result.verdicts.get("replit") != "PASS"
 
 
 def test_login_match_is_case_insensitive():
@@ -498,6 +533,8 @@ def test_dry_run_prints_a_row_and_refuses_writes(capsys):
             return [comment(f"REPLIT: PASS @ {HEAD}")]
         if path.endswith("/reviews?per_page=100"):
             return []
+        if "/commits/" in path:
+            return {"commit": {"committer": {"date": "2026-11-01T00:00:00Z"}}}
         raise AssertionError(path)
 
     assert RC.main(["--dry-run", "--pr", "5"], fetch=fetch) == 0
@@ -555,6 +592,8 @@ def test_dry_run_all_open_skips_drafts_and_non_main(capsys):
             "/reviews?per_page=100"
         ):
             return []
+        if "/commits/" in path:
+            return {"commit": {"committer": {"date": "2026-11-01T00:00:00Z"}}}
         raise AssertionError(path)
 
     assert RC.main(["--dry-run", "--all-open"], fetch=fetch) == 0
@@ -577,6 +616,113 @@ def test_fetch_flattens_paginated_lists(monkeypatch):
         {"id": 1},
         {"id": 2},
     ]
+
+
+def test_older_off_head_owner_block_does_not_fail_current_passes():
+    """Item 1. A comment about another SHA adds no verdict and no failure."""
+    head_at = "2026-12-01T00:00:00Z"
+    older = comment(
+        f"context before the verdict\nREPLIT: BLOCK @ {OLD}",
+        id=50,
+        created_at="2026-11-01T00:00:00Z",
+    )
+    result = RC.evaluate(passes() + [older], HEAD, head_committed_at=head_at)
+    assert result.conclusion == "success"
+    assert result.verdicts["replit"] == "PASS"
+
+    line1 = comment(
+        f"REPLIT: BLOCK @ {OLD}",
+        id=51,
+        created_at="2026-11-01T00:00:00Z",
+    )
+    again = RC.evaluate(passes() + [line1], HEAD, head_committed_at=head_at)
+    assert again.conclusion == "success"
+    assert "blocking" not in again.title
+    assert "unparseable" not in again.title
+
+
+def test_owner_line_must_match_the_pinned_format():
+    """Item 2. Full 40-hex SHA, @, and no trailing prose."""
+    bodies = (
+        f"REPLIT: PASS {HEAD} trailing prose",
+        f"REPLIT: PASS @ {'a' * 7}",
+        f"REPLIT: PASS {HEAD}",
+    )
+    for body in bodies:
+        result = RC.evaluate(
+            [comment(body, created_at="2026-12-02T00:00:00Z")],
+            HEAD,
+            head_committed_at="2026-12-01T00:00:00Z",
+        )
+        assert result.conclusion == "failure", body
+        assert "unparseable" in result.title
+        assert result.verdicts.get("replit") != "PASS"
+
+
+def test_bare_block_after_the_head_commit_is_unparseable():
+    """Item 3. A BLOCK with no SHA posted after the head commit fails closed."""
+    for body in ("REPLIT: BLOCK", "GEMINI: BLOCK"):
+        result = RC.evaluate(
+            [comment(body, created_at="2026-12-02T00:00:00Z")],
+            HEAD,
+            head_committed_at="2026-12-01T00:00:00Z",
+        )
+        assert result.conclusion == "failure", body
+        assert "unparseable" in result.title
+        role = "replit" if body.startswith("REPLIT") else "gemini"
+        assert role not in result.verdicts
+
+
+def test_verdict_word_boundary_rejects_longer_tokens():
+    """Item 4. The word must end at whitespace, @, or end of string."""
+    for body in (
+        f"GEMINI: PASS-WITH-BLOCKERS @ {HEAD}",
+        f"GEMINI: PASSED @ {HEAD}",
+        f"GEMINI: PASS-WITH-NITSX @ {HEAD}",
+    ):
+        result = RC.evaluate(
+            [comment(body, created_at="2026-12-02T00:00:00Z")],
+            HEAD,
+            head_committed_at="2026-12-01T00:00:00Z",
+        )
+        assert result.verdicts.get("gemini") != "PASS", body
+        assert result.conclusion == "failure", body
+        assert "unparseable" in result.title
+
+
+def test_head_block_inside_one_body_is_sticky():
+    """Item 5. A head BLOCK survives a later PASS and a later non-head line."""
+    cursor_cases = (
+        f"VERDICT: CHANGES REQUESTED @ {HEAD}\nVERDICT: PASS @ {HEAD}\n",
+        f"VERDICT: CHANGES REQUESTED @ {HEAD}\nVERDICT: PASS @ {OLD}\n",
+        f"VERDICT: CHANGES REQUESTED @ {HEAD}\nVERDICT: PASS\n",
+    )
+    for body in cursor_cases:
+        result = RC.evaluate([review(body=body, state="COMMENTED")], HEAD)
+        assert result.verdicts["cursor"] == "BLOCK", body
+
+    ditto_cases = (
+        f"<!-- ditto-review-verdict:v1:REQUEST_CHANGES:{HEAD} -->\n"
+        f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->\n",
+        f"<!-- ditto-review-verdict:v1:REQUEST_CHANGES:{HEAD} -->\n"
+        f"<!-- ditto-review-verdict:v1:APPROVE:{OLD} -->\n",
+    )
+    for body in ditto_cases:
+        result = RC.evaluate(
+            [review(login="ditto-code[bot]", state="APPROVED", body=body)],
+            HEAD,
+        )
+        assert result.verdicts["ditto"] == "BLOCK", body
+
+
+def test_cursor_changes_requested_state_blocks_a_pass_line():
+    """Item 6. Cursor state CHANGES_REQUESTED blocks even when the line says PASS."""
+    result = RC.evaluate(
+        [review(state="CHANGES_REQUESTED", body=f"VERDICT: PASS @ {HEAD}")],
+        HEAD,
+    )
+    assert result.verdicts["cursor"] == "BLOCK"
+    assert result.conclusion == "failure"
 
 
 def test_progress_comment_is_not_a_ditto_verdict():

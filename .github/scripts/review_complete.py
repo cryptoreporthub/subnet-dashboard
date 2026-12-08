@@ -25,10 +25,12 @@ OWNER_APP_ALLOWLIST = frozenset({"antigravity-for-github"})
 _HEX = "0123456789abcdef"
 _FENCE = "```"
 _STALE = re.compile(r"\A\s*<details>\s*<summary>Stale comment</summary>", re.DOTALL)
-_ROLE_LINE = re.compile(r"(?i)^(REPLIT|GEMINI)\s*:\s*(.*)$")
 _VERDICT_PREFIX = re.compile(r"(?i)^verdict\s*:\s*")
-_SHA = re.compile(r"(?<![0-9a-fA-F])([0-9a-fA-F]{7,40})(?![0-9a-fA-F])")
-_AT_TOKEN = re.compile(r"@\s*([^\s]+)")
+_OWNER_LINE = re.compile(
+    r"^(REPLIT|GEMINI)\s*:\s*(PASS|PASS-WITH-NITS|BLOCK)\s*@\s*"
+    r"([0-9a-fA-F]{40})\.?\s*$"
+)
+_OWNER_PREFIX = re.compile(r"^(REPLIT|GEMINI)\s*:")
 _CURSOR_LINE = re.compile(r"(?i)^VERDICT\s*:\s*(.*)$")
 _EVIDENCE_PREFIX = re.compile(r"(?i)^verdict evidence line:\s*")
 _DITTO_MARKER = re.compile(
@@ -47,27 +49,11 @@ class Verdict(enum.Enum):
     BLOCK = "BLOCK"
 
 
-# Historical Replit/Gemini words, longest first. The pinned line is
-# PASS | PASS-WITH-NITS | BLOCK. The other rows are words already posted
-# on this repo. CHECK STATUS CORRECTION and other prose are not in the table,
-# so they are not verdicts and cannot override a real one.
-_OWNER_WORDS: tuple[tuple[str, Verdict], ...] = (
-    ("PASS-WITH-NITS", Verdict.PASS_WITH_NITS),
-    ("PASS-WITH-NIT", Verdict.PASS_WITH_NITS),
-    ("PASS WITH NITS", Verdict.PASS_WITH_NITS),
-    ("PASS WITH NIT", Verdict.PASS_WITH_NITS),
-    ("APPROVED WITH NITS", Verdict.PASS_WITH_NITS),
-    ("CHANGES REQUESTED", Verdict.BLOCK),
-    ("ISSUES FOUND", Verdict.BLOCK),
-    ("PASS / ACCEPT", Verdict.PASS),
-    ("APPROVED", Verdict.PASS),
-    ("ACCEPT", Verdict.PASS),
-    ("BLOCK", Verdict.BLOCK),
-    ("REVISE", Verdict.BLOCK),
-    ("MODIFY", Verdict.BLOCK),
-    ("PASS", Verdict.PASS),
-    ("FAIL", Verdict.BLOCK),
-)
+_OWNER_VERDICT = {
+    "PASS": Verdict.PASS,
+    "PASS-WITH-NITS": Verdict.PASS_WITH_NITS,
+    "BLOCK": Verdict.BLOCK,
+}
 
 _CURSOR_WORDS: tuple[tuple[str, Verdict], ...] = (
     ("CHANGES REQUESTED", Verdict.BLOCK),
@@ -127,22 +113,10 @@ def _match_word(
         if rest[: len(phrase)].upper() != phrase.upper():
             continue
         nxt = rest[len(phrase) : len(phrase) + 1]
-        if nxt.isalpha():
+        if nxt not in ("", "@") and not nxt.isspace():
             continue
         return verdict, rest[len(phrase) :]
     return None, rest
-
-
-def _malformed_at_token(rest: str) -> bool:
-    for token in _AT_TOKEN.findall(rest):
-        token = token.strip("`.,;:)]")
-        if re.fullmatch(r"[0-9a-fA-F]{1,6}", token):
-            return True
-        if re.fullmatch(r"[0-9A-Za-z]{7,}", token) and not re.fullmatch(
-            r"[0-9a-fA-F]{7,40}", token
-        ):
-            return True
-    return False
 
 
 def _visible_lines(body: str) -> list[str]:
@@ -167,75 +141,94 @@ def _first_nonblank(body: str) -> str | None:
     return None
 
 
+def _mentions_head(text: str, head: str) -> bool:
+    if len(head) != 40:
+        return False
+    return (
+        re.search(
+            r"(?<![0-9a-fA-F])" + re.escape(head) + r"(?![0-9a-fA-F])",
+            text,
+            re.IGNORECASE,
+        )
+        is not None
+    )
+
+
+def _after_head(created_at: str | None, head_committed_at: str | None) -> bool:
+    return bool(created_at and head_committed_at and created_at > head_committed_at)
+
+
 def _parse_owner_line(line: str, head: str) -> tuple:
-    """Return ('verdict', role, Verdict, sha), ('unparseable', detail), or ()."""
-    matched = _ROLE_LINE.match(_strip_md(line))
-    if not matched:
-        return ()
-    role = matched.group(1).lower()
-    verdict, rest = _match_word(matched.group(2), _OWNER_WORDS)
-    if verdict is None:
-        return ()
-    if _malformed_at_token(rest):
-        return ("unparseable", f"{role}: malformed sha in {line.strip()[:160]}")
-    sha_match = _SHA.search(rest)
-    sha = sha_match.group(1) if sha_match else None
-    if sha and not _sha_binds(sha, head):
-        return ()
-    if not sha:
-        return ()
-    return ("verdict", role, verdict, sha)
+    """Return a verdict tag, ('other-sha',), ('unparseable', detail), or ()."""
+    text = _strip_md(line).strip()
+    matched = _OWNER_LINE.match(text)
+    if matched:
+        sha = matched.group(3)
+        if sha.lower() == head.lower():
+            return (
+                "verdict",
+                matched.group(1).lower(),
+                _OWNER_VERDICT[matched.group(2)],
+                sha,
+            )
+        return ("other-sha",)
+    if _OWNER_PREFIX.match(text):
+        return ("unparseable", f"owner: {text[:160]}")
+    return ()
 
 
-def _owner_comment(body: str, head: str) -> tuple:
-    """Return (role, Verdict, sha) or None, plus failure tags for this body."""
+def _owner_comment(
+    body: str,
+    head: str,
+    created_at: str | None,
+    head_committed_at: str | None,
+) -> tuple:
+    """Return (role, Verdict, sha) or None, plus failure tags for this body.
+
+    A line-1 verdict for a different SHA drops the whole comment. Other
+    owner failures count when line 1 is about this head, or the comment
+    was created after the head commit.
+    """
     first = _first_nonblank(body)
     failures: list[tuple[str, str]] = []
     found = None
+    line1_binds = False
     if (
         first
         and not first.strip().startswith(_FENCE)
         and not first.strip().startswith(">")
     ):
         parsed = _parse_owner_line(first, head)
-        if parsed and parsed[0] == "unparseable":
-            failures.append(("unparseable", parsed[1]))
-        elif parsed and parsed[0] == "verdict":
+        if parsed and parsed[0] == "other-sha":
+            return None, []
+        if parsed and parsed[0] == "verdict":
             found = parsed[1:]
-    skipped_first = False
-    first_norm = _strip_md(first) if first else None
-    for line in _visible_lines(body):
-        if (
-            not skipped_first
-            and first_norm is not None
-            and _strip_md(line) == first_norm
+            line1_binds = True
+        elif (
+            parsed
+            and parsed[0] == "unparseable"
+            and (
+                _mentions_head(_strip_md(first), head)
+                or _after_head(created_at, head_committed_at)
+            )
         ):
-            skipped_first = True
-            continue
-        parsed = _parse_owner_line(line, head)
-        # A mapped word that does not bind still proves the line is a verdict
-        # attempt. Re-parse without the head filter by checking the role prefix
-        # and the word, so an old-SHA line on line 2 still fails.
-        if parsed:
-            failures.append(
-                ("not-first", "verdict line must be the first non-blank line")
-            )
-            if parsed[0] == "unparseable":
-                failures.append(parsed)
-            continue
-        if _later_owner_attempt(line):
-            failures.append(
-                ("not-first", "verdict line must be the first non-blank line")
-            )
+            failures.append(("unparseable", parsed[1]))
+    if line1_binds or _after_head(created_at, head_committed_at):
+        skipped_first = False
+        first_norm = _strip_md(first).strip() if first else None
+        for line in _visible_lines(body):
+            if (
+                not skipped_first
+                and first_norm is not None
+                and _strip_md(line).strip() == first_norm
+            ):
+                skipped_first = True
+                continue
+            if _OWNER_LINE.match(_strip_md(line).strip()):
+                failures.append(
+                    ("not-first", "verdict line must be the first non-blank line")
+                )
     return found, failures
-
-
-def _later_owner_attempt(line: str) -> bool:
-    matched = _ROLE_LINE.match(_strip_md(line))
-    if not matched:
-        return False
-    verdict, _rest = _match_word(matched.group(2), _OWNER_WORDS)
-    return verdict is not None
 
 
 def _normalize_cursor_line(line: str) -> str | None:
@@ -249,9 +242,15 @@ def _normalize_cursor_line(line: str) -> str | None:
     return text
 
 
+def _keep_head_block(chosen: tuple, head_block: bool, tag: tuple) -> tuple:
+    """A BLOCK bound to the head stays. Later lines cannot clear it."""
+    return chosen if head_block else tag
+
+
 def _parse_cursor_body(body: str, head: str) -> tuple:
-    """Last whole-line verdict wins. Return a tag tuple or ()."""
-    chosen = ()
+    """Last whole-line verdict wins, except a head BLOCK is sticky."""
+    chosen: tuple = ()
+    head_block = False
     for line in _visible_lines(body):
         normalized = _normalize_cursor_line(line)
         if normalized is None:
@@ -261,9 +260,19 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
         tail = _CURSOR_TAIL.match(after.strip())
         if verdict is None or tail is None:
             if re.fullmatch(r"(?i)\S+(\s+@\s+\S+)?\.?", rest) and len(rest) <= 80:
-                chosen = ("unparseable", f"cursor: {normalized.strip()[:160]}")
+                chosen = _keep_head_block(
+                    chosen,
+                    head_block,
+                    ("unparseable", f"cursor: {normalized.strip()[:160]}"),
+                )
             continue
         sha = tail.group("sha")
+        if sha and _sha_binds(sha, head) and verdict is Verdict.BLOCK:
+            chosen = ("verdict", verdict, sha)
+            head_block = True
+            continue
+        if head_block:
+            continue
         if sha and not _sha_binds(sha, head):
             chosen = ("other-sha",)
             continue
@@ -272,7 +281,8 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
 
 
 def _parse_ditto_body(body: str, head: str) -> tuple:
-    chosen = ()
+    chosen: tuple = ()
+    head_block = False
     for line in _visible_lines(body):
         text = line.strip()
         if "ditto-review-progress:" in text:
@@ -280,13 +290,21 @@ def _parse_ditto_body(body: str, head: str) -> tuple:
         matched = _DITTO_MARKER.match(text)
         if matched is None:
             if "ditto-review-verdict:" in text:
-                chosen = ("unparseable", f"ditto: {text[:160]}")
+                chosen = _keep_head_block(
+                    chosen, head_block, ("unparseable", f"ditto: {text[:160]}")
+                )
             continue
         action = matched.group(1).upper()
         sha = matched.group(2)
         verdict = _DITTO_ACTIONS.get(action)
         if verdict is None:
-            chosen = ("unknown",)
+            chosen = _keep_head_block(chosen, head_block, ("unknown",))
+            continue
+        if _sha_binds(sha, head) and verdict is Verdict.BLOCK:
+            chosen = ("verdict", verdict, sha)
+            head_block = True
+            continue
+        if head_block:
             continue
         if not _sha_binds(sha, head):
             chosen = ("other-sha",)
@@ -344,9 +362,7 @@ def _apply_bot(picks, unparseable, item, head) -> None:
         return
     if parsed and parsed[0] == "verdict":
         verdict = parsed[1]
-        if role == "ditto" and (
-            state == "CHANGES_REQUESTED" or verdict is Verdict.BLOCK
-        ):
+        if state == "CHANGES_REQUESTED" or verdict is Verdict.BLOCK:
             verdict = Verdict.BLOCK
         current = picks.get(role)
         if current is None or (stamp, item_id) >= (current.stamp, current.item_id):
@@ -358,7 +374,9 @@ def _apply_bot(picks, unparseable, item, head) -> None:
             picks[role] = _Pick(stamp, item_id, Verdict.BLOCK)
 
 
-def evaluate(items: list[dict], head_sha: str) -> Result:
+def evaluate(
+    items: list[dict], head_sha: str, head_committed_at: str | None = None
+) -> Result:
     """Newest head-bound verdict per reviewer. Fail closed on a bad verdict line."""
     head = (head_sha or "").strip()
     picks: dict[str, _Pick] = {}
@@ -378,7 +396,9 @@ def evaluate(items: list[dict], head_sha: str) -> Result:
         if login == OWNER_LOGIN:
             if not _owner_allowed(item):
                 continue
-            found, failures = _owner_comment(body, head)
+            found, failures = _owner_comment(
+                body, head, item.get("created_at"), head_committed_at
+            )
             for kind, detail in failures:
                 if kind == "unparseable":
                     unparseable.append(detail)
@@ -467,12 +487,22 @@ def github_fetch(path: str):
     return pages
 
 
+def _committer_date(repo: str, sha: str, fetch) -> str | None:
+    commit = fetch(f"repos/{repo}/commits/{sha}")
+    if not isinstance(commit, dict):
+        return None
+    committer = (commit.get("commit") or {}).get("committer") or {}
+    date = committer.get("date")
+    return date if isinstance(date, str) and date else None
+
+
 def _pull(repo: str, number: int, fetch) -> dict:
     pr = fetch(f"repos/{repo}/pulls/{number}")
     comments = fetch(f"repos/{repo}/issues/{number}/comments?per_page=100")
     reviews = fetch(f"repos/{repo}/pulls/{number}/reviews?per_page=100")
+    sha = pr["head"]["sha"]
     items = list(comments or []) + list(reviews or [])
-    result = evaluate(items, pr["head"]["sha"])
+    result = evaluate(items, sha, head_committed_at=_committer_date(repo, sha, fetch))
     return {
         "pr": number,
         "state": "merged" if pr.get("merged_at") else pr.get("state"),
