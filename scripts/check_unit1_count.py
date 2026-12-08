@@ -8,10 +8,9 @@ and still exit 0, so the count is checked outside pytest, from the junit file.
 import sys
 import xml.etree.ElementTree as ET
 
-# Measured on a local Python 3.12 run of `bash scripts/gated_unit1_pytest.sh` (1005 passed).
-# The first CI run of this check confirms it; CI run 48028297759 measured 995 before the
-# guard tests in tests/test_1578_ci_lists_in_sync.py were added.
-MIN_PASSED = 1005
+# 1009 passed on a local Python 3.12 run of `bash scripts/gated_unit1_pytest.sh`:
+# measured locally; the first CI run confirms.
+MIN_PASSED = 1009
 
 
 def _total(suites, name):

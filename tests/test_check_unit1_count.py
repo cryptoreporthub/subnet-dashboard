@@ -24,14 +24,14 @@ def _run(path):
     )
 
 
-def test_1005_passed_exits_zero(tmp_path):
-    result = _run(_junit(tmp_path, 1005))
+def test_1009_passed_exits_zero(tmp_path):
+    result = _run(_junit(tmp_path, 1009))
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "unit1 count ok: 1005 passed" in result.stdout
+    assert "unit1 count ok: 1009 passed" in result.stdout
 
 
 def test_a_bare_testsuite_root_is_read(tmp_path):
-    assert _run(_junit(tmp_path, 1005, wrap=False)).returncode == 0
+    assert _run(_junit(tmp_path, 1009, wrap=False)).returncode == 0
 
 
 def test_a_missing_file_exits_one(tmp_path):
@@ -41,11 +41,11 @@ def test_a_missing_file_exits_one(tmp_path):
 
 
 def test_one_failure_exits_one(tmp_path):
-    assert _run(_junit(tmp_path, 1005, failures=1)).returncode == 1
+    assert _run(_junit(tmp_path, 1009, failures=1)).returncode == 1
 
 
 def test_one_error_exits_one(tmp_path):
-    assert _run(_junit(tmp_path, 1005, errors=1)).returncode == 1
+    assert _run(_junit(tmp_path, 1009, errors=1)).returncode == 1
 
 
 def test_one_passed_exits_one(tmp_path):
@@ -55,7 +55,7 @@ def test_one_passed_exits_one(tmp_path):
 
 
 def test_skips_do_not_count_as_passed(tmp_path):
-    assert _run(_junit(tmp_path, 1005, skipped=1)).returncode == 1
+    assert _run(_junit(tmp_path, 1009, skipped=1)).returncode == 1
 
 
 def test_an_unparseable_file_exits_one(tmp_path):

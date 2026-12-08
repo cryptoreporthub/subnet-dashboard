@@ -508,7 +508,7 @@ def test_no_pytest_config_or_conftest_steers_collection():
 # --- the count check: what actually ran is counted outside pytest ---------------------
 
 CHECKER = ROOT / "scripts/check_unit1_count.py"
-CHECKER_SHA256 = "62cab1ac3e943be28184de57d064aa774be2ff0f0b1018a12b3e033bb1836676"
+CHECKER_SHA256 = "87c54e72cbd6a5c4b1da4e41b5fd2784cb20f49dbb28cf2977cac4f814554142"
 COUNT_STEP = {"name": "Unit 1 test count", "run": "python -P scripts/check_unit1_count.py reports/unit1-junit.xml"}
 
 
@@ -521,5 +521,5 @@ def test_the_checker_is_the_pinned_file():
     import hashlib
 
     text = CHECKER.read_text(encoding="utf-8")
-    assert "MIN_PASSED = 1005\n" in text
+    assert "MIN_PASSED = 1009\n" in text
     assert hashlib.sha256(CHECKER.read_bytes()).hexdigest() == CHECKER_SHA256
