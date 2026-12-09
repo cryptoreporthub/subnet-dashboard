@@ -58,8 +58,17 @@ _CURSOR_BOUND = re.compile(
 )
 # One period, or one parenthetical, after that slot. Anything else is prose.
 _STRICT_TRAILING = re.compile(r"^\.?\s*(?:\([^)]*\))?\s*\.?\s*$")
+# A parenthetical on a PASS line is structure only when it holds none of these.
+_PAREN_VETO = re.compile(
+    r"(?i)(?:do not merge|don['\u2019]t merge|changes requested|issues found|"
+    r"not ready(?: to merge)?|reject|fail|block)"
+)
+# Phrases in the paragraph or list item that holds a Cursor verdict line.
+_PARA_VETO = re.compile(
+    r"(?i)(?:do not merge|don['\u2019]t merge|not ready to merge)"
+)
 _OWNER_WORD = re.compile(
-    r"^(PASS-WITH-NITS|PASS|BLOCK)(?=[\s@.,(]|$)",
+    r"^(PASS-WITH-NITS|PASS|BLOCK)(?=[\s@.,(:;!]|$)",
     re.IGNORECASE,
 )
 _OWNER_SLOT = re.compile(
@@ -93,6 +102,15 @@ _CURSOR_WORDS: tuple[tuple[str, Verdict], ...] = (
     ("BLOCK", Verdict.BLOCK),
     ("PASS", Verdict.PASS),
 )
+
+@dataclass(frozen=True)
+class _Line:
+    text: str
+    suppress_pass: bool
+    line_no: int
+    html_taint: bool = False
+    paragraph_veto: bool = False
+
 
 @dataclass(frozen=True)
 class Result:
@@ -166,23 +184,137 @@ def _inline_lines(tok) -> list[str]:
     return out
 
 
+_BLOCK_OPEN = {
+    "paragraph_open": "paragraph",
+    "heading_open": "heading",
+    "blockquote_open": "blockquote",
+    "bullet_list_open": "list",
+    "ordered_list_open": "list",
+    "list_item_open": "list_item",
+}
+_BLOCK_CLOSE = {
+    "paragraph_close": "paragraph",
+    "heading_close": "heading",
+    "blockquote_close": "blockquote",
+    "bullet_list_close": "list",
+    "ordered_list_close": "list",
+    "list_item_close": "list_item",
+}
+
+
+def _inline_plain(tok) -> str:
+    parts: list[str] = []
+    for child in tok.children or ():
+        if child.type in ("text", "code_inline"):
+            parts.append(child.content)
+        elif child.type in ("softbreak", "hardbreak"):
+            parts.append("\n")
+    return "".join(parts)
+
+
+def _subtree_inlines(nodes):
+    found = []
+    for node in nodes:
+        if node[0] == "inline":
+            found.append(node[1])
+        elif node[0] == "block":
+            found.extend(_subtree_inlines(node[2]))
+    return found
+
+
+def _mark_veto(flags, nodes) -> None:
+    text = "\n".join(_inline_plain(tok) for tok in _subtree_inlines(nodes))
+    if not _PARA_VETO.search(text):
+        return
+    for tok in _subtree_inlines(nodes):
+        flags.setdefault(id(tok), [False, False])[1] = True
+
+
+def _details_html(node) -> bool:
+    if node[0] != "html":
+        return False
+    text = node[1].lstrip().lower()
+    return text.startswith("<details") or text.startswith("</details")
+
+
+def _mark_html_neighbors(flags, nodes) -> None:
+    for index, node in enumerate(nodes):
+        if node[0] != "block" or node[1] not in ("paragraph", "heading"):
+            continue
+        prev_html = index > 0 and _details_html(nodes[index - 1])
+        next_html = index + 1 < len(nodes) and _details_html(nodes[index + 1])
+        if not (prev_html or next_html):
+            continue
+        for tok in _subtree_inlines(node[2]):
+            flags.setdefault(id(tok), [False, False])[0] = True
+
+
+def _annotate(tokens) -> dict:
+    """html_taint and paragraph-veto flags keyed by id of each inline token.
+
+    A paragraph or heading next to an html_block is tainted. An inline token
+    that itself contains html_inline is tainted. Veto phrases mark the
+    paragraph, heading, or list item that contains them.
+    """
+    flags: dict = {}
+    stack: list[list] = [[]]
+    for tok in tokens:
+        opened = _BLOCK_OPEN.get(tok.type)
+        if opened:
+            stack.append([])
+            continue
+        closed = _BLOCK_CLOSE.get(tok.type)
+        if closed:
+            if len(stack) == 1:
+                continue
+            children = stack.pop()
+            if closed in ("paragraph", "heading", "list_item"):
+                _mark_veto(flags, children)
+            _mark_html_neighbors(flags, children)
+            stack[-1].append(("block", closed, children))
+            continue
+        if tok.type == "html_block":
+            stack[-1].append(("html", tok.content))
+        elif tok.type == "inline":
+            stack[-1].append(("inline", tok))
+            if any(child.type == "html_inline" for child in (tok.children or ())):
+                flags.setdefault(id(tok), [False, False])[0] = True
+        elif tok.type in ("code_block", "fence"):
+            stack[-1].append(("other",))
+    for frame in stack:
+        _mark_html_neighbors(flags, frame)
+    return flags
+
+
+def _paren_has_veto(after: str) -> bool:
+    """True when a parenthetical is itself a veto, not a sentence that names one."""
+    for group in re.findall(r"\(([^)]*)\)", after):
+        text = re.sub(r"[^0-9A-Za-z'\u2019]+", " ", group).strip()
+        text = re.sub(r"\s+", " ", text)
+        if _PAREN_VETO.fullmatch(text):
+            return True
+    return False
+
+
 def _extract(body: str):
     """Visible lines and top-level HTML blocks from a CommonMark parse.
 
-    Each visible line is (text, suppress_pass, line_no). A PASS counts only
-    from a top-level paragraph, heading, or list item. A BLOCK still counts
-    from nested list items, blockquotes, indented code, and an unclosed fence
-    (including its info string). A closed fence is omitted.
-    HTML entries are (content, suppress_pass) for standalone comments.
+    Each visible line is a _Line. A PASS counts only from a top-level
+    paragraph, heading, or list item. A BLOCK still counts from nested list
+    items, blockquotes, indented code, and an unclosed fence (including its
+    info string). A closed fence is omitted. HTML entries are
+    (content, suppress_pass) for standalone comments.
     """
     raw = body or ""
     raw_lines = raw.splitlines()
     first_idx = next((i for i, row in enumerate(raw_lines) if row.strip()), None)
-    visible: list[tuple[str, bool, int]] = []
+    tokens = _MD.parse(raw)
+    flags = _annotate(tokens)
+    visible: list[_Line] = []
     html: list[tuple[str, bool]] = []
     quote = 0
     lists = 0
-    for tok in _MD.parse(raw):
+    for tok in tokens:
         if tok.type == "blockquote_open":
             quote += 1
         elif tok.type == "blockquote_close":
@@ -197,24 +329,29 @@ def _extract(body: str):
         elif tok.type == "code_block":
             start = tok.map[0] if tok.map else -1
             for offset, row in enumerate(tok.content.splitlines()):
-                visible.append((row, True, start + offset if start >= 0 else -1))
+                visible.append(
+                    _Line(row, True, start + offset if start >= 0 else -1)
+                )
         elif tok.type == "fence":
             if _fence_closed(raw_lines, tok):
                 continue
             start = tok.map[0] if tok.map else -1
             if tok.info.strip():
-                visible.append((tok.info.strip(), True, start if start >= 0 else -1))
+                visible.append(
+                    _Line(tok.info.strip(), True, start if start >= 0 else -1)
+                )
             for offset, row in enumerate(tok.content.splitlines()):
                 line_no = start + 1 + offset if start >= 0 else -1
-                visible.append((row, True, line_no))
+                visible.append(_Line(row, True, line_no))
             if tok.content.strip():
                 html.append((tok.content, True))
         elif tok.type == "inline":
             start = tok.map[0] if tok.map else -1
             suppress = quote > 0 or lists > 1
+            taint, veto = flags.get(id(tok), (False, False))
             for offset, row in enumerate(_inline_lines(tok)):
                 line_no = start + offset if start >= 0 else -1
-                visible.append((row, suppress, line_no))
+                visible.append(_Line(row, suppress, line_no, bool(taint), bool(veto)))
     return visible, html, first_idx
 
 
@@ -292,10 +429,13 @@ def _bare_block(line: str) -> bool:
     )
 
 
-def _owner_line_action(text: str, head: str, stamp, head_committed_at) -> tuple:
+def _owner_line_action(
+    text: str, head: str, created: str, later: str, head_committed_at
+) -> tuple:
     """One plain owner line: ignore, a strict verdict, a BLOCK, or failure tags.
 
     The SHA is the slot after the verdict word, not an @ later in the prose.
+    A PASS uses created_at for the no-SHA clock. A BLOCK uses the later stamp.
     """
     text = text.strip()
     matched = _OWNER_PREFIX.match(text)
@@ -322,16 +462,18 @@ def _owner_line_action(text: str, head: str, stamp, head_committed_at) -> tuple:
     if slot and not _sha_binds(slot, head) and not _mentions_head(text, head):
         return ("ignore",)
     mentions = _mentions_head(text, head)
-    if slot is None and not mentions and not _bare_block_counts(stamp, head_committed_at):
+    clock = created if word in ("PASS", "PASS-WITH-NITS") else later
+    if slot is None and not mentions and not _bare_block_counts(clock, head_committed_at):
         return ("ignore",)
     if word == "BLOCK":
         if _bare_block(text):
-            if _bare_block_counts(stamp, head_committed_at):
+            if _bare_block_counts(later, head_committed_at):
                 return ("unparseable", f"owner: {text[:160]}")
             return ("ignore",)
         return ("block", role)
     if word in ("PASS", "PASS-WITH-NITS"):
-        if mentions:
+        # No SHA, the full head in prose, or a 7-39 hex prefix of the head.
+        if mentions or (slot and _sha_binds(slot, head)) or "@" not in rest:
             return ("unparseable-block", role, f"owner: {text[:160]}")
         return ("ignore",)
     if mentions or (slot and _sha_binds(slot, head)) or slot is None:
@@ -342,39 +484,61 @@ def _owner_line_action(text: str, head: str, stamp, head_committed_at) -> tuple:
 def _owner_comment(
     body: str,
     head: str,
-    stamp: str | None,
+    created: str,
+    later: str,
     head_committed_at: str | None,
 ) -> tuple:
-    """Return ([(role, Verdict, sha), ...], failure tags).
+    """Return ([(role, Verdict, sha, stamp), ...], failure tags).
 
     A strict pass counts for a role when it is the first non-blank line, or
-    when that line was already a verdict and this is another role. A BLOCK
-    for any role is kept.
+    when the verdict lines above it have not been broken by prose. A BLOCK
+    for any role is kept. PASS keeps created_at. BLOCK uses the later stamp.
     """
     failures: list[tuple[str, str]] = []
     per_role: dict[str, tuple] = {}
     blocked_roles: set[str] = set()
     opened = False
     visible, _html, first_idx = _extract(body)
-    for line, suppress_pass, line_no in visible:
-        norm = line.strip()
+
+    def _when(verdict: Verdict) -> str:
+        if verdict in (Verdict.PASS, Verdict.PASS_WITH_NITS):
+            return created
+        return later
+
+    for line in visible:
+        norm = line.text.strip()
         if not norm:
             continue
-        is_line1 = first_idx is not None and line_no == first_idx
-        action = _owner_line_action(norm, head, stamp, head_committed_at)
+        is_line1 = first_idx is not None and line.line_no == first_idx
+        action = _owner_line_action(norm, head, created, later, head_committed_at)
         kind = action[0]
         if (
-            suppress_pass
+            line.suppress_pass
             and kind == "verdict"
             and action[2] in (Verdict.PASS, Verdict.PASS_WITH_NITS)
         ):
+            opened = False
+            continue
+        if (
+            line.html_taint
+            and not line.suppress_pass
+            and kind == "verdict"
+            and action[2] in (Verdict.PASS, Verdict.PASS_WITH_NITS)
+        ):
+            role = action[1]
+            per_role[role] = (Verdict.BLOCK, head, later)
+            blocked_roles.add(role)
+            failures.append(("unparseable", f"owner: {norm[:160]}"))
+            if is_line1:
+                opened = True
             continue
         if kind == "ignore":
+            opened = False
             continue
         if kind == "verdict":
             role, verdict, sha = action[1], action[2], action[3]
             if verdict is Verdict.BLOCK:
-                per_role[role] = (Verdict.BLOCK, sha)
+                per_role[role] = (Verdict.BLOCK, sha, later)
                 blocked_roles.add(role)
                 if is_line1:
                     opened = True
@@ -382,7 +546,7 @@ def _owner_comment(
             if role in blocked_roles:
                 continue
             if role not in per_role and (is_line1 or opened):
-                per_role[role] = (verdict, sha)
+                per_role[role] = (verdict, sha, _when(verdict))
                 if is_line1:
                     opened = True
                 continue
@@ -391,7 +555,7 @@ def _owner_comment(
             )
             continue
         if kind == "block":
-            per_role[action[1]] = (Verdict.BLOCK, head)
+            per_role[action[1]] = (Verdict.BLOCK, head, later)
             blocked_roles.add(action[1])
             if is_line1:
                 opened = True
@@ -399,12 +563,15 @@ def _owner_comment(
         if kind == "unparseable":
             failures.append(("unparseable", action[1]))
             continue
-        per_role[action[1]] = (Verdict.BLOCK, head)
+        per_role[action[1]] = (Verdict.BLOCK, head, later)
         blocked_roles.add(action[1])
         failures.append(("unparseable", action[2]))
         if is_line1:
             opened = True
-    found = [(role, verdict, sha) for role, (verdict, sha) in per_role.items()]
+    found = [
+        (role, verdict, sha, stamp)
+        for role, (verdict, sha, stamp) in per_role.items()
+    ]
     return found, failures
 
 
@@ -418,13 +585,20 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
     head_block = False
     structured: tuple = ()
     plain: tuple = ()
-    for line, suppress_pass, _line_no in visible:
-        text = _EVIDENCE_PREFIX.sub("", line.strip()).strip()
+    for line in visible:
+        text = _EVIDENCE_PREFIX.sub("", line.text.strip()).strip()
         matched = _CURSOR_LINE.match(text)
         if matched is None:
             continue
         rest = matched.group(1).strip()
         verdict, after = _match_word(rest, _CURSOR_WORDS)
+        if (
+            line.paragraph_veto
+            and not line.suppress_pass
+            and verdict is not None
+        ):
+            head_block = True
+            continue
         bound = _CURSOR_BOUND.match(after.strip())
         sha = bound.group("sha") if bound else None
         trailing = (bound.group("trailing") if bound else after) or ""
@@ -434,18 +608,23 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
         if verdict is None or verdict is Verdict.BLOCK:
             head_block = True
             continue
+        if not line.suppress_pass and (
+            line.html_taint or _paren_has_veto(after)
+        ):
+            head_block = True
+            continue
         strict = _STRICT_TRAILING.match(trailing) is not None
         if strict and sha and _sha_binds(sha, head):
-            if suppress_pass:
+            if line.suppress_pass:
                 continue
             structured = ("verdict", verdict, sha)
             continue
         if strict and not sha:
-            if suppress_pass:
+            if line.suppress_pass:
                 continue
             plain = ("verdict", verdict, None)
             continue
-        if sha and _sha_binds(sha, head) and not suppress_pass:
+        if sha and _sha_binds(sha, head) and not line.suppress_pass:
             head_block = True
     if head_block:
         return ("verdict", Verdict.BLOCK, head)
@@ -505,24 +684,13 @@ def _stamp(item: dict) -> str:
     return item.get("created_at") or item.get("submitted_at") or ""
 
 
-def _owner_blocks(found, failures) -> bool:
-    if any(verdict is Verdict.BLOCK for _role, verdict, _sha in found):
-        return True
-    return any(kind == "unparseable" for kind, _detail in failures)
-
-
 def _owner_read(item: dict, head: str, head_committed_at: str | None):
-    """BLOCK uses the later of updated_at and created_at. A PASS keeps created_at."""
+    """Each role carries its own stamp. PASS keeps created_at. BLOCK uses the edit."""
     body = item.get("body") or ""
     created = _stamp(item)
     updated = item.get("updated_at") or ""
     later = updated if updated > created else created
-    if later and later != created:
-        found, failures = _owner_comment(body, head, later, head_committed_at)
-        if _owner_blocks(found, failures):
-            return found, failures, later
-    found, failures = _owner_comment(body, head, created, head_committed_at)
-    return found, failures, created
+    return _owner_comment(body, head, created, later, head_committed_at)
 
 
 def _login(item: dict) -> str:
@@ -599,13 +767,13 @@ def evaluate(
         if login == OWNER_LOGIN:
             if not _owner_allowed(item):
                 continue
-            found, failures, stamp = _owner_read(item, head, head_committed_at)
+            found, failures = _owner_read(item, head, head_committed_at)
             for kind, detail in failures:
                 if kind == "unparseable":
                     unparseable.append(detail)
                 elif kind == "not-first":
                     not_first = True
-            for role, verdict, _sha in found:
+            for role, verdict, _sha, stamp in found:
                 consider(role, stamp, int(item.get("id") or 0), verdict)
             continue
         if login not in {CURSOR_LOGIN, DITTO_LOGIN}:

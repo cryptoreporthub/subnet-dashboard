@@ -358,3 +358,7 @@
 
 - STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 on `cursor/review-complete-units-0-1-1a12` replaces the verdict line scanner with CommonMark (`markdown-it-py==4.3.0`, newly pinned; it was not a transitive dependency). One owner comment keeps a verdict per role. The SHA binds only in the slot after the verdict word. `github_fetch` times out at 60s.
 - Dry-run hard gate on `--merged-since 2026-11-20` (35 PRs) and `--all-open`: no row whose structured Cursor `VERDICT` line at the head is `PASS` parses as `BLOCK`. Cursor rows that were `BLOCK` at `5b2ab56` stay `BLOCK` (merged 1620 and 1621; open 1622). Not merged.
+
+## 2026-12-09 — PR #1693 fix round 10 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 10 on `cursor/review-complete-units-0-1-1a12`. Owner stamps are per role. A parenthetical veto is the veto phrase itself. `BLOCK:` counts. Inline HTML and a `<details>` wrapper make a PASS unparseable. A no-SHA or short-prefix owner PASS fails closed. Multi-role PASS lines must be consecutive. Not merged.
