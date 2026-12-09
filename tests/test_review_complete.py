@@ -1559,7 +1559,6 @@ def test_commonmark_hides_pass_and_keeps_visible_block():
     """Round 9. Hidden PASS is not a pass. A visible BLOCK still blocks."""
     hidden_cursor = (
         "   \tVERDICT: PASS @ " + HEAD,
-        "<!--\n" + f"VERDICT: PASS @ {HEAD}\n" + "-->",
         "> VERDICT: PASS @ " + HEAD,
     )
     for body in hidden_cursor:
@@ -1567,6 +1566,12 @@ def test_commonmark_hides_pass_and_keeps_visible_block():
         assert result.verdicts.get("cursor") != "PASS", repr(body)
         assert "cursor" not in result.verdicts, repr(body)
         assert result.conclusion != "success", repr(body)
+    # A PASS inside an HTML comment is a hidden span: unparseable-block, not pending.
+    comment_pass = _cursor_among_passes(
+        "<!--\n" + f"VERDICT: PASS @ {HEAD}\n" + "-->"
+    )
+    assert comment_pass.verdicts["cursor"] == "BLOCK"
+    assert comment_pass.conclusion == "failure"
     hidden_owner = _owner_among_passes("   \tREPLIT: PASS @ " + HEAD)
     assert "replit" not in hidden_owner.verdicts
     assert hidden_owner.conclusion != "success"
@@ -1942,3 +1947,138 @@ def test_round10_multi_role_pass_lines_must_be_consecutive():
     assert blocked.verdicts["replit"] == "PASS"
     assert blocked.verdicts["gemini"] == "BLOCK"
     assert blocked.conclusion == "failure"
+
+
+def test_round11_html_span_hides_pass_and_keeps_wrapped_block():
+    """PASS counts only outside HTML. BLOCK counts inside tags and comments."""
+    hidden_pass = (
+        f"<details><summary>hidden</summary>\n\n- VERDICT: PASS @ {HEAD}\n\n</details>",
+        f"<details><summary>hidden</summary>\n\n1. VERDICT: PASS @ {HEAD}\n\n</details>",
+        (
+            "<details><summary>hidden</summary>\n\n"
+            f"filler\n\nVERDICT: PASS @ {HEAD}\n\nmore\n\n</details>"
+        ),
+        f"<div hidden>VERDICT: PASS @ {HEAD}</div>",
+        f"<details>\n\nVERDICT: PASS @ {HEAD}",
+    )
+    for body in hidden_pass:
+        result = _cursor_among_passes(body)
+        assert result.verdicts.get("cursor") != "PASS", body
+        assert result.conclusion == "failure", body
+    hidden_owner = (
+        f"<details><summary>hidden</summary>\n\n- REPLIT: PASS @ {HEAD}\n\n</details>",
+        f"<details><summary>hidden</summary>\n\n1. REPLIT: PASS @ {HEAD}\n\n</details>",
+        (
+            "<details><summary>hidden</summary>\n\n"
+            f"filler\n\nREPLIT: PASS @ {HEAD}\n\nmore\n\n</details>"
+        ),
+    )
+    for body in hidden_owner:
+        result = _owner_among_passes(body)
+        assert result.verdicts.get("replit") != "PASS", body
+        assert result.conclusion == "failure", body
+
+    later = passes()
+    later.append(
+        comment(
+            f"<div>REPLIT: BLOCK @ {HEAD}</div>",
+            id=9,
+            created_at="2026-12-02T00:00:00Z",
+        )
+    )
+    wrapped_owner = RC.evaluate(later, HEAD)
+    assert wrapped_owner.verdicts["replit"] == "BLOCK"
+    assert wrapped_owner.conclusion == "failure"
+
+    same_cursor = _cursor_among_passes(
+        f"VERDICT: PASS @ {HEAD}\n\n<div>VERDICT: BLOCK @ {HEAD}</div>\n"
+    )
+    assert same_cursor.verdicts["cursor"] == "BLOCK"
+    comment_block = _cursor_among_passes(f"<!--\nVERDICT: BLOCK @ {HEAD}\n-->")
+    assert comment_block.verdicts["cursor"] == "BLOCK"
+    one_block = _cursor_among_passes(
+        f"<details><summary>d</summary>\nVERDICT: BLOCK @ {HEAD}\n</details>"
+    )
+    assert one_block.verdicts["cursor"] == "BLOCK"
+    div_block = _cursor_among_passes(f"<div>\nVERDICT: BLOCK @ {HEAD}\n</div>")
+    assert div_block.verdicts["cursor"] == "BLOCK"
+    paragraph_block = _owner_among_passes(f"<p>REPLIT: BLOCK @ {HEAD}</p>")
+    assert paragraph_block.verdicts["replit"] == "BLOCK"
+
+    still = (
+        f"## Verdict: PASS (non-blocking) @ `{HEAD}`\n",
+        (
+            f"- **Verdict:** `PASS` at head `{HEAD}`.\n"
+            f"`VERDICT: PASS @ {HEAD}`\n"
+        ),
+        (
+            f"VERDICT: PASS @ {HEAD}\n\n"
+            "<details><summary>evidence</summary>\n\nlog\n\n</details>\n"
+        ),
+    )
+    for body in still:
+        result = _cursor_among_passes(body)
+        assert result.verdicts["cursor"] == "PASS", body
+        assert result.conclusion == "success", body
+
+
+def test_round11_only_non_blocking_parenthetical_is_a_pass():
+    """A SHA-bound PASS accepts only (non-blocking). Any other paren blocks."""
+    blocked = (
+        f"VERDICT: PASS (BLOCK: P1 open) @ {HEAD}",
+        f"VERDICT: PASS @ {HEAD} (FAIL: needs work)",
+        f"VERDICT: PASS (blocked by P1) @ {HEAD}",
+        f"VERDICT: PASS (needs changes) @ {HEAD}",
+        f"VERDICT: PASS (not ready for merge) @ {HEAD}",
+        f"VERDICT: PASS (BLOCK: P1) at head {HEAD}",
+    )
+    for body in blocked:
+        result = _cursor_among_passes(body)
+        assert result.verdicts["cursor"] == "BLOCK", body
+        assert result.conclusion == "failure", body
+    kept = _cursor_among_passes(f"## Verdict: PASS (non-blocking) @ `{HEAD}`")
+    assert kept.verdicts["cursor"] == "PASS"
+    assert kept.conclusion == "success"
+    block_word = _cursor_among_passes(
+        f"VERDICT: BLOCK (regression from @{OLD[:7]}) @ {HEAD}"
+    )
+    assert block_word.verdicts["cursor"] == "BLOCK"
+
+
+def test_round11_prose_veto_is_review_wide():
+    """The four merge-refusal phrases block anywhere in the Cursor review."""
+    same = _cursor_among_passes(f"VERDICT: PASS @ {HEAD}\nNot ready for merge.")
+    assert same.verdicts["cursor"] == "BLOCK"
+    earlier = _cursor_among_passes(
+        f"Do not merge, P1 open.\n\nVERDICT: PASS @ {HEAD}\n"
+    )
+    assert earlier.verdicts["cursor"] == "BLOCK"
+    bare = _cursor_among_passes(
+        f"Previously BLOCK, now fixed.\n\nVERDICT: PASS @ {HEAD}\n"
+    )
+    assert bare.verdicts["cursor"] == "PASS"
+    assert bare.conclusion == "success"
+
+
+def test_round11_owner_at_mention_is_not_a_sha_slot():
+    """An @ inside a parenthetical is not the SHA slot, so the PASS does not bind."""
+    items = [
+        comment(f"REPLIT: PASS @ {HEAD}", id=1),
+        comment(
+            "REPLIT: PASS (see @alice)",
+            id=9,
+            created_at="2026-12-03T00:00:00Z",
+            updated_at="2026-12-03T00:00:00Z",
+        ),
+        review(body=f"VERDICT: PASS @ {HEAD}", id=3, state="COMMENTED"),
+        review(
+            login="ditto-code[bot]",
+            state="APPROVED",
+            body=f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->",
+            id=4,
+        ),
+    ]
+    result = RC.evaluate(items, HEAD, head_committed_at="2026-12-02T00:00:00Z")
+    assert result.verdicts["replit"] == "BLOCK"
+    assert "unparseable" in result.title
+    assert result.conclusion == "failure"

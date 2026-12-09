@@ -58,14 +58,11 @@ _CURSOR_BOUND = re.compile(
 )
 # One period, or one parenthetical, after that slot. Anything else is prose.
 _STRICT_TRAILING = re.compile(r"^\.?\s*(?:\([^)]*\))?\s*\.?\s*$")
-# A parenthetical on a PASS line is structure only when it holds none of these.
-_PAREN_VETO = re.compile(
-    r"(?i)(?:do not merge|don['\u2019]t merge|changes requested|issues found|"
-    r"not ready(?: to merge)?|reject|fail|block)"
-)
-# Phrases in the paragraph or list item that holds a Cursor verdict line.
+# A SHA-bound PASS accepts only this parenthetical. Any other one blocks.
+_ALLOWED_PAREN = "non-blocking"
+# Review-wide: any visible paragraph or list item, not only the verdict one.
 _PARA_VETO = re.compile(
-    r"(?i)(?:do not merge|don['\u2019]t merge|not ready to merge)"
+    r"(?i)(?:do not merge|don['\u2019]t merge|not ready to merge|not ready for merge)"
 )
 _OWNER_WORD = re.compile(
     r"^(PASS-WITH-NITS|PASS|BLOCK)(?=[\s@.,(:;!]|$)",
@@ -202,6 +199,110 @@ _BLOCK_CLOSE = {
 }
 
 
+_VOID_TAGS = frozenset(
+    "area base br col embed hr img input link meta param source track wbr".split()
+)
+_HTML_CLOSE = re.compile(r"^</([A-Za-z][A-Za-z0-9]*)\s*>")
+_HTML_OPEN = re.compile(r"^<([A-Za-z][A-Za-z0-9]*)\b([^<>]*)>")
+
+
+class _HtmlSpan:
+    """Open tags and comments. The span stays hidden until the matching close.
+
+    A close pops through to the matching tag. A comment left unclosed, or a
+    tag left open, hides every later block. Void and self-closing tags do not
+    open a span.
+    """
+
+    def __init__(self) -> None:
+        self.stack: list[str] = []
+        self.comment = False
+
+    def hidden(self) -> bool:
+        return self.comment or bool(self.stack)
+
+    def feed(self, fragment: str) -> list[tuple[str, bool]]:
+        out: list[tuple[str, bool]] = []
+        buf: list[str] = []
+        hidden_buf = self.hidden()
+        i = 0
+        n = len(fragment)
+
+        def flush() -> None:
+            if buf:
+                out.append(("".join(buf), hidden_buf))
+                buf.clear()
+
+        while i < n:
+            if self.comment:
+                end = fragment.find("-->", i)
+                if end == -1:
+                    buf.append(fragment[i:])
+                    break
+                buf.append(fragment[i:end])
+                i = end + 3
+                self.comment = False
+                flush()
+                hidden_buf = self.hidden()
+                continue
+            if fragment.startswith("<!--", i):
+                flush()
+                self.comment = True
+                hidden_buf = True
+                i += 4
+                continue
+            if fragment[i] == "<":
+                close = _HTML_CLOSE.match(fragment[i:])
+                if close:
+                    flush()
+                    name = close.group(1).lower()
+                    if name in self.stack:
+                        while self.stack:
+                            if self.stack.pop() == name:
+                                break
+                    i += close.end()
+                    hidden_buf = self.hidden()
+                    continue
+                opened = _HTML_OPEN.match(fragment[i:])
+                if opened:
+                    flush()
+                    name = opened.group(1).lower()
+                    attrs = opened.group(2)
+                    if not attrs.rstrip().endswith("/") and name not in _VOID_TAGS:
+                        self.stack.append(name)
+                    i += opened.end()
+                    hidden_buf = self.hidden()
+                    continue
+            buf.append(fragment[i])
+            i += 1
+        flush()
+        return out
+
+
+def _html_text_lines(span: _HtmlSpan, fragment: str) -> list[tuple[str, bool]]:
+    """Tag-stripped lines. Comment interiors stay, so a BLOCK there counts."""
+    lines: list[tuple[str, bool]] = []
+    current = ""
+    current_hidden = False
+    started = False
+    for text, hidden in span.feed(fragment):
+        parts = text.split("\n")
+        for index, part in enumerate(parts):
+            if index:
+                lines.append((current, current_hidden))
+                current = ""
+                started = False
+            if not started:
+                current_hidden = hidden
+                started = True
+            elif hidden:
+                current_hidden = True
+            current += part
+    if started:
+        lines.append((current, current_hidden))
+    return lines
+
+
 def _inline_plain(tok) -> str:
     parts: list[str] = []
     for child in tok.children or ():
@@ -230,31 +331,11 @@ def _mark_veto(flags, nodes) -> None:
         flags.setdefault(id(tok), [False, False])[1] = True
 
 
-def _details_html(node) -> bool:
-    if node[0] != "html":
-        return False
-    text = node[1].lstrip().lower()
-    return text.startswith("<details") or text.startswith("</details")
-
-
-def _mark_html_neighbors(flags, nodes) -> None:
-    for index, node in enumerate(nodes):
-        if node[0] != "block" or node[1] not in ("paragraph", "heading"):
-            continue
-        prev_html = index > 0 and _details_html(nodes[index - 1])
-        next_html = index + 1 < len(nodes) and _details_html(nodes[index + 1])
-        if not (prev_html or next_html):
-            continue
-        for tok in _subtree_inlines(node[2]):
-            flags.setdefault(id(tok), [False, False])[0] = True
-
-
 def _annotate(tokens) -> dict:
-    """html_taint and paragraph-veto flags keyed by id of each inline token.
+    """Paragraph-veto flags keyed by id of each inline token.
 
-    A paragraph or heading next to an html_block is tainted. An inline token
-    that itself contains html_inline is tainted. Veto phrases mark the
-    paragraph, heading, or list item that contains them.
+    Veto phrases mark every paragraph, heading, or list item that contains
+    them. HTML hiding is tracked separately, across blocks, in _extract.
     """
     flags: dict = {}
     stack: list[list] = [[]]
@@ -270,28 +351,21 @@ def _annotate(tokens) -> dict:
             children = stack.pop()
             if closed in ("paragraph", "heading", "list_item"):
                 _mark_veto(flags, children)
-            _mark_html_neighbors(flags, children)
             stack[-1].append(("block", closed, children))
             continue
         if tok.type == "html_block":
             stack[-1].append(("html", tok.content))
         elif tok.type == "inline":
             stack[-1].append(("inline", tok))
-            if any(child.type == "html_inline" for child in (tok.children or ())):
-                flags.setdefault(id(tok), [False, False])[0] = True
         elif tok.type in ("code_block", "fence"):
             stack[-1].append(("other",))
-    for frame in stack:
-        _mark_html_neighbors(flags, frame)
     return flags
 
 
-def _paren_has_veto(after: str) -> bool:
-    """True when a parenthetical is itself a veto, not a sentence that names one."""
+def _disallowed_paren(after: str) -> bool:
+    """True when a SHA-bound PASS line has a parenthetical other than (non-blocking)."""
     for group in re.findall(r"\(([^)]*)\)", after):
-        text = re.sub(r"[^0-9A-Za-z'\u2019]+", " ", group).strip()
-        text = re.sub(r"\s+", " ", text)
-        if _PAREN_VETO.fullmatch(text):
+        if group.strip().lower() != _ALLOWED_PAREN:
             return True
     return False
 
@@ -299,11 +373,12 @@ def _paren_has_veto(after: str) -> bool:
 def _extract(body: str):
     """Visible lines and top-level HTML blocks from a CommonMark parse.
 
-    Each visible line is a _Line. A PASS counts only from a top-level
-    paragraph, heading, or list item. A BLOCK still counts from nested list
-    items, blockquotes, indented code, and an unclosed fence (including its
-    info string). A closed fence is omitted. HTML entries are
-    (content, suppress_pass) for standalone comments.
+    A PASS counts only from a top-level paragraph, heading, or list item that
+    sits outside every HTML span and has no html_inline token. An opening tag
+    or comment starts a span; only the matching close ends it. Lines taken
+    out of an html_block (tags stripped, comment interiors kept) are tainted,
+    so a PASS there is unparseable and a BLOCK still counts. A closed fence
+    is omitted. HTML entries are (content, suppress_pass) for Ditto comments.
     """
     raw = body or ""
     raw_lines = raw.splitlines()
@@ -312,8 +387,13 @@ def _extract(body: str):
     flags = _annotate(tokens)
     visible: list[_Line] = []
     html: list[tuple[str, bool]] = []
+    span = _HtmlSpan()
     quote = 0
     lists = 0
+
+    def _line_no(start, offset: int) -> int:
+        return start + offset if start >= 0 else -1
+
     for tok in tokens:
         if tok.type == "blockquote_open":
             quote += 1
@@ -326,32 +406,48 @@ def _extract(body: str):
         elif tok.type == "html_block":
             if quote == 0 and lists == 0:
                 html.append((tok.content, False))
+            start = tok.map[0] if tok.map else -1
+            for offset, (text, _hidden) in enumerate(
+                _html_text_lines(span, tok.content)
+            ):
+                visible.append(_Line(text, False, _line_no(start, offset), True))
         elif tok.type == "code_block":
             start = tok.map[0] if tok.map else -1
+            tainted = span.hidden()
             for offset, row in enumerate(tok.content.splitlines()):
-                visible.append(
-                    _Line(row, True, start + offset if start >= 0 else -1)
-                )
+                visible.append(_Line(row, True, _line_no(start, offset), tainted))
         elif tok.type == "fence":
             if _fence_closed(raw_lines, tok):
                 continue
             start = tok.map[0] if tok.map else -1
+            tainted = span.hidden()
             if tok.info.strip():
-                visible.append(
-                    _Line(tok.info.strip(), True, start if start >= 0 else -1)
-                )
+                visible.append(_Line(tok.info.strip(), True, _line_no(start, 0), tainted))
             for offset, row in enumerate(tok.content.splitlines()):
-                line_no = start + 1 + offset if start >= 0 else -1
-                visible.append(_Line(row, True, line_no))
+                visible.append(_Line(row, True, _line_no(start, 1 + offset), tainted))
             if tok.content.strip():
                 html.append((tok.content, True))
         elif tok.type == "inline":
             start = tok.map[0] if tok.map else -1
             suppress = quote > 0 or lists > 1
-            taint, veto = flags.get(id(tok), (False, False))
+            veto = flags.get(id(tok), (False, False))[1]
+            children = tok.children or ()
+            tainted = span.hidden() or any(
+                child.type == "html_inline" for child in children
+            )
+            for child in children:
+                if child.type != "html_inline":
+                    continue
+                for text, _hidden in _html_text_lines(span, child.content):
+                    if not text.strip():
+                        continue
+                    visible.append(
+                        _Line(text, suppress, _line_no(start, 0), True, bool(veto))
+                    )
             for offset, row in enumerate(_inline_lines(tok)):
-                line_no = start + offset if start >= 0 else -1
-                visible.append(_Line(row, suppress, line_no, bool(taint), bool(veto)))
+                visible.append(
+                    _Line(row, suppress, _line_no(start, offset), tainted, bool(veto))
+                )
     return visible, html, first_idx
 
 
@@ -451,10 +547,14 @@ def _owner_line_action(
     word_match = _OWNER_WORD.match(rest)
     word = word_match.group(1).upper() if word_match else None
     slot = None
+    has_slot_at = False
     if word:
-        slot_match = _OWNER_SLOT.match(rest[word_match.end() :].strip())
+        slot_rest = rest[word_match.end() :].strip()
+        slot_match = _OWNER_SLOT.match(slot_rest)
         if slot_match and slot_match.group(1):
             slot = slot_match.group(1)
+        after_paren = re.sub(r"^\([^)]*\)\s*", "", slot_rest, count=1)
+        has_slot_at = after_paren.startswith("@")
     else:
         loose = _sha_in(text)
         if loose and not _sha_binds(loose, head) and not _mentions_head(text, head):
@@ -472,8 +572,9 @@ def _owner_line_action(
             return ("ignore",)
         return ("block", role)
     if word in ("PASS", "PASS-WITH-NITS"):
-        # No SHA, the full head in prose, or a 7-39 hex prefix of the head.
-        if mentions or (slot and _sha_binds(slot, head)) or "@" not in rest:
+        # No @ in the SHA slot, the full head in prose, or a 7-39 hex prefix.
+        # An @ inside the parenthetical is not the slot.
+        if mentions or (slot and _sha_binds(slot, head)) or not has_slot_at:
             return ("unparseable-block", role, f"owner: {text[:160]}")
         return ("ignore",)
     if mentions or (slot and _sha_binds(slot, head)) or slot is None:
@@ -521,7 +622,6 @@ def _owner_comment(
             continue
         if (
             line.html_taint
-            and not line.suppress_pass
             and kind == "verdict"
             and action[2] in (Verdict.PASS, Verdict.PASS_WITH_NITS)
         ):
@@ -586,19 +686,14 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
     structured: tuple = ()
     plain: tuple = ()
     for line in visible:
+        if line.paragraph_veto and not line.suppress_pass:
+            head_block = True
         text = _EVIDENCE_PREFIX.sub("", line.text.strip()).strip()
         matched = _CURSOR_LINE.match(text)
         if matched is None:
             continue
         rest = matched.group(1).strip()
         verdict, after = _match_word(rest, _CURSOR_WORDS)
-        if (
-            line.paragraph_veto
-            and not line.suppress_pass
-            and verdict is not None
-        ):
-            head_block = True
-            continue
         bound = _CURSOR_BOUND.match(after.strip())
         sha = bound.group("sha") if bound else None
         trailing = (bound.group("trailing") if bound else after) or ""
@@ -608,8 +703,14 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
         if verdict is None or verdict is Verdict.BLOCK:
             head_block = True
             continue
-        if not line.suppress_pass and (
-            line.html_taint or _paren_has_veto(after)
+        if line.html_taint:
+            head_block = True
+            continue
+        if (
+            sha
+            and _sha_binds(sha, head)
+            and _disallowed_paren(after)
+            and not line.suppress_pass
         ):
             head_block = True
             continue

@@ -362,3 +362,8 @@
 ## 2026-12-09 — PR #1693 fix round 10 (not merged)
 
 - STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 10 on `cursor/review-complete-units-0-1-1a12`. Owner stamps are per role. A parenthetical veto is the veto phrase itself. `BLOCK:` counts. Inline HTML and a `<details>` wrapper make a PASS unparseable. A no-SHA or short-prefix owner PASS fails closed. Multi-role PASS lines must be consecutive. Not merged.
+
+## 2026-12-09 — PR #1693 fix round 11 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 11 on `cursor/review-complete-units-0-1-1a12`. One HTML rule: a PASS counts only outside an open tag or comment; a BLOCK counts inside html_block text, details, and comments. A SHA-bound Cursor PASS accepts only `(non-blocking)`. Review-wide phrases include `not ready for merge`. An owner `@` counts only in the SHA slot. Not merged.
+- Dry run did not keep the hard gate. Cursor structured PASS now parses BLOCK on merged 1632, 1677, and 1680 (parenthetical other than `(non-blocking)` on a SHA-bound line; allowlist not widened) and open 1682 (`do not merge` elsewhere in the review). 1601, 1621, 1628, and 1693 cursor column unchanged.
