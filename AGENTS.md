@@ -108,22 +108,18 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
 - Merges and deploys need an explicit go from the user. Every PR needs a Gemini
   review of its final head before the merge go-ahead.
 - Replit and Gemini PR review comments start with the verdict on line 1.
-  Line 1, and the lines directly after it, are exactly
-  `REPLIT: PASS|PASS-WITH-NITS|BLOCK @ <40-hex head sha>` or the same with
+  Line 1, and line 2 when line 1 is itself a strict owner line, are exactly
+  `REPLIT: PASS|PASS-WITH-NITS|<BLOCK-WORD> @ <head sha>` or the same with
   `GEMINI:`. No bold, no backticks, no list marker, and no prefix text, then a
-  blank line. A comment that starts with a blank line has no leading block.
-  A `PASS` counts only when the comment was created after the head.
-  A `BLOCK` may name a 7 to 40 hex prefix of that head. A line whose `@` slot
-  names a different commit is ignored, whatever the word after `REPLIT:` or
-  `GEMINI:`. Any other `REPLIT:` or `GEMINI:` line that names this head, or
-  has no slot SHA and was posted after the head, counts as `BLOCK`. A
-  head-matching 7 to 40 hex on a slotless line still binds that line. Never
-  start a non-verdict line with `REPLIT:` or `GEMINI:` in any letter case.
-  Keep verdict lines, and lines that name a role, pure ASCII: an HTML
-  character reference, a non-ASCII character, an ASCII control, or a
-  backslash on the same line as a role name is `BLOCK` (an em dash next to
-  `REPLIT:` is a false `BLOCK`). The evaluator does not decode entities or
-  look-alikes. A `PASS` is exact ASCII on the raw line.
+  blank line. Block words are `BLOCK`, `CHANGES REQUESTED`, `REQUEST CHANGES`,
+  `DO NOT MERGE`, `NOT READY`, `ISSUES FOUND`, `REJECT`, `FAIL`, `FAILED`,
+  `MODIFY`, `REVISE`. A `PASS` uses the exact 40-hex head. A `BLOCK` may use a
+  7 to 40 hex prefix of that head. A line whose `@` slot names a different
+  commit is ignored, whatever the word after `REPLIT:` or `GEMINI:`. Any other
+  line that names the role is `PENDING` and supersedes an earlier verdict;
+  it is never a `BLOCK`. Keep verdict lines pure ASCII on line 1. Every
+  verdict comment names its role on line 1. Coordinator or relay comments
+  must not name a role on line 1.
 
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was

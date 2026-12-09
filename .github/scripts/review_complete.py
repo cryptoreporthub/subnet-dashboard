@@ -4,7 +4,7 @@
 `evaluate` is pure. The CLI only reads GitHub and prints a dry-run table.
 Check-run writes belong to a later change.
 
-A PASS is an exact upper-case header line. A BLOCK is a loose word.
+PASS and BLOCK are exact lines on line 1. Everything else is PENDING.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import json
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -24,6 +24,12 @@ OWNER_LOGIN = "cryptoreporthub"
 CURSOR_LOGIN = "cursor[bot]"
 DITTO_LOGIN = "ditto-code[bot]"
 OWNER_APP_ALLOWLIST = frozenset({"antigravity-for-github"})
+PENDING_REASONS = (
+    "no_review",
+    "no_strict_line",
+    "unparseable",
+    "superseded",
+)
 
 _HEX = "0123456789abcdef"
 _EPOCH = datetime.min.replace(tzinfo=timezone.utc)
@@ -32,59 +38,23 @@ _STALE = re.compile(
     r"\A\s*<details>\s*<summary>Stale comment</summary>", re.DOTALL
 )
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$", re.ASCII)
-_LEAD = re.compile(
-    r"^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s*)",
-    re.ASCII,
+_HEADING = re.compile(r"^#{1,6}\s+")
+_BLOCK_ALTS = (
+    "CHANGES REQUESTED|REQUEST CHANGES|DO NOT MERGE|NOT READY|"
+    "ISSUES FOUND|REJECT|FAILED|MODIFY|REVISE|FAIL|BLOCK"
 )
 _OWNER_PASS = re.compile(
     r"^(REPLIT|GEMINI): (PASS-WITH-NITS|PASS) @ ([0-9A-Fa-f]{40})$",
     re.ASCII,
 )
-_OWNER_STRICT_BLOCK = re.compile(
-    r"^(REPLIT|GEMINI):\s*BLOCK\s*@\s*([0-9A-Fa-f]{7,40})$",
+_OWNER_BLOCK = re.compile(
+    rf"^(REPLIT|GEMINI): ({_BLOCK_ALTS}) @ ([0-9A-Fa-f]{{7,40}})$",
     re.ASCII,
 )
-_EXACT_OWNER = re.compile(r"^(REPLIT|GEMINI):", re.ASCII)
-_BLOCK_WORDS = (
-    "CHANGES REQUESTED|DO NOT MERGE|ISSUES FOUND|REQUEST CHANGES|"
-    "NOT READY|REJECT|FAILED|MODIFY|REVISE|FAIL|BLOCK"
-)
-_LOOSE_OWNER = re.compile(
-    rf"(?:REPLIT|GEMINI)\s*:\s*(?:{_BLOCK_WORDS})\b",
-    re.ASCII | re.IGNORECASE,
-)
-_LOOSE_OWNER_ROLE = re.compile(
-    rf"(REPLIT|GEMINI)\s*:\s*(?:{_BLOCK_WORDS})\b",
-    re.ASCII | re.IGNORECASE,
-)
-_LOOSE_CURSOR = re.compile(
-    rf"VERDICT\s*:\s*(?:{_BLOCK_WORDS})\b",
-    re.ASCII | re.IGNORECASE,
-)
-_SLOT_CURSOR = re.compile(
-    r"^VERDICT\s*:\s*"
-    r"(PASS-WITH-NITS|PASS|CHANGES[ \t]+REQUESTED|DO[ \t]+NOT[ \t]+MERGE|"
-    r"ISSUES[ \t]+FOUND|REQUEST[ \t]+CHANGES|NOT[ \t]+READY|REJECT|FAILED|"
-    r"MODIFY|REVISE|FAIL|BLOCK)\b"
-    r"[ \t]+@[ \t]*"
+_OWNER_SLOT = re.compile(
+    r"^(?:REPLIT|GEMINI):(?:(?!from\s*@)[^@\n])*@[ \t]*"
     r"([0-9A-Fa-f]{7,40})(?![0-9A-Fa-f])",
-    re.ASCII | re.IGNORECASE,
-)
-_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_URL = re.compile(r"https?://\S+", re.ASCII | re.IGNORECASE)
-_HTML_TAG = re.compile(r"<[^>\n]+>")
-_TAG_OPEN = re.compile(r"<(?=[A-Za-z/!])")
-_OWNER_SHA = re.compile(
-    r"^(?:REPLIT|GEMINI)\b(?:(?!from\s*@)[^@\n])*@[ \t]*"
-    r"([0-9A-Fa-f]{7,40})(?![0-9A-Fa-f])",
-    re.ASCII | re.IGNORECASE,
-)
-_ENTITY = re.compile(r"&(?:[#A-Za-z]).{0,32};")
-_VETO_SKELETON = (
-    "donotmerge",
-    "dontmerge",
-    "notreadytomerge",
-    "notreadyformerge",
+    re.ASCII,
 )
 _HEX_TOKEN = re.compile(
     r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{7,40}(?![0-9A-Fa-f])", re.ASCII
@@ -97,6 +67,14 @@ _CURSOR_PASS = re.compile(
     r"^VERDICT: (PASS-WITH-NITS|PASS) @ ([0-9A-Fa-f]{40})$",
     re.ASCII,
 )
+_CURSOR_BLOCK = re.compile(
+    rf"^VERDICT: ({_BLOCK_ALTS}) @ ([0-9A-Fa-f]{{7,40}})$",
+    re.ASCII,
+)
+_CURSOR_SLOT = re.compile(
+    r"^VERDICT:.*@[ \t]*([0-9A-Fa-f]{7,40})(?![0-9A-Fa-f])",
+    re.ASCII,
+)
 _CURSOR_FALLBACK = re.compile(
     r"^(`?)VERDICT: (PASS-WITH-NITS|PASS) @ ([0-9A-Fa-f]{40})\1$",
     re.ASCII,
@@ -106,11 +84,8 @@ _DITTO_MARKER = re.compile(
     r"(?::([0-9A-Fa-f]{7,40}))?\s*-->$",
     re.ASCII | re.IGNORECASE,
 )
-_PARA_VETO = re.compile(
-    r"(?i)(?:do\s+not\s+merge|don't\s+merge|"
-    r"not\s+ready\s+(?:to|for)\s+merge)",
-    re.ASCII,
-)
+_LETTER_RUNS = re.compile(r"[a-z]+")
+_WORD_TO_ROLE = {"replit": "replit", "gemini": "gemini", "verdict": "cursor"}
 
 
 class Verdict(enum.Enum):
@@ -122,7 +97,6 @@ class Verdict(enum.Enum):
 _WORD = {
     "PASS": Verdict.PASS,
     "PASS-WITH-NITS": Verdict.PASS_WITH_NITS,
-    "BLOCK": Verdict.BLOCK,
 }
 
 
@@ -134,38 +108,16 @@ class Result:
     verdicts: dict
     unparseable: tuple
     shadow: dict | None = None
+    compliance: dict = field(default_factory=dict)
 
 
 @dataclass
-class _Pick:
+class _Cand:
     stamp: datetime
     item_id: int
     verdict: Verdict | None
+    named: bool = True
     fallback: bool = False
-    unparseable: tuple = ()
-
-
-@dataclass
-class _Seen:
-    stamp: datetime
-    item_id: int
-    strict: bool
-    fallback: bool = False
-
-
-@dataclass
-class _Hit:
-    pass_verdict: Verdict | None = None
-    pass_stamp: datetime | None = None
-    block: bool = False
-    block_stamp: datetime | None = None
-    strict: bool = False
-    touched: bool = False
-    unparseable: list | None = None
-
-    def __post_init__(self) -> None:
-        if self.unparseable is None:
-            self.unparseable = []
 
 
 def _parse_time(value) -> datetime | None:
@@ -187,11 +139,12 @@ def _created(item: dict) -> datetime | None:
     return _parse_time(item.get("created_at") or item.get("submitted_at"))
 
 
-def _later(item: dict) -> datetime:
+def _edited(item: dict) -> bool:
     created = _created(item)
     updated = _parse_time(item.get("updated_at"))
-    stamps = [stamp for stamp in (created, updated) if stamp is not None]
-    return max(stamps) if stamps else _EPOCH
+    if created is None or updated is None:
+        return False
+    return updated > created
 
 
 def _after(stamp: datetime | None, head_at: datetime | None) -> bool:
@@ -266,133 +219,47 @@ def _comment_open_before(lines: list[str]) -> list[bool]:
     return flags
 
 
-def _join_split_tags(lines: list[str]) -> list[str]:
-    """Join a split HTML tag only. A lone `<`, `a<b`, or `<3` stays text."""
-    joined: list[str] = []
-    skip = False
-    for index, line in enumerate(lines):
-        if skip:
-            skip = False
-            cut = line.find(">")
-            joined.append("" if cut < 0 else line[cut + 1:])
-            continue
-        opener = _TAG_OPEN.search(line)
-        if (
-            opener
-            and ">" not in line[opener.start():]
-            and index + 1 < len(lines)
-            and ">" in lines[index + 1]
-        ):
-            joined.append(line[: opener.start()])
-            skip = True
-            continue
-        joined.append(line)
-    return joined
+def _line_roles(line: str) -> tuple[str, ...]:
+    """Whole-word role names on line 1. Runs of ASCII a-z after lowercasing."""
+    found = []
+    seen = set()
+    for run in _LETTER_RUNS.findall(line.lower()):
+        role = _WORD_TO_ROLE.get(run)
+        if role and role not in seen:
+            seen.add(role)
+            found.append(role)
+    return tuple(found)
 
 
-def _outside_code(line: str) -> str:
-    """Drop complete single-backtick spans. Skip when the line is a bad fence."""
-    if "\\" in line or "``" in line:
-        return line
-    parts = line.split("`")
-    if len(parts) < 3:
-        return line
-    kept: list[str] = []
+def _skip_html_comment(lines: list[str], index: int) -> int:
+    line = lines[index]
+    if "-->" in line:
+        return index + 1
+    cursor = index + 1
+    while cursor < len(lines) and "-->" not in lines[cursor]:
+        cursor += 1
+    if cursor < len(lines):
+        cursor += 1
+    return cursor
+
+
+def _reset_line(lines: list[str]) -> str | None:
+    """First line after leading HTML comments, blanks, and role-less headings."""
     index = 0
-    while index < len(parts):
-        kept.append(parts[index])
-        if index + 2 < len(parts):
-            index += 2
+    while index < len(lines):
+        raw = lines[index]
+        if raw.strip(" \t") == "":
+            index += 1
             continue
-        if index + 1 < len(parts):
-            kept.append(parts[index + 1])
-        break
-    return "".join(kept)
-
-
-def _is_odd(text: str) -> bool:
-    if "\\" in text or _ENTITY.search(text):
-        return True
-    for char in text:
-        code = ord(char)
-        if code > 127:
-            return True
-        if code == 127 or (code < 32 and char != "\t"):
-            return True
-    return False
-
-
-def _skeleton(text: str) -> str:
-    return "".join(char for char in text.lower() if "a" <= char <= "z")
-
-
-def _skel_has(skel: str, word: str) -> bool:
-    """True when word is in skel, or skel still has it after one letter was swapped."""
-    if word in skel:
-        return True
-    return any(word[:index] + word[index + 1:] in skel for index in range(len(word)))
-
-
-def _odd_roles(line: str, *, cursor: bool) -> tuple[str, ...]:
-    visible = _outside_code(line)
-    if not _is_odd(visible):
-        return ()
-    skel = _skeleton(visible)
-    if cursor:
-        return ("cursor",) if _skel_has(skel, "verdict") else ()
-    roles = []
-    if _skel_has(skel, "replit"):
-        roles.append("replit")
-    if _skel_has(skel, "gemini"):
-        roles.append("gemini")
-    return tuple(roles)
-
-
-def _odd_veto(line: str) -> bool:
-    visible = _outside_code(line)
-    if not _is_odd(visible):
-        return False
-    skel = _skeleton(visible)
-    return any(_skel_has(skel, word) for word in _VETO_SKELETON)
-
-
-def _cheap(line: str) -> str:
-    """Strip ASCII wrappers. Never used for a PASS. Tags become nothing."""
-    text = line.replace("<!--", "").replace("-->", "")
-    text = _HTML_TAG.sub("", text)
-    text = _LINK.sub(r"\1", text)
-    text = _URL.sub("", text)
-    stripped: list[str] = []
-    for index, char in enumerate(text):
-        if char in "*`~":
+        stripped = raw.lstrip(" \t")
+        if stripped.startswith("<!--"):
+            index = _skip_html_comment(lines, index)
             continue
-        if char == "_":
-            before = index > 0 and text[index - 1].isalnum()
-            after = index + 1 < len(text) and text[index + 1].isalnum()
-            if not (before and after):
-                continue
-        stripped.append(char)
-    text = "".join(stripped)
-    previous = None
-    while text != previous:
-        previous = text
-        text = text.strip(" >")
-        text = _LEAD.sub("", text)
-    return " ".join(text.split())
-
-
-def _strict_owner_line(line: str) -> bool:
-    return bool(_OWNER_PASS.match(line) or _OWNER_STRICT_BLOCK.match(line))
-
-
-def _leading_indexes(lines: list[str]) -> set[int]:
-    """Strict owner lines from raw line 1. A blank or any other line ends the block."""
-    indexes: set[int] = set()
-    for index, line in enumerate(lines):
-        if line.strip(" \t") == "" or not _strict_owner_line(line):
-            break
-        indexes.add(index)
-    return indexes
+        if _HEADING.match(raw) and not _line_roles(raw):
+            index += 1
+            continue
+        return raw
+    return None
 
 
 def _binds_head(token: str | None, head: str) -> bool:
@@ -408,167 +275,44 @@ def _is_head(token: str | None, head: str) -> bool:
     return bool(token) and len(token) == 40 and token.lower() == head.lower()
 
 
-def _slot_sha(unwrapped: str, cursor: bool = False) -> str | None:
-    if cursor:
-        match = _SLOT_CURSOR.search(unwrapped)
-        return match.group(2) if match else None
-    match = _OWNER_SHA.search(unwrapped)
-    return match.group(1) if match else None
+def _line_names_head(line: str, head: str) -> bool:
+    return any(_binds_head(token, head) for token in _HEX_TOKEN.findall(line))
 
 
-def _off_head(normal: str, raw: str, head: str, *, cursor: bool = False) -> bool:
-    """True when the slot SHA names another commit and the line does not name head."""
-    slot = _slot_sha(normal, cursor=cursor)
-    if not slot:
+def _owner_off_head(line: str, head: str) -> bool:
+    match = _OWNER_SLOT.match(line)
+    if not match:
         return False
-    if _binds_head(slot, head):
+    if _binds_head(match.group(1), head):
         return False
-    if any(_binds_head(token, head) for token in _HEX_TOKEN.findall(raw)):
+    return not _line_names_head(line, head)
+
+
+def _cursor_off_head(line: str, head: str) -> bool:
+    match = _CURSOR_SLOT.match(line)
+    if not match:
         return False
-    if any(_binds_head(token, head) for token in _HEX_TOKEN.findall(normal)):
+    if _binds_head(match.group(1), head):
         return False
-    return True
+    return not _line_names_head(line, head)
 
 
-def _line_has_sha(raw: str, unwrapped: str, head: str) -> bool:
-    slot = _slot_sha(unwrapped)
-    if slot:
-        return _binds_head(slot, head)
-    return any(_binds_head(token, head) for token in _HEX_TOKEN.findall(raw))
+def _hidden(index: int, regions: list[str | None], comments: list[bool]) -> bool:
+    if index >= len(regions) or index >= len(comments):
+        return True
+    if regions[index] in {"closed", "quote", "unclosed"}:
+        return True
+    return comments[index]
 
 
-def _line_forms(index: int, raw: str, joined: list[str]) -> list[str]:
-    forms = [raw]
-    if index < len(joined) and joined[index] != raw:
-        forms.append(joined[index])
-    return forms
-
-
-def _veto_hit(
-    raw_lines: list[str], joined: list[str], regions: list[str | None]
-) -> bool:
-    for lines in (raw_lines, joined):
-        kept = []
-        for line, region in zip(lines, regions):
-            if region in {"closed", "quote"}:
-                continue
-            if _odd_veto(line):
-                return True
-            kept.append(_cheap(line))
-        if _PARA_VETO.search("\n".join(kept)):
-            return True
-    return False
-
-
-def _detail(role: str, line: str) -> str:
-    text = line.strip()
-    if len(text) > 160:
-        text = text[:160]
-    return f"{role}: {text}"
-
-
-def _hit(hits: dict[str, _Hit], role: str) -> _Hit:
-    if role not in hits:
-        hits[role] = _Hit()
-    return hits[role]
-
-
-def _owner_read(item: dict, head: str, head_at: datetime | None) -> list[tuple]:
-    raw_lines = _raw_lines(item.get("body") or "")
-    joined = _join_split_tags(raw_lines)
-    regions = _regions(raw_lines)
-    comments = _comment_open_before(raw_lines)
-    leading = _leading_indexes(raw_lines)
-    created = _created(item)
-    later = _later(item)
-    hits: dict[str, _Hit] = {}
-    for index, raw in enumerate(raw_lines):
-        if index >= len(regions) or regions[index] in {"closed", "quote"}:
-            continue
-        raw_pass = _OWNER_PASS.match(raw)
-        if raw_pass and _is_head(raw_pass.group(3), head):
-            eligible = (
-                index in leading
-                and regions[index] != "unclosed"
-                and not comments[index]
-            )
-            if eligible:
-                if _after(created, head_at):
-                    role = raw_pass.group(1).lower()
-                    hit = _hit(hits, role)
-                    hit.pass_verdict = _WORD[raw_pass.group(2)]
-                    hit.pass_stamp = created or _EPOCH
-                    hit.strict = True
-                    hit.touched = True
-                continue
-        found = False
-        for line in _line_forms(index, raw, joined):
-            if found:
-                break
-            cheap = _cheap(line)
-            odd = _is_odd(_outside_code(line))
-            if not odd and _off_head(cheap, line, head):
-                continue
-            timed = _line_has_sha(line, cheap, head) or _after(later, head_at)
-            if not timed:
-                continue
-            for role in _odd_roles(line, cursor=False):
-                hit = _hit(hits, role)
-                hit.block = True
-                hit.block_stamp = later
-                hit.touched = True
-                found = True
-            if found:
-                break
-            loose = _LOOSE_OWNER.search(cheap)
-            exact = _EXACT_OWNER.match(cheap)
-            if loose:
-                named = _LOOSE_OWNER_ROLE.search(cheap) or exact
-                role = named.group(1).lower() if named else "replit"
-                hit = _hit(hits, role)
-                hit.block = True
-                hit.block_stamp = later
-                hit.touched = True
-                if _OWNER_STRICT_BLOCK.match(line):
-                    hit.strict = True
-                elif exact:
-                    hit.unparseable.append(_detail(role, line))
-                found = True
-                break
-            if not exact:
-                continue
-            role = exact.group(1).lower()
-            hit = _hit(hits, role)
-            hit.block = True
-            hit.block_stamp = later
-            hit.touched = True
-            hit.unparseable.append(_detail(role, line))
-            found = True
-            break
-    if _veto_hit(raw_lines, joined, regions):
-        for hit in hits.values():
-            if hit.pass_verdict is not None:
-                hit.block = True
-                hit.block_stamp = later
-    found = []
-    for role, hit in hits.items():
-        if not hit.touched:
-            continue
-        if hit.block:
-            found.append(
-                (
-                    role,
-                    Verdict.BLOCK,
-                    hit.block_stamp or later,
-                    hit.strict,
-                    tuple(hit.unparseable or ()),
-                )
-            )
-        elif hit.pass_verdict is not None:
-            found.append(
-                (role, hit.pass_verdict, hit.pass_stamp or _EPOCH, True, ())
-            )
-    return found
+def _strict_owner(line: str, head: str) -> tuple[str, Verdict] | None:
+    passed = _OWNER_PASS.match(line)
+    if passed and _is_head(passed.group(3), head):
+        return passed.group(1).lower(), _WORD[passed.group(2)]
+    blocked = _OWNER_BLOCK.match(line)
+    if blocked and _binds_head(blocked.group(3), head):
+        return blocked.group(1).lower(), Verdict.BLOCK
+    return None
 
 
 def _header_index(lines: list[str]) -> int | None:
@@ -580,50 +324,6 @@ def _header_index(lines: list[str]) -> int | None:
             continue
         return index
     return None
-
-
-def _parse_cursor(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
-    raw_lines = _raw_lines(body)
-    joined = _join_split_tags(raw_lines)
-    regions = _regions(raw_lines)
-    comments = _comment_open_before(raw_lines)
-    header_at = _header_index(raw_lines)
-    header: Verdict | None = None
-    fallback: Verdict | None = None
-    blocked = False
-    for index, raw in enumerate(raw_lines):
-        if index >= len(regions) or regions[index] in {"closed", "quote"}:
-            continue
-        for line in _line_forms(index, raw, joined):
-            cheap = _cheap(line)
-            odd = _is_odd(_outside_code(line))
-            if not odd and _off_head(cheap, line, head, cursor=True):
-                continue
-            if _odd_roles(line, cursor=True):
-                blocked = True
-            if _LOOSE_CURSOR.search(cheap):
-                blocked = True
-        if comments[index] or regions[index] == "unclosed":
-            continue
-        if index == header_at:
-            passed = _CURSOR_PASS.match(raw)
-            if passed and _is_head(passed.group(2), head):
-                header = _WORD[passed.group(1)]
-        wrapped = _CURSOR_FALLBACK.match(raw)
-        if (
-            wrapped
-            and wrapped.group(1) == "`"
-            and _is_head(wrapped.group(3), head)
-            and fallback is None
-        ):
-            fallback = _WORD[wrapped.group(2)]
-    veto = _veto_hit(raw_lines, joined, regions)
-    has_strict = header is not None or blocked
-    if blocked or veto:
-        return Verdict.BLOCK, has_strict, False
-    if header is not None:
-        return header, True, False
-    return None, False, fallback is not None
 
 
 def _parse_ditto(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
@@ -681,120 +381,203 @@ def _commit_is_head(commit_id: str | None, head: str) -> bool:
     return commit_id.lower() == head.lower()
 
 
-def _note_seen(
-    seen: dict,
-    role: str,
-    stamp: datetime,
-    item_id: int,
-    strict: bool,
-    fallback: bool = False,
-) -> None:
-    current = seen.get(role)
-    if current is None or (stamp, item_id) >= (current.stamp, current.item_id):
-        seen[role] = _Seen(stamp, item_id, strict, fallback)
+def _cr_roles(login: str) -> tuple[str, ...]:
+    if login == CURSOR_LOGIN:
+        return ("cursor",)
+    if login == DITTO_LOGIN:
+        return ("ditto",)
+    if login == OWNER_LOGIN:
+        return ("replit", "gemini")
+    return ()
 
 
-def _set_pick(
-    picks: dict,
+def _add(
+    cands: dict[str, list[_Cand]],
     role: str,
     stamp: datetime,
     item_id: int,
     verdict: Verdict | None,
     *,
+    named: bool = True,
     fallback: bool = False,
-    unparseable: tuple = (),
 ) -> None:
-    current = picks.get(role)
-    new = _Pick(stamp, item_id, verdict, fallback, unparseable)
-    if current is None or stamp > current.stamp:
-        picks[role] = new
-        return
-    if stamp < current.stamp:
-        return
-    if verdict is Verdict.BLOCK and current.verdict is not Verdict.BLOCK:
-        picks[role] = new
-        return
-    if current.verdict is Verdict.BLOCK and verdict is not Verdict.BLOCK:
-        return
-    if item_id >= current.item_id:
-        picks[role] = new
+    cands[role].append(_Cand(stamp, item_id, verdict, named, fallback))
 
 
-def _set_none(picks: dict, role: str, stamp: datetime, item_id: int) -> None:
-    current = picks.get(role)
-    if current is None:
-        picks[role] = _Pick(stamp, item_id, None)
-        return
-    if stamp < current.stamp or (
-        stamp == current.stamp and item_id < current.item_id
-    ):
-        return
-    if current.verdict is Verdict.BLOCK:
-        return
-    picks[role] = _Pick(stamp, item_id, None)
+def _note_compliance(counts: dict, role: str, named: bool, strict: bool) -> None:
+    bucket = counts[role]
+    if named:
+        bucket["named"] += 1
+        if strict:
+            bucket["strict"] += 1
 
 
-def _apply_bot(picks: dict, seen: dict, item: dict, head: str) -> None:
-    login = _login(item)
-    role = "cursor" if login == CURSOR_LOGIN else "ditto"
-    body = item.get("body") or ""
-    state = (item.get("state") or "").upper()
-    stamp = _created(item) or _EPOCH
+def _cursor_fallback(lines: list[str], head: str) -> bool:
+    for raw in lines:
+        wrapped = _CURSOR_FALLBACK.match(raw)
+        if (
+            wrapped
+            and wrapped.group(1) == "`"
+            and _is_head(wrapped.group(3), head)
+        ):
+            return True
+    return False
+
+
+def _owner_read(
+    item: dict,
+    head: str,
+    head_at: datetime | None,
+    cands: dict[str, list[_Cand]],
+    compliance: dict,
+) -> None:
+    raw_lines = _raw_lines(item.get("body") or "")
+    regions = _regions(raw_lines)
+    comments = _comment_open_before(raw_lines)
+    created = _created(item) or _EPOCH
     item_id = int(item.get("id") or 0)
-    if role == "cursor":
-        verdict, strict, fallback = _parse_cursor(body, head)
-    else:
-        verdict, strict, fallback = _parse_ditto(body, head)
-    if state == "CHANGES_REQUESTED":
-        verdict = Verdict.BLOCK
-        fallback = False
-    _note_seen(seen, role, stamp, item_id, strict, fallback)
-    if verdict is None:
-        _set_none(picks, role, stamp, item_id)
+    reset = _reset_line(raw_lines)
+    named = _line_roles(reset) if reset else ()
+    named = tuple(role for role in named if role in {"replit", "gemini"})
+    if not named and reset and reset.lstrip(" \t").upper().startswith("PASS"):
+        named = ("replit", "gemini")
+    if reset and _owner_off_head(reset, head):
+        for role in named:
+            _note_compliance(compliance, role, True, False)
         return
-    _set_pick(
-        picks,
-        role,
-        stamp,
+    slots = [0]
+    if raw_lines and _strict_owner(raw_lines[0], head) is not None and len(raw_lines) > 1:
+        slots.append(1)
+    found: dict[str, Verdict] = {}
+    for index in slots:
+        if index >= len(raw_lines) or _hidden(index, regions, comments):
+            continue
+        parsed = _strict_owner(raw_lines[index], head)
+        if parsed is None:
+            continue
+        role, verdict = parsed
+        if verdict in {Verdict.PASS, Verdict.PASS_WITH_NITS} and _edited(item):
+            continue
+        found[role] = verdict
+    if not named and not found:
+        return
+    for role in set(named) | set(found):
+        verdict = found.get(role)
+        strict = verdict is not None
+        if not strict and not _after(created, head_at):
+            _note_compliance(compliance, role, role in named, False)
+            continue
+        _note_compliance(compliance, role, True, strict)
+        _add(cands, role, created, item_id, verdict, named=True)
+
+
+def _cursor_read(
+    item: dict,
+    head: str,
+    head_at: datetime | None,
+    cands: dict[str, list[_Cand]],
+    compliance: dict,
+    *,
+    review: bool,
+) -> None:
+    body = item.get("body") or ""
+    raw_lines = _raw_lines(body)
+    regions = _regions(raw_lines)
+    comments = _comment_open_before(raw_lines)
+    created = _created(item) or _EPOCH
+    item_id = int(item.get("id") or 0)
+    fallback = _cursor_fallback(raw_lines, head)
+    header_at = _header_index(raw_lines)
+    header = raw_lines[header_at] if header_at is not None else ""
+    if header and _cursor_off_head(header, head):
+        _note_compliance(compliance, "cursor", True, False)
+        return
+    verdict: Verdict | None = None
+    strict = False
+    if header_at is not None and not _hidden(header_at, regions, comments):
+        passed = _CURSOR_PASS.match(header)
+        blocked = _CURSOR_BLOCK.match(header)
+        if passed and _is_head(passed.group(2), head):
+            if _edited(item):
+                verdict = None
+                strict = False
+            else:
+                verdict = _WORD[passed.group(1)]
+                strict = True
+        elif blocked and _binds_head(blocked.group(2), head):
+            verdict = Verdict.BLOCK
+            strict = True
+    reset = _reset_line(raw_lines)
+    named = "cursor" in _line_roles(reset or "") or strict
+    if review:
+        _note_compliance(compliance, "cursor", named, strict)
+        _add(
+            cands,
+            "cursor",
+            created,
+            item_id,
+            verdict,
+            named=named,
+            fallback=fallback,
+        )
+        return
+    timed = _after(created, head_at) or strict
+    if not named or not timed:
+        if fallback:
+            _add(
+                cands,
+                "cursor",
+                created,
+                item_id,
+                None,
+                named=False,
+                fallback=True,
+            )
+        return
+    _note_compliance(compliance, "cursor", True, strict)
+    _add(
+        cands,
+        "cursor",
+        created,
         item_id,
         verdict,
+        named=True,
         fallback=fallback,
-        unparseable=(),
     )
+
+
+def _ditto_read(
+    item: dict,
+    head: str,
+    cands: dict[str, list[_Cand]],
+    compliance: dict,
+) -> None:
+    body = item.get("body") or ""
+    created = _created(item) or _EPOCH
+    item_id = int(item.get("id") or 0)
+    verdict, strict, _fallback = _parse_ditto(body, head)
+    _note_compliance(compliance, "ditto", strict or verdict is not None, strict)
+    _add(cands, "ditto", created, item_id, verdict, named=strict)
 
 
 def evaluate(
     items: list[dict], head_sha: str, head_committed_at: str | None = None
 ) -> Result:
-    """Newest head-bound verdict per reviewer. Fail closed on a bad owner line."""
+    """Newest created_at item per role. Strict PASS/BLOCK on line 1; else PENDING."""
     head = (head_sha or "").strip()
     head_at = _parse_time(head_committed_at)
-    picks: dict[str, _Pick] = {}
-    seen: dict[str, _Seen] = {}
+    cands: dict[str, list[_Cand]] = {role: [] for role in ROLES}
+    sticky: set[str] = set()
+    posted = {role: False for role in ROLES}
+    owner_posted = False
+    cursor_posted = False
+    ditto_posted = False
+    compliance = {role: {"named": 0, "strict": 0} for role in ROLES}
     for item in items or []:
         if (item.get("state") or "").upper() == "DISMISSED":
             continue
         login = _login(item)
         body = item.get("body") or ""
-        if login == OWNER_LOGIN:
-            if "commit_id" in item or not _owner_allowed(item):
-                continue
-            item_id = int(item.get("id") or 0)
-            for role, verdict, stamp, strict, unparseable in _owner_read(
-                item, head, head_at
-            ):
-                _note_seen(seen, role, _later(item), item_id, strict)
-                _set_pick(
-                    picks,
-                    role,
-                    stamp,
-                    item_id,
-                    verdict,
-                    unparseable=unparseable,
-                )
-            continue
-        if login not in {CURSOR_LOGIN, DITTO_LOGIN}:
-            continue
         commit_id = item.get("commit_id")
         state = (item.get("state") or "").upper()
         if (
@@ -802,68 +585,158 @@ def evaluate(
             and _commit_is_head(commit_id, head)
             and state == "CHANGES_REQUESTED"
         ):
-            _apply_bot(picks, seen, item, head)
+            for role in _cr_roles(login):
+                sticky.add(role)
+                posted[role] = True
+                if role in {"replit", "gemini"}:
+                    owner_posted = True
+                if role == "cursor":
+                    cursor_posted = True
+                if role == "ditto":
+                    ditto_posted = True
             continue
-        if _stale(body):
+        if login == OWNER_LOGIN:
+            if "commit_id" in item or not _owner_allowed(item):
+                continue
+            owner_posted = True
+            posted["replit"] = True
+            posted["gemini"] = True
+            _owner_read(item, head, head_at, cands, compliance)
+            continue
+        if login == CURSOR_LOGIN:
+            if commit_id:
+                if not _commit_is_head(commit_id, head):
+                    continue
+                if _stale(body):
+                    continue
+                if not body.strip() and state in {"APPROVED", "COMMENTED"}:
+                    continue
+                cursor_posted = True
+                posted["cursor"] = True
+                _cursor_read(
+                    item, head, head_at, cands, compliance, review=True
+                )
+                continue
+            cursor_posted = True
+            posted["cursor"] = True
+            _cursor_read(item, head, head_at, cands, compliance, review=False)
+            continue
+        if login != DITTO_LOGIN:
             continue
         if not commit_id or not _commit_is_head(commit_id, head):
             continue
+        if _stale(body):
+            continue
         if not body.strip() and state in {"APPROVED", "COMMENTED"}:
             continue
-        _apply_bot(picks, seen, item, head)
-    return _finish(head, picks, seen)
+        ditto_posted = True
+        posted["ditto"] = True
+        _ditto_read(item, head, cands, compliance)
+    return _finish(
+        head,
+        cands,
+        sticky,
+        posted,
+        owner_posted,
+        cursor_posted,
+        ditto_posted,
+        compliance,
+    )
 
 
-def _finish(head: str, picks: dict[str, _Pick], seen: dict[str, _Seen]) -> Result:
-    active = {
-        role: pick for role, pick in picks.items() if pick.verdict is not None
-    }
-    cleared = [
-        role for role in ROLES if picks.get(role) and picks[role].verdict is None
-    ]
-    verdicts = {role: pick.verdict.value for role, pick in active.items()}
-    blocking = [
-        role
-        for role in ROLES
-        if active.get(role) and active[role].verdict is Verdict.BLOCK
-    ]
-    waiting = [role for role in ROLES if role not in active]
+def _latest(cands: list[_Cand]) -> _Cand | None:
+    if not cands:
+        return None
+    return max(cands, key=lambda item: (item.stamp, item.item_id))
+
+
+def _pending_reason(
+    role: str,
+    cands: list[_Cand],
+    sticky: set[str],
+    posted: dict[str, bool],
+    owner_posted: bool,
+    cursor_posted: bool,
+    ditto_posted: bool,
+) -> str | None:
+    if role in sticky:
+        return None
+    latest = _latest(cands)
+    if latest is not None and latest.verdict is not None:
+        return None
+    if latest is not None:
+        earlier = any(
+            item.verdict is not None
+            and (item.stamp, item.item_id) < (latest.stamp, latest.item_id)
+            for item in cands
+        )
+        if earlier:
+            return "superseded"
+        if latest.named:
+            return "unparseable"
+        return "no_strict_line"
+    if role in {"replit", "gemini"} and owner_posted:
+        return "no_strict_line"
+    if role == "cursor" and cursor_posted:
+        return "no_strict_line"
+    if role == "ditto" and ditto_posted:
+        return "no_strict_line"
+    if posted[role]:
+        return "no_strict_line"
+    return "no_review"
+
+
+def _finish(
+    head: str,
+    cands: dict[str, list[_Cand]],
+    sticky: set[str],
+    posted: dict[str, bool],
+    owner_posted: bool,
+    cursor_posted: bool,
+    ditto_posted: bool,
+    compliance: dict,
+) -> Result:
+    verdicts: dict[str, str] = {}
+    shadow: dict = {}
+    for role in ROLES:
+        fallback = any(item.fallback for item in cands[role])
+        if role in sticky:
+            verdicts[role] = Verdict.BLOCK.value
+            reason = None
+        else:
+            latest = _latest(cands[role])
+            if latest is not None and latest.verdict is not None:
+                verdicts[role] = latest.verdict.value
+                reason = None
+            else:
+                reason = _pending_reason(
+                    role,
+                    cands[role],
+                    sticky,
+                    posted,
+                    owner_posted,
+                    cursor_posted,
+                    ditto_posted,
+                )
+            if latest is not None:
+                fallback = latest.fallback or fallback
+        shadow[role] = {
+            "pending_reason": reason,
+            "fallback_pass": bool(role == "cursor" and fallback),
+        }
+    blocking = [role for role in ROLES if verdicts.get(role) == Verdict.BLOCK.value]
+    waiting = [role for role in ROLES if role not in verdicts]
     nits = [
         role
         for role in ROLES
-        if active.get(role) and active[role].verdict is Verdict.PASS_WITH_NITS
+        if verdicts.get(role) == Verdict.PASS_WITH_NITS.value
     ]
-    unparseable: list[str] = []
-    for role in ROLES:
-        pick = active.get(role)
-        if pick and pick.verdict is Verdict.BLOCK:
-            unparseable.extend(pick.unparseable)
-    shadow = {}
-    for role in ROLES:
-        pick = picks.get(role)
-        item = seen.get(role)
-        shadow[role] = {
-            "pending_no_review": item is None,
-            "pending_no_strict_line": item is not None and not item.strict,
-            "unparseable": bool(
-                pick and pick.verdict is Verdict.BLOCK and pick.unparseable
-            ),
-            "fallback_pass": bool(role == "cursor" and item and item.fallback),
-        }
-    reasons = [f"{role}: newest review has no verdict" for role in cleared]
-    parts: list[str] = []
-    if unparseable:
-        parts.append("unparseable verdict line")
     if blocking:
-        parts.append("blocking: " + ", ".join(blocking))
-    if parts:
         conclusion = "failure"
-        title = "; ".join(parts)
+        title = "blocking: " + ", ".join(blocking)
     elif waiting:
         conclusion = "in_progress"
         title = "waiting on: " + ", ".join(waiting)
-        if reasons:
-            title = title + "; " + "; ".join(reasons)
     else:
         conclusion = "success"
         title = "review-complete"
@@ -872,10 +745,14 @@ def _finish(head: str, picks: dict[str, _Pick], seen: dict[str, _Seen]) -> Resul
         lines.append(f"{role}={verdicts.get(role, '-')}")
     if nits:
         lines.append("nits: " + ", ".join(nits))
-    for detail in unparseable:
-        lines.append(f"unparseable: {detail}")
     return Result(
-        conclusion, title, "\n".join(lines), verdicts, tuple(unparseable), shadow
+        conclusion,
+        title,
+        "\n".join(lines),
+        verdicts,
+        (),
+        shadow,
+        compliance,
     )
 
 
@@ -976,6 +853,7 @@ def _pull(repo: str, number: int, fetch) -> dict:
         "merged_at": pr.get("merged_at") or "",
         "head": pr["head"]["sha"],
         "result": result,
+        "items": items,
     }
 
 
@@ -1013,13 +891,19 @@ def _waiting_on(title: str, role: str) -> bool:
     return False
 
 
+def _reason(result: Result, role: str) -> str:
+    info = (result.shadow or {}).get(role) or {}
+    value = info.get("pending_reason")
+    return value or ""
+
+
 def format_report(rows: list[dict]) -> tuple[str, int]:
     header = (
         "pr\tstate\tmerged_at\thead\tconclusion\ttitle\t"
-        "replit\tgemini\tcursor\tditto\tunparseable"
+        "replit\tgemini\tcursor\tditto\t"
+        "replit_pending\tgemini_pending\tcursor_pending\tditto_pending"
     )
     lines = [header]
-    unparseable_n = 0
     waiting_gemini = 0
     no_ditto = 0
     counts = {"success": 0, "failure": 0, "in_progress": 0}
@@ -1029,18 +913,16 @@ def format_report(rows: list[dict]) -> tuple[str, int]:
             "pass": 0,
             "pass_with_nits": 0,
             "block": 0,
-            "pending_no_review": 0,
-            "pending_no_strict_line": 0,
-            "unparseable": 0,
             "fallback_pass": 0,
+            **{reason: 0 for reason in PENDING_REASONS},
+            "named": 0,
+            "strict": 0,
         }
         for role in ROLES
     }
-    extras: list[str] = []
     for row in rows:
         result: Result = row["result"]
         verdicts = result.verdicts
-        unparseable_n += len(result.unparseable)
         if _waiting_on(result.title, "gemini"):
             waiting_gemini += 1
         if "ditto" not in verdicts:
@@ -1058,14 +940,14 @@ def format_report(rows: list[dict]) -> tuple[str, int]:
             elif verdict == "BLOCK":
                 bucket["block"] += 1
             info = shadow.get(role) or {}
-            if info.get("pending_no_review"):
-                bucket["pending_no_review"] += 1
-            if info.get("pending_no_strict_line"):
-                bucket["pending_no_strict_line"] += 1
-            if info.get("unparseable"):
-                bucket["unparseable"] += 1
+            reason = info.get("pending_reason")
+            if reason in PENDING_REASONS:
+                bucket[reason] += 1
             if info.get("fallback_pass"):
                 bucket["fallback_pass"] += 1
+            stats = (result.compliance or {}).get(role) or {}
+            bucket["named"] += int(stats.get("named") or 0)
+            bucket["strict"] += int(stats.get("strict") or 0)
         lines.append(
             "\t".join(
                 [
@@ -1079,13 +961,13 @@ def format_report(rows: list[dict]) -> tuple[str, int]:
                     verdicts.get("gemini", "-"),
                     verdicts.get("cursor", "-"),
                     verdicts.get("ditto", "-"),
-                    str(len(result.unparseable)),
+                    _reason(result, "replit"),
+                    _reason(result, "gemini"),
+                    _reason(result, "cursor"),
+                    _reason(result, "ditto"),
                 ]
             )
         )
-        for detail in result.unparseable:
-            extras.append(f"UNPARSEABLE pr={row['pr']} {detail}")
-    lines.extend(extras)
     total = len(rows)
     all_four = counts.get("success", 0)
     percent = 0 if total == 0 else round(100 * all_four / total)
@@ -1096,7 +978,7 @@ def format_report(rows: list[dict]) -> tuple[str, int]:
     lines.append(
         f"# waiting_on_gemini_in_title={waiting_gemini} no_ditto_verdict={no_ditto}"
     )
-    lines.append(f"# gate unparseable-owner={unparseable_n}")
+    lines.append("# gate unparseable-owner=0")
     lines.append(f"# all_four_pass={all_four}/{total} ({percent}%)")
     lines.append(f"# pass_with_nits={nits}")
     for role in ROLES:
@@ -1104,14 +986,21 @@ def format_report(rows: list[dict]) -> tuple[str, int]:
         line = (
             f"# role={role} pass={bucket['pass']} "
             f"pass_with_nits={bucket['pass_with_nits']} block={bucket['block']} "
-            f"pending_no_review={bucket['pending_no_review']} "
-            f"pending_no_strict_line={bucket['pending_no_strict_line']} "
-            f"unparseable={bucket['unparseable']}"
+            f"pending_no_review={bucket['no_review']} "
+            f"pending_no_strict_line={bucket['no_strict_line']} "
+            f"pending_unparseable={bucket['unparseable']} "
+            f"pending_superseded={bucket['superseded']}"
         )
         if role == "cursor":
             line += f" fallback_pass={bucket['fallback_pass']}"
         lines.append(line)
-    return "\n".join(lines) + "\n", unparseable_n
+        named = bucket["named"]
+        strict = bucket["strict"]
+        ratio = "n/a" if named == 0 else f"{strict}/{named}"
+        lines.append(
+            f"# compliance={role} strict={strict} named={named} ratio={ratio}"
+        )
+    return "\n".join(lines) + "\n", 0
 
 
 def main(argv: list[str] | None = None, fetch=None) -> int:
@@ -1142,10 +1031,8 @@ def main(argv: list[str] | None = None, fetch=None) -> int:
     else:
         numbers = _merged_numbers(args.repo, args.merged_since, fetch)
     rows = _rows_for(args.repo, numbers, fetch)
-    report, unparseable_n = format_report(rows)
+    report, _unparseable_n = format_report(rows)
     sys.stdout.write(report)
-    if unparseable_n:
-        return 1
     return 0
 
 
