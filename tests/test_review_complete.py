@@ -1028,6 +1028,10 @@ def test_ci_gates_verdict_examples_match_the_parser():
             item = comment(example + "\n")
             role = "gemini" if "GEMINI" in example.upper() else "replit"
         result = RC.evaluate([item], HEAD)
+        if expected == "pending":
+            assert role not in result.verdicts, row
+            assert result.conclusion != "success", row
+            continue
         assert result.verdicts.get(role) == expected, row
 
 
@@ -1252,7 +1256,8 @@ def test_cursor_line_allows_one_trailing_period():
         [review(body="VERDICT: PASS. looks good\n", state="COMMENTED")],
         HEAD,
     )
-    assert prose.verdicts["cursor"] == "BLOCK"
+    assert "cursor" not in prose.verdicts
+    assert prose.conclusion == "in_progress"
 
 
 CURSOR_REVIEW_6251857176 = """<!-- CURSOR_AUTOMATION_ID: e211187d-cff6-11f1-89ee-7aa6f0729b11 | RUN_ID: bc-f23055c2-6a6d-491b-a4e4-8d9999f29537 -->
@@ -1386,7 +1391,21 @@ def test_cursor_at_head_summary_parses_as_the_word_says():
         ],
         HEAD,
     )
-    assert prose.verdicts["cursor"] == "BLOCK"
+    assert "cursor" not in prose.verdicts
+    assert prose.conclusion != "success"
+    cleared = RC.evaluate(
+        [
+            review(
+                body=(
+                    f"- **Verdict:** `PASS` at head `{HEAD}` but see P1\n"
+                    f"VERDICT: PASS @ {HEAD}\n"
+                ),
+                state="COMMENTED",
+            )
+        ],
+        HEAD,
+    )
+    assert cleared.verdicts["cursor"] == "PASS"
 
     other = RC.evaluate(
         [
@@ -1420,3 +1439,90 @@ def test_owner_list_marker_is_read():
     assert RC.evaluate([older, numbered], HEAD).verdicts["gemini"] == "BLOCK"
     alone = RC.evaluate([comment(f"- REPLIT: PASS @ {HEAD}")], HEAD)
     assert alone.verdicts["replit"] == "PASS"
+
+
+def _cursor_only(body: str, head: str = HEAD):
+    return RC.evaluate([review(body=body, state="COMMENTED", commit_id=head)], head)
+
+
+def test_cursor_prose_after_pass_is_neutral_and_a_structured_line_wins():
+    """Prose after PASS is not a verdict word. A structured line at the head is."""
+    prose = (
+        "Verdict: PASS. No BLOCK findings.\n",
+        "Verdict: PASS. Not a fail.\n",
+        "**Verdict: PASS.** Previously BLOCK, now fixed\n",
+        "**Verdict: PASS.** But P1 still open.\n",
+        "**Verdict: PASS.** The blocking P1 is fixed.\n",
+    )
+    for line in prose:
+        alone = _cursor_only(line)
+        assert "cursor" not in alone.verdicts, line
+        assert alone.conclusion == "in_progress", line
+        with_line = _cursor_only(line + f"VERDICT: PASS @ {HEAD}\n")
+        assert with_line.verdicts["cursor"] == "PASS", line
+
+    not_a_pass = (
+        "Verdict: PASS. This does NOT pass\n",
+        "Verdict: PASS-WITH-NITS. One BLOCK-level nit? no\n",
+    )
+    for line in not_a_pass:
+        result = _cursor_only(line)
+        assert "cursor" not in result.verdicts, line
+        assert result.verdicts.get("cursor") != "PASS", line
+        assert result.conclusion != "success", line
+
+    looks = _cursor_only(
+        f"**Verdict: PASS.** Looks good.\nVERDICT: BLOCK @ {HEAD}\n"
+    )
+    assert looks.verdicts["cursor"] == "BLOCK"
+    prose_block = _cursor_only(
+        f"**Verdict: BLOCK.** P1 open.\nVERDICT: PASS @ {HEAD}\n"
+    )
+    assert prose_block.verdicts["cursor"] == "BLOCK"
+
+
+def test_newer_neutral_cursor_review_clears_a_structured_pass():
+    """A later prose-only review at the same head leaves Cursor pending."""
+    older = review(
+        body=f"VERDICT: PASS @ {HEAD}\n",
+        id=3,
+        submitted_at="2026-12-01T00:00:00Z",
+    )
+    newer = review(
+        body="**Verdict: PASS.** The blocking P1 is fixed.\n",
+        id=30,
+        submitted_at="2026-12-02T00:00:00Z",
+    )
+    items = passes()
+    items[2] = older
+    result = RC.evaluate(items + [newer], HEAD)
+    assert "cursor" not in result.verdicts
+    assert result.conclusion == "in_progress"
+    assert "cursor: newest review has no verdict" in result.title
+
+
+def test_pr_1621_and_1628_cursor_shapes_at_head():
+    """The prose lines that wedged those heads are not a false BLOCK."""
+    pending_shapes = (
+        "**Verdict: PASS** for the code at this SHA. This is a COMMENT, "
+        "not an approval. It supersedes the `CHANGES REQUESTED` on an older "
+        "commit; that P1 is closed.\n",
+        "**Verdict:** PASS. No P0 or P1 defect in the diff. Findings below "
+        "are non-blocking.\n",
+    )
+    for body in pending_shapes:
+        result = _cursor_only(body)
+        assert "cursor" not in result.verdicts, body
+        assert result.conclusion == "in_progress", body
+
+    passing_shapes = (
+        "**Verdict: PASS.** The fix is correct and both new tests guard it. "
+        "Three P2 findings below; none blocks merge.\n"
+        "- **Verdict:** `PASS`\n",
+        "**Verdict: PASS** for the code at this SHA. Both items are fixed.\n",
+        "**Verdict:** `PASS`. No P0 or P1 in this head. The P2 items below "
+        "do not block.\n",
+    )
+    for body in passing_shapes:
+        result = _cursor_only(body + f"VERDICT: PASS @ {HEAD}\n")
+        assert result.verdicts["cursor"] == "PASS", body

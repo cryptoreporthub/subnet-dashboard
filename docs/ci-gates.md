@@ -38,11 +38,11 @@ The workflow that posts the `review-complete` check is a later change. When it s
 
 ### Verdict formats
 
-The parser reads one internal result, `PASS`, `PASS-WITH-NITS`, or `BLOCK`. `PASS-WITH-NITS` counts as a pass, and the nit is named in the summary. A strict pass is that word bound to the head with no trailing prose. Any other in-scope verdict line counts as `BLOCK`. A BLOCK in a body is sticky; otherwise the last strict pass wins.
+The parser reads one internal result, `PASS`, `PASS-WITH-NITS`, or `BLOCK`. `PASS-WITH-NITS` counts as a pass, and the nit is named in the summary. For an owner line, a strict pass is that word bound to the head with no trailing prose, and any other in-scope verdict line counts as `BLOCK`. A `BLOCK` word in the verdict position stays sticky. For Cursor, a SHA-bound structured line is authoritative and leftover `PASS` prose is neutral, as below.
 
 Owner lines (`REPLIT` or `GEMINI`) are read on every line. Markdown that is stripped first: bold (`**` or `__`), a leading `#`, and backticks. Accepted words are `PASS`, `PASS-WITH-NITS`, and `BLOCK`. A `PASS` or `PASS-WITH-NITS` binds on the full 40-hex head SHA after `@`. A trailing period counts. Backticks around the SHA count. A `BLOCK` binds on a 7 to 40 hex prefix of the head after `@`, including when the line has trailing prose. An owner line with no SHA counts only when its comment is newer than the head commit, or when that commit time is missing. An edited comment whose current text is `BLOCK` is dated by the later of `updated_at` and `created_at`. A comment whose current text is `PASS` keeps `created_at`. A line that names some other SHA is not a verdict at this head. One leading list marker (`-`, `*`, `+`, or a number followed by `.` or `)`) is stripped before the line is read.
 
-Cursor (`cursor[bot]`) lines start with `VERDICT:` after the same bold and backtick stripping, plus a leading list marker and an optional `Verdict evidence line:` prefix. Accepted words are `PASS`, `PASS-WITH-NITS`, `PASS WITH NITS`, `BLOCK`, `FAIL`, `CHANGES REQUESTED`, and `ISSUES FOUND`. A SHA on the line is a 7 to 40 hex prefix of the head. Backticks and bold count. One trailing period after the word or the SHA still counts. Anything after that fails closed. `at head <sha>` counts the same way as `@ <sha>` on a Cursor line, including that one trailing period.
+Cursor (`cursor[bot]`) lines start with `VERDICT:` after the same bold and backtick stripping, plus a leading list marker and an optional `Verdict evidence line:` prefix. Accepted words are `PASS`, `PASS-WITH-NITS`, `PASS WITH NITS`, `BLOCK`, `FAIL`, `CHANGES REQUESTED`, and `ISSUES FOUND`. A SHA on the line is a 7 to 40 hex prefix of the head. Backticks and bold count. One trailing period after the word or the SHA still counts. `at head <sha>` counts the same way as `@ <sha>` on a Cursor line, including that one trailing period. A SHA-bound line in that form is authoritative for the review at that head. Other prose verdict lines in the same review are ignored, except a line whose word right after `Verdict:` is `BLOCK`, `FAIL`, `CHANGES REQUESTED`, or `ISSUES FOUND`, which still blocks. Words later in the sentence are not read. A `PASS` or `PASS-WITH-NITS` line with anything beyond that tail is neutral: not a pass and not a block. A review of only neutral lines leaves Cursor pending, and so does a newer neutral-only review at the same head. Post a structured line to clear it.
 
 Ditto (`ditto-code[bot]`) markers are `<!-- ditto-review-verdict:v1:APPROVE:<SHA> -->` (pass) and `<!-- ditto-review-verdict:v1:REQUEST_CHANGES:<SHA> -->` (block). Any other action blocks. The SHA is a 7 to 40 hex prefix of the head.
 
@@ -70,10 +70,10 @@ VERDICT: ISSUES FOUND @ <head> => BLOCK
 <!-- ditto-review-verdict:v1:COMMENT:<head> --> => BLOCK
 VERDICT: PASS. => PASS
 VERDICT: PASS @ <head>. => PASS
-VERDICT: PASS. looks good => BLOCK
+VERDICT: PASS. looks good => pending
 - **Verdict:** `PASS` at head `<head>`. => PASS
 - **Verdict:** `BLOCK` at head `<head>`. => BLOCK
-- **Verdict:** `PASS` at head `<head>` but see P1 => BLOCK
+- **Verdict:** `PASS` at head `<head>` but see P1 => pending
 - GEMINI: BLOCK @ <head> => BLOCK
 1. REPLIT: PASS @ <head> => PASS
 ```

@@ -399,21 +399,23 @@ def _normalize_cursor_line(line: str) -> str | None:
 
 
 def _parse_cursor_body(body: str, head: str) -> tuple:
-    """A BLOCK in a body is sticky; otherwise the last strict pass wins.
+    """A SHA-bound structured line is authoritative for this review at head.
 
-    A line that starts with VERDICT: and is not a strict PASS or
-    PASS-WITH-NITS bound to the head is a BLOCK when it names the head or
-    names no SHA. Trailing text does not skip the line. Another SHA is ignored.
+    A PASS or PASS-WITH-NITS with text beyond the allowed tail is neutral.
+    Any other in-scope verdict line still blocks, and that block wins over
+    a structured pass. The verdict word is only the token after Verdict:.
+    Another SHA is ignored.
     """
-    chosen: tuple = ()
-    head_block = False
+    structured: tuple = ()
+    plain: tuple = ()
+    blocked = False
     for line, suppress_pass in _visible_lines(body):
         normalized = _normalize_cursor_line(line)
         if normalized is None:
             continue
         rest = _CURSOR_LINE.match(normalized).group(1).strip()
-        verdict, _after = _match_word(rest, _CURSOR_WORDS)
-        tail = _CURSOR_TAIL.match(_after.strip()) if verdict else None
+        verdict, after = _match_word(rest, _CURSOR_WORDS)
+        tail = _CURSOR_TAIL.match(after.strip()) if verdict else None
         if tail and tail.group("sha"):
             sha = tail.group("sha")
         else:
@@ -421,19 +423,22 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
             sha = found_sha.group(1) if found_sha else None
         if sha and not _sha_binds(sha, head):
             continue
-        strict_pass = verdict in (Verdict.PASS, Verdict.PASS_WITH_NITS) and (
-            tail is not None and (not sha or _sha_binds(sha, head))
-        )
-        if strict_pass and suppress_pass:
+        if verdict in (Verdict.PASS, Verdict.PASS_WITH_NITS):
+            if suppress_pass:
+                continue
+            if tail is not None and sha and _sha_binds(sha, head):
+                structured = ("verdict", verdict, sha)
+                continue
+            if tail is not None and not sha:
+                plain = ("verdict", verdict, None)
+                continue
             continue
-        if strict_pass and not head_block:
-            chosen = ("verdict", verdict, sha)
-            continue
-        if head_block and strict_pass:
-            continue
-        chosen = ("verdict", Verdict.BLOCK, sha)
-        head_block = True
-    return chosen
+        blocked = True
+    if blocked:
+        return ("verdict", Verdict.BLOCK, head)
+    if structured:
+        return structured
+    return plain
 
 
 def _parse_ditto_body(body: str, head: str) -> tuple:
