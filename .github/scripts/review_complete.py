@@ -439,8 +439,6 @@ def _owner_read(
     reset = _reset_line(raw_lines)
     named = _line_roles(reset) if reset else ()
     named = tuple(role for role in named if role in {"replit", "gemini"})
-    if not named and reset and reset.lstrip(" \t").upper().startswith("PASS"):
-        named = ("replit", "gemini")
     if reset and _owner_off_head(reset, head):
         for role in named:
             _note_compliance(compliance, role, True, False)
@@ -449,6 +447,7 @@ def _owner_read(
     if raw_lines and _strict_owner(raw_lines[0], head) is not None and len(raw_lines) > 1:
         slots.append(1)
     found: dict[str, Verdict] = {}
+    edited_pass: set[str] = set()
     for index in slots:
         if index >= len(raw_lines) or _hidden(index, regions, comments):
             continue
@@ -457,17 +456,18 @@ def _owner_read(
             continue
         role, verdict = parsed
         if verdict in {Verdict.PASS, Verdict.PASS_WITH_NITS} and _edited(item):
+            edited_pass.add(role)
             continue
         found[role] = verdict
-    if not named and not found:
+    if not named and not found and not edited_pass:
         return
-    for role in set(named) | set(found):
+    for role in set(named) | set(found) | edited_pass:
         verdict = found.get(role)
-        strict = verdict is not None
-        if not strict and not _after(created, head_at):
+        sha_bound = role in found or role in edited_pass
+        if not sha_bound and not _after(created, head_at):
             _note_compliance(compliance, role, role in named, False)
             continue
-        _note_compliance(compliance, role, True, strict)
+        _note_compliance(compliance, role, True, verdict is not None)
         _add(cands, role, created, item_id, verdict, named=True)
 
 
@@ -477,6 +477,7 @@ def _cursor_read(
     head_at: datetime | None,
     cands: dict[str, list[_Cand]],
     compliance: dict,
+    notes: dict,
     *,
     review: bool,
 ) -> None:
@@ -494,10 +495,12 @@ def _cursor_read(
         return
     verdict: Verdict | None = None
     strict = False
+    sha_bound = False
     if header_at is not None and not _hidden(header_at, regions, comments):
         passed = _CURSOR_PASS.match(header)
         blocked = _CURSOR_BLOCK.match(header)
         if passed and _is_head(passed.group(2), head):
+            sha_bound = True
             if _edited(item):
                 verdict = None
                 strict = False
@@ -521,18 +524,10 @@ def _cursor_read(
             fallback=fallback,
         )
         return
-    timed = _after(created, head_at) or strict
+    timed = _after(created, head_at) or sha_bound
     if not named or not timed:
         if fallback:
-            _add(
-                cands,
-                "cursor",
-                created,
-                item_id,
-                None,
-                named=False,
-                fallback=True,
-            )
+            notes["cursor_fallback"] = True
         return
     _note_compliance(compliance, "cursor", True, strict)
     _add(
@@ -573,6 +568,7 @@ def evaluate(
     cursor_posted = False
     ditto_posted = False
     compliance = {role: {"named": 0, "strict": 0} for role in ROLES}
+    notes = {"cursor_fallback": False}
     for item in items or []:
         if (item.get("state") or "").upper() == "DISMISSED":
             continue
@@ -614,12 +610,14 @@ def evaluate(
                 cursor_posted = True
                 posted["cursor"] = True
                 _cursor_read(
-                    item, head, head_at, cands, compliance, review=True
+                    item, head, head_at, cands, compliance, notes, review=True
                 )
                 continue
             cursor_posted = True
             posted["cursor"] = True
-            _cursor_read(item, head, head_at, cands, compliance, review=False)
+            _cursor_read(
+                item, head, head_at, cands, compliance, notes, review=False
+            )
             continue
         if login != DITTO_LOGIN:
             continue
@@ -641,6 +639,7 @@ def evaluate(
         cursor_posted,
         ditto_posted,
         compliance,
+        notes,
     )
 
 
@@ -648,6 +647,13 @@ def _latest(cands: list[_Cand]) -> _Cand | None:
     if not cands:
         return None
     return max(cands, key=lambda item: (item.stamp, item.item_id))
+
+
+def _latest_verdict(cands: list[_Cand]) -> _Cand | None:
+    marked = [item for item in cands if item.verdict is not None]
+    if not marked:
+        return None
+    return max(marked, key=lambda item: (item.stamp, item.item_id))
 
 
 def _pending_reason(
@@ -695,18 +701,29 @@ def _finish(
     cursor_posted: bool,
     ditto_posted: bool,
     compliance: dict,
+    notes: dict,
 ) -> Result:
     verdicts: dict[str, str] = {}
     shadow: dict = {}
     for role in ROLES:
         fallback = any(item.fallback for item in cands[role])
+        if role == "cursor" and notes.get("cursor_fallback"):
+            fallback = True
         if role in sticky:
             verdicts[role] = Verdict.BLOCK.value
             reason = None
         else:
             latest = _latest(cands[role])
+            prior = _latest_verdict(cands[role])
             if latest is not None and latest.verdict is not None:
                 verdicts[role] = latest.verdict.value
+                reason = None
+            elif (
+                role == "ditto"
+                and prior is not None
+                and prior.verdict is Verdict.BLOCK
+            ):
+                verdicts[role] = Verdict.BLOCK.value
                 reason = None
             else:
                 reason = _pending_reason(

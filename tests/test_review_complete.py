@@ -1175,20 +1175,23 @@ def test_html_comment_then_named_line_resets_pass():
 
 
 def test_pass_intent_lines_are_pending_never_block():
-    bodies = [
+    named_reset = [
         f"REPLIT: APPROVED @ {HEAD}",
-        f"PASS at {HEAD}",
-        f"PASS WITH NITS @ {HEAD}",
         "REPLIT: PASS",
         "REPLIT: PASS" + "\u2014" + f" reviewed head {HEAD[:7]}...",
         "**Gemini Review" + "\u2014" + " Verdict: PASS WITH NITS**",
     ]
-    for body in bodies:
+    unnamed = [
+        f"PASS at {HEAD}",
+        f"PASS WITH NITS @ {HEAD}",
+    ]
+    for body in named_reset + unnamed:
         alone = RC.evaluate([comment(body)], HEAD, head_committed_at=HEAD_AT)
         assert alone.verdicts.get("replit") != "BLOCK", body
         assert alone.verdicts.get("gemini") != "BLOCK", body
         assert alone.conclusion != "failure", body
         assert alone.conclusion != "success", body
+    for body in named_reset:
         seed_role = "gemini" if "emini" in body else "replit"
         seed = comment(
             f"{'GEMINI' if seed_role == 'gemini' else 'REPLIT'}: PASS @ {HEAD}",
@@ -1200,6 +1203,15 @@ def test_pass_intent_lines_are_pending_never_block():
         assert seed_role not in after.verdicts, body
         assert after.conclusion != "failure", body
         assert after.conclusion != "success", body
+    for body in unnamed:
+        seed = comment(
+            f"REPLIT: PASS @ {HEAD}",
+            id=1,
+            created_at="2026-12-02T00:00:00Z",
+        )
+        later = comment(body, id=2, created_at="2026-12-03T00:00:00Z")
+        after = RC.evaluate([seed, later], HEAD, head_committed_at=HEAD_AT)
+        assert after.verdicts["replit"] == "PASS", body
 
 
 def test_whole_word_role_match_does_not_reset_on_lookalikes():
@@ -1227,6 +1239,79 @@ def test_edited_strict_pass_reads_pending():
     assert "replit" not in result.verdicts
     assert result.verdicts.get("replit") != "PASS"
     assert result.conclusion != "failure"
+
+
+def test_edited_two_role_pass_pends_both_roles():
+    older = comment(
+        f"GEMINI: BLOCK @ {HEAD}",
+        id=1,
+        created_at="2026-12-02T00:00:00Z",
+    )
+    edited = comment(
+        f"REPLIT: PASS @ {HEAD}\nGEMINI: PASS @ {HEAD}",
+        id=2,
+        created_at="2026-12-08T12:00:00Z",
+        updated_at="2026-12-08T13:00:00Z",
+    )
+    result = RC.evaluate([older, edited], HEAD, head_committed_at=HEAD_AT)
+    assert "gemini" not in result.verdicts
+    assert "replit" not in result.verdicts
+    assert result.verdicts.get("gemini") != "BLOCK"
+    assert result.conclusion != "failure"
+
+
+def test_edited_strict_pass_before_head_time_reads_pending():
+    older = comment(
+        f"REPLIT: PASS @ {HEAD}",
+        id=1,
+        created_at="2026-11-01T00:00:00Z",
+        updated_at="2026-11-01T00:00:00Z",
+    )
+    edited = comment(
+        f"REPLIT: PASS @ {HEAD}",
+        id=2,
+        created_at="2026-11-02T00:00:00Z",
+        updated_at="2026-11-02T01:00:00Z",
+    )
+    result = RC.evaluate([older, edited], HEAD, head_committed_at=HEAD_AT)
+    assert "replit" not in result.verdicts
+    assert result.verdicts.get("replit") != "PASS"
+
+
+def test_unmarked_ditto_after_commented_block_keeps_block():
+    blocked = review(
+        login="ditto-code[bot]",
+        state="COMMENTED",
+        body=f"<!-- ditto-review-verdict:v1:REQUEST_CHANGES:{HEAD} -->\n",
+        id=1,
+        submitted_at="2026-12-02T00:00:00Z",
+    )
+    chatter = review(
+        login="ditto-code[bot]",
+        state="COMMENTED",
+        body="No marker on this follow-up.",
+        id=2,
+        submitted_at="2026-12-03T00:00:00Z",
+    )
+    result = RC.evaluate([blocked, chatter], HEAD)
+    assert result.verdicts["ditto"] == "BLOCK"
+
+
+def test_cursor_issue_fallback_does_not_supersede_header_pass():
+    passed = review(
+        body=f"VERDICT: PASS @ {HEAD}",
+        id=1,
+        submitted_at="2026-12-02T00:00:00Z",
+    )
+    note = comment(
+        f"notes\n\n`VERDICT: PASS @ {HEAD}`\n",
+        login="cursor[bot]",
+        id=2,
+        created_at="2026-12-03T00:00:00Z",
+    )
+    result = RC.evaluate([passed, note], HEAD, head_committed_at=HEAD_AT)
+    assert result.verdicts["cursor"] == "PASS"
+    assert result.shadow["cursor"]["fallback_pass"] is True
 
 
 def test_unedited_strict_pass_is_not_gated_on_head_time():
