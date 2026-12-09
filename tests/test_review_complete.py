@@ -1356,7 +1356,11 @@ Dry-run `in_progress` is expected until head-bound bot/owner verdicts exist for 
 
 
 def test_cursor_at_head_summary_parses_as_the_word_says():
-    """Cursor's own summary line is a pass when it names this head."""
+    """Cursor's own summary line is a pass when it names this head.
+
+    A bound SHA with text beyond one period or a parenthetical blocks.
+    Round 8 treated that trailing prose as neutral; round 9 restores the block.
+    """
     head = "0a22c023084cd027e03765583757c8c7bbb46f6d"
     result = RC.evaluate(
         [
@@ -1391,8 +1395,7 @@ def test_cursor_at_head_summary_parses_as_the_word_says():
         ],
         HEAD,
     )
-    assert "cursor" not in prose.verdicts
-    assert prose.conclusion != "success"
+    assert prose.verdicts["cursor"] == "BLOCK"
     cleared = RC.evaluate(
         [
             review(
@@ -1405,7 +1408,7 @@ def test_cursor_at_head_summary_parses_as_the_word_says():
         ],
         HEAD,
     )
-    assert cleared.verdicts["cursor"] == "PASS"
+    assert cleared.verdicts["cursor"] == "BLOCK"
 
     other = RC.evaluate(
         [
@@ -1526,3 +1529,206 @@ def test_pr_1621_and_1628_cursor_shapes_at_head():
     for body in passing_shapes:
         result = _cursor_only(body + f"VERDICT: PASS @ {HEAD}\n")
         assert result.verdicts["cursor"] == "PASS", body
+
+
+def _cursor_among_passes(body: str):
+    items = passes()
+    items[2] = review(body=body, state="COMMENTED", id=3)
+    return RC.evaluate(items, HEAD)
+
+
+def _owner_among_passes(body: str):
+    return RC.evaluate(
+        [
+            comment(body, id=1),
+            review(body=f"VERDICT: PASS @ {HEAD}", id=3, state="COMMENTED"),
+            review(
+                login="ditto-code[bot]",
+                state="APPROVED",
+                body=f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->",
+                id=4,
+            ),
+        ],
+        HEAD,
+    )
+
+
+def test_commonmark_hides_pass_and_keeps_visible_block():
+    """Round 9. Hidden PASS is not a pass. A visible BLOCK still blocks."""
+    hidden_cursor = (
+        "   \tVERDICT: PASS @ " + HEAD,
+        "<!--\n" + f"VERDICT: PASS @ {HEAD}\n" + "-->",
+        "> VERDICT: PASS @ " + HEAD,
+    )
+    for body in hidden_cursor:
+        result = _cursor_among_passes(body)
+        assert result.verdicts.get("cursor") != "PASS", repr(body)
+        assert "cursor" not in result.verdicts, repr(body)
+        assert result.conclusion != "success", repr(body)
+    hidden_owner = _owner_among_passes("   \tREPLIT: PASS @ " + HEAD)
+    assert "replit" not in hidden_owner.verdicts
+    assert hidden_owner.conclusion != "success"
+
+    numbered = _cursor_among_passes(
+        f"VERDICT: PASS @ {HEAD}\n1. VERDICT: BLOCK @ {HEAD}\n"
+    )
+    assert numbered.verdicts["cursor"] == "BLOCK"
+    assert _cursor_among_passes("+ VERDICT: PASS @ " + HEAD).verdicts["cursor"] == "PASS"
+    assert _cursor_among_passes("1. VERDICT: PASS @ " + HEAD).verdicts["cursor"] == "PASS"
+
+    cited = _cursor_among_passes(
+        f"VERDICT: PASS @ {HEAD}\n"
+        f"VERDICT: BLOCK (regression from @{OLD[:7]})\n"
+    )
+    assert cited.verdicts["cursor"] == "BLOCK"
+    owner_cited = _owner_among_passes(
+        f"REPLIT: PASS @ {HEAD}\nREPLIT: BLOCK, regression from @{OLD[:7]}\n"
+    )
+    assert owner_cited.verdicts["replit"] == "BLOCK"
+
+    quoted = _owner_among_passes(
+        f"REPLIT: PASS @ {HEAD}\n> REPLIT: BLOCK @ {HEAD}\n"
+    )
+    assert quoted.verdicts["replit"] == "BLOCK"
+    fence = _owner_among_passes("```REPLIT: BLOCK @ " + HEAD)
+    assert fence.verdicts["replit"] == "BLOCK"
+
+    both = _owner_among_passes(
+        f"REPLIT: PASS @ {HEAD}\nGEMINI: BLOCK @ {HEAD}\n"
+    )
+    assert both.verdicts["replit"] == "PASS"
+    assert both.verdicts["gemini"] == "BLOCK"
+    swapped = _owner_among_passes(
+        f"REPLIT: BLOCK @ {HEAD}\nGEMINI: PASS @ {HEAD}\n"
+    )
+    assert swapped.verdicts["replit"] == "BLOCK"
+    assert swapped.verdicts["gemini"] == "PASS"
+
+    rejected = _cursor_among_passes(f"VERDICT: PASS @ {HEAD}\nVERDICT: REJECT\n")
+    assert rejected.verdicts["cursor"] == "BLOCK"
+    do_not = _cursor_only("VERDICT: PASS. DO NOT MERGE\n")
+    assert do_not.verdicts.get("cursor") != "PASS"
+    assert "cursor" not in do_not.verdicts
+    alone = _cursor_only(f"VERDICT: PASS @ {HEAD} but see P1\n")
+    assert alone.verdicts["cursor"] == "BLOCK"
+    summary = _cursor_only(
+        f"- **Verdict:** `PASS` at head `{HEAD}` but see P1\n"
+    )
+    assert summary.verdicts["cursor"] == "BLOCK"
+    unresolved = _cursor_among_passes(
+        f"VERDICT: PASS @ {HEAD}\n"
+        f"VERDICT: PASS @ {HEAD} but BLOCK: unresolved\n"
+    )
+    assert unresolved.verdicts["cursor"] == "BLOCK"
+
+
+def test_two_roles_in_one_owner_comment_keep_a_gemini_block():
+    """A later Replit PASS must not drop the Gemini BLOCK from the middle comment."""
+    items = [
+        comment(
+            f"GEMINI: PASS @ {HEAD}",
+            id=1,
+            created_at="2026-12-01T00:00:00Z",
+        ),
+        comment(
+            f"GEMINI: BLOCK @ {HEAD}\nREPLIT: BLOCK @ {HEAD}",
+            id=2,
+            created_at="2026-12-02T00:00:00Z",
+        ),
+        comment(
+            f"REPLIT: PASS @ {HEAD}",
+            id=3,
+            created_at="2026-12-03T00:00:00Z",
+        ),
+        review(body=f"VERDICT: PASS @ {HEAD}", id=4, state="COMMENTED"),
+        review(
+            login="ditto-code[bot]",
+            state="APPROVED",
+            body=f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->",
+            id=5,
+        ),
+    ]
+    result = RC.evaluate(items, HEAD)
+    assert result.verdicts["gemini"] == "BLOCK"
+    assert result.verdicts["replit"] == "PASS"
+    assert result.verdicts["cursor"] == "PASS"
+    assert result.verdicts["ditto"] == "PASS"
+    assert result.conclusion == "failure"
+
+
+def test_nested_ditto_marker_inside_a_comment_does_not_count():
+    body = (
+        "<!--\n"
+        f"<!-- ditto-review-verdict:v1:APPROVE:{HEAD} -->\n"
+        "-->\n"
+    )
+    result = RC.evaluate(
+        [review(login="ditto-code[bot]", state="COMMENTED", body=body)],
+        HEAD,
+    )
+    assert "ditto" not in result.verdicts
+
+
+def test_real_pr_1621_and_1628_reviews_match_their_structured_lines():
+    """Bodies that contain a structured PASS parse PASS. Prose-only stays pending."""
+    payload = json.loads(
+        (REPO / "tests" / "fixtures" / "review_complete_pr_shapes.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    seen = set()
+    for row in payload:
+        seen.add(row["commit_id"][:8])
+        result = RC.evaluate(
+            [
+                review(
+                    body=row["body"],
+                    commit_id=row["commit_id"],
+                    state=row["state"],
+                    id=row["id"],
+                    submitted_at=row["submitted_at"],
+                )
+            ],
+            row["commit_id"],
+        )
+        expected = row["expected_cursor"]
+        if expected is None:
+            assert "cursor" not in result.verdicts, row["commit_id"]
+            assert result.conclusion != "success", row["commit_id"]
+        else:
+            assert result.verdicts.get("cursor") == expected, row["commit_id"]
+    assert seen == {
+        "56738cd4",
+        "91e2dbc8",
+        "a6d2aef4",
+        "b1faec4a",
+        "284b28aa",
+        "63ed9c2a",
+    }
+
+
+def test_github_fetch_timeout_and_bad_json_are_runtime_errors(monkeypatch):
+    def timed_out(*_args, **kwargs):
+        assert kwargs.get("timeout") == 60
+        raise RC.subprocess.TimeoutExpired(cmd=["gh"], timeout=60)
+
+    monkeypatch.setattr(RC.subprocess, "run", timed_out)
+    try:
+        RC.github_fetch("repos/o/r/pulls/1")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("timeout should be RuntimeError")
+
+    class Proc:
+        returncode = 0
+        stdout = "not-json"
+        stderr = ""
+
+    monkeypatch.setattr(RC.subprocess, "run", lambda *_a, **_k: Proc())
+    try:
+        RC.github_fetch("repos/o/r/pulls/1")
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("invalid JSON should be RuntimeError")

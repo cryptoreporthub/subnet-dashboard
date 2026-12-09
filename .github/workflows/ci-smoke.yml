@@ -1,6 +1,6 @@
 
 # Required PR/main gate — single job named "smoke" (branch protection).
-# Homepage hydration smoke is also registered below; this comment commit re-queues PR validation.
+# Homepage hydration smoke is also registered below.
 # Replaces the old health-only smoke + duplicate ci-check + Phase K gate stack.
 #
 # Log-export addition (pre-PR-2): the pytest step tees its output to a file; on

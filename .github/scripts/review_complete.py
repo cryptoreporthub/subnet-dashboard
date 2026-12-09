@@ -16,6 +16,8 @@ import sys
 from dataclasses import dataclass
 from urllib.parse import quote
 
+from markdown_it import MarkdownIt
+
 ROLES = ("replit", "gemini", "cursor", "ditto")
 OWNER_LOGIN = "cryptoreporthub"
 CURSOR_LOGIN = "cursor[bot]"
@@ -46,19 +48,26 @@ _DITTO_LOOSE = re.compile(
     r"^<!--\s*ditto-review-verdict:v1:([A-Za-z_]+)(?::([0-9a-fA-F]{7,40}))?.*?-->\s*$",
     re.IGNORECASE,
 )
-# After the verdict word, a Cursor line may carry an optional parenthetical,
-# an optional @ SHA or "at head <sha>", and one trailing period.
-_CURSOR_TAIL = re.compile(
+# SHA only from the slot after the verdict word: optional parenthetical, then
+# @ <sha> or "at head <sha>". Anything in later prose is not a SHA.
+_CURSOR_BOUND = re.compile(
     r"^(?:\s*\([^)]*\))?\s*"
     r"(?:(?:@|at\s+head)\s*(?P<sha>[0-9a-fA-F]{7,40})(?![0-9a-fA-F]))?"
-    r"\s*\.?\s*(?:\([^)]*\))?\s*\.?\s*$",
+    r"(?P<trailing>.*)$",
     re.IGNORECASE,
 )
-_CURSOR_SHA = re.compile(
-    r"(?:@|at\s+head)\s*([0-9a-fA-F]{7,40})(?![0-9a-fA-F])",
+# One period, or one parenthetical, after that slot. Anything else is prose.
+_STRICT_TRAILING = re.compile(r"^\.?\s*(?:\([^)]*\))?\s*\.?\s*$")
+_OWNER_WORD = re.compile(
+    r"^(PASS-WITH-NITS|PASS|BLOCK)(?=[\s@.,(]|$)",
     re.IGNORECASE,
 )
-_LIST_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+_OWNER_SLOT = re.compile(
+    r"^(?:\s*\([^)]*\))?\s*(?:@\s*([0-9a-fA-F]{7,40})(?![0-9a-fA-F]))?",
+    re.IGNORECASE,
+)
+
+_MD = MarkdownIt("commonmark")
 
 
 class Verdict(enum.Enum):
@@ -75,12 +84,14 @@ _OWNER_VERDICT = {
 
 _CURSOR_WORDS: tuple[tuple[str, Verdict], ...] = (
     ("CHANGES REQUESTED", Verdict.BLOCK),
+    ("DO NOT MERGE", Verdict.BLOCK),
     ("ISSUES FOUND", Verdict.BLOCK),
     ("PASS-WITH-NITS", Verdict.PASS_WITH_NITS),
     ("PASS WITH NITS", Verdict.PASS_WITH_NITS),
-    ("PASS", Verdict.PASS),
+    ("REJECT", Verdict.BLOCK),
     ("FAIL", Verdict.BLOCK),
     ("BLOCK", Verdict.BLOCK),
+    ("PASS", Verdict.PASS),
 )
 
 @dataclass(frozen=True)
@@ -90,16 +101,6 @@ class Result:
     summary: str
     verdicts: dict
     unparseable: tuple
-
-
-def _strip_md(text: str) -> str:
-    cleaned = text.strip().replace("**", "").replace("__", "").replace("`", "")
-    cleaned = cleaned.strip()
-    while cleaned and cleaned[0] in "#*_":
-        cleaned = cleaned[1:].strip()
-    while cleaned and cleaned[-1] in "*_":
-        cleaned = cleaned[:-1].strip()
-    return cleaned
 
 
 def _sha_binds(token: str | None, head: str) -> bool:
@@ -131,100 +132,114 @@ def _match_word(
     return None, rest
 
 
-def _leading_spaces(line: str) -> int | None:
-    """Leading spaces. None when the line starts with a tab (indented code)."""
-    if line.startswith("\t"):
-        return None
-    spaces = 0
-    for char in line:
-        if char != " ":
-            break
-        spaces += 1
-    return spaces
-
-
-def _fence_opener(line: str) -> tuple[str, int] | None:
-    """CommonMark opener: 0-3 spaces, then 3+ backticks or tildes."""
-    spaces = _leading_spaces(line)
-    if spaces is None or spaces > 3:
-        return None
-    rest = line[spaces:]
-    if len(rest) < 3 or rest[0] not in "`~":
-        return None
-    char = rest[0]
-    length = 0
-    for item in rest:
-        if item != char:
-            break
-        length += 1
-    if length < 3:
-        return None
-    if char == "`" and "`" in rest[length:]:
-        return None
-    return char, length
-
-
-def _fence_closer(line: str, open_char: str, open_len: int) -> bool:
-    """Closer: 0-3 spaces, the same character, at least as long, nothing after."""
-    spaces = _leading_spaces(line)
-    if spaces is None or spaces > 3:
+def _fence_closed(lines: list[str], tok) -> bool:
+    """True when the fence token's last mapped line is a real closer."""
+    if not tok.map or len(tok.map) < 2:
         return False
-    rest = line[spaces:]
-    length = 0
-    for item in rest:
-        if item != open_char:
-            break
-        length += 1
-    return length >= open_len and rest[length:].strip() == ""
+    start, end = tok.map
+    if end <= start + 1 or end > len(lines):
+        return False
+    last = lines[end - 1]
+    stripped = last.lstrip(" ")
+    lead = len(last) - len(stripped)
+    if "\t" in last[:lead] or lead > 3:
+        return False
+    mark = tok.markup[0]
+    count = len(stripped) - len(stripped.lstrip(mark))
+    return count >= len(tok.markup) and stripped[count:].strip() == ""
 
 
-def _visible_lines(body: str) -> list[tuple[str, bool]]:
-    """Lines to read, and whether a PASS on that line is hidden.
+def _inline_lines(tok) -> list[str]:
+    """Visible text of one inline token, split on line breaks.
 
-    A closed fence drops its lines. A fence still open at the end is read,
-    but a PASS inside it does not count. The same PASS suppression applies
-    to an indented code line and to a lazy blockquote continuation. A line
-    that itself starts with `>` is skipped.
+    Bold and backtick markers are dropped. HTML tags are not text.
     """
-    visible: list[tuple[str, bool]] = []
-    fenced: list[str] = []
-    open_char = ""
-    open_len = 0
-    in_quote = False
-    for line in (body or "").splitlines():
-        if open_len:
-            if _fence_closer(line, open_char, open_len):
-                open_char = ""
-                open_len = 0
-                fenced = []
-            else:
-                fenced.append(line)
-            continue
-        opener = _fence_opener(line)
-        if opener:
-            open_char, open_len = opener
-            fenced = []
-            in_quote = False
-            continue
-        if not line.strip():
-            in_quote = False
-            continue
-        if line.strip().startswith(">"):
-            in_quote = True
-            continue
-        spaces = _leading_spaces(line)
-        indented = spaces is None or spaces >= 4
-        visible.append((line, in_quote or indented))
-    if open_len:
-        visible.extend((line, True) for line in fenced)
-    return visible
+    out: list[str] = []
+    parts: list[str] = []
+    for child in tok.children or ():
+        if child.type in ("softbreak", "hardbreak"):
+            out.append("".join(parts))
+            parts = []
+        elif child.type in ("text", "code_inline"):
+            parts.append(child.content)
+    out.append("".join(parts))
+    return out
 
 
-def _first_nonblank(body: str) -> str | None:
-    for line in (body or "").splitlines():
-        if line.strip():
-            return line
-    return None
+def _extract(body: str):
+    """Visible lines and top-level HTML blocks from a CommonMark parse.
+
+    Each visible line is (text, suppress_pass, line_no). A PASS counts only
+    from a top-level paragraph, heading, or list item. A BLOCK still counts
+    from nested list items, blockquotes, indented code, and an unclosed fence
+    (including its info string). A closed fence is omitted.
+    HTML entries are (content, suppress_pass) for standalone comments.
+    """
+    raw = body or ""
+    raw_lines = raw.splitlines()
+    first_idx = next((i for i, row in enumerate(raw_lines) if row.strip()), None)
+    visible: list[tuple[str, bool, int]] = []
+    html: list[tuple[str, bool]] = []
+    quote = 0
+    lists = 0
+    for tok in _MD.parse(raw):
+        if tok.type == "blockquote_open":
+            quote += 1
+        elif tok.type == "blockquote_close":
+            quote = max(0, quote - 1)
+        elif tok.type in ("bullet_list_open", "ordered_list_open"):
+            lists += 1
+        elif tok.type in ("bullet_list_close", "ordered_list_close"):
+            lists = max(0, lists - 1)
+        elif tok.type == "html_block":
+            if quote == 0 and lists == 0:
+                html.append((tok.content, False))
+        elif tok.type == "code_block":
+            start = tok.map[0] if tok.map else -1
+            for offset, row in enumerate(tok.content.splitlines()):
+                visible.append((row, True, start + offset if start >= 0 else -1))
+        elif tok.type == "fence":
+            if _fence_closed(raw_lines, tok):
+                continue
+            start = tok.map[0] if tok.map else -1
+            if tok.info.strip():
+                visible.append((tok.info.strip(), True, start if start >= 0 else -1))
+            for offset, row in enumerate(tok.content.splitlines()):
+                line_no = start + 1 + offset if start >= 0 else -1
+                visible.append((row, True, line_no))
+            if tok.content.strip():
+                html.append((tok.content, True))
+        elif tok.type == "inline":
+            start = tok.map[0] if tok.map else -1
+            suppress = quote > 0 or lists > 1
+            for offset, row in enumerate(_inline_lines(tok)):
+                line_no = start + offset if start >= 0 else -1
+                visible.append((row, suppress, line_no))
+    return visible, html, first_idx
+
+
+def _iter_html_comments(html_content: str):
+    """Standalone <!-- ... --> spans. A marker nested in another comment is not one."""
+    pos = 0
+    size = len(html_content)
+    while pos < size:
+        start = html_content.find("<!--", pos)
+        if start == -1:
+            break
+        line_start = html_content.rfind("\n", 0, start) + 1
+        if html_content[line_start:start].strip():
+            end = html_content.find("-->", start + 4)
+            pos = size if end == -1 else end + 3
+            continue
+        end = html_content.find("-->", start + 4)
+        if end == -1:
+            yield html_content[start:]
+            break
+        after = html_content.find("\n", end + 3)
+        tail = html_content[end + 3 :] if after == -1 else html_content[end + 3 : after]
+        if not tail.strip():
+            yield html_content[start : end + 3]
+        pos = end + 3
 
 
 def _mentions_head(text: str, head: str) -> bool:
@@ -252,16 +267,9 @@ def _bare_block_counts(stamp: str | None, head_committed_at: str | None) -> bool
     return bool(stamp and stamp > head_committed_at)
 
 
-def _phrase_boundary(rest: str, phrase: str) -> bool:
-    if rest[: len(phrase)].upper() != phrase.upper():
-        return False
-    nxt = rest[len(phrase) : len(phrase) + 1]
-    return nxt in ("", "@") or nxt.isspace()
-
-
 def _parse_owner_line(line: str, head: str) -> tuple:
-    """Return a verdict tag, ('other-sha',), ('unparseable', detail), or ()."""
-    text = _strip_md(line).strip()
+    """Return a verdict tag, ('other-sha',), or ()."""
+    text = line.strip()
     matched = _OWNER_LINE.match(text)
     if matched:
         sha = matched.group(3)
@@ -273,13 +281,11 @@ def _parse_owner_line(line: str, head: str) -> tuple:
                 sha,
             )
         return ("other-sha",)
-    if _OWNER_PREFIX.match(text):
-        return ("unparseable", f"owner: {text[:160]}")
     return ()
 
 
 def _bare_block(line: str) -> bool:
-    text = _strip_md(line).strip()
+    text = line.strip()
     return (
         re.fullmatch(r"(REPLIT|GEMINI)\s*:\s*BLOCK\.?", text, re.IGNORECASE)
         is not None
@@ -287,38 +293,48 @@ def _bare_block(line: str) -> bool:
 
 
 def _owner_line_action(text: str, head: str, stamp, head_committed_at) -> tuple:
-    """One stripped owner line: ignore, a strict verdict, a BLOCK, or both failure tags."""
+    """One plain owner line: ignore, a strict verdict, a BLOCK, or failure tags.
+
+    The SHA is the slot after the verdict word, not an @ later in the prose.
+    """
+    text = text.strip()
     matched = _OWNER_PREFIX.match(text)
     if not matched:
         return ("ignore",)
     role = matched.group(1).lower()
     rest = _OWNER_PREFIX.sub("", text, count=1).strip()
-    sha = _sha_in(text)
-    if sha and not _sha_binds(sha, head) and not _mentions_head(text, head):
-        return ("ignore",)
-    # No SHA at all: only a comment newer than the head, or a missing head time.
-    if not sha and not _mentions_head(text, head):
-        if not _bare_block_counts(stamp, head_committed_at):
-            return ("ignore",)
     parsed = _parse_owner_line(text, head)
     if parsed and parsed[0] == "verdict":
         return ("verdict", parsed[1], parsed[2], parsed[3])
     if parsed and parsed[0] == "other-sha":
         return ("ignore",)
-    if _phrase_boundary(rest, "BLOCK"):
+    word_match = _OWNER_WORD.match(rest)
+    word = word_match.group(1).upper() if word_match else None
+    slot = None
+    if word:
+        slot_match = _OWNER_SLOT.match(rest[word_match.end() :].strip())
+        if slot_match and slot_match.group(1):
+            slot = slot_match.group(1)
+    else:
+        loose = _sha_in(text)
+        if loose and not _sha_binds(loose, head) and not _mentions_head(text, head):
+            return ("ignore",)
+    if slot and not _sha_binds(slot, head) and not _mentions_head(text, head):
+        return ("ignore",)
+    mentions = _mentions_head(text, head)
+    if slot is None and not mentions and not _bare_block_counts(stamp, head_committed_at):
+        return ("ignore",)
+    if word == "BLOCK":
         if _bare_block(text):
             if _bare_block_counts(stamp, head_committed_at):
                 return ("unparseable", f"owner: {text[:160]}")
             return ("ignore",)
-        if (sha and _sha_binds(sha, head)) or _mentions_head(text, head) or not sha:
-            return ("block", role)
-        return ("ignore",)
-    if _phrase_boundary(rest, "PASS-WITH-NITS") or _phrase_boundary(rest, "PASS"):
-        # A short or missing SHA on a PASS line stays out of the failure path.
-        if _mentions_head(text, head):
+        return ("block", role)
+    if word in ("PASS", "PASS-WITH-NITS"):
+        if mentions:
             return ("unparseable-block", role, f"owner: {text[:160]}")
         return ("ignore",)
-    if _mentions_head(text, head) or (sha and _sha_binds(sha, head)) or not sha:
+    if mentions or (slot and _sha_binds(slot, head)) or slot is None:
         return ("unparseable-block", role, f"owner: {text[:160]}")
     return ("ignore",)
 
@@ -329,23 +345,22 @@ def _owner_comment(
     stamp: str | None,
     head_committed_at: str | None,
 ) -> tuple:
-    """Return (role, Verdict, sha) or None, plus failure tags for this body.
+    """Return ([(role, Verdict, sha), ...], failure tags).
 
-    Every owner line is read. A line that names another SHA is ignored.
-    A BLOCK that names this head, a prefix of it, or no SHA is sticky.
+    A strict pass counts for a role when it is the first non-blank line, or
+    when that line was already a verdict and this is another role. A BLOCK
+    for any role is kept.
     """
     failures: list[tuple[str, str]] = []
-    found = None
-    blocked = False
-    first = _first_nonblank(body)
-    first_norm = _strip_list_marker(_strip_md(first).strip()) if first else None
-    skipped_first = False
-    for line, suppress_pass in _visible_lines(body):
-        norm = _strip_list_marker(_strip_md(line).strip())
-        is_line1 = False
-        if not skipped_first and first_norm is not None and norm == first_norm:
-            skipped_first = True
-            is_line1 = True
+    per_role: dict[str, tuple] = {}
+    blocked_roles: set[str] = set()
+    opened = False
+    visible, _html, first_idx = _extract(body)
+    for line, suppress_pass, line_no in visible:
+        norm = line.strip()
+        if not norm:
+            continue
+        is_line1 = first_idx is not None and line_no == first_idx
         action = _owner_line_action(norm, head, stamp, head_committed_at)
         kind = action[0]
         if (
@@ -357,84 +372,82 @@ def _owner_comment(
         if kind == "ignore":
             continue
         if kind == "verdict":
-            if action[2] is Verdict.BLOCK:
-                found = action[1:]
-                blocked = True
+            role, verdict, sha = action[1], action[2], action[3]
+            if verdict is Verdict.BLOCK:
+                per_role[role] = (Verdict.BLOCK, sha)
+                blocked_roles.add(role)
+                if is_line1:
+                    opened = True
                 continue
-            if blocked:
+            if role in blocked_roles:
                 continue
-            if is_line1 and found is None:
-                found = action[1:]
-            else:
-                failures.append(
-                    ("not-first", "verdict line must be the first non-blank line")
-                )
+            if role not in per_role and (is_line1 or opened):
+                per_role[role] = (verdict, sha)
+                if is_line1:
+                    opened = True
+                continue
+            failures.append(
+                ("not-first", "verdict line must be the first non-blank line")
+            )
             continue
         if kind == "block":
-            found = (action[1], Verdict.BLOCK, head)
-            blocked = True
+            per_role[action[1]] = (Verdict.BLOCK, head)
+            blocked_roles.add(action[1])
+            if is_line1:
+                opened = True
             continue
         if kind == "unparseable":
             failures.append(("unparseable", action[1]))
             continue
+        per_role[action[1]] = (Verdict.BLOCK, head)
+        blocked_roles.add(action[1])
         failures.append(("unparseable", action[2]))
-        found = (action[1], Verdict.BLOCK, head)
-        blocked = True
+        if is_line1:
+            opened = True
+    found = [(role, verdict, sha) for role, (verdict, sha) in per_role.items()]
     return found, failures
 
 
-def _strip_list_marker(text: str) -> str:
-    return _LIST_MARKER.sub("", text, count=1)
-
-
-def _normalize_cursor_line(line: str) -> str | None:
-    text = line.strip()
-    text = re.sub(r"^[-*]\s+", "", text)
-    text = text.lstrip("#").strip()
-    text = text.replace("**", "").replace("`", "")
-    text = _EVIDENCE_PREFIX.sub("", text).strip()
-    if not _CURSOR_LINE.match(text):
-        return None
-    return text
-
-
 def _parse_cursor_body(body: str, head: str) -> tuple:
-    """A SHA-bound structured line is authoritative for this review at head.
+    """The word after Verdict: decides. A bound SHA with extra prose blocks.
 
-    A PASS or PASS-WITH-NITS with text beyond the allowed tail is neutral.
-    Any other in-scope verdict line still blocks, and that block wins over
-    a structured pass. The verdict word is only the token after Verdict:.
-    Another SHA is ignored.
+    A PASS or PASS-WITH-NITS with no SHA and text beyond one period or a
+    parenthetical is neutral. A review of only those lines has no verdict.
     """
+    visible, _html, _first = _extract(body)
+    head_block = False
     structured: tuple = ()
     plain: tuple = ()
-    blocked = False
-    for line, suppress_pass in _visible_lines(body):
-        normalized = _normalize_cursor_line(line)
-        if normalized is None:
+    for line, suppress_pass, _line_no in visible:
+        text = _EVIDENCE_PREFIX.sub("", line.strip()).strip()
+        matched = _CURSOR_LINE.match(text)
+        if matched is None:
             continue
-        rest = _CURSOR_LINE.match(normalized).group(1).strip()
+        rest = matched.group(1).strip()
         verdict, after = _match_word(rest, _CURSOR_WORDS)
-        tail = _CURSOR_TAIL.match(after.strip()) if verdict else None
-        if tail and tail.group("sha"):
-            sha = tail.group("sha")
-        else:
-            found_sha = _CURSOR_SHA.search(rest)
-            sha = found_sha.group(1) if found_sha else None
+        bound = _CURSOR_BOUND.match(after.strip())
+        sha = bound.group("sha") if bound else None
+        trailing = (bound.group("trailing") if bound else after) or ""
+        trailing = trailing.strip()
         if sha and not _sha_binds(sha, head):
             continue
-        if verdict in (Verdict.PASS, Verdict.PASS_WITH_NITS):
+        if verdict is None or verdict is Verdict.BLOCK:
+            head_block = True
+            continue
+        strict = _STRICT_TRAILING.match(trailing) is not None
+        if strict and sha and _sha_binds(sha, head):
             if suppress_pass:
                 continue
-            if tail is not None and sha and _sha_binds(sha, head):
-                structured = ("verdict", verdict, sha)
-                continue
-            if tail is not None and not sha:
-                plain = ("verdict", verdict, None)
-                continue
+            structured = ("verdict", verdict, sha)
             continue
-        blocked = True
-    if blocked:
+        if strict and not sha:
+            if suppress_pass:
+                continue
+            plain = ("verdict", verdict, None)
+            continue
+        if sha and _sha_binds(sha, head) and not suppress_pass:
+            head_block = True
+    if head_block:
         return ("verdict", Verdict.BLOCK, head)
     if structured:
         return structured
@@ -442,44 +455,49 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
 
 
 def _parse_ditto_body(body: str, head: str) -> tuple:
-    """Same fail-closed rule as Cursor, on ditto-review-verdict markers."""
+    """Ditto markers from standalone comments in top-level HTML blocks.
+
+    An unclosed fence is scanned too, and a PASS there does not count.
+    """
+    _visible, html_blocks, _first = _extract(body)
     chosen: tuple = ()
     head_block = False
-    for line, suppress_pass in _visible_lines(body):
-        text = line.strip()
-        if _DITTO_BLOCK_NO_SHA.match(text):
-            chosen = ("verdict", Verdict.BLOCK, None)
+    for content, suppress_pass in html_blocks:
+        for comment_text in _iter_html_comments(content):
+            text = comment_text.strip()
+            if _DITTO_BLOCK_NO_SHA.match(text):
+                chosen = ("verdict", Verdict.BLOCK, None)
+                head_block = True
+                continue
+            matched = _DITTO_MARKER.match(text)
+            loose = _DITTO_LOOSE.match(text)
+            if matched is None and loose is None:
+                continue
+            action = ""
+            sha = None
+            if matched:
+                action = matched.group(1).upper()
+                sha = matched.group(2)
+            elif loose:
+                action = loose.group(1).upper()
+                sha = loose.group(2)
+            if sha and not _sha_binds(sha, head):
+                continue
+            strict_pass = (
+                matched is not None
+                and action == "APPROVE"
+                and bool(sha)
+                and _sha_binds(sha, head)
+            )
+            if strict_pass and suppress_pass:
+                continue
+            if strict_pass and not head_block:
+                chosen = ("verdict", Verdict.PASS, sha)
+                continue
+            if head_block and strict_pass:
+                continue
+            chosen = ("verdict", Verdict.BLOCK, sha)
             head_block = True
-            continue
-        matched = _DITTO_MARKER.match(text)
-        loose = _DITTO_LOOSE.match(text)
-        if matched is None and loose is None:
-            continue
-        action = ""
-        sha = None
-        if matched:
-            action = matched.group(1).upper()
-            sha = matched.group(2)
-        elif loose:
-            action = loose.group(1).upper()
-            sha = loose.group(2)
-        if sha and not _sha_binds(sha, head):
-            continue
-        strict_pass = (
-            matched is not None
-            and action == "APPROVE"
-            and bool(sha)
-            and _sha_binds(sha, head)
-        )
-        if strict_pass and suppress_pass:
-            continue
-        if strict_pass and not head_block:
-            chosen = ("verdict", Verdict.PASS, sha)
-            continue
-        if head_block and strict_pass:
-            continue
-        chosen = ("verdict", Verdict.BLOCK, sha)
-        head_block = True
     return chosen
 
 
@@ -488,7 +506,7 @@ def _stamp(item: dict) -> str:
 
 
 def _owner_blocks(found, failures) -> bool:
-    if found and found[1] is Verdict.BLOCK:
+    if any(verdict is Verdict.BLOCK for _role, verdict, _sha in found):
         return True
     return any(kind == "unparseable" for kind, _detail in failures)
 
@@ -536,7 +554,7 @@ class _Pick:
     verdict: Verdict | None
 
 
-def _apply_bot(picks, unparseable, item, head) -> None:
+def _apply_bot(picks, item, head) -> None:
     login = _login(item)
     body = item.get("body") or ""
     state = (item.get("state") or "").upper()
@@ -547,9 +565,6 @@ def _apply_bot(picks, unparseable, item, head) -> None:
         parsed = _parse_cursor_body(body, head)
     else:
         parsed = _parse_ditto_body(body, head)
-    if parsed and parsed[0] == "unparseable":
-        unparseable.append(parsed[1])
-        return
     verdict = None
     if parsed and parsed[0] == "verdict":
         verdict = parsed[1]
@@ -590,8 +605,7 @@ def evaluate(
                     unparseable.append(detail)
                 elif kind == "not-first":
                     not_first = True
-            if found:
-                role, verdict, _sha = found
+            for role, verdict, _sha in found:
                 consider(role, stamp, int(item.get("id") or 0), verdict)
             continue
         if login not in {CURSOR_LOGIN, DITTO_LOGIN}:
@@ -604,7 +618,7 @@ def evaluate(
         state = (item.get("state") or "").upper()
         if not body.strip() and state in {"APPROVED", "COMMENTED"}:
             continue
-        _apply_bot(picks, unparseable, item, head)
+        _apply_bot(picks, item, head)
     return _finish(head, picks, unparseable, not_first)
 
 
@@ -659,15 +673,22 @@ def _finish(
 
 
 def github_fetch(path: str):
-    proc = subprocess.run(
-        ["gh", "api", "--paginate", "--slurp", path],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        proc = subprocess.run(
+            ["gh", "api", "--paginate", "--slurp", path],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"gh api timed out for {path}") from exc
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip() or f"gh api failed for {path}")
-    pages = json.loads(proc.stdout)
+    try:
+        pages = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"gh api returned invalid JSON for {path}") from exc
     if not isinstance(pages, list):
         return pages
     if pages and isinstance(pages[0], list):
