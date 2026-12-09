@@ -1021,7 +1021,7 @@ def test_ci_gates_verdict_examples_match_the_parser():
                 login="ditto-code[bot]", state="COMMENTED", body=example + "\n"
             )
             role = "ditto"
-        elif "VERDICT:" in example:
+        elif re.search(r"(?i)verdict\s*:", example):
             item = review(body=example + "\n", state="COMMENTED")
             role = "cursor"
         else:
@@ -1253,3 +1253,170 @@ def test_cursor_line_allows_one_trailing_period():
         HEAD,
     )
     assert prose.verdicts["cursor"] == "BLOCK"
+
+
+CURSOR_REVIEW_6251857176 = """<!-- CURSOR_AUTOMATION_ID: e211187d-cff6-11f1-89ee-7aa6f0729b11 | RUN_ID: bc-f23055c2-6a6d-491b-a4e4-8d9999f29537 -->
+## 1. Verdict & Summary
+
+- **Verdict:** `PASS` at head `0a22c023084cd027e03765583757c8c7bbb46f6d`.
+- **In your own words:** Round 6 tightens three real wedge cases in the read-only review-complete gate: edited owner comments that now read `BLOCK` sort by `max(created_at, updated_at)`; non-`PASS` lines inside an unclosed fence are still scanned (only `PASS` stays suppressed); and smoke hydration no longer treats `timeout` + `0 passed` as green. Docs (`ci-gates.md`, `AGENTS.md`, `replit.md`) match the parser behavior.
+- **Blast radius:** `.github/scripts/review_complete.py` (merge gate semantics, shadow-only today); `.github/workflows/ci-smoke.yml` hydration branch (required `smoke` job). Verify with:
+  - `.venv/bin/python -m pytest tests/test_review_complete.py tests/test_ci_smoke_hydration.py -q`
+  - `.venv/bin/python -m pytest tests/test_endpoint_contract.py -q`
+  - `.venv/bin/python .github/scripts/review_complete.py --dry-run --pr 1693`
+
+| Location | Claim | Evidence | Verified |
+|----------|-------|----------|----------|
+| `review_complete.py:475-486` | Edited `BLOCK` uses later of `updated_at`/`created_at` for bare-BLOCK dating | `test_edited_block_is_ordered_by_updated_at` MEASURED (pytest) | MEASURED |
+| `review_complete.py:210-212` | Unclosed fence appends inner lines; `BLOCK` not suppressed | `test_unclosed_fence_still_counts_a_block` MEASURED | MEASURED |
+| `ci-smoke.yml:164-165` | Exit 124 requires `[1-9]… passed` | `test_exit_124_with_zero_passed_is_not_a_pass` MEASURED | MEASURED |
+| `review_complete.py:771-787` | CLI refuses non-`--dry-run` | MEASURED: no write path in `main` | INFERRED |
+
+---
+
+## Phase 0 — Premise
+
+1. **Premise:** Ship Units 0–1: canonical verdict formats, pure `evaluate()` + read-only CLI, smoke hydration guard, tests/docs—no check-run workflow yet.
+2. **Frame audit:** Alternative frame “wire enforcement now” is intentionally deferred; diff contains no workflow posting `review-complete` checks (VERIFIED: no new workflow file; script stderr gate at `771-787`).
+3. **Claim vs diff:** **VERIFIED** — eight files per `git diff c5884801…0a22c023 --stat` MEASURED.
+4. **Fix classification:** `[ROOT CAUSE REPAIR]` for fence/unclosed visibility (`173-212`), owner edit dating (`475-486`), hydration false-green (`ci-smoke.yml:165`); not symptom-only guards.
+
+---
+
+## 2. Principles Checklist
+
+| Principle | Result | Evidence |
+|-----------|--------|----------|
+| Verify claims | Pass | PR body matches tree; round-6 commit message matches `git show 0a22c023` MEASURED |
+| Fix root causes | Pass | See Phase 0 #4 |
+| Behavior over implementation | Pass | 70 tests hit `evaluate()` outputs and hydration exit codes, not private helpers |
+| Concurrency & locks | Pass | `evaluate()` pure; no shared mutable state INFERRED |
+| Idempotency | Pass | Repeated `--dry-run` read-only MEASURED |
+| Boundaries & types | Pass | Regex/parsing at text boundary; `Verdict` enum internal |
+| Domain modeling | Pass | Sticky-`BLOCK` / last-strict-pass policy centralized in parsers |
+| Security | Pass | No new network attack surface; `gh api` only in CLI INFERRED; bounded PR item lists (ponytail: `--per_page=100` cap documented as accepted shadow risk in PR body) |
+
+---
+
+## 3. Actionable Findings
+
+### P0 / Blocking
+
+_None._
+
+### P1 / Major
+
+_None._
+
+### P2 / Minor
+
+| Location | Finding | Evidence | Severity | Fix |
+|----------|---------|----------|----------|-----|
+| `review_complete.py:204-206` | A verdict on a line that **starts with `>`** is skipped entirely, so `> REPLIT: BLOCK @ <head>` is invisible to the gate | Documented at `docs/ci-gates.md:49`; no pytest for `>`-prefixed `BLOCK` | P2 | Optional hardening: treat `>` lines like lazy continuation (read `BLOCK`, suppress only `PASS`) if product wants fail-closed blockquotes |
+| `review_complete.py:678-679` | Comments+reviews fetched with `per_page=100` only | INFERRED from `_pull`; accepted risk in PR scope | P2 | Unit 2+: paginate until empty |
+
+### Nits
+
+_None blocking merge of this slice._
+
+---
+
+## 4. Verification Evidence
+
+```text
+$ git rev-parse HEAD
+0a22c023084cd027e03765583757c8c7bbb46f6d
+
+$ .venv/bin/python -m pytest tests/test_review_complete.py tests/test_ci_smoke_hydration.py -q
+70 passed in 1.09s
+
+$ .venv/bin/python -m pytest tests/test_endpoint_contract.py -q
+146 passed in 15.70s
+
+$ .venv/bin/python .github/scripts/review_complete.py --dry-run --pr 1693
+pr	…	1693	open		0a22c023084cd027e03765583757c8c7bbb46f6d	in_progress	waiting on: replit, gemini, cursor, ditto	…
+```
+
+Dry-run `in_progress` is expected until head-bound bot/owner verdicts exist for this SHA.
+
+---
+
+`VERDICT: PASS @ 0a22c023084cd027e03765583757c8c7bbb46f6d`
+
+<div><a href="https://cursor.com/agents/bc-f23055c2-6a6d-491b-a4e4-8d9999f29537?cursor_ref=pr_footer&cursor_cta=open_in_web"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cursor.com/assets/images/open-in-web-dark.png"><source media="(prefers-color-scheme: light)" srcset="https://cursor.com/assets/images/open-in-web-light.png"><img alt="Open in Web" width="114" height="28" src="https://cursor.com/assets/images/open-in-web-dark.png"></picture></a>&nbsp;<a href="https://cursor.com/automations/e211187d-cff6-11f1-89ee-7aa6f0729b11"><picture><source media="(prefers-color-scheme: dark)" srcset="https://cursor.com/assets/images/view-automation-dark.png"><source media="(prefers-color-scheme: light)" srcset="https://cursor.com/assets/images/view-automation-light.png"><img alt="View Automation" width="141" height="28" src="https://cursor.com/assets/images/view-automation-dark.png"></picture></a>&nbsp;</div>
+
+<sub>Sent by Cursor Automation: Auto-Review</sub>
+
+"""
+
+
+def test_cursor_at_head_summary_parses_as_the_word_says():
+    """Cursor's own summary line is a pass when it names this head."""
+    head = "0a22c023084cd027e03765583757c8c7bbb46f6d"
+    result = RC.evaluate(
+        [
+            review(
+                body=CURSOR_REVIEW_6251857176,
+                commit_id=head,
+                state="COMMENTED",
+                id=6251857176,
+            )
+        ],
+        head,
+    )
+    assert result.verdicts["cursor"] == "PASS"
+
+    blocked = RC.evaluate(
+        [
+            review(
+                body=f"- **Verdict:** `BLOCK` at head `{HEAD}`.\n",
+                state="COMMENTED",
+            )
+        ],
+        HEAD,
+    )
+    assert blocked.verdicts["cursor"] == "BLOCK"
+
+    prose = RC.evaluate(
+        [
+            review(
+                body=f"- **Verdict:** `PASS` at head `{HEAD}` but see P1\n",
+                state="COMMENTED",
+            )
+        ],
+        HEAD,
+    )
+    assert prose.verdicts["cursor"] == "BLOCK"
+
+    other = RC.evaluate(
+        [
+            review(
+                body=f"- **Verdict:** `PASS` at head `{OLD}`.\n",
+                state="COMMENTED",
+            )
+        ],
+        HEAD,
+    )
+    assert "cursor" not in other.verdicts
+
+
+def test_owner_list_marker_is_read():
+    older = comment(
+        f"GEMINI: PASS @ {HEAD}",
+        id=1,
+        created_at="2026-12-01T00:00:00Z",
+    )
+    dashed = comment(
+        f"- GEMINI: BLOCK @ {HEAD}",
+        id=2,
+        created_at="2026-12-02T00:00:00Z",
+    )
+    numbered = comment(
+        f"1. GEMINI: BLOCK @ {HEAD}",
+        id=3,
+        created_at="2026-12-02T00:00:00Z",
+    )
+    assert RC.evaluate([older, dashed], HEAD).verdicts["gemini"] == "BLOCK"
+    assert RC.evaluate([older, numbered], HEAD).verdicts["gemini"] == "BLOCK"
+    alone = RC.evaluate([comment(f"- REPLIT: PASS @ {HEAD}")], HEAD)
+    assert alone.verdicts["replit"] == "PASS"

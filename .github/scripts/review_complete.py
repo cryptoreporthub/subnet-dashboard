@@ -47,10 +47,18 @@ _DITTO_LOOSE = re.compile(
     re.IGNORECASE,
 )
 # After the verdict word, a Cursor line may carry an optional parenthetical,
-# an optional @ SHA, and a trailing period. A sentence after that is not a line.
+# an optional @ SHA or "at head <sha>", and one trailing period.
 _CURSOR_TAIL = re.compile(
-    r"^(?:\s*\([^)]*\))?\s*(?:@\s*(?P<sha>[0-9a-fA-F]{7,40})(?![0-9a-fA-F]))?\s*\.?\s*(?:\([^)]*\))?\s*\.?\s*$"
+    r"^(?:\s*\([^)]*\))?\s*"
+    r"(?:(?:@|at\s+head)\s*(?P<sha>[0-9a-fA-F]{7,40})(?![0-9a-fA-F]))?"
+    r"\s*\.?\s*(?:\([^)]*\))?\s*\.?\s*$",
+    re.IGNORECASE,
 )
+_CURSOR_SHA = re.compile(
+    r"(?:@|at\s+head)\s*([0-9a-fA-F]{7,40})(?![0-9a-fA-F])",
+    re.IGNORECASE,
+)
+_LIST_MARKER = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
 
 
 class Verdict(enum.Enum):
@@ -330,10 +338,10 @@ def _owner_comment(
     found = None
     blocked = False
     first = _first_nonblank(body)
-    first_norm = _strip_md(first).strip() if first else None
+    first_norm = _strip_list_marker(_strip_md(first).strip()) if first else None
     skipped_first = False
     for line, suppress_pass in _visible_lines(body):
-        norm = _strip_md(line).strip()
+        norm = _strip_list_marker(_strip_md(line).strip())
         is_line1 = False
         if not skipped_first and first_norm is not None and norm == first_norm:
             skipped_first = True
@@ -375,6 +383,10 @@ def _owner_comment(
     return found, failures
 
 
+def _strip_list_marker(text: str) -> str:
+    return _LIST_MARKER.sub("", text, count=1)
+
+
 def _normalize_cursor_line(line: str) -> str | None:
     text = line.strip()
     text = re.sub(r"^[-*]\s+", "", text)
@@ -402,7 +414,11 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
         rest = _CURSOR_LINE.match(normalized).group(1).strip()
         verdict, _after = _match_word(rest, _CURSOR_WORDS)
         tail = _CURSOR_TAIL.match(_after.strip()) if verdict else None
-        sha = tail.group("sha") if tail else _sha_in(rest)
+        if tail and tail.group("sha"):
+            sha = tail.group("sha")
+        else:
+            found_sha = _CURSOR_SHA.search(rest)
+            sha = found_sha.group(1) if found_sha else None
         if sha and not _sha_binds(sha, head):
             continue
         strict_pass = verdict in (Verdict.PASS, Verdict.PASS_WITH_NITS) and (
