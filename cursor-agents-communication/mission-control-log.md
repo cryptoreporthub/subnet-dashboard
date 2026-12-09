@@ -380,3 +380,7 @@
 ## 2026-12-09 — PR #1693 fix round 14 (not merged)
 
 - STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 14 on `cursor/review-complete-units-0-1-1a12`. A slot SHA that names another commit is ignored. Head time is min(committer date, earliest check-suite `created_at`). BLOCK normalisation is NFKC plus format-character strip. A backtick fallback never sets Cursor PASS. Disguise tests write every format character as a Python `\u` escape. Not merged.
+
+## 2026-12-09 — PR #1693 fix round 15 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 15 on `cursor/review-complete-units-0-1-1a12`. A lone `<` is not a split-tag opener; join only a real HTML tag when the next line has `>`. BLOCK scans raw and joined lines, and decoded plus encoded character references. Head-bound `CHANGES_REQUESTED` is BLOCK before the stale filter. Owner PASS is raw line 1 only. Paginated check-suite pages are flattened. Not merged.

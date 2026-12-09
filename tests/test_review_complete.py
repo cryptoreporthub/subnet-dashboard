@@ -1353,3 +1353,156 @@ def test_non_ascii_pass_line_is_not_pass():
         HEAD,
     )
     assert "cursor" not in bold.verdicts
+
+
+def test_lone_lt_does_not_erase_the_next_block_line():
+    items = passes()
+    items[2] = review(
+        body=f"VERDICT: PASS @ {HEAD}\nfoo <bar\nVERDICT: BLOCK @ {HEAD}",
+        id=3,
+    )
+    assert RC.evaluate(items, HEAD).verdicts["cursor"] == "BLOCK"
+    items = passes()
+    items[2] = review(
+        body=f"VERDICT: PASS @ {HEAD}\n<\nVERDICT: BLOCK @ {HEAD}>",
+        id=3,
+    )
+    assert RC.evaluate(items, HEAD).verdicts["cursor"] == "BLOCK"
+    items = passes()
+    items.append(
+        comment(
+            f"compare a<b here\nREPLIT: BLOCK @ {HEAD}",
+            id=9,
+            created_at="2026-12-08T13:00:00Z",
+        )
+    )
+    assert (
+        RC.evaluate(items, HEAD, head_committed_at=HEAD_AT).verdicts["replit"]
+        == "BLOCK"
+    )
+    items = passes()
+    items[0] = comment(
+        f"REPLIT: PASS @ {HEAD}\nfoo <bar\nREPLIT: BLOCK @ {HEAD}",
+        id=1,
+    )
+    assert (
+        RC.evaluate(items, HEAD, head_committed_at=HEAD_AT).verdicts["replit"]
+        == "BLOCK"
+    )
+    items = passes()
+    items[2] = review(
+        body=f"<div\nclass='x'>VERDICT: BLOCK @ {HEAD}</div>",
+        id=3,
+    )
+    assert RC.evaluate(items, HEAD).verdicts["cursor"] == "BLOCK"
+
+
+def test_html_character_references_do_not_hide_a_block():
+    items = passes()
+    items[2] = review(
+        body=f"VERDICT: PASS @ {HEAD}\nVERDICT: BLO&#67;K @ {HEAD}",
+        id=3,
+    )
+    assert RC.evaluate(items, HEAD).verdicts["cursor"] == "BLOCK"
+    items = passes()
+    items[2] = review(
+        body=f"VERDICT: PASS @ {HEAD}\nVERDICT: &#x42;LOCK @ {HEAD}",
+        id=3,
+    )
+    assert RC.evaluate(items, HEAD).verdicts["cursor"] == "BLOCK"
+    owner = RC.evaluate(
+        [comment(f"REPLIT: PASS @ {HEAD}\nREPLIT: BLO&#67;K @ {HEAD}")],
+        HEAD,
+        head_committed_at=HEAD_AT,
+    )
+    assert owner.verdicts["replit"] == "BLOCK"
+    items = passes()
+    items[2] = review(
+        body=f"VERDICT: PASS @ {HEAD}\nDo not m&#101;rge.",
+        id=3,
+    )
+    assert RC.evaluate(items, HEAD).verdicts["cursor"] == "BLOCK"
+    encoded_pass = RC.evaluate(
+        [comment(f"REPLIT: P&#65;SS @ {HEAD}")],
+        HEAD,
+        head_committed_at=HEAD_AT,
+    )
+    assert encoded_pass.verdicts.get("replit") != "PASS"
+
+
+def test_head_bound_changes_requested_beats_stale_wrapper():
+    wrapped = (
+        "<details><summary>Stale comment</summary>\n"
+        f"VERDICT: PASS @ {HEAD}"
+    )
+    for login, role in (("cursor[bot]", "cursor"), ("ditto-code[bot]", "ditto")):
+        items = passes()
+        idx = 2 if role == "cursor" else 3
+        items[idx] = review(
+            login=login,
+            state="CHANGES_REQUESTED",
+            body=wrapped,
+            id=items[idx]["id"],
+        )
+        assert RC.evaluate(items, HEAD).verdicts[role] == "BLOCK"
+        off = RC.evaluate(
+            [
+                review(
+                    login=login,
+                    state="CHANGES_REQUESTED",
+                    body=wrapped,
+                    commit_id=OLD,
+                )
+            ],
+            HEAD,
+        )
+        assert role not in off.verdicts
+
+
+def test_pass_after_prose_stays_unparseable_block():
+    later = "2026-12-08T13:00:00Z"
+    shapes = [
+        f"Still checking.\nREPLIT: PASS @ {HEAD}",
+        f"Still checking.\n\nREPLIT: PASS @ {HEAD}",
+        f"> quoted\nREPLIT: PASS @ {HEAD}",
+    ]
+    for body in shapes:
+        items = passes()
+        items[0] = comment(body, id=1, created_at=later)
+        result = RC.evaluate(items, HEAD, head_committed_at=HEAD_AT)
+        assert result.verdicts["replit"] == "BLOCK", body
+        assert result.unparseable, body
+
+
+def test_owner_pass_does_not_count_after_a_leading_blank():
+    items = passes()
+    items[0] = comment(f"\nREPLIT: PASS @ {HEAD}", id=1)
+    result = RC.evaluate(items, HEAD, head_committed_at=HEAD_AT)
+    assert result.verdicts["replit"] == "BLOCK"
+    assert result.unparseable
+    both = RC.evaluate(
+        [comment(f"REPLIT: PASS @ {HEAD}\nGEMINI: PASS @ {HEAD}")],
+        HEAD,
+        head_committed_at=HEAD_AT,
+    )
+    assert both.verdicts["replit"] == "PASS"
+    assert both.verdicts["gemini"] == "PASS"
+
+
+def test_paginated_check_suites_use_the_earliest_page():
+    def fetch(path):
+        if path.endswith("/check-suites?per_page=100"):
+            return [
+                {"check_suites": [{"created_at": "2026-12-09T00:00:00Z"}]},
+                {"check_suites": [{"created_at": "2026-12-01T00:00:00Z"}]},
+            ]
+        if "/commits/" in path:
+            return {"commit": {"committer": {"date": "2026-12-09T12:00:00Z"}}}
+        raise AssertionError(path)
+
+    assert RC._earliest_check_suite(
+        "cryptoreporthub/subnet-dashboard", HEAD, fetch
+    ) == "2026-12-01T00:00:00Z"
+    assert RC._head_time("cryptoreporthub/subnet-dashboard", HEAD, fetch) == (
+        "2026-12-01T00:00:00Z"
+    )

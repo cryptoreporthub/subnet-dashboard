@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import enum
+import html
 import json
 import re
 import subprocess
@@ -74,6 +75,7 @@ _SLOT_CURSOR = re.compile(
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _URL = re.compile(r"https?://\S+", re.ASCII | re.IGNORECASE)
 _HTML_TAG = re.compile(r"<[^>\n]+>")
+_TAG_OPEN = re.compile(r"<(?=[A-Za-z/!])")
 _LOOKALIKE = str.maketrans(
     {
         "А": "A",
@@ -303,7 +305,7 @@ def _comment_open_before(lines: list[str]) -> list[bool]:
 
 
 def _join_split_tags(lines: list[str]) -> list[str]:
-    """When a `<` has no `>` on this line, drop the next line up to its first `>`."""
+    """Join a split HTML tag only. A lone `<`, `a<b`, or `<3` stays text."""
     joined: list[str] = []
     skip = False
     for index, line in enumerate(lines):
@@ -312,8 +314,14 @@ def _join_split_tags(lines: list[str]) -> list[str]:
             cut = line.find(">")
             joined.append("" if cut < 0 else line[cut + 1:])
             continue
-        if "<" in line and ">" not in line[line.find("<"):] and index + 1 < len(lines):
-            joined.append(line[: line.find("<")])
+        opener = _TAG_OPEN.search(line)
+        if (
+            opener
+            and ">" not in line[opener.start():]
+            and index + 1 < len(lines)
+            and ">" in lines[index + 1]
+        ):
+            joined.append(line[: opener.start()])
             skip = True
             continue
         joined.append(line)
@@ -368,7 +376,26 @@ def _fold_prefix(text: str) -> str:
     return f"{folded_prefix}: {folded_word}{rest}"
 
 
-def _normalise(line: str) -> str:
+def _unescape_outside_code(text: str) -> str:
+    """One html.unescape pass. Backtick code spans stay encoded."""
+    parts: list[str] = []
+    index = 0
+    while index < len(text):
+        start = text.find("`", index)
+        if start < 0:
+            parts.append(html.unescape(text[index:]))
+            break
+        parts.append(html.unescape(text[index:start]))
+        end = text.find("`", start + 1)
+        if end < 0:
+            parts.append(html.unescape(text[start:]))
+            break
+        parts.append(text[start:end + 1])
+        index = end + 1
+    return "".join(parts)
+
+
+def _normalise(line: str, *, unescape: bool = True) -> str:
     """Drop the wrappers a BLOCK line hides behind. Never used for a PASS."""
     text = unicodedata.normalize("NFKC", line)
     cleaned: list[str] = []
@@ -381,6 +408,8 @@ def _normalise(line: str) -> str:
             continue
         cleaned.append(char)
     text = "".join(cleaned)
+    if unescape:
+        text = _unescape_outside_code(text)
     text = text.replace("<!--", " ").replace("-->", " ")
     text = _HTML_TAG.sub(" ", text)
     text = _LINK.sub(r"\1", text)
@@ -415,17 +444,11 @@ def _strict_owner_line(line: str) -> bool:
 
 
 def _leading_indexes(lines: list[str]) -> set[int]:
-    """Strict owner lines at the top. A blank or any other line ends the block."""
+    """Strict owner lines from raw line 1. A blank or any other line ends the block."""
     indexes: set[int] = set()
-    started = False
     for index, line in enumerate(lines):
-        if line.strip(" \t") == "":
-            if started:
-                break
-            continue
-        if not _strict_owner_line(line):
+        if line.strip(" \t") == "" or not _strict_owner_line(line):
             break
-        started = True
         indexes.add(index)
     return indexes
 
@@ -469,13 +492,27 @@ def _line_has_sha(raw: str, unwrapped: str, head: str) -> bool:
     return any(_binds_head(token, head) for token in _HEX_TOKEN.findall(raw))
 
 
-def _veto_hit(lines: list[str], regions: list[str | None]) -> bool:
-    kept = [
-        _normalise(line)
-        for line, region in zip(lines, regions)
-        if region not in {"closed", "quote"}
-    ]
-    return _PARA_VETO.search("\n".join(kept)) is not None
+def _block_normals(line: str) -> tuple[str, ...]:
+    encoded = _normalise(line, unescape=False)
+    decoded = _normalise(line, unescape=True)
+    if encoded == decoded:
+        return (encoded,)
+    return (encoded, decoded)
+
+
+def _veto_hit(
+    raw_lines: list[str], joined: list[str], regions: list[str | None]
+) -> bool:
+    for lines in (raw_lines, joined):
+        for unescape in (False, True):
+            kept = [
+                _normalise(line, unescape=unescape)
+                for line, region in zip(lines, regions)
+                if region not in {"closed", "quote"}
+            ]
+            if _PARA_VETO.search("\n".join(kept)):
+                return True
+    return False
 
 
 def _detail(role: str, line: str) -> str:
@@ -493,18 +530,17 @@ def _hit(hits: dict[str, _Hit], role: str) -> _Hit:
 
 def _owner_read(item: dict, head: str, head_at: datetime | None) -> list[tuple]:
     raw_lines = _raw_lines(item.get("body") or "")
-    lines = _join_split_tags(raw_lines)
+    joined = _join_split_tags(raw_lines)
     regions = _regions(raw_lines)
     comments = _comment_open_before(raw_lines)
     leading = _leading_indexes(raw_lines)
     created = _created(item)
     later = _later(item)
     hits: dict[str, _Hit] = {}
-    for index, line in enumerate(lines):
+    for index, raw in enumerate(raw_lines):
         if index >= len(regions) or regions[index] in {"closed", "quote"}:
             continue
-        normal = _normalise(line)
-        raw_pass = _OWNER_PASS.match(line)
+        raw_pass = _OWNER_PASS.match(raw)
         if raw_pass and _is_head(raw_pass.group(3), head):
             eligible = (
                 index in leading
@@ -520,36 +556,49 @@ def _owner_read(item: dict, head: str, head_at: datetime | None) -> list[tuple]:
                     hit.strict = True
                     hit.touched = True
                 continue
-        if _off_head(normal, line, head):
-            continue
-        if ">" in normal:
-            normal = _normalise(normal.replace(">", " "))
-        loose = _LOOSE_OWNER.match(normal)
-        exact = _EXACT_OWNER.match(normal)
-        if loose:
-            if _line_has_sha(line, normal, head) or _after(later, head_at):
-                named = _LOOSE_OWNER_ROLE.match(normal) or exact
-                role = named.group(1).lower() if named else "replit"
+        forms = [raw]
+        if index < len(joined) and joined[index] != raw:
+            forms.append(joined[index])
+        found = False
+        for line in forms:
+            if found:
+                break
+            for normal in _block_normals(line):
+                if _off_head(normal, line, head):
+                    continue
+                if ">" in normal:
+                    normal = _normalise(normal.replace(">", " "))
+                loose = _LOOSE_OWNER.match(normal)
+                exact = _EXACT_OWNER.match(normal)
+                if loose:
+                    if _line_has_sha(line, normal, head) or _after(later, head_at):
+                        named = _LOOSE_OWNER_ROLE.match(normal) or exact
+                        role = named.group(1).lower() if named else "replit"
+                        hit = _hit(hits, role)
+                        hit.block = True
+                        hit.block_stamp = later
+                        hit.touched = True
+                        if _OWNER_STRICT_BLOCK.match(line):
+                            hit.strict = True
+                        elif exact:
+                            hit.unparseable.append(_detail(role, line))
+                        found = True
+                    break
+                if not exact:
+                    continue
+                if not _line_has_sha(line, normal, head) and not _after(
+                    later, head_at
+                ):
+                    continue
+                role = exact.group(1).lower()
                 hit = _hit(hits, role)
                 hit.block = True
                 hit.block_stamp = later
                 hit.touched = True
-                if _OWNER_STRICT_BLOCK.match(line):
-                    hit.strict = True
-                elif exact:
-                    hit.unparseable.append(_detail(role, line))
-            continue
-        if not exact:
-            continue
-        if not _line_has_sha(line, normal, head) and not _after(later, head_at):
-            continue
-        role = exact.group(1).lower()
-        hit = _hit(hits, role)
-        hit.block = True
-        hit.block_stamp = later
-        hit.touched = True
-        hit.unparseable.append(_detail(role, line))
-    if _veto_hit(lines, regions):
+                hit.unparseable.append(_detail(role, line))
+                found = True
+                break
+    if _veto_hit(raw_lines, joined, regions):
         for hit in hits.values():
             if hit.pass_verdict is not None:
                 hit.block = True
@@ -588,28 +637,32 @@ def _header_index(lines: list[str]) -> int | None:
 
 def _parse_cursor(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
     raw_lines = _raw_lines(body)
-    lines = _join_split_tags(raw_lines)
+    joined = _join_split_tags(raw_lines)
     regions = _regions(raw_lines)
     comments = _comment_open_before(raw_lines)
     header_at = _header_index(raw_lines)
     header: Verdict | None = None
     fallback: Verdict | None = None
     blocked = False
-    for index, line in enumerate(lines):
+    for index, raw in enumerate(raw_lines):
         if index >= len(regions) or regions[index] in {"closed", "quote"}:
             continue
-        normal = _normalise(line)
-        if _off_head(normal, line, head, cursor=True):
-            continue
-        if _LOOSE_CURSOR.search(normal):
-            blocked = True
+        forms = [raw]
+        if index < len(joined) and joined[index] != raw:
+            forms.append(joined[index])
+        for line in forms:
+            for normal in _block_normals(line):
+                if _off_head(normal, line, head, cursor=True):
+                    continue
+                if _LOOSE_CURSOR.search(normal):
+                    blocked = True
         if comments[index] or regions[index] == "unclosed":
             continue
         if index == header_at:
-            passed = _CURSOR_PASS.match(line)
+            passed = _CURSOR_PASS.match(raw)
             if passed and _is_head(passed.group(2), head):
                 header = _WORD[passed.group(1)]
-        wrapped = _CURSOR_FALLBACK.match(line)
+        wrapped = _CURSOR_FALLBACK.match(raw)
         if (
             wrapped
             and wrapped.group(1) == "`"
@@ -617,7 +670,7 @@ def _parse_cursor(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
             and fallback is None
         ):
             fallback = _WORD[wrapped.group(2)]
-    veto = _veto_hit(lines, regions)
+    veto = _veto_hit(raw_lines, joined, regions)
     has_strict = header is not None or blocked
     if blocked or veto:
         return Verdict.BLOCK, has_strict, False
@@ -795,12 +848,19 @@ def evaluate(
             continue
         if login not in {CURSOR_LOGIN, DITTO_LOGIN}:
             continue
+        commit_id = item.get("commit_id")
+        state = (item.get("state") or "").upper()
+        if (
+            commit_id
+            and _commit_is_head(commit_id, head)
+            and state == "CHANGES_REQUESTED"
+        ):
+            _apply_bot(picks, seen, item, head)
+            continue
         if _stale(body):
             continue
-        commit_id = item.get("commit_id")
         if not commit_id or not _commit_is_head(commit_id, head):
             continue
-        state = (item.get("state") or "").upper()
         if not body.strip() and state in {"APPROVED", "COMMENTED"}:
             continue
         _apply_bot(picks, seen, item, head)
@@ -915,9 +975,15 @@ def github_fetch(path: str):
 
 def _earliest_check_suite(repo: str, sha: str, fetch) -> str | None:
     payload = fetch(f"repos/{repo}/commits/{sha}/check-suites?per_page=100")
-    suites = payload
+    suites: list = []
     if isinstance(payload, dict):
-        suites = payload.get("check_suites") or []
+        suites = list(payload.get("check_suites") or [])
+    elif isinstance(payload, list):
+        for page in payload:
+            if isinstance(page, dict) and "check_suites" in page:
+                suites.extend(page.get("check_suites") or [])
+            elif isinstance(page, dict):
+                suites.append(page)
     earliest = None
     for suite in suites or []:
         stamp = _parse_time((suite or {}).get("created_at"))
