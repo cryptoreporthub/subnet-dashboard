@@ -2,15 +2,51 @@
 (function () {
   'use strict';
 
+  function baseOrigin() {
+    return typeof location !== 'undefined' && location.origin && location.origin !== 'null'
+      ? location.origin
+      : null;
+  }
+
+  function parseUrl(raw) {
+    var origin = baseOrigin();
+    return origin ? new URL(raw, origin) : new URL(raw);
+  }
+
   var s = document.currentScript || document.querySelector('script[src*="/static/js/home_deferred.js"]');
   var v = null;
   try {
-    v = new URL(s.src, location.origin).searchParams.get('v');
+    var attr = s && s.getAttribute ? s.getAttribute('src') : null;
+    var rawSrc = attr === '' ? '' : (s && s.src) || attr;
+    if (rawSrc) {
+      v = parseUrl(rawSrc).searchParams.get('v');
+    }
   } catch (e) {}
 
   function withV(src) {
-    if (!v || src.indexOf('/static/js/') !== 0) return src;
-    return src + '?v=' + encodeURIComponent(v);
+    if (!v || src.indexOf('/static/js/') !== 0 || /[?&]v=/.test(src)) return src;
+    return src + (src.indexOf('?') === -1 ? '?v=' : '&v=') + encodeURIComponent(v);
+  }
+
+  function hasScript(src) {
+    var wantPath = src.split(/[?#]/)[0];
+    if (document.querySelectorAll) {
+      var nodes = document.querySelectorAll('script[src]');
+      var origin = baseOrigin();
+      for (var i = 0; i < nodes.length; i++) {
+        var raw = (nodes[i].getAttribute && nodes[i].getAttribute('src')) || nodes[i].src || '';
+        if (!raw) continue;
+        try {
+          var u = parseUrl(raw);
+          if (origin && u.origin !== origin) continue;
+          if (u.pathname === wantPath) return true;
+        } catch (e) {
+          if (raw.split(/[?#]/)[0] === wantPath) return true;
+        }
+      }
+      return false;
+    }
+    return !!document.querySelector('script[src="' + src + '"]');
   }
 
   var loaded = {};
@@ -28,7 +64,7 @@
 
   function loadScript(src) {
     if (loaded[src]) return loaded[src];
-    if (document.querySelector('script[src="' + src + '"]')) {
+    if (hasScript(src)) {
       loaded[src] = Promise.resolve();
       return loaded[src];
     }
