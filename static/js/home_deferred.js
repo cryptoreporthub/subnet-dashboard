@@ -2,6 +2,17 @@
 (function () {
   'use strict';
 
+  var s = document.currentScript || document.querySelector('script[src*="/static/js/home_deferred.js"]');
+  var v = null;
+  try {
+    v = new URL(s.src, location.origin).searchParams.get('v');
+  } catch (e) {}
+
+  function withV(src) {
+    if (!v || src.indexOf('/static/js/') !== 0) return src;
+    return src + '?v=' + encodeURIComponent(v);
+  }
+
   var loaded = {};
 
   var DEFERRED = [
@@ -13,7 +24,7 @@
     '/static/js/investigation_panel.js',
     '/static/js/subnet_report.js',
     '/static/js/social_sentiment.js',
-  ];
+  ].map(withV);
 
   function loadScript(src) {
     if (loaded[src]) return loaded[src];
