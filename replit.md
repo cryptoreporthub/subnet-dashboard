@@ -47,8 +47,8 @@ All external API keys are **optional** — the app degrades gracefully without t
 
 ## PR review verdict format
 
-Line 1 of every Replit PR review comment is exactly `REPLIT: PASS|PASS-WITH-NITS|BLOCK @ <40-char head sha>`. No bold, no backticks, and no prefix text. Then a blank line.
+Line 1 of every Replit PR review comment is exactly `REPLIT: PASS|PASS-WITH-NITS|BLOCK @ <40-char head sha>`. No bold, no backticks, and no prefix text. Then a blank line. A second role, if you have one, is the next non-blank line in that same shape.
 
-`<VERDICT>` is `PASS`, `PASS-WITH-NITS`, or `BLOCK`. Use the 40-character head SHA you actually reviewed, not an older commit and not the merge commit.
+`<VERDICT>` is `PASS`, `PASS-WITH-NITS`, or `BLOCK`. Use the 40-character head SHA you actually reviewed, not an older commit and not the merge commit. A `BLOCK` may use a 7 to 40 hex prefix of that head.
 
-Every `REPLIT:` or `GEMINI:` line that names the head, or has no SHA, is read, and any that is not a strict `PASS` or `PASS-WITH-NITS` @ head counts as `BLOCK`. Never start a non-verdict line with `REPLIT:` or `GEMINI:` in any letter case.
+Every `REPLIT:` or `GEMINI:` line that names this head, or has no SHA and was posted after that head, is read. Any that is not a strict `PASS` or `PASS-WITH-NITS` on that leading line counts as `BLOCK`. A line about a different commit is ignored. Never start a non-verdict line with `REPLIT:` or `GEMINI:` in any letter case.
