@@ -1151,3 +1151,105 @@ def test_fence_with_an_info_string_hides_a_verdict():
         result = RC.evaluate(items, HEAD)
         assert "cursor" not in result.verdicts, body
         assert result.conclusion != "success"
+
+
+def test_edited_block_is_ordered_by_updated_at():
+    """A comment edited to BLOCK uses the edit time, so it can follow a newer PASS."""
+    items = [
+        comment(
+            f"REPLIT: BLOCK @ {HEAD}",
+            id=1,
+            created_at="2026-12-01T00:00:00Z",
+            updated_at="2026-12-05T00:00:00Z",
+        ),
+        comment(
+            f"REPLIT: PASS @ {HEAD}",
+            id=2,
+            created_at="2026-12-03T00:00:00Z",
+            updated_at="2026-12-03T00:00:00Z",
+        ),
+    ]
+    result = RC.evaluate(items, HEAD)
+    assert result.verdicts["replit"] == "BLOCK"
+
+    head_at = "2026-12-02T00:00:00Z"
+    edited = comment(
+        "GEMINI: waiting on CI",
+        id=8,
+        created_at="2026-12-01T00:00:00Z",
+        updated_at="2026-12-03T00:00:00Z",
+    )
+    late = RC.evaluate(passes() + [edited], HEAD, head_committed_at=head_at)
+    assert late.conclusion == "failure"
+    assert late.verdicts.get("gemini") != "PASS"
+
+
+def test_unclosed_fence_still_counts_a_block():
+    """A non-pass inside a fence that never closes still blocks. A pass there does not."""
+    bodies = {
+        "cursor": (
+            "cursor[bot]",
+            f"VERDICT: PASS @ {HEAD}\n```\nVERDICT: BLOCK @ {HEAD}\n",
+        ),
+        "ditto": (
+            "ditto-code[bot]",
+            "<!-- ditto-review-verdict:v1:APPROVE:"
+            f"{HEAD} -->\n```\n"
+            "<!-- ditto-review-verdict:v1:REQUEST_CHANGES:"
+            f"{HEAD} -->\n",
+        ),
+        "replit": (
+            "cryptoreporthub",
+            f"REPLIT: PASS @ {HEAD}\n```\nREPLIT: BLOCK @ {HEAD}\n",
+        ),
+    }
+    for role, (login, body) in bodies.items():
+        item = (
+            comment(body)
+            if role == "replit"
+            else review(login=login, body=body, state="COMMENTED")
+        )
+        result = RC.evaluate([item], HEAD)
+        assert result.verdicts.get(role) == "BLOCK", role
+
+
+def test_pass_hidden_by_markdown_does_not_count():
+    hidden = (
+        "```\n" f"VERDICT: PASS @ {HEAD}\n" "    ```\n",
+        f"    VERDICT: PASS @ {HEAD}\n",
+        f"\tVERDICT: PASS @ {HEAD}\n",
+        f"> note\nVERDICT: PASS @ {HEAD}\n",
+    )
+    for body in hidden:
+        result = RC.evaluate([review(body=body, state="COMMENTED")], HEAD)
+        assert "cursor" not in result.verdicts, repr(body)
+        assert result.verdicts.get("cursor") != "PASS"
+
+    blocked = RC.evaluate(
+        [review(body=f"    VERDICT: BLOCK @ {HEAD}\n", state="COMMENTED")],
+        HEAD,
+    )
+    assert blocked.verdicts["cursor"] == "BLOCK"
+
+    # A 4-space fence closer does not end the fence, so the BLOCK inside still counts.
+    fake_closer = (
+        "```\n"
+        f"VERDICT: BLOCK @ {HEAD}\n"
+        "    ```\n"
+        f"VERDICT: PASS @ {HEAD}\n"
+    )
+    hidden_block = RC.evaluate(
+        [review(body=fake_closer, state="COMMENTED")], HEAD
+    )
+    assert hidden_block.verdicts["cursor"] == "BLOCK"
+
+
+def test_cursor_line_allows_one_trailing_period():
+    for body in (f"VERDICT: PASS.\n", f"VERDICT: PASS @ {HEAD}.\n"):
+        result = RC.evaluate([review(body=body, state="COMMENTED")], HEAD)
+        assert result.verdicts["cursor"] == "PASS", body
+    prose = RC.evaluate(
+        [review(body="VERDICT: PASS. looks good\n", state="COMMENTED")],
+        HEAD,
+    )
+    assert prose.verdicts["cursor"] == "BLOCK"

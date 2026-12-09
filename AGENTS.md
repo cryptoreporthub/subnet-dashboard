@@ -111,8 +111,10 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   `REPLIT: PASS|PASS-WITH-NITS|BLOCK @ <40-hex head sha>` or
   `GEMINI: PASS|PASS-WITH-NITS|BLOCK @ <40-hex head sha>`. No bold, no backticks,
   no prefix text, then a blank line. Use the full head SHA that was reviewed.
-  A `REPLIT:` or `GEMINI:` line anywhere but line 1 fails the review-complete
-  check. Do not start a non-verdict comment with `REPLIT:` or `GEMINI:`.
+  Every `REPLIT:` or `GEMINI:` line that names the head, or has no SHA, is
+  read, and any that is not a strict `PASS` or `PASS-WITH-NITS` @ head counts
+  as `BLOCK`. Never start a non-verdict line with `REPLIT:` or `GEMINI:` in
+  any letter case.
 
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was

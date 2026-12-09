@@ -40,13 +40,15 @@ The workflow that posts the `review-complete` check is a later change. When it s
 
 The parser reads one internal result, `PASS`, `PASS-WITH-NITS`, or `BLOCK`. `PASS-WITH-NITS` counts as a pass, and the nit is named in the summary. A strict pass is that word bound to the head with no trailing prose. Any other in-scope verdict line counts as `BLOCK`. A BLOCK in a body is sticky; otherwise the last strict pass wins.
 
-Owner lines (`REPLIT` or `GEMINI`) are read on every line. Markdown that is stripped first: bold (`**` or `__`), a leading `#`, and backticks. Accepted words are `PASS`, `PASS-WITH-NITS`, and `BLOCK`. A `PASS` or `PASS-WITH-NITS` binds on the full 40-hex head SHA after `@`. A trailing period counts. Backticks around the SHA count. A `BLOCK` binds on a 7 to 40 hex prefix of the head after `@`, including when the line has trailing prose. A `BLOCK` with no SHA binds when the comment is newer than the head commit, or when that commit time is missing. A line that names some other SHA is not a verdict at this head.
+Owner lines (`REPLIT` or `GEMINI`) are read on every line. Markdown that is stripped first: bold (`**` or `__`), a leading `#`, and backticks. Accepted words are `PASS`, `PASS-WITH-NITS`, and `BLOCK`. A `PASS` or `PASS-WITH-NITS` binds on the full 40-hex head SHA after `@`. A trailing period counts. Backticks around the SHA count. A `BLOCK` binds on a 7 to 40 hex prefix of the head after `@`, including when the line has trailing prose. An owner line with no SHA counts only when its comment is newer than the head commit, or when that commit time is missing. An edited comment whose current text is `BLOCK` is dated by the later of `updated_at` and `created_at`. A comment whose current text is `PASS` keeps `created_at`. A line that names some other SHA is not a verdict at this head.
 
-Cursor (`cursor[bot]`) lines start with `VERDICT:` after the same bold and backtick stripping, plus a leading list marker and an optional `Verdict evidence line:` prefix. Accepted words are `PASS`, `PASS-WITH-NITS`, `PASS WITH NITS`, `BLOCK`, `FAIL`, `CHANGES REQUESTED`, and `ISSUES FOUND`. A SHA on the line is a 7 to 40 hex prefix of the head. Backticks and bold count.
+Cursor (`cursor[bot]`) lines start with `VERDICT:` after the same bold and backtick stripping, plus a leading list marker and an optional `Verdict evidence line:` prefix. Accepted words are `PASS`, `PASS-WITH-NITS`, `PASS WITH NITS`, `BLOCK`, `FAIL`, `CHANGES REQUESTED`, and `ISSUES FOUND`. A SHA on the line is a 7 to 40 hex prefix of the head. Backticks and bold count. One trailing period after the word or the SHA still counts. Anything after that fails closed.
 
-Ditto (`ditto-code[bot]`) markers are `<!-- ditto-review-verdict:v1:APPROVE:<SHA> -->` (pass) and `<!-- ditto-review-verdict:v1:REQUEST_CHANGES:<SHA> -->` (block). The SHA is a 7 to 40 hex prefix of the head.
+Ditto (`ditto-code[bot]`) markers are `<!-- ditto-review-verdict:v1:APPROVE:<SHA> -->` (pass) and `<!-- ditto-review-verdict:v1:REQUEST_CHANGES:<SHA> -->` (block). Any other action blocks. The SHA is a 7 to 40 hex prefix of the head.
 
-Cursor and Ditto verdicts come only from pull request reviews whose `review.commit_id` equals the head. A marker for an older SHA is not a verdict at the head. The newest head-bound review wins. An older SHA cannot mask one at the head. A review whose body starts with `<details>` then `<summary>Stale comment</summary>` (a newline between the tags is fine) is skipped. An empty `APPROVED` or `COMMENTED` review is skipped. `state == CHANGES_REQUESTED` blocks, including when the marker says `APPROVE`. A non-dismissed, non-stale `CHANGES_REQUESTED` review from either bot at the head with no parseable marker blocks.
+A `PASS` or `PASS-WITH-NITS` inside a fence, on an indented code line (four spaces or a tab), or on the lazy continuation of a blockquote does not count. A fence opener or closer needs 0 to 3 leading spaces, so a four-space `` ``` `` does not close a fence. A non-PASS verdict line inside an unclosed fence, or on an indented code line, still blocks. A line that itself starts with `>` is skipped.
+
+Cursor and Ditto verdicts come only from pull request reviews whose `review.commit_id` equals the head. A marker for an older SHA is not a verdict at the head. The newest head-bound review wins. A newer head review from Cursor or Ditto with no parseable verdict leaves that role pending. An older SHA cannot mask one at the head. A review whose body starts with `<details>` then `<summary>Stale comment</summary>` (a newline between the tags is fine) is skipped. An empty `APPROVED` or `COMMENTED` review is skipped. `state == CHANGES_REQUESTED` blocks, including when the marker says `APPROVE`. A non-dismissed, non-stale `CHANGES_REQUESTED` review from either bot at the head with no parseable marker blocks.
 
 ```verdict-examples
 REPLIT: PASS @ <head> => PASS
@@ -65,6 +67,10 @@ VERDICT: ISSUES FOUND @ <head> => BLOCK
 **Verdict evidence line:** `VERDICT: PASS @ <head>` => PASS
 <!-- ditto-review-verdict:v1:APPROVE:<head> --> => PASS
 <!-- ditto-review-verdict:v1:REQUEST_CHANGES:<head> --> => BLOCK
+<!-- ditto-review-verdict:v1:COMMENT:<head> --> => BLOCK
+VERDICT: PASS. => PASS
+VERDICT: PASS @ <head>. => PASS
+VERDICT: PASS. looks good => BLOCK
 ```
 
 ### Owner app allowlist

@@ -162,7 +162,7 @@ jobs:
           # Tests can pass then hang on TestClient/lifespan thread shutdown.
           # exit 124 counts as a pass only when pytest reported passes and no failures.
           if [ "$ec" -eq 124 ] \
-            && grep -qE '[0-9]+ passed' "$out" \
+            && grep -qE '[1-9][0-9]* passed' "$out" \
             && ! grep -qE '[0-9]+ (failed|error|errors)' "$out" \
             && ! grep -q 'ERROR collecting' "$out" \
             && ! grep -q 'FAILED ' "$out"

@@ -117,58 +117,98 @@ def _match_word(
         if rest[: len(phrase)].upper() != phrase.upper():
             continue
         nxt = rest[len(phrase) : len(phrase) + 1]
-        if nxt not in ("", "@") and not nxt.isspace():
+        if nxt not in ("", "@", ".") and not nxt.isspace():
             continue
         return verdict, rest[len(phrase) :]
     return None, rest
 
 
-def _fence_marker(line: str) -> tuple[str, int, str] | None:
-    """A CommonMark fence run: 3+ backticks or tildes, then the rest of the line."""
-    stripped = line.strip()
-    if len(stripped) < 3 or stripped[0] not in "`~":
+def _leading_spaces(line: str) -> int | None:
+    """Leading spaces. None when the line starts with a tab (indented code)."""
+    if line.startswith("\t"):
         return None
-    char = stripped[0]
+    spaces = 0
+    for char in line:
+        if char != " ":
+            break
+        spaces += 1
+    return spaces
+
+
+def _fence_opener(line: str) -> tuple[str, int] | None:
+    """CommonMark opener: 0-3 spaces, then 3+ backticks or tildes."""
+    spaces = _leading_spaces(line)
+    if spaces is None or spaces > 3:
+        return None
+    rest = line[spaces:]
+    if len(rest) < 3 or rest[0] not in "`~":
+        return None
+    char = rest[0]
     length = 0
-    for item in stripped:
+    for item in rest:
         if item != char:
             break
         length += 1
     if length < 3:
         return None
-    return char, length, stripped[length:]
+    if char == "`" and "`" in rest[length:]:
+        return None
+    return char, length
 
 
-def _visible_lines(body: str) -> list[str]:
-    """Drop fenced and quoted lines.
+def _fence_closer(line: str, open_char: str, open_len: int) -> bool:
+    """Closer: 0-3 spaces, the same character, at least as long, nothing after."""
+    spaces = _leading_spaces(line)
+    if spaces is None or spaces > 3:
+        return False
+    rest = line[spaces:]
+    length = 0
+    for item in rest:
+        if item != open_char:
+            break
+        length += 1
+    return length >= open_len and rest[length:].strip() == ""
 
-    A fence opens on 3+ backticks or tildes. It closes only on the same
-    character, at least as long as the opener, with nothing after it.
+
+def _visible_lines(body: str) -> list[tuple[str, bool]]:
+    """Lines to read, and whether a PASS on that line is hidden.
+
+    A closed fence drops its lines. A fence still open at the end is read,
+    but a PASS inside it does not count. The same PASS suppression applies
+    to an indented code line and to a lazy blockquote continuation. A line
+    that itself starts with `>` is skipped.
     """
-    visible: list[str] = []
+    visible: list[tuple[str, bool]] = []
+    fenced: list[str] = []
     open_char = ""
     open_len = 0
+    in_quote = False
     for line in (body or "").splitlines():
-        marker = _fence_marker(line)
         if open_len:
-            if (
-                marker
-                and marker[0] == open_char
-                and marker[1] >= open_len
-                and marker[2].strip() == ""
-            ):
+            if _fence_closer(line, open_char, open_len):
                 open_char = ""
                 open_len = 0
+                fenced = []
+            else:
+                fenced.append(line)
             continue
-        if marker and (marker[0] == "~" or "`" not in marker[2]):
-            open_char = marker[0]
-            open_len = marker[1]
+        opener = _fence_opener(line)
+        if opener:
+            open_char, open_len = opener
+            fenced = []
+            in_quote = False
             continue
-        stripped = line.strip()
-        if stripped.startswith(">"):
+        if not line.strip():
+            in_quote = False
             continue
-        if stripped:
-            visible.append(line)
+        if line.strip().startswith(">"):
+            in_quote = True
+            continue
+        spaces = _leading_spaces(line)
+        indented = spaces is None or spaces >= 4
+        visible.append((line, in_quote or indented))
+    if open_len:
+        visible.extend((line, True) for line in fenced)
     return visible
 
 
@@ -292,7 +332,7 @@ def _owner_comment(
     first = _first_nonblank(body)
     first_norm = _strip_md(first).strip() if first else None
     skipped_first = False
-    for line in _visible_lines(body):
+    for line, suppress_pass in _visible_lines(body):
         norm = _strip_md(line).strip()
         is_line1 = False
         if not skipped_first and first_norm is not None and norm == first_norm:
@@ -300,6 +340,12 @@ def _owner_comment(
             is_line1 = True
         action = _owner_line_action(norm, head, stamp, head_committed_at)
         kind = action[0]
+        if (
+            suppress_pass
+            and kind == "verdict"
+            and action[2] in (Verdict.PASS, Verdict.PASS_WITH_NITS)
+        ):
+            continue
         if kind == "ignore":
             continue
         if kind == "verdict":
@@ -349,7 +395,7 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
     """
     chosen: tuple = ()
     head_block = False
-    for line in _visible_lines(body):
+    for line, suppress_pass in _visible_lines(body):
         normalized = _normalize_cursor_line(line)
         if normalized is None:
             continue
@@ -362,6 +408,8 @@ def _parse_cursor_body(body: str, head: str) -> tuple:
         strict_pass = verdict in (Verdict.PASS, Verdict.PASS_WITH_NITS) and (
             tail is not None and (not sha or _sha_binds(sha, head))
         )
+        if strict_pass and suppress_pass:
+            continue
         if strict_pass and not head_block:
             chosen = ("verdict", verdict, sha)
             continue
@@ -376,7 +424,7 @@ def _parse_ditto_body(body: str, head: str) -> tuple:
     """Same fail-closed rule as Cursor, on ditto-review-verdict markers."""
     chosen: tuple = ()
     head_block = False
-    for line in _visible_lines(body):
+    for line, suppress_pass in _visible_lines(body):
         text = line.strip()
         if _DITTO_BLOCK_NO_SHA.match(text):
             chosen = ("verdict", Verdict.BLOCK, None)
@@ -402,6 +450,8 @@ def _parse_ditto_body(body: str, head: str) -> tuple:
             and bool(sha)
             and _sha_binds(sha, head)
         )
+        if strict_pass and suppress_pass:
+            continue
         if strict_pass and not head_block:
             chosen = ("verdict", Verdict.PASS, sha)
             continue
@@ -414,6 +464,26 @@ def _parse_ditto_body(body: str, head: str) -> tuple:
 
 def _stamp(item: dict) -> str:
     return item.get("created_at") or item.get("submitted_at") or ""
+
+
+def _owner_blocks(found, failures) -> bool:
+    if found and found[1] is Verdict.BLOCK:
+        return True
+    return any(kind == "unparseable" for kind, _detail in failures)
+
+
+def _owner_read(item: dict, head: str, head_committed_at: str | None):
+    """BLOCK uses the later of updated_at and created_at. A PASS keeps created_at."""
+    body = item.get("body") or ""
+    created = _stamp(item)
+    updated = item.get("updated_at") or ""
+    later = updated if updated > created else created
+    if later and later != created:
+        found, failures = _owner_comment(body, head, later, head_committed_at)
+        if _owner_blocks(found, failures):
+            return found, failures, later
+    found, failures = _owner_comment(body, head, created, head_committed_at)
+    return found, failures, created
 
 
 def _login(item: dict) -> str:
@@ -493,9 +563,7 @@ def evaluate(
         if login == OWNER_LOGIN:
             if not _owner_allowed(item):
                 continue
-            found, failures = _owner_comment(
-                body, head, _stamp(item), head_committed_at
-            )
+            found, failures, stamp = _owner_read(item, head, head_committed_at)
             for kind, detail in failures:
                 if kind == "unparseable":
                     unparseable.append(detail)
@@ -503,7 +571,7 @@ def evaluate(
                     not_first = True
             if found:
                 role, verdict, _sha = found
-                consider(role, _stamp(item), int(item.get("id") or 0), verdict)
+                consider(role, stamp, int(item.get("id") or 0), verdict)
             continue
         if login not in {CURSOR_LOGIN, DITTO_LOGIN}:
             continue

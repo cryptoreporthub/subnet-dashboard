@@ -40,6 +40,11 @@ def test_exit_124_with_only_passes_is_a_pass():
     assert _run("2 passed, 1 warning in 3.10s", 124) == 0
 
 
+def test_exit_124_with_zero_passed_is_not_a_pass():
+    assert _run("0 passed in 0.01s", 124) == 124
+    assert _run("10 passed in 0.01s", 124) == 0
+
+
 def test_exit_124_with_failed_and_passed_is_not_a_pass():
     assert _run("1 failed, 2 passed in 3.10s", 124) == 124
 
