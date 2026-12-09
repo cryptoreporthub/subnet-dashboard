@@ -155,6 +155,17 @@ def test_owner_leading_block_carries_both_roles_then_notes():
     assert result.verdicts["gemini"] == "PASS-WITH-NITS"
 
 
+def test_same_role_line_2_does_not_overwrite_line_1_block():
+    items = passes()
+    items[0] = comment(
+        f"REPLIT: BLOCK @ {HEAD}\nREPLIT: PASS @ {HEAD}",
+        id=1,
+    )
+    result = RC.evaluate(items, HEAD, head_committed_at=HEAD_AT)
+    assert result.verdicts["replit"] == "BLOCK"
+    assert result.conclusion != "success"
+
+
 def test_pass_at_an_older_commit_does_not_count():
     items = passes()
     items[2] = review(body=f"VERDICT: PASS @ {OLD}", commit_id=OLD, id=3)
@@ -537,7 +548,10 @@ def test_dry_run_prints_a_row_and_refuses_writes(capsys):
                 "base": {"ref": "main"},
             }
         if path.endswith("/comments?per_page=100"):
-            return [comment(f"REPLIT: PASS @ {HEAD}")]
+            return [
+                comment(f"REPLIT: PASS @ {HEAD}", id=1),
+                comment("GEMINI: looks good", id=2, created_at="2026-12-08T13:00:00Z"),
+            ]
         if path.endswith("/reviews?per_page=100"):
             return []
         if path.endswith("/check-suites?per_page=100"):
@@ -551,7 +565,7 @@ def test_dry_run_prints_a_row_and_refuses_writes(capsys):
     assert "\n5\t" in out
     assert "in_progress" in out
     assert "waiting on: gemini" in out
-    assert "gate unparseable-owner=0" in out
+    assert "gate unparseable-owner=1" in out
     assert "# role=replit " in out
     assert RC.main(["--pr", "5"], fetch=fetch) == 2
     assert RC.main(["--dry-run", "--pr", "5", "--all-open"], fetch=fetch) == 2

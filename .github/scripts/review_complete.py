@@ -448,6 +448,7 @@ def _owner_read(
         slots.append(1)
     found: dict[str, Verdict] = {}
     edited_pass: set[str] = set()
+    first_role: str | None = None
     for index in slots:
         if index >= len(raw_lines) or _hidden(index, regions, comments):
             continue
@@ -455,6 +456,10 @@ def _owner_read(
         if parsed is None:
             continue
         role, verdict = parsed
+        if index == 0:
+            first_role = role
+        elif role == first_role:
+            continue
         if verdict in {Verdict.PASS, Verdict.PASS_WITH_NITS} and _edited(item):
             edited_pass.add(role)
             continue
@@ -925,6 +930,7 @@ def format_report(rows: list[dict]) -> tuple[str, int]:
     no_ditto = 0
     counts = {"success": 0, "failure": 0, "in_progress": 0}
     nits = 0
+    unparseable_owner = 0
     role_counts = {
         role: {
             "pass": 0,
@@ -960,6 +966,8 @@ def format_report(rows: list[dict]) -> tuple[str, int]:
             reason = info.get("pending_reason")
             if reason in PENDING_REASONS:
                 bucket[reason] += 1
+            if role in {"replit", "gemini"} and reason == "unparseable":
+                unparseable_owner += 1
             if info.get("fallback_pass"):
                 bucket["fallback_pass"] += 1
             stats = (result.compliance or {}).get(role) or {}
@@ -995,7 +1003,7 @@ def format_report(rows: list[dict]) -> tuple[str, int]:
     lines.append(
         f"# waiting_on_gemini_in_title={waiting_gemini} no_ditto_verdict={no_ditto}"
     )
-    lines.append("# gate unparseable-owner=0")
+    lines.append(f"# gate unparseable-owner={unparseable_owner}")
     lines.append(f"# all_four_pass={all_four}/{total} ({percent}%)")
     lines.append(f"# pass_with_nits={nits}")
     for role in ROLES:
@@ -1017,7 +1025,7 @@ def format_report(rows: list[dict]) -> tuple[str, int]:
         lines.append(
             f"# compliance={role} strict={strict} named={named} ratio={ratio}"
         )
-    return "\n".join(lines) + "\n", 0
+    return "\n".join(lines) + "\n", unparseable_owner
 
 
 def main(argv: list[str] | None = None, fetch=None) -> int:
