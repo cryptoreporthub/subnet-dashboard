@@ -112,10 +112,11 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   `REPLIT: PASS|PASS-WITH-NITS|BLOCK @ <40-hex head sha>` or the same with
   `GEMINI:`. No bold, no backticks, no list marker, and no prefix text, then a
   blank line. A `PASS` counts only when the comment was created after the head.
-  A `BLOCK` may name a 7 to 40 hex prefix of that head. Any other `REPLIT:` or
-  `GEMINI:` line that names this head, or has no SHA and was posted after the
-  head, counts as `BLOCK`. A line about a different commit is ignored. Never
-  start a non-verdict line with `REPLIT:` or `GEMINI:` in any letter case.
+  A `BLOCK` may name a 7 to 40 hex prefix of that head. A line whose `@` slot
+  names a different commit is ignored. Any other `REPLIT:` or `GEMINI:` line
+  that names this head, or has no slot SHA and was posted after the head,
+  counts as `BLOCK`. Never start a non-verdict line with `REPLIT:` or `GEMINI:`
+  in any letter case.
 
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was

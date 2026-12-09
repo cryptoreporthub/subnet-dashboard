@@ -372,3 +372,11 @@
 
 - STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 12 on `cursor/review-complete-units-0-1-1a12`. The CommonMark parser is gone (`markdown-it-py` removed; `PyYAML==6.0.4` pinned). A PASS counts only from an exact line in the header slot. Owner verdicts come only from issue comments. Timestamps compare as UTC instants. A newer no-verdict Cursor or Ditto review keeps an earlier BLOCK. Cursor fallback PASS is a balanced-backtick line with no raw `<` above it, reported separately. Not merged.
 - Dry run `--merged-since 2026-11-20` (35) and `--all-open` (23): every Cursor PASS is a header-slot line (merged 1627) or a qualifying backtick fallback (25). #1693 at `20763eec` is cursor pending (`<details>` sits above the line). 1632, 1677, and 1680 are fallback PASS. 1682 stays cursor BLOCK (`do not merge`). 1522 stays BLOCK after a later no-verdict review.
+
+## 2026-12-09 — PR #1693 fix round 13 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 13 on `cursor/review-complete-units-0-1-1a12`. A PASS stays exact upper case. A BLOCK is a loose whole word after wrappers come off. Leading `CURSOR_AUTOMATION_ID` lines are skipped as a run. The backtick fallback counted as PASS only as the last VERDICT line above a tag footer. Not merged.
+
+## 2026-12-09 — PR #1693 fix round 14 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 14 on `cursor/review-complete-units-0-1-1a12`. A slot SHA that names another commit is ignored. Head time is min(committer date, earliest check-suite `created_at`). BLOCK normalisation is NFKC plus format-character strip. A backtick fallback never sets Cursor PASS. Disguise tests write every format character as a Python `\u` escape. Not merged.

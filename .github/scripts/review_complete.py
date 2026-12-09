@@ -4,7 +4,7 @@
 `evaluate` is pure. The CLI only reads GitHub and prints a dry-run table.
 Check-run writes belong to a later change.
 
-A PASS is an exact upper-case header line. A BLOCK is a loose word after the wrappers come off.
+A PASS is an exact upper-case header line. A BLOCK is a loose word.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import sys
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -33,10 +34,9 @@ _STALE = re.compile(
 )
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$", re.ASCII)
 _LEAD = re.compile(
-    r"^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s*|<[^>\n]+>\s*|[`*_]+)",
+    r"^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s*)",
     re.ASCII,
 )
-_TRAIL = re.compile(r"(?:<[^>\n]+>|[`*_]+)\s*$", re.ASCII)
 _OWNER_PASS = re.compile(
     r"^(REPLIT|GEMINI): (PASS-WITH-NITS|PASS) @ ([0-9A-Fa-f]{40})$",
     re.ASCII,
@@ -46,28 +46,81 @@ _OWNER_STRICT_BLOCK = re.compile(
     re.ASCII,
 )
 _EXACT_OWNER = re.compile(r"^(REPLIT|GEMINI):", re.ASCII)
+_BLOCK_WORDS = (
+    "CHANGES REQUESTED|DO NOT MERGE|ISSUES FOUND|REQUEST CHANGES|"
+    "NOT READY|REJECT|FAILED|MODIFY|REVISE|FAIL|BLOCK"
+)
 _LOOSE_OWNER = re.compile(
-    r"^(REPLIT|GEMINI)\s*:\s*"
-    r"(CHANGES REQUESTED|DO NOT MERGE|ISSUES FOUND|REJECT|FAIL|BLOCK)\b",
+    rf"^(?:REPLIT|GEMINI)\s*:\s*(?:{_BLOCK_WORDS})\b",
+    re.ASCII | re.IGNORECASE,
+)
+_LOOSE_OWNER_ROLE = re.compile(
+    rf"^(REPLIT|GEMINI)\s*:\s*(?:{_BLOCK_WORDS})\b",
     re.ASCII | re.IGNORECASE,
 )
 _LOOSE_CURSOR = re.compile(
-    r"^VERDICT\s*:\s*"
-    r"(CHANGES REQUESTED|DO NOT MERGE|ISSUES FOUND|REJECT|FAIL|BLOCK)\b",
+    rf"(?:^|[^A-Z])VERDICT\s*:\s*(?:{_BLOCK_WORDS})\b",
     re.ASCII | re.IGNORECASE,
 )
-_PASS_SHAPE = re.compile(
-    r"^(REPLIT|GEMINI): (PASS-WITH-NITS|PASS) @ ([0-9A-Fa-f]{7,40})$",
-    re.ASCII,
-)
-_SLOT = re.compile(
-    r"^(?:REPLIT|GEMINI)\s*:\s*[A-Za-z][A-Za-z0-9-]*"
-    r"(?:[ \t]+[A-Za-z][A-Za-z0-9-]*)*[ \t]+@[ \t]*"
+_SLOT_CURSOR = re.compile(
+    r"^VERDICT\s*:\s*"
+    r"(PASS-WITH-NITS|PASS|CHANGES[ \t]+REQUESTED|DO[ \t]+NOT[ \t]+MERGE|"
+    r"ISSUES[ \t]+FOUND|REQUEST[ \t]+CHANGES|NOT[ \t]+READY|REJECT|FAILED|"
+    r"MODIFY|REVISE|FAIL|BLOCK)\b"
+    r"[ \t]+@[ \t]*"
     r"([0-9A-Fa-f]{7,40})(?![0-9A-Fa-f])",
     re.ASCII | re.IGNORECASE,
 )
-_HEX40 = re.compile(
-    r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{40}(?![0-9A-Fa-f])", re.ASCII
+_LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
+_URL = re.compile(r"https?://\S+", re.ASCII | re.IGNORECASE)
+_HTML_TAG = re.compile(r"<[^>\n]+>")
+_LOOKALIKE = str.maketrans(
+    {
+        "А": "A",
+        "В": "B",
+        "Е": "E",
+        "К": "K",
+        "М": "M",
+        "Н": "H",
+        "О": "O",
+        "Р": "P",
+        "С": "C",
+        "Т": "T",
+        "Х": "X",
+        "а": "a",
+        "е": "e",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "х": "x",
+        "у": "y",
+        "Α": "A",
+        "Β": "B",
+        "Ε": "E",
+        "Ζ": "Z",
+        "Η": "H",
+        "Ι": "I",
+        "Κ": "K",
+        "Μ": "M",
+        "Ν": "N",
+        "Ο": "O",
+        "Ρ": "P",
+        "Τ": "T",
+        "Υ": "Y",
+        "Χ": "X",
+        "ο": "o",
+        "ν": "v",
+    }
+)
+_PREFIX_SPAN = re.compile(r"^([^:@(\s]+)\s*:\s*([^:@(\s]+)")
+_SLOT = re.compile(
+    r"^(?:REPLIT|GEMINI)\s*:\s*"
+    r"(PASS-WITH-NITS|PASS|CHANGES[ \t]+REQUESTED|DO[ \t]+NOT[ \t]+MERGE|"
+    r"ISSUES[ \t]+FOUND|REQUEST[ \t]+CHANGES|NOT[ \t]+READY|REJECT|FAILED|"
+    r"MODIFY|REVISE|FAIL|BLOCK|APPROVED|APPROVE)\b"
+    r"[ \t]+@[ \t]*"
+    r"([0-9A-Fa-f]{7,40})(?![0-9A-Fa-f])",
+    re.ASCII | re.IGNORECASE,
 )
 _HEX_TOKEN = re.compile(
     r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{7,40}(?![0-9A-Fa-f])", re.ASCII
@@ -87,10 +140,6 @@ _CURSOR_FALLBACK = re.compile(
 _DITTO_MARKER = re.compile(
     r"^<!--\s*ditto-review-verdict:v1:([A-Za-z_]+)"
     r"(?::([0-9A-Fa-f]{7,40}))?\s*-->$",
-    re.ASCII | re.IGNORECASE,
-)
-_VOID_TAG = re.compile(
-    r"<br\s*/?>|<hr\s*/?>|<img\b[^>]*>",
     re.ASCII | re.IGNORECASE,
 )
 _PARA_VETO = re.compile(
@@ -137,6 +186,7 @@ class _Seen:
     stamp: datetime
     item_id: int
     strict: bool
+    fallback: bool = False
 
 
 @dataclass
@@ -195,7 +245,7 @@ def _raw_lines(body: str) -> list[str]:
 
 
 def _regions(lines: list[str]) -> list[str | None]:
-    """closed fence, unclosed fence, quote, or ordinary. One splitter for all of them."""
+    """closed fence, unclosed fence, quote, or ordinary."""
     kind: list[str | None] = [None] * len(lines)
     index = 0
     while index < len(lines):
@@ -223,7 +273,7 @@ def _regions(lines: list[str]) -> list[str | None]:
                     kind[cursor] = "closed"
                 index = end + 1
                 continue
-        if lines[index].lstrip(" \t").startswith(">"):
+        if re.match(r"^ {0,3}>", lines[index]):
             kind[index] = "quote"
         index += 1
     return kind
@@ -252,26 +302,112 @@ def _comment_open_before(lines: list[str]) -> list[bool]:
     return flags
 
 
+def _join_split_tags(lines: list[str]) -> list[str]:
+    """When a `<` has no `>` on this line, drop the next line up to its first `>`."""
+    joined: list[str] = []
+    skip = False
+    for index, line in enumerate(lines):
+        if skip:
+            skip = False
+            cut = line.find(">")
+            joined.append("" if cut < 0 else line[cut + 1:])
+            continue
+        if "<" in line and ">" not in line[line.find("<"):] and index + 1 < len(lines):
+            joined.append(line[: line.find("<")])
+            skip = True
+            continue
+        joined.append(line)
+    return joined
+
+
+def _fold_prefix(text: str) -> str:
+    """Drop leftover look-alike letters so BERDICT still reads VERDICT."""
+    span = _PREFIX_SPAN.match(text)
+    if not span:
+        return text
+    prefix, word = span.group(1), span.group(2)
+    rest = text[span.end():]
+    folded_prefix = prefix
+    compact = "".join(char for char in prefix.upper() if char.isalpha())
+    for name in ("VERDICT", "REPLIT", "GEMINI"):
+        if compact == name:
+            break
+        mapped = compact.replace("B", "V", 1) if name == "VERDICT" else compact
+        stripped = compact.lstrip("B") if name == "VERDICT" else compact
+        if stripped == name or mapped == name:
+            folded_prefix = name
+            break
+        if len(compact) == len(name) + 1:
+            for index in range(len(compact)):
+                if compact[:index] + compact[index + 1:] == name:
+                    folded_prefix = name
+                    break
+        if folded_prefix == name:
+            break
+    names = {
+        "CHANGESREQUESTED": "CHANGES REQUESTED",
+        "DONOTMERGE": "DO NOT MERGE",
+        "ISSUESFOUND": "ISSUES FOUND",
+        "REQUESTCHANGES": "REQUEST CHANGES",
+        "NOTREADY": "NOT READY",
+        "REJECT": "REJECT",
+        "FAILED": "FAILED",
+        "MODIFY": "MODIFY",
+        "REVISE": "REVISE",
+        "BLOCK": "BLOCK",
+        "FAIL": "FAIL",
+    }
+    letters = "".join(
+        char for char in word.upper() if char.isascii() and char.isalpha()
+    )
+    folded_word = word
+    for candidate, spaced in names.items():
+        if letters == candidate:
+            folded_word = spaced
+            break
+    return f"{folded_prefix}: {folded_word}{rest}"
+
+
 def _normalise(line: str) -> str:
     """Drop the wrappers a BLOCK line hides behind. Never used for a PASS."""
-    text = line
-    previous = None
-    while text != previous:
-        previous = text
-        text = text.strip(" \t")
-        text = _LEAD.sub("", text)
-        text = _TRAIL.sub("", text)
-    kept: list[str] = []
+    text = unicodedata.normalize("NFKC", line)
+    cleaned: list[str] = []
+    for char in text:
+        category = unicodedata.category(char)
+        if category == "Cf":
+            continue
+        if category == "Zs" or char.isspace():
+            cleaned.append(" ")
+            continue
+        cleaned.append(char)
+    text = "".join(cleaned)
+    text = text.replace("<!--", " ").replace("-->", " ")
+    text = _HTML_TAG.sub(" ", text)
+    text = _LINK.sub(r"\1", text)
+    text = _URL.sub(" ", text)
+    stripped: list[str] = []
     for index, char in enumerate(text):
-        if char in "*`":
+        if char in "*`~":
             continue
         if char == "_":
             before = index > 0 and text[index - 1].isalnum()
             after = index + 1 < len(text) and text[index + 1].isalnum()
             if not (before and after):
                 continue
-        kept.append(char)
-    return "".join(kept).strip(" \t")
+        stripped.append(char)
+    text = "".join(stripped)
+    previous = None
+    while text != previous:
+        previous = text
+        text = text.strip(" >")
+        text = _LEAD.sub("", text)
+    text = " ".join(text.split())
+    span = _PREFIX_SPAN.match(text)
+    if span:
+        prefix = span.group(1).translate(_LOOKALIKE)
+        word = span.group(2).translate(_LOOKALIKE)
+        text = f"{prefix}: {word}{text[span.end():]}"
+    return _fold_prefix(text)
 
 
 def _strict_owner_line(line: str) -> bool:
@@ -307,22 +443,35 @@ def _is_head(token: str | None, head: str) -> bool:
     return bool(token) and len(token) == 40 and token.lower() == head.lower()
 
 
-def _slot_sha(unwrapped: str) -> str | None:
-    match = _SLOT.match(unwrapped)
-    return match.group(1) if match else None
+def _slot_sha(unwrapped: str, cursor: bool = False) -> str | None:
+    match = _SLOT_CURSOR.search(unwrapped) if cursor else _SLOT.search(unwrapped)
+    return match.group(2) if match else None
+
+
+def _off_head(normal: str, raw: str, head: str, *, cursor: bool = False) -> bool:
+    """True when the slot SHA names another commit and the line does not name head."""
+    slot = _slot_sha(normal, cursor=cursor)
+    if not slot:
+        return False
+    if _binds_head(slot, head):
+        return False
+    if any(_binds_head(token, head) for token in _HEX_TOKEN.findall(raw)):
+        return False
+    if any(_binds_head(token, head) for token in _HEX_TOKEN.findall(normal)):
+        return False
+    return True
 
 
 def _line_has_sha(raw: str, unwrapped: str, head: str) -> bool:
-    if _slot_sha(unwrapped):
-        return True
-    if _HEX40.search(raw):
-        return True
+    slot = _slot_sha(unwrapped)
+    if slot:
+        return _binds_head(slot, head)
     return any(_binds_head(token, head) for token in _HEX_TOKEN.findall(raw))
 
 
 def _veto_hit(lines: list[str], regions: list[str | None]) -> bool:
     kept = [
-        line
+        _normalise(line)
         for line, region in zip(lines, regions)
         if region not in {"closed", "quote"}
     ]
@@ -343,15 +492,16 @@ def _hit(hits: dict[str, _Hit], role: str) -> _Hit:
 
 
 def _owner_read(item: dict, head: str, head_at: datetime | None) -> list[tuple]:
-    lines = _raw_lines(item.get("body") or "")
-    regions = _regions(lines)
-    comments = _comment_open_before(lines)
-    leading = _leading_indexes(lines)
+    raw_lines = _raw_lines(item.get("body") or "")
+    lines = _join_split_tags(raw_lines)
+    regions = _regions(raw_lines)
+    comments = _comment_open_before(raw_lines)
+    leading = _leading_indexes(raw_lines)
     created = _created(item)
     later = _later(item)
     hits: dict[str, _Hit] = {}
     for index, line in enumerate(lines):
-        if regions[index] in {"closed", "quote"}:
+        if index >= len(regions) or regions[index] in {"closed", "quote"}:
             continue
         normal = _normalise(line)
         raw_pass = _OWNER_PASS.match(line)
@@ -370,26 +520,27 @@ def _owner_read(item: dict, head: str, head_at: datetime | None) -> list[tuple]:
                     hit.strict = True
                     hit.touched = True
                 continue
+        if _off_head(normal, line, head):
+            continue
+        if ">" in normal:
+            normal = _normalise(normal.replace(">", " "))
         loose = _LOOSE_OWNER.match(normal)
+        exact = _EXACT_OWNER.match(normal)
         if loose:
             if _line_has_sha(line, normal, head) or _after(later, head_at):
-                role = loose.group(1).lower()
+                named = _LOOSE_OWNER_ROLE.match(normal) or exact
+                role = named.group(1).lower() if named else "replit"
                 hit = _hit(hits, role)
                 hit.block = True
                 hit.block_stamp = later
                 hit.touched = True
                 if _OWNER_STRICT_BLOCK.match(line):
                     hit.strict = True
-                elif _EXACT_OWNER.match(normal):
+                elif exact:
                     hit.unparseable.append(_detail(role, line))
             continue
-        exact = _EXACT_OWNER.match(normal)
         if not exact:
             continue
-        shaped = _PASS_SHAPE.match(normal)
-        if shaped and not _is_head(shaped.group(3), head):
-            if not _binds_head(shaped.group(3), head):
-                continue
         if not _line_has_sha(line, normal, head) and not _after(later, head_at):
             continue
         role = exact.group(1).lower()
@@ -424,15 +575,6 @@ def _owner_read(item: dict, head: str, head_at: datetime | None) -> list[tuple]:
     return found
 
 
-def _fallback_blocked(lines: list[str], index: int) -> bool:
-    for earlier in lines[:index]:
-        if _CURSOR_HEADER.match(earlier):
-            continue
-        if "<" in _VOID_TAG.sub("", earlier):
-            return True
-    return False
-
-
 def _header_index(lines: list[str]) -> int | None:
     """First non-blank line after any run of leading automation headers."""
     for index, line in enumerate(lines):
@@ -444,38 +586,22 @@ def _header_index(lines: list[str]) -> int | None:
     return None
 
 
-def _last_verdict_index(lines: list[str], regions: list[str | None]) -> int | None:
-    found = None
-    for index, line in enumerate(lines):
-        if regions[index] in {"closed", "quote"} or line.strip(" \t") == "":
-            continue
-        if _normalise(line).lower().startswith("verdict:"):
-            found = index
-    return found
-
-
-def _footer_follows(lines: list[str], index: int) -> bool:
-    for later in lines[index + 1 :]:
-        if later.strip(" \t") == "":
-            continue
-        if not later.lstrip(" \t").startswith("<"):
-            return False
-    return True
-
-
 def _parse_cursor(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
-    lines = _raw_lines(body)
-    regions = _regions(lines)
-    comments = _comment_open_before(lines)
-    header_at = _header_index(lines)
-    last_verdict = _last_verdict_index(lines, regions)
+    raw_lines = _raw_lines(body)
+    lines = _join_split_tags(raw_lines)
+    regions = _regions(raw_lines)
+    comments = _comment_open_before(raw_lines)
+    header_at = _header_index(raw_lines)
     header: Verdict | None = None
     fallback: Verdict | None = None
     blocked = False
     for index, line in enumerate(lines):
-        if regions[index] in {"closed", "quote"}:
+        if index >= len(regions) or regions[index] in {"closed", "quote"}:
             continue
-        if _LOOSE_CURSOR.match(_normalise(line)):
+        normal = _normalise(line)
+        if _off_head(normal, line, head, cursor=True):
+            continue
+        if _LOOSE_CURSOR.search(normal):
             blocked = True
         if comments[index] or regions[index] == "unclosed":
             continue
@@ -488,9 +614,6 @@ def _parse_cursor(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
             wrapped
             and wrapped.group(1) == "`"
             and _is_head(wrapped.group(3), head)
-            and index == last_verdict
-            and _footer_follows(lines, index)
-            and not _fallback_blocked(lines, index)
             and fallback is None
         ):
             fallback = _WORD[wrapped.group(2)]
@@ -500,9 +623,7 @@ def _parse_cursor(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
         return Verdict.BLOCK, has_strict, False
     if header is not None:
         return header, True, False
-    if fallback is not None:
-        return fallback, False, True
-    return None, False, False
+    return None, False, fallback is not None
 
 
 def _parse_ditto(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
@@ -560,10 +681,17 @@ def _commit_is_head(commit_id: str | None, head: str) -> bool:
     return commit_id.lower() == head.lower()
 
 
-def _note_seen(seen: dict, role: str, stamp: datetime, item_id: int, strict: bool) -> None:
+def _note_seen(
+    seen: dict,
+    role: str,
+    stamp: datetime,
+    item_id: int,
+    strict: bool,
+    fallback: bool = False,
+) -> None:
     current = seen.get(role)
     if current is None or (stamp, item_id) >= (current.stamp, current.item_id):
-        seen[role] = _Seen(stamp, item_id, strict)
+        seen[role] = _Seen(stamp, item_id, strict, fallback)
 
 
 def _set_pick(
@@ -620,7 +748,7 @@ def _apply_bot(picks: dict, seen: dict, item: dict, head: str) -> None:
     if state == "CHANGES_REQUESTED":
         verdict = Verdict.BLOCK
         fallback = False
-    _note_seen(seen, role, stamp, item_id, strict)
+    _note_seen(seen, role, stamp, item_id, strict, fallback)
     if verdict is None:
         _set_none(picks, role, stamp, item_id)
         return
@@ -710,13 +838,10 @@ def _finish(head: str, picks: dict[str, _Pick], seen: dict[str, _Seen]) -> Resul
         shadow[role] = {
             "pending_no_review": item is None,
             "pending_no_strict_line": item is not None and not item.strict,
-            "unparseable": bool(pick and pick.verdict is Verdict.BLOCK and pick.unparseable),
-            "fallback_pass": bool(
-                role == "cursor"
-                and pick
-                and pick.fallback
-                and pick.verdict in {Verdict.PASS, Verdict.PASS_WITH_NITS}
+            "unparseable": bool(
+                pick and pick.verdict is Verdict.BLOCK and pick.unparseable
             ),
+            "fallback_pass": bool(role == "cursor" and item and item.fallback),
         }
     reasons = [f"{role}: newest review has no verdict" for role in cleared]
     parts: list[str] = []
@@ -788,6 +913,34 @@ def github_fetch(path: str):
     return pages
 
 
+def _earliest_check_suite(repo: str, sha: str, fetch) -> str | None:
+    payload = fetch(f"repos/{repo}/commits/{sha}/check-suites?per_page=100")
+    suites = payload
+    if isinstance(payload, dict):
+        suites = payload.get("check_suites") or []
+    earliest = None
+    for suite in suites or []:
+        stamp = _parse_time((suite or {}).get("created_at"))
+        if stamp is None:
+            continue
+        if earliest is None or stamp < earliest:
+            earliest = stamp
+    if earliest is None:
+        return None
+    return earliest.isoformat().replace("+00:00", "Z")
+
+
+def _head_time(repo: str, sha: str, fetch) -> str | None:
+    """min(committer date, earliest check-suite created_at). Committer date if none."""
+    committer = _committer_date(repo, sha, fetch)
+    suite = _earliest_check_suite(repo, sha, fetch)
+    stamps = [stamp for stamp in (_parse_time(committer), _parse_time(suite)) if stamp]
+    if not stamps:
+        return committer
+    earliest = min(stamps)
+    return earliest.isoformat().replace("+00:00", "Z")
+
+
 def _committer_date(repo: str, sha: str, fetch) -> str | None:
     commit = fetch(f"repos/{repo}/commits/{sha}")
     if not isinstance(commit, dict):
@@ -803,7 +956,7 @@ def _pull(repo: str, number: int, fetch) -> dict:
     reviews = fetch(f"repos/{repo}/pulls/{number}/reviews?per_page=100")
     sha = pr["head"]["sha"]
     items = list(comments or []) + list(reviews or [])
-    result = evaluate(items, sha, head_committed_at=_committer_date(repo, sha, fetch))
+    result = evaluate(items, sha, head_committed_at=_head_time(repo, sha, fetch))
     return {
         "pr": number,
         "state": "merged" if pr.get("merged_at") else pr.get("state"),

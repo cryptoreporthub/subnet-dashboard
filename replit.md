@@ -51,4 +51,4 @@ Line 1 of every Replit PR review comment is exactly `REPLIT: PASS|PASS-WITH-NITS
 
 `<VERDICT>` is `PASS`, `PASS-WITH-NITS`, or `BLOCK`. Use the 40-character head SHA you actually reviewed, not an older commit and not the merge commit. A `BLOCK` may use a 7 to 40 hex prefix of that head.
 
-Every `REPLIT:` or `GEMINI:` line that names this head, or has no SHA and was posted after that head, is read. Any that is not a strict `PASS` or `PASS-WITH-NITS` on that leading line counts as `BLOCK`. A line about a different commit is ignored. Never start a non-verdict line with `REPLIT:` or `GEMINI:` in any letter case.
+Every `REPLIT:` or `GEMINI:` line whose `@` slot names this head, or that has no slot SHA and was posted after that head, is read. Any that is not a strict `PASS` or `PASS-WITH-NITS` on that leading line counts as `BLOCK`. A line whose `@` slot names a different commit is ignored. Never start a non-verdict line with `REPLIT:` or `GEMINI:` in any letter case.
