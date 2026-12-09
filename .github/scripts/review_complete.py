@@ -4,7 +4,7 @@
 `evaluate` is pure. The CLI only reads GitHub and prints a dry-run table.
 Check-run writes belong to a later change.
 
-A PASS is an exact header line. A BLOCK is a structural line. Prose is not a verdict.
+A PASS is an exact upper-case header line. A BLOCK is a loose word after the wrappers come off.
 """
 
 from __future__ import annotations
@@ -32,18 +32,33 @@ _STALE = re.compile(
     r"\A\s*<details>\s*<summary>Stale comment</summary>", re.DOTALL
 )
 _FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$", re.ASCII)
-_WRAP = re.compile(
-    r"^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+|[`*_]+)*",
+_LEAD = re.compile(
+    r"^(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s*|<[^>\n]+>\s*|[`*_]+)",
     re.ASCII,
 )
-_OWNER_ROLE = re.compile(r"^(REPLIT|GEMINI)\s*:", re.ASCII | re.IGNORECASE)
+_TRAIL = re.compile(r"(?:<[^>\n]+>|[`*_]+)\s*$", re.ASCII)
 _OWNER_PASS = re.compile(
     r"^(REPLIT|GEMINI): (PASS-WITH-NITS|PASS) @ ([0-9A-Fa-f]{40})$",
+    re.ASCII,
+)
+_OWNER_STRICT_BLOCK = re.compile(
+    r"^(REPLIT|GEMINI):\s*BLOCK\s*@\s*([0-9A-Fa-f]{7,40})$",
+    re.ASCII,
+)
+_EXACT_OWNER = re.compile(r"^(REPLIT|GEMINI):", re.ASCII)
+_LOOSE_OWNER = re.compile(
+    r"^(REPLIT|GEMINI)\s*:\s*"
+    r"(CHANGES REQUESTED|DO NOT MERGE|ISSUES FOUND|REJECT|FAIL|BLOCK)\b",
     re.ASCII | re.IGNORECASE,
 )
-_OWNER_BLOCK = re.compile(
-    r"^(REPLIT|GEMINI):\s*BLOCK\s*@\s*([0-9A-Fa-f]{7,40})$",
+_LOOSE_CURSOR = re.compile(
+    r"^VERDICT\s*:\s*"
+    r"(CHANGES REQUESTED|DO NOT MERGE|ISSUES FOUND|REJECT|FAIL|BLOCK)\b",
     re.ASCII | re.IGNORECASE,
+)
+_PASS_SHAPE = re.compile(
+    r"^(REPLIT|GEMINI): (PASS-WITH-NITS|PASS) @ ([0-9A-Fa-f]{7,40})$",
+    re.ASCII,
 )
 _SLOT = re.compile(
     r"^(?:REPLIT|GEMINI)\s*:\s*[A-Za-z][A-Za-z0-9-]*"
@@ -63,21 +78,11 @@ _CURSOR_HEADER = re.compile(
 )
 _CURSOR_PASS = re.compile(
     r"^VERDICT: (PASS-WITH-NITS|PASS) @ ([0-9A-Fa-f]{40})$",
-    re.ASCII | re.IGNORECASE,
+    re.ASCII,
 )
 _CURSOR_FALLBACK = re.compile(
-    r"^(`?)VERDICT: (PASS-WITH-NITS|PASS|BLOCK) @ ([0-9A-Fa-f]{40})\1$",
-    re.ASCII | re.IGNORECASE,
-)
-_CURSOR_BLOCK = re.compile(
-    r"^(`?)VERDICT:\s*"
-    r"(CHANGES REQUESTED|DO NOT MERGE|ISSUES FOUND|REJECT|FAIL|BLOCK)\b"
-    r"(.*)\1$",
-    re.ASCII | re.IGNORECASE,
-)
-_BLOCK_SLOT = re.compile(
-    r"^[ \t]*(?:\([^)]*\))?[ \t]*(?:@[ \t]*([0-9A-Fa-f]{7,40})(?![0-9A-Fa-f]))?",
-    re.ASCII | re.IGNORECASE,
+    r"^(`?)VERDICT: (PASS-WITH-NITS|PASS) @ ([0-9A-Fa-f]{40})\1$",
+    re.ASCII,
 )
 _DITTO_MARKER = re.compile(
     r"^<!--\s*ditto-review-verdict:v1:([A-Za-z_]+)"
@@ -247,7 +252,34 @@ def _comment_open_before(lines: list[str]) -> list[bool]:
     return flags
 
 
+def _normalise(line: str) -> str:
+    """Drop the wrappers a BLOCK line hides behind. Never used for a PASS."""
+    text = line
+    previous = None
+    while text != previous:
+        previous = text
+        text = text.strip(" \t")
+        text = _LEAD.sub("", text)
+        text = _TRAIL.sub("", text)
+    kept: list[str] = []
+    for index, char in enumerate(text):
+        if char in "*`":
+            continue
+        if char == "_":
+            before = index > 0 and text[index - 1].isalnum()
+            after = index + 1 < len(text) and text[index + 1].isalnum()
+            if not (before and after):
+                continue
+        kept.append(char)
+    return "".join(kept).strip(" \t")
+
+
+def _strict_owner_line(line: str) -> bool:
+    return bool(_OWNER_PASS.match(line) or _OWNER_STRICT_BLOCK.match(line))
+
+
 def _leading_indexes(lines: list[str]) -> set[int]:
+    """Strict owner lines at the top. A blank or any other line ends the block."""
     indexes: set[int] = set()
     started = False
     for index, line in enumerate(lines):
@@ -255,6 +287,8 @@ def _leading_indexes(lines: list[str]) -> set[int]:
             if started:
                 break
             continue
+        if not _strict_owner_line(line):
+            break
         started = True
         indexes.add(index)
     return indexes
@@ -276,18 +310,6 @@ def _is_head(token: str | None, head: str) -> bool:
 def _slot_sha(unwrapped: str) -> str | None:
     match = _SLOT.match(unwrapped)
     return match.group(1) if match else None
-
-
-def _other_commit(raw: str, unwrapped: str, head: str) -> bool:
-    slot = _slot_sha(unwrapped)
-    named = [slot] if slot else _HEX40.findall(raw)
-    if not named:
-        return False
-    if any(_binds_head(token, head) for token in named):
-        return False
-    if any(_is_head(token, head) for token in _HEX40.findall(raw)):
-        return False
-    return True
 
 
 def _line_has_sha(raw: str, unwrapped: str, head: str) -> bool:
@@ -331,7 +353,7 @@ def _owner_read(item: dict, head: str, head_at: datetime | None) -> list[tuple]:
     for index, line in enumerate(lines):
         if regions[index] in {"closed", "quote"}:
             continue
-        unwrapped = _WRAP.sub("", line).strip()
+        normal = _normalise(line)
         raw_pass = _OWNER_PASS.match(line)
         if raw_pass and _is_head(raw_pass.group(3), head):
             eligible = (
@@ -343,28 +365,34 @@ def _owner_read(item: dict, head: str, head_at: datetime | None) -> list[tuple]:
                 if _after(created, head_at):
                     role = raw_pass.group(1).lower()
                     hit = _hit(hits, role)
-                    hit.pass_verdict = _WORD[raw_pass.group(2).upper()]
+                    hit.pass_verdict = _WORD[raw_pass.group(2)]
                     hit.pass_stamp = created or _EPOCH
                     hit.strict = True
                     hit.touched = True
                 continue
-        raw_block = _OWNER_BLOCK.match(line)
-        if raw_block and _binds_head(raw_block.group(2), head):
-            role = raw_block.group(1).lower()
-            hit = _hit(hits, role)
-            hit.block = True
-            hit.block_stamp = later
-            hit.strict = True
-            hit.touched = True
+        loose = _LOOSE_OWNER.match(normal)
+        if loose:
+            if _line_has_sha(line, normal, head) or _after(later, head_at):
+                role = loose.group(1).lower()
+                hit = _hit(hits, role)
+                hit.block = True
+                hit.block_stamp = later
+                hit.touched = True
+                if _OWNER_STRICT_BLOCK.match(line):
+                    hit.strict = True
+                elif _EXACT_OWNER.match(normal):
+                    hit.unparseable.append(_detail(role, line))
             continue
-        role_match = _OWNER_ROLE.match(unwrapped)
-        if not role_match:
+        exact = _EXACT_OWNER.match(normal)
+        if not exact:
             continue
-        if _other_commit(line, unwrapped, head):
+        shaped = _PASS_SHAPE.match(normal)
+        if shaped and not _is_head(shaped.group(3), head):
+            if not _binds_head(shaped.group(3), head):
+                continue
+        if not _line_has_sha(line, normal, head) and not _after(later, head_at):
             continue
-        if not _line_has_sha(line, unwrapped, head) and not _after(later, head_at):
-            continue
-        role = role_match.group(1).lower()
+        role = exact.group(1).lower()
         hit = _hit(hits, role)
         hit.block = True
         hit.block_stamp = later
@@ -406,24 +434,33 @@ def _fallback_blocked(lines: list[str], index: int) -> bool:
 
 
 def _header_index(lines: list[str]) -> int | None:
-    nonempty = [
-        index for index, line in enumerate(lines) if line.strip(" \t") != ""
-    ]
-    if not nonempty:
-        return None
-    if _CURSOR_HEADER.match(lines[nonempty[0]]):
-        return nonempty[1] if len(nonempty) > 1 else None
-    return nonempty[0]
+    """First non-blank line after any run of leading automation headers."""
+    for index, line in enumerate(lines):
+        if line.strip(" \t") == "":
+            continue
+        if _CURSOR_HEADER.match(line):
+            continue
+        return index
+    return None
 
 
-def _block_slot_counts(rest: str, head: str) -> bool:
-    match = _BLOCK_SLOT.match(rest or "")
-    if not match:
-        return True
-    sha = match.group(1)
-    if not sha:
-        return True
-    return _binds_head(sha, head)
+def _last_verdict_index(lines: list[str], regions: list[str | None]) -> int | None:
+    found = None
+    for index, line in enumerate(lines):
+        if regions[index] in {"closed", "quote"} or line.strip(" \t") == "":
+            continue
+        if _normalise(line).lower().startswith("verdict:"):
+            found = index
+    return found
+
+
+def _footer_follows(lines: list[str], index: int) -> bool:
+    for later in lines[index + 1 :]:
+        if later.strip(" \t") == "":
+            continue
+        if not later.lstrip(" \t").startswith("<"):
+            return False
+    return True
 
 
 def _parse_cursor(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
@@ -431,31 +468,32 @@ def _parse_cursor(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
     regions = _regions(lines)
     comments = _comment_open_before(lines)
     header_at = _header_index(lines)
+    last_verdict = _last_verdict_index(lines, regions)
     header: Verdict | None = None
     fallback: Verdict | None = None
     blocked = False
     for index, line in enumerate(lines):
         if regions[index] in {"closed", "quote"}:
             continue
-        block = _CURSOR_BLOCK.match(line)
-        if block and _block_slot_counts(block.group(3), head):
+        if _LOOSE_CURSOR.match(_normalise(line)):
             blocked = True
         if comments[index] or regions[index] == "unclosed":
             continue
         if index == header_at:
             passed = _CURSOR_PASS.match(line)
             if passed and _is_head(passed.group(2), head):
-                header = _WORD[passed.group(1).upper()]
+                header = _WORD[passed.group(1)]
         wrapped = _CURSOR_FALLBACK.match(line)
         if (
             wrapped
             and wrapped.group(1) == "`"
-            and wrapped.group(2).upper() != "BLOCK"
             and _is_head(wrapped.group(3), head)
+            and index == last_verdict
+            and _footer_follows(lines, index)
             and not _fallback_blocked(lines, index)
             and fallback is None
         ):
-            fallback = _WORD[wrapped.group(2).upper()]
+            fallback = _WORD[wrapped.group(2)]
     veto = _veto_hit(lines, regions)
     has_strict = header is not None or blocked
     if blocked or veto:
