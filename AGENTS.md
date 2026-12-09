@@ -114,10 +114,16 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   blank line. A comment that starts with a blank line has no leading block.
   A `PASS` counts only when the comment was created after the head.
   A `BLOCK` may name a 7 to 40 hex prefix of that head. A line whose `@` slot
-  names a different commit is ignored. Any other `REPLIT:` or `GEMINI:` line
-  that names this head, or has no slot SHA and was posted after the head,
-  counts as `BLOCK`. Never start a non-verdict line with `REPLIT:` or `GEMINI:`
-  in any letter case.
+  names a different commit is ignored, whatever the word after `REPLIT:` or
+  `GEMINI:`. Any other `REPLIT:` or `GEMINI:` line that names this head, or
+  has no slot SHA and was posted after the head, counts as `BLOCK`. A
+  head-matching 7 to 40 hex on a slotless line still binds that line. Never
+  start a non-verdict line with `REPLIT:` or `GEMINI:` in any letter case.
+  Keep verdict lines, and lines that name a role, pure ASCII: an HTML
+  character reference, a non-ASCII character, an ASCII control, or a
+  backslash on the same line as a role name is `BLOCK` (an em dash next to
+  `REPLIT:` is a false `BLOCK`). The evaluator does not decode entities or
+  look-alikes. A `PASS` is exact ASCII on the raw line.
 
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was

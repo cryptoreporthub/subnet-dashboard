@@ -384,3 +384,7 @@
 ## 2026-12-09 — PR #1693 fix round 15 (not merged)
 
 - STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 15 on `cursor/review-complete-units-0-1-1a12`. A lone `<` is not a split-tag opener; join only a real HTML tag when the next line has `>`. BLOCK scans raw and joined lines, and decoded plus encoded character references. Head-bound `CHANGES_REQUESTED` is BLOCK before the stale filter. Owner PASS is raw line 1 only. Paginated check-suite pages are flattened. Not merged.
+
+## 2026-12-09 — PR #1693 fix round 16 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 16 on `cursor/review-complete-units-0-1-1a12`. BLOCK stops decoding (no html.unescape, NFKC, Cf strip, or look-alike map). An odd line (entity, non-ASCII, control, or backslash) blocks from its ASCII skeleton. PASS stays exact ASCII on the raw line. Owner slot SHA is independent of the verdict word. Metric label is `unparseable-owner`. Shadow only. Not merged.

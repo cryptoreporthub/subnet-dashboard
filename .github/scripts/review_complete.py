@@ -11,12 +11,10 @@ from __future__ import annotations
 
 import argparse
 import enum
-import html
 import json
 import re
 import subprocess
 import sys
-import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from urllib.parse import quote
@@ -52,15 +50,15 @@ _BLOCK_WORDS = (
     "NOT READY|REJECT|FAILED|MODIFY|REVISE|FAIL|BLOCK"
 )
 _LOOSE_OWNER = re.compile(
-    rf"^(?:REPLIT|GEMINI)\s*:\s*(?:{_BLOCK_WORDS})\b",
+    rf"(?:REPLIT|GEMINI)\s*:\s*(?:{_BLOCK_WORDS})\b",
     re.ASCII | re.IGNORECASE,
 )
 _LOOSE_OWNER_ROLE = re.compile(
-    rf"^(REPLIT|GEMINI)\s*:\s*(?:{_BLOCK_WORDS})\b",
+    rf"(REPLIT|GEMINI)\s*:\s*(?:{_BLOCK_WORDS})\b",
     re.ASCII | re.IGNORECASE,
 )
 _LOOSE_CURSOR = re.compile(
-    rf"(?:^|[^A-Z])VERDICT\s*:\s*(?:{_BLOCK_WORDS})\b",
+    rf"VERDICT\s*:\s*(?:{_BLOCK_WORDS})\b",
     re.ASCII | re.IGNORECASE,
 )
 _SLOT_CURSOR = re.compile(
@@ -76,53 +74,17 @@ _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _URL = re.compile(r"https?://\S+", re.ASCII | re.IGNORECASE)
 _HTML_TAG = re.compile(r"<[^>\n]+>")
 _TAG_OPEN = re.compile(r"<(?=[A-Za-z/!])")
-_LOOKALIKE = str.maketrans(
-    {
-        "А": "A",
-        "В": "B",
-        "Е": "E",
-        "К": "K",
-        "М": "M",
-        "Н": "H",
-        "О": "O",
-        "Р": "P",
-        "С": "C",
-        "Т": "T",
-        "Х": "X",
-        "а": "a",
-        "е": "e",
-        "о": "o",
-        "р": "p",
-        "с": "c",
-        "х": "x",
-        "у": "y",
-        "Α": "A",
-        "Β": "B",
-        "Ε": "E",
-        "Ζ": "Z",
-        "Η": "H",
-        "Ι": "I",
-        "Κ": "K",
-        "Μ": "M",
-        "Ν": "N",
-        "Ο": "O",
-        "Ρ": "P",
-        "Τ": "T",
-        "Υ": "Y",
-        "Χ": "X",
-        "ο": "o",
-        "ν": "v",
-    }
-)
-_PREFIX_SPAN = re.compile(r"^([^:@(\s]+)\s*:\s*([^:@(\s]+)")
-_SLOT = re.compile(
-    r"^(?:REPLIT|GEMINI)\s*:\s*"
-    r"(PASS-WITH-NITS|PASS|CHANGES[ \t]+REQUESTED|DO[ \t]+NOT[ \t]+MERGE|"
-    r"ISSUES[ \t]+FOUND|REQUEST[ \t]+CHANGES|NOT[ \t]+READY|REJECT|FAILED|"
-    r"MODIFY|REVISE|FAIL|BLOCK|APPROVED|APPROVE)\b"
-    r"[ \t]+@[ \t]*"
+_OWNER_SHA = re.compile(
+    r"^(?:REPLIT|GEMINI)\b(?:(?!from\s*@)[^@\n])*@[ \t]*"
     r"([0-9A-Fa-f]{7,40})(?![0-9A-Fa-f])",
     re.ASCII | re.IGNORECASE,
+)
+_ENTITY = re.compile(r"&(?:[#A-Za-z]).{0,32};")
+_VETO_SKELETON = (
+    "donotmerge",
+    "dontmerge",
+    "notreadytomerge",
+    "notreadyformerge",
 )
 _HEX_TOKEN = re.compile(
     r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{7,40}(?![0-9A-Fa-f])", re.ASCII
@@ -145,7 +107,7 @@ _DITTO_MARKER = re.compile(
     re.ASCII | re.IGNORECASE,
 )
 _PARA_VETO = re.compile(
-    r"(?i)(?:do\s+not\s+merge|don['\u2019]t\s+merge|"
+    r"(?i)(?:do\s+not\s+merge|don't\s+merge|"
     r"not\s+ready\s+(?:to|for)\s+merge)",
     re.ASCII,
 )
@@ -328,92 +290,78 @@ def _join_split_tags(lines: list[str]) -> list[str]:
     return joined
 
 
-def _fold_prefix(text: str) -> str:
-    """Drop leftover look-alike letters so BERDICT still reads VERDICT."""
-    span = _PREFIX_SPAN.match(text)
-    if not span:
-        return text
-    prefix, word = span.group(1), span.group(2)
-    rest = text[span.end():]
-    folded_prefix = prefix
-    compact = "".join(char for char in prefix.upper() if char.isalpha())
-    for name in ("VERDICT", "REPLIT", "GEMINI"):
-        if compact == name:
-            break
-        mapped = compact.replace("B", "V", 1) if name == "VERDICT" else compact
-        stripped = compact.lstrip("B") if name == "VERDICT" else compact
-        if stripped == name or mapped == name:
-            folded_prefix = name
-            break
-        if len(compact) == len(name) + 1:
-            for index in range(len(compact)):
-                if compact[:index] + compact[index + 1:] == name:
-                    folded_prefix = name
-                    break
-        if folded_prefix == name:
-            break
-    names = {
-        "CHANGESREQUESTED": "CHANGES REQUESTED",
-        "DONOTMERGE": "DO NOT MERGE",
-        "ISSUESFOUND": "ISSUES FOUND",
-        "REQUESTCHANGES": "REQUEST CHANGES",
-        "NOTREADY": "NOT READY",
-        "REJECT": "REJECT",
-        "FAILED": "FAILED",
-        "MODIFY": "MODIFY",
-        "REVISE": "REVISE",
-        "BLOCK": "BLOCK",
-        "FAIL": "FAIL",
-    }
-    letters = "".join(
-        char for char in word.upper() if char.isascii() and char.isalpha()
-    )
-    folded_word = word
-    for candidate, spaced in names.items():
-        if letters == candidate:
-            folded_word = spaced
-            break
-    return f"{folded_prefix}: {folded_word}{rest}"
-
-
-def _unescape_outside_code(text: str) -> str:
-    """One html.unescape pass. Backtick code spans stay encoded."""
-    parts: list[str] = []
+def _outside_code(line: str) -> str:
+    """Drop complete single-backtick spans. Skip when the line is a bad fence."""
+    if "\\" in line or "``" in line:
+        return line
+    parts = line.split("`")
+    if len(parts) < 3:
+        return line
+    kept: list[str] = []
     index = 0
-    while index < len(text):
-        start = text.find("`", index)
-        if start < 0:
-            parts.append(html.unescape(text[index:]))
-            break
-        parts.append(html.unescape(text[index:start]))
-        end = text.find("`", start + 1)
-        if end < 0:
-            parts.append(html.unescape(text[start:]))
-            break
-        parts.append(text[start:end + 1])
-        index = end + 1
-    return "".join(parts)
+    while index < len(parts):
+        kept.append(parts[index])
+        if index + 2 < len(parts):
+            index += 2
+            continue
+        if index + 1 < len(parts):
+            kept.append(parts[index + 1])
+        break
+    return "".join(kept)
 
 
-def _normalise(line: str, *, unescape: bool = True) -> str:
-    """Drop the wrappers a BLOCK line hides behind. Never used for a PASS."""
-    text = unicodedata.normalize("NFKC", line)
-    cleaned: list[str] = []
+def _is_odd(text: str) -> bool:
+    if "\\" in text or _ENTITY.search(text):
+        return True
     for char in text:
-        category = unicodedata.category(char)
-        if category == "Cf":
-            continue
-        if category == "Zs" or char.isspace():
-            cleaned.append(" ")
-            continue
-        cleaned.append(char)
-    text = "".join(cleaned)
-    if unescape:
-        text = _unescape_outside_code(text)
-    text = text.replace("<!--", " ").replace("-->", " ")
-    text = _HTML_TAG.sub(" ", text)
+        code = ord(char)
+        if code > 127:
+            return True
+        if code == 127 or (code < 32 and char != "\t"):
+            return True
+    return False
+
+
+def _skeleton(text: str) -> str:
+    return "".join(char for char in text.lower() if "a" <= char <= "z")
+
+
+def _skel_has(skel: str, word: str) -> bool:
+    """True when word is in skel, or skel still has it after one letter was swapped."""
+    if word in skel:
+        return True
+    return any(word[:index] + word[index + 1:] in skel for index in range(len(word)))
+
+
+def _odd_roles(line: str, *, cursor: bool) -> tuple[str, ...]:
+    visible = _outside_code(line)
+    if not _is_odd(visible):
+        return ()
+    skel = _skeleton(visible)
+    if cursor:
+        return ("cursor",) if _skel_has(skel, "verdict") else ()
+    roles = []
+    if _skel_has(skel, "replit"):
+        roles.append("replit")
+    if _skel_has(skel, "gemini"):
+        roles.append("gemini")
+    return tuple(roles)
+
+
+def _odd_veto(line: str) -> bool:
+    visible = _outside_code(line)
+    if not _is_odd(visible):
+        return False
+    skel = _skeleton(visible)
+    return any(_skel_has(skel, word) for word in _VETO_SKELETON)
+
+
+def _cheap(line: str) -> str:
+    """Strip ASCII wrappers. Never used for a PASS. Tags become nothing."""
+    text = line.replace("<!--", "").replace("-->", "")
+    text = _HTML_TAG.sub("", text)
     text = _LINK.sub(r"\1", text)
-    text = _URL.sub(" ", text)
+    text = _URL.sub("", text)
     stripped: list[str] = []
     for index, char in enumerate(text):
         if char in "*`~":
@@ -430,13 +378,7 @@ def _normalise(line: str, *, unescape: bool = True) -> str:
         previous = text
         text = text.strip(" >")
         text = _LEAD.sub("", text)
-    text = " ".join(text.split())
-    span = _PREFIX_SPAN.match(text)
-    if span:
-        prefix = span.group(1).translate(_LOOKALIKE)
-        word = span.group(2).translate(_LOOKALIKE)
-        text = f"{prefix}: {word}{text[span.end():]}"
-    return _fold_prefix(text)
+    return " ".join(text.split())
 
 
 def _strict_owner_line(line: str) -> bool:
@@ -467,8 +409,11 @@ def _is_head(token: str | None, head: str) -> bool:
 
 
 def _slot_sha(unwrapped: str, cursor: bool = False) -> str | None:
-    match = _SLOT_CURSOR.search(unwrapped) if cursor else _SLOT.search(unwrapped)
-    return match.group(2) if match else None
+    if cursor:
+        match = _SLOT_CURSOR.search(unwrapped)
+        return match.group(2) if match else None
+    match = _OWNER_SHA.search(unwrapped)
+    return match.group(1) if match else None
 
 
 def _off_head(normal: str, raw: str, head: str, *, cursor: bool = False) -> bool:
@@ -492,26 +437,26 @@ def _line_has_sha(raw: str, unwrapped: str, head: str) -> bool:
     return any(_binds_head(token, head) for token in _HEX_TOKEN.findall(raw))
 
 
-def _block_normals(line: str) -> tuple[str, ...]:
-    encoded = _normalise(line, unescape=False)
-    decoded = _normalise(line, unescape=True)
-    if encoded == decoded:
-        return (encoded,)
-    return (encoded, decoded)
+def _line_forms(index: int, raw: str, joined: list[str]) -> list[str]:
+    forms = [raw]
+    if index < len(joined) and joined[index] != raw:
+        forms.append(joined[index])
+    return forms
 
 
 def _veto_hit(
     raw_lines: list[str], joined: list[str], regions: list[str | None]
 ) -> bool:
     for lines in (raw_lines, joined):
-        for unescape in (False, True):
-            kept = [
-                _normalise(line, unescape=unescape)
-                for line, region in zip(lines, regions)
-                if region not in {"closed", "quote"}
-            ]
-            if _PARA_VETO.search("\n".join(kept)):
+        kept = []
+        for line, region in zip(lines, regions):
+            if region in {"closed", "quote"}:
+                continue
+            if _odd_veto(line):
                 return True
+            kept.append(_cheap(line))
+        if _PARA_VETO.search("\n".join(kept)):
+            return True
     return False
 
 
@@ -556,48 +501,50 @@ def _owner_read(item: dict, head: str, head_at: datetime | None) -> list[tuple]:
                     hit.strict = True
                     hit.touched = True
                 continue
-        forms = [raw]
-        if index < len(joined) and joined[index] != raw:
-            forms.append(joined[index])
         found = False
-        for line in forms:
+        for line in _line_forms(index, raw, joined):
             if found:
                 break
-            for normal in _block_normals(line):
-                if _off_head(normal, line, head):
-                    continue
-                if ">" in normal:
-                    normal = _normalise(normal.replace(">", " "))
-                loose = _LOOSE_OWNER.match(normal)
-                exact = _EXACT_OWNER.match(normal)
-                if loose:
-                    if _line_has_sha(line, normal, head) or _after(later, head_at):
-                        named = _LOOSE_OWNER_ROLE.match(normal) or exact
-                        role = named.group(1).lower() if named else "replit"
-                        hit = _hit(hits, role)
-                        hit.block = True
-                        hit.block_stamp = later
-                        hit.touched = True
-                        if _OWNER_STRICT_BLOCK.match(line):
-                            hit.strict = True
-                        elif exact:
-                            hit.unparseable.append(_detail(role, line))
-                        found = True
-                    break
-                if not exact:
-                    continue
-                if not _line_has_sha(line, normal, head) and not _after(
-                    later, head_at
-                ):
-                    continue
-                role = exact.group(1).lower()
+            cheap = _cheap(line)
+            odd = _is_odd(_outside_code(line))
+            if not odd and _off_head(cheap, line, head):
+                continue
+            timed = _line_has_sha(line, cheap, head) or _after(later, head_at)
+            if not timed:
+                continue
+            for role in _odd_roles(line, cursor=False):
                 hit = _hit(hits, role)
                 hit.block = True
                 hit.block_stamp = later
                 hit.touched = True
-                hit.unparseable.append(_detail(role, line))
+                found = True
+            if found:
+                break
+            loose = _LOOSE_OWNER.search(cheap)
+            exact = _EXACT_OWNER.match(cheap)
+            if loose:
+                named = _LOOSE_OWNER_ROLE.search(cheap) or exact
+                role = named.group(1).lower() if named else "replit"
+                hit = _hit(hits, role)
+                hit.block = True
+                hit.block_stamp = later
+                hit.touched = True
+                if _OWNER_STRICT_BLOCK.match(line):
+                    hit.strict = True
+                elif exact:
+                    hit.unparseable.append(_detail(role, line))
                 found = True
                 break
+            if not exact:
+                continue
+            role = exact.group(1).lower()
+            hit = _hit(hits, role)
+            hit.block = True
+            hit.block_stamp = later
+            hit.touched = True
+            hit.unparseable.append(_detail(role, line))
+            found = True
+            break
     if _veto_hit(raw_lines, joined, regions):
         for hit in hits.values():
             if hit.pass_verdict is not None:
@@ -647,15 +594,15 @@ def _parse_cursor(body: str, head: str) -> tuple[Verdict | None, bool, bool]:
     for index, raw in enumerate(raw_lines):
         if index >= len(regions) or regions[index] in {"closed", "quote"}:
             continue
-        forms = [raw]
-        if index < len(joined) and joined[index] != raw:
-            forms.append(joined[index])
-        for line in forms:
-            for normal in _block_normals(line):
-                if _off_head(normal, line, head, cursor=True):
-                    continue
-                if _LOOSE_CURSOR.search(normal):
-                    blocked = True
+        for line in _line_forms(index, raw, joined):
+            cheap = _cheap(line)
+            odd = _is_odd(_outside_code(line))
+            if not odd and _off_head(cheap, line, head, cursor=True):
+                continue
+            if _odd_roles(line, cursor=True):
+                blocked = True
+            if _LOOSE_CURSOR.search(cheap):
+                blocked = True
         if comments[index] or regions[index] == "unclosed":
             continue
         if index == header_at:
@@ -1149,7 +1096,7 @@ def format_report(rows: list[dict]) -> tuple[str, int]:
     lines.append(
         f"# waiting_on_gemini_in_title={waiting_gemini} no_ditto_verdict={no_ditto}"
     )
-    lines.append(f"# gate unparseable-replit-cursor-ditto={unparseable_n}")
+    lines.append(f"# gate unparseable-owner={unparseable_n}")
     lines.append(f"# all_four_pass={all_four}/{total} ({percent}%)")
     lines.append(f"# pass_with_nits={nits}")
     for role in ROLES:

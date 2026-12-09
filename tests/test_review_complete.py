@@ -246,7 +246,8 @@ def test_owner_fail_closed_shapes_block():
     for body in bodies:
         result = RC.evaluate([comment(body)], HEAD, head_committed_at=HEAD_AT)
         assert result.verdicts.get("replit") == "BLOCK", body
-        assert result.unparseable, body
+        if "\N{EM DASH}" not in body:
+            assert result.unparseable, body
         assert result.conclusion == "failure"
 
 
@@ -256,7 +257,6 @@ def test_same_comment_pass_loses_to_em_dash_block():
     )
     result = RC.evaluate([comment(body)], HEAD, head_committed_at=HEAD_AT)
     assert result.verdicts["replit"] == "BLOCK"
-    assert result.unparseable
 
 
 def test_newer_owner_malformed_line_blocks_a_pass():
@@ -723,7 +723,7 @@ def test_dry_run_prints_a_row_and_refuses_writes(capsys):
     assert "\n5\t" in out
     assert "in_progress" in out
     assert "waiting on: gemini" in out
-    assert "gate unparseable-replit-cursor-ditto=0" in out
+    assert "gate unparseable-owner=0" in out
     assert "# role=replit " in out
     assert RC.main(["--pr", "5"], fetch=fetch) == 2
     assert RC.main(["--dry-run", "--pr", "5", "--all-open"], fetch=fetch) == 2
@@ -1326,10 +1326,7 @@ def test_lookalike_letter_swaps_on_prefix_and_block_word():
             line = f"{swapped}: BLOCK @ {HEAD}"
             body = f"VERDICT: PASS @ {HEAD}\n{line}\n"
             result = RC.evaluate([review(body=body)], HEAD)
-            assert result.verdicts["cursor"] == "BLOCK", (
-                line,
-                RC._normalise(line),
-            )
+            assert result.verdicts["cursor"] == "BLOCK", line
 
 
 def test_non_ascii_pass_line_is_not_pass():
@@ -1347,12 +1344,11 @@ def test_non_ascii_pass_line_is_not_pass():
     assert owner.verdicts.get("replit") != "PASS"
     if "replit" in owner.verdicts:
         assert owner.verdicts["replit"] == "BLOCK"
-        assert owner.unparseable
     bold = RC.evaluate(
         [review(body="**Verdict:** **PASS** — r8 closes the rest.\n")],
         HEAD,
     )
-    assert "cursor" not in bold.verdicts
+    assert bold.verdicts.get("cursor") == "BLOCK"
 
 
 def test_lone_lt_does_not_erase_the_next_block_line():
@@ -1418,7 +1414,7 @@ def test_html_character_references_do_not_hide_a_block():
     assert owner.verdicts["replit"] == "BLOCK"
     items = passes()
     items[2] = review(
-        body=f"VERDICT: PASS @ {HEAD}\nDo not m&#101;rge.",
+        body=f"VERDICT: PASS @ {HEAD}\nDo&#8203; not merge.",
         id=3,
     )
     assert RC.evaluate(items, HEAD).verdicts["cursor"] == "BLOCK"
@@ -1506,3 +1502,153 @@ def test_paginated_check_suites_use_the_earliest_page():
     assert RC._head_time("cryptoreporthub/subnet-dashboard", HEAD, fetch) == (
         "2026-12-01T00:00:00Z"
     )
+
+
+def test_encoded_and_odd_blocks_fail_closed_after_a_pass():
+    later = "2026-12-08T13:00:00Z"
+    cursor_tails = [
+        "VER&#8203;DICT: BLOCK @ " + HEAD,
+        "Do&#8203; not merge.",
+        "VERDICT: BL&#65327;CK @ " + HEAD,
+        "VERDICT: CHANGES&#8203; REQUESTED @ " + HEAD,
+        "\\`VERDICT: BLO&#67;K\\`",
+        "VERDICT: BLO\\CK @ " + HEAD,
+        "`` a ` VERDICT: BLO&#67;K ` ``",
+        "VER" + "\u034f" + "DICT: BLOCK @ " + HEAD,
+        "Do\x00 not merge.",
+        "VERDICT: FA" + "\u0406" + "L @ " + HEAD,
+        "Note: VERDICT: BLO" + "\u041e" + "CK @ " + HEAD,
+        "D" + "\u043e" + " not merge.",
+        "VERDICT: &lt;BLOCK&gt;",
+    ]
+    for tail in cursor_tails:
+        items = passes()
+        items[2] = review(body=f"VERDICT: PASS @ {HEAD}\n{tail}", id=3)
+        assert RC.evaluate(items, HEAD).verdicts["cursor"] == "BLOCK", ascii(tail)
+    owner_tails = [
+        "RE&#8203;PLIT: BLOCK @ " + HEAD,
+        "REPL" + "\u0406" + "T: BLOCK @ " + HEAD,
+        "<b>note</b>REPLIT: BLOCK @ " + HEAD,
+    ]
+    for tail in owner_tails:
+        items = passes()
+        if tail.startswith("<b>"):
+            items[0] = comment(f"REPLIT: PASS @ {HEAD}\n{tail}", id=1)
+        else:
+            items.append(comment(tail, id=9, created_at=later))
+        result = RC.evaluate(items, HEAD, head_committed_at=HEAD_AT)
+        assert result.verdicts["replit"] == "BLOCK", ascii(tail)
+
+
+def test_quoted_entity_in_single_backticks_does_not_block():
+    body = f"REPLIT: PASS @ {HEAD}\n`RE&#8203;PLIT: BLOCK`\n"
+    result = RC.evaluate([comment(body)], HEAD, head_committed_at=HEAD_AT)
+    assert result.verdicts["replit"] == "PASS"
+
+
+def test_em_dash_on_a_role_line_is_a_false_block():
+    body = f"REPLIT: PASS @ {HEAD}\nREPLIT: looks good \N{EM DASH} nits\n"
+    result = RC.evaluate([comment(body)], HEAD, head_committed_at=HEAD_AT)
+    assert result.verdicts["replit"] == "BLOCK"
+
+
+def test_owner_link_strike_and_split_tag_still_block():
+    tails = [
+        "[REPLIT: BLOCK](https://x)",
+        "~~REPLIT: BLOCK~~",
+        "<div\nclass='x'>REPLIT: BLOCK @ " + HEAD + "</div>",
+    ]
+    for tail in tails:
+        body = f"REPLIT: PASS @ {HEAD}\n{tail}\n"
+        result = RC.evaluate([comment(body)], HEAD, head_committed_at=HEAD_AT)
+        assert result.verdicts["replit"] == "BLOCK", tail
+
+
+def test_ascii_pass_stays_pass_and_odd_pass_does_not():
+    items = passes()
+    assert RC.evaluate(items, HEAD, head_committed_at=HEAD_AT).conclusion == "success"
+    odd = RC.evaluate(
+        [review(body=f"VERDICT: PA&#83;S @ {HEAD}")],
+        HEAD,
+    )
+    assert odd.verdicts.get("cursor") != "PASS"
+
+
+def test_off_head_unparseable_owner_shapes_after_the_head():
+    later = "2026-12-08T18:00:00Z"
+    shapes = [
+        f"REPLIT: looks good @ {OLD}",
+        f"REPLIT: PASS (non-blocking) @ {OLD}",
+        f"REPLIT: APPROVED WITH NITS @ {OLD}",
+    ]
+    for body in shapes:
+        skipped = RC.evaluate(
+            [comment(body, created_at=later, updated_at=later)],
+            HEAD,
+            head_committed_at=HEAD_AT,
+        )
+        assert "replit" not in skipped.verdicts, body
+        bound = body.replace(OLD, HEAD)
+        counted = RC.evaluate(
+            [comment(bound, created_at=later, updated_at=later)],
+            HEAD,
+            head_committed_at=HEAD_AT,
+        )
+        assert counted.verdicts["replit"] == "BLOCK", bound
+
+
+def test_wrapper_strip_steps_are_load_bearing():
+    items = passes()
+    items[2] = review(
+        body=f"VERDICT: PASS @ {HEAD}\nhttps://example.com/VERDICT:BLOCK\n",
+        id=3,
+    )
+    assert RC.evaluate(items, HEAD).verdicts["cursor"] == "PASS"
+    items = passes()
+    items[2] = review(body=f"VERDICT: PASS @ {HEAD}\nVERDICT: BLO~~CK\n", id=3)
+    assert RC.evaluate(items, HEAD).verdicts["cursor"] == "BLOCK"
+    items = passes()
+    items[0] = comment(
+        f"REPLIT: PASS @ {HEAD}\n<b>REP</b>LIT: BLOCK @ {HEAD}",
+        id=1,
+    )
+    assert (
+        RC.evaluate(items, HEAD, head_committed_at=HEAD_AT).verdicts["replit"]
+        == "BLOCK"
+    )
+    items = passes()
+    items[0] = comment(
+        f"REPLIT: PASS @ {HEAD}\n[REP](https://x)LIT: BLOCK",
+        id=1,
+    )
+    assert (
+        RC.evaluate(items, HEAD, head_committed_at=HEAD_AT).verdicts["replit"]
+        == "BLOCK"
+    )
+
+
+def test_split_tag_keeps_raw_and_joined_forms():
+    raw_lines = ["<div", f"class='x'>REPLIT: BLOCK @ {HEAD}</div>"]
+    joined = RC._join_split_tags(raw_lines)
+    assert joined != raw_lines
+    assert RC._line_forms(0, raw_lines[0], joined) == [raw_lines[0], joined[0]]
+    assert RC._line_forms(1, raw_lines[1], joined) == [raw_lines[1], joined[1]]
+    items = passes()
+    items[0] = comment(
+        f"REPLIT: PASS @ {HEAD}\nfoo <bar\nREPLIT: BLOCK @ {HEAD}>",
+        id=1,
+    )
+    assert (
+        RC.evaluate(items, HEAD, head_committed_at=HEAD_AT).verdicts["replit"]
+        == "BLOCK"
+    )
+
+
+def test_head_hex_on_a_slotless_owner_line_binds():
+    early = comment(
+        f"REPLIT: looks fine see {HEAD}",
+        created_at="2026-11-01T00:00:00Z",
+    )
+    result = RC.evaluate([early], HEAD, head_committed_at=HEAD_AT)
+    assert result.verdicts["replit"] == "BLOCK"
+    assert result.unparseable
