@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 
 from fastapi.testclient import TestClient
@@ -49,6 +50,13 @@ def test_api_learning_metrics_cold_path_returns_empty_recent(monkeypatch):
     assert resp.status_code == 200
     body = resp.json()
     assert body["recent_resolutions"] == []
+    assert "no-store" in (resp.headers.get("cache-control") or "").lower()
+
+
+def test_compute_learning_metrics_logs_missing_key(caplog):
+    caplog.set_level(logging.WARNING, logger="internal.learning.routes")
+    routes._compute_learning_metrics({})
+    assert "engine_stats" in caplog.text
 
 
 def test_api_learning_stats_cold_path_scenario_memory_is_null(monkeypatch):
@@ -86,3 +94,5 @@ def test_api_learning_metrics_warm_path_maps_recent_rows(monkeypatch):
             "statement": "graded",
         }
     ]
+    assert "max-age=60" in (resp.headers.get("cache-control") or "").lower()
+    assert "no-store" not in (resp.headers.get("cache-control") or "").lower()
