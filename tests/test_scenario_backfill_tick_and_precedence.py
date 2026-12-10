@@ -54,6 +54,41 @@ def test_two_open_predictions_get_distinct_rows(monkeypatch, tmp_path):
     assert (_row(scen, b["id"]).get("metadata") or {}).get("prediction_id") == "pB"
 
 
+def test_heuristic_does_not_steal_pid_bearing_pending(monkeypatch, tmp_path):
+    """Name+netuid must not grade a row already bound to another prediction_id."""
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    lone = scenario_memory.add_scenario(
+        "Targon", {"netuid": 4}, outcome=None, regime="bull"
+    )
+    claimed = scenario_memory.add_scenario(
+        "Targon", {"netuid": 4}, outcome=None, regime="bull", prediction_id="pB"
+    )
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "pA",
+                    "name": "Targon",
+                    "netuid": 4,
+                    "correct": True,
+                    "status": "resolved",
+                }
+            ],
+            "stats": {"total": 1, "correct": 1, "wrong": 0, "pending": 0},
+        }
+    )
+    pred = {"id": "pA", "name": "Targon", "netuid": 4, "correct": True}
+    assert scenario_outcomes.stamp_kind(pred, claimed) is None
+    assert scenario_outcomes.stamp_kind(pred, lone) == "heuristic"
+    result = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert result["updated"] == 1
+    assert _row(scen, lone["id"])["outcome"] == "correct"
+    assert (_row(scen, lone["id"]).get("metadata") or {}).get("prediction_id") == "pA"
+    assert _row(scen, claimed["id"]).get("outcome") is None
+    assert (_row(scen, claimed["id"]).get("metadata") or {}).get("prediction_id") == "pB"
+
+
 def test_idless_outcomeless_name_regime_still_dedupes(monkeypatch, tmp_path):
     scen, _ = _setup_paths(monkeypatch, tmp_path)
     a = scenario_memory.add_scenario("Targon", {"price_change_24h": 5.0}, regime="bull")
