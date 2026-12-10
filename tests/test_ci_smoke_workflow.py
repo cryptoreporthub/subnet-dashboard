@@ -14,6 +14,7 @@ def test_ci_smoke_pytest_includes_named_file():
     assert "tests/test_learning_metrics_cold_fallback.py" in text
     assert "tests/test_scenario_memory_get_readonly.py" in text
     assert "tests/test_scenario_backfill_tick_and_precedence.py" in text
+    assert "tests/test_scenario_ownership_invariants.py" in text
 
 
 def _load():
