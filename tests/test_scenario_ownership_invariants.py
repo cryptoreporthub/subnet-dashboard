@@ -634,5 +634,39 @@ def test_id_none_persisted_row_not_mutated_in_memory(monkeypatch, tmp_path):
     assert disk[0]["outcome"] is None
 
 
+def test_row_level_reservation_leaves_sibling_twin_open(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    s1 = scenario_memory.add_scenario("Targon", {"netuid": 4}, outcome=None, regime="bull")
+    s2 = scenario_memory.add_scenario("Targon", {"netuid": 4}, outcome=None, regime="bear")
+    predictions_store.save_predictions(
+        {
+            "predictions": [{"id": "p_open", "name": "Targon", "netuid": 4, "scenario_id": s1["id"], "status": "pending"}],
+            "resolved": [{"id": "p_old", "name": "Targon", "netuid": 4, "correct": True, "status": "resolved"}],
+            "stats": {},
+        }
+    )
+    t1 = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert t1["updated"] == 1
+    assert _row(scen, s1["id"])["outcome"] is None
+    assert _row(scen, s2["id"])["outcome"] == "correct"
+    assert (_row(scen, s2["id"]).get("metadata") or {}).get("prediction_id") == "p_old"
+
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {"id": "p_old", "name": "Targon", "netuid": 4, "correct": True, "status": "resolved"},
+                {"id": "p_open", "name": "Targon", "netuid": 4, "scenario_id": s1["id"], "correct": False, "status": "resolved"},
+            ],
+            "stats": {},
+        }
+    )
+    t2 = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert t2["updated"] == 1
+    assert _row(scen, s1["id"])["outcome"] == "wrong"
+    assert (_row(scen, s1["id"]).get("metadata") or {}).get("prediction_id") == "p_open"
+
+
+
 
 
