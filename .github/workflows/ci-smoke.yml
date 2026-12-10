@@ -67,6 +67,7 @@ jobs:
           set -o pipefail
           python -m pytest tests/test_ci_smoke_workflow.py tests/test_endpoint_contract.py tests/test_f04_persistence.py tests/test_server.py \
             tests/test_learning_loop_health.py \
+            tests/test_learning_metrics_cold_fallback.py \
             tests/test_prediction_loop_closure.py \
             tests/test_learning_loop_impact.py \
             tests/test_audit_remediation.py \
