@@ -439,7 +439,7 @@ def test_backfill_converges_when_two_predictions_share_a_scenario_id(monkeypatch
     assert first["updated"] == 1
     assert second["updated"] == 0
     stored = scenario_memory._load()["scenarios"][0]
-    assert stored["outcome"] == "wrong"
+    assert stored["outcome"] == "correct"
     assert stored["resolved_at"] == stamped_at
 
 
@@ -517,7 +517,7 @@ def test_backfill_merges_new_metadata_when_the_outcome_is_unchanged(monkeypatch,
     assert scenario_memory._load()["scenarios"][0]["resolved_at"] == resolved_at
 
 
-def test_backfill_keeps_the_later_metadata_when_predictions_share_a_scenario_and_label(monkeypatch, tmp_path):
+def test_backfill_keeps_the_first_metadata_when_predictions_share_a_scenario_and_label(monkeypatch, tmp_path):
     _setup_paths(monkeypatch, tmp_path)
     scenario = scenario_memory.add_scenario("Shared", {"netuid": 6}, outcome=None, regime="bull")
     predictions_store.save_predictions(
@@ -536,8 +536,8 @@ def test_backfill_keeps_the_later_metadata_when_predictions_share_a_scenario_and
     second = backfill_scenario_outcomes_from_predictions()
 
     assert first["updated"] == 1
-    assert stored["metadata"]["actual_pct"] == 2.0
-    assert stored["metadata"]["prediction_id"] == "p2"
+    assert stored["metadata"]["actual_pct"] == 1.0
+    assert stored["metadata"]["prediction_id"] == "p1"
     assert second["updated"] == 0
 
 

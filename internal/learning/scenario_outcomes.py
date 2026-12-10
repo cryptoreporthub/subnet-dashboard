@@ -158,11 +158,15 @@ class _PendingIndex:
         """Stamp an existing blank scenario; never mint a new row during backfill."""
         meta = _metadata_from_prediction(pred)
         sid = pred.get("scenario_id")
+        linked = None
         if sid:
             linked = self._by_id.get(str(sid)) or self._by_id.get(sid)
-            if linked is not None:
+            if linked is not None and not linked.get("outcome") and id(linked) not in self._stamped:
                 return self._record(linked, label, meta, "exact")
-            return None
+            if linked is None:
+                return None
+            if not linked.get("outcome"):
+                return None
 
         pid = pred.get("id")
         name = pred.get("name")
@@ -175,9 +179,14 @@ class _PendingIndex:
         if target is None and name is not None and netuid is not None:
             target = self._latest_pending(self._by_name_netuid.get((name, netuid)))
             match = "heuristic"
-        if target is None:
-            return None
-        return self._record(target, label, meta, match)
+        if target is not None:
+            return self._record(target, label, meta, match)
+        if linked is not None and linked.get("outcome"):
+            scenario_id = linked.get("id")
+            if scenario_id is None:
+                return None
+            return str(scenario_id), label, meta, "exact"
+        return None
 
     def _record(
         self, scenario: Dict[str, Any], label: str, meta: Dict[str, Any], match: str
@@ -210,10 +219,15 @@ def _classify_unresolvable(
     name = scenario.get("name")
     if any(_name_only_refused(p, scenario) for p in resolved):
         if not _preds_link_scenario(scenario, resolved):
+            reason = (
+                "prediction_already_graded"
+                if (scenario.get("metadata") or {}).get("prediction_id")
+                else "name_only_refused"
+            )
             return {
                 "scenario_id": sid,
                 "name": name,
-                "reason": "name_only_refused",
+                "reason": reason,
             }
     linked = _preds_link_scenario(scenario, resolved)
     if not linked:

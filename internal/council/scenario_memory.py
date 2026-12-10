@@ -162,6 +162,7 @@ def add_scenario(
                 sc.get("name") == name
                 and _normalize_regime(sc.get("regime")) == regime
                 and sc.get("outcome") is None
+                and not (sc.get("metadata") or {}).get("prediction_id")
             ):
                 return sc
 
@@ -270,6 +271,11 @@ def _apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
         prev = latest.get(scenario_id)
         if prev is not None and prev[2] == "exact" and match != "exact":
             continue
+        if prev is not None and prev[2] == "exact" and match == "exact":
+            prev_pid = (prev[1] or {}).get("prediction_id")
+            new_pid = metadata.get("prediction_id")
+            if prev_pid and new_pid and prev_pid != new_pid:
+                continue
         merged_meta = {**(prev[1] if prev else {}), **metadata}
         latest[scenario_id] = (outcome, merged_meta, match)
     for scenario_id, (outcome, metadata, match) in latest.items():
@@ -278,6 +284,13 @@ def _apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
             continue
         if match != "exact" and scenario.get("outcome") is not None:
             continue
+        if scenario.get("outcome") is not None and match == "exact":
+            existing_match = (scenario.get("metadata") or {}).get("match")
+            if existing_match == "exact":
+                existing_pid = (scenario.get("metadata") or {}).get("prediction_id")
+                incoming_pid = metadata.get("prediction_id")
+                if existing_pid and incoming_pid and existing_pid != incoming_pid:
+                    continue
         meta = _merge_stamp_metadata(scenario, metadata)
         meta["match"] = match
         if scenario.get("outcome") != outcome:
@@ -316,13 +329,23 @@ def record_outcome(
     # creation time) so the outcome lands on the exact originating record.
     exact_meta = dict(metadata or {})
     exact_meta.setdefault("match", "exact")
+    data = _load()
+    prediction_id = (metadata or {}).get("prediction_id")
     if scenario_id:
-        updated = update_outcome(scenario_id, outcome, exact_meta)
+        linked = next(
+            (s for s in data.get("scenarios", []) if s.get("id") == scenario_id),
+            None,
+        )
+        fill_only = not (
+            linked is not None
+            and prediction_id
+            and str((linked.get("metadata") or {}).get("prediction_id") or "")
+            == str(prediction_id)
+        )
+        updated = update_outcome(scenario_id, outcome, exact_meta, fill_only=fill_only)
         if updated is not None:
             return updated
 
-    data = _load()
-    prediction_id = (metadata or {}).get("prediction_id")
     if prediction_id:
         existing = _find_scenario_by_prediction_id(data.get("scenarios", []), str(prediction_id))
         if existing is not None:
@@ -339,11 +362,13 @@ def record_outcome(
         and s.get("outcome") is None
     ]
     if candidates:
-        updated = update_outcome(
-            candidates[-1]["id"], outcome, heuristic_meta, fill_only=True
-        )
-        if updated is not None:
-            return updated
+        latest = candidates[-1]
+        if not (latest.get("metadata") or {}).get("prediction_id"):
+            updated = update_outcome(
+                latest["id"], outcome, heuristic_meta, fill_only=True
+            )
+            if updated is not None:
+                return updated
 
     return add_scenario(
         name=name,
