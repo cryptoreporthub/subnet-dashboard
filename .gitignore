@@ -46,6 +46,7 @@ data/predictions.json
 data/pump_ladder.json
 data/pump_pattern_ledger.json
 data/scenario_memory.json
+data/scenario_backfill_tick.json
 data/soul_map.json
 data/whale_intelligence.json
 data/decision_trace.json

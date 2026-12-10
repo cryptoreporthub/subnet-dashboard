@@ -203,7 +203,7 @@ def _start_scenario_outcomes_backfill() -> None:
             start_scenario_outcomes_backfill_scheduler,
         )
 
-        start_scenario_outcomes_backfill_scheduler(start_delay_seconds=BOOT_DEFER_SECONDS)
+        start_scenario_outcomes_backfill_scheduler(start_delay_seconds=0)
         logger.info(
             "scenario outcomes backfill scheduler every %ss",
             backfill_interval_seconds(),
