@@ -206,7 +206,8 @@ def add_scenario(
     meta = dict(metadata or {})
     if prediction_id:
         meta["prediction_id"] = prediction_id
-    existing = _find_scenario_by_prediction_id(data.get("scenarios", []), str(prediction_id or ""))
+    pid = str(prediction_id or meta.get("prediction_id") or "")
+    existing = _find_scenario_by_prediction_id(data.get("scenarios", []), pid)
     if existing is not None:
         if outcome is not None:
             graded = _grade_loaded(data, existing, outcome, meta)
@@ -214,7 +215,7 @@ def add_scenario(
         return existing
     # Id-less, outcome-less pending collapse only. A passed outcome always
     # mints a new row so it cannot heuristic-grade someone else's pending.
-    if name and not prediction_id and outcome is None:
+    if name and not pid and outcome is None:
         for sc in reversed(data.get("scenarios", []) or []):
             if (
                 sc.get("name") == name
@@ -337,12 +338,12 @@ def _apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
     for raw in stamps:
         scenario_id, outcome, metadata, match = _normalize_stamp(raw)
         prev = latest.get(scenario_id)
-        if prev is not None and prev[2] == "exact" and match != "exact":
-            continue
-        if prev is not None and prev[2] == "exact" and match == "exact":
+        if prev is not None:
             prev_pid = (prev[1] or {}).get("prediction_id")
             new_pid = metadata.get("prediction_id")
             if prev_pid and new_pid and prev_pid != new_pid:
+                continue
+            if prev[2] == "exact" and match != "exact":
                 continue
         merged_meta = {**(prev[1] if prev else {}), **metadata}
         latest[scenario_id] = (outcome, merged_meta, match)
@@ -394,7 +395,7 @@ def record_outcome(
     exact_meta.setdefault("match", "exact")
     data = _load()
     prediction_id = (metadata or {}).get("prediction_id")
-    sid_given = bool(scenario_id)
+    sid_given = scenario_id is not None
     if scenario_id:
         updated = update_outcome(scenario_id, outcome, exact_meta)
         if updated is not None:
