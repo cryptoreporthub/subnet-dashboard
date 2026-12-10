@@ -6,6 +6,8 @@ import json
 import os
 import time
 
+import pytest
+
 import internal.council.scenario_memory as scenario_memory
 import internal.learning.predictions_store as predictions_store
 import internal.learning.scenario_outcomes as scenario_outcomes
@@ -453,3 +455,168 @@ def test_tick_two_is_noop_under_held_lock(monkeypatch, tmp_path):
     stats = scenario_outcomes.scenario_outcome_stats()
     assert stats.get("backfill_last_tick")
     assert stats.get("backfill_stale") is False
+
+
+def test_next_tick_stamps_new_idless_row_after_sid_already_graded(monkeypatch, tmp_path):
+    """C: after p1 grades r1 via scenario_id, a new id-less twin is stamped next tick."""
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    r1 = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p1"
+    )
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "p1",
+                    "name": "A",
+                    "netuid": 1,
+                    "scenario_id": r1["id"],
+                    "correct": True,
+                    "status": "resolved",
+                }
+            ],
+            "stats": {"total": 1, "correct": 1, "wrong": 0, "pending": 0},
+        }
+    )
+    assert scenario_outcomes.backfill_scenario_outcomes_from_predictions()["updated"] == 1
+    assert _row(scen, r1["id"])["outcome"] == "correct"
+    r3 = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull")
+    result = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert result["updated"] == 1
+    assert _row(scen, r1["id"])["outcome"] == "correct"
+    assert _row(scen, r3["id"])["outcome"] == "correct"
+    assert (_row(scen, r3["id"]).get("metadata") or {}).get("prediction_id") == "p1"
+
+
+def test_pid_bearing_twin_unresolvable_is_prediction_already_graded(monkeypatch, tmp_path):
+    """C1: leftover pid-bearing name twin is not name_only_refused."""
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    r1 = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p1"
+    )
+    twin = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p-twin"
+    )
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "p1",
+                    "name": "A",
+                    "netuid": 1,
+                    "scenario_id": r1["id"],
+                    "correct": True,
+                    "status": "resolved",
+                }
+            ],
+            "stats": {"total": 1, "correct": 1, "wrong": 0, "pending": 0},
+        }
+    )
+    scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert _row(scen, r1["id"])["outcome"] == "correct"
+    assert _row(scen, twin["id"]).get("outcome") is None
+    leftover = next(
+        row
+        for row in scenario_outcomes.list_unresolvable_scenarios()
+        if row.get("scenario_id") == twin["id"]
+    )
+    assert leftover["reason"] == "prediction_already_graded"
+
+
+def test_held_lock_timeout_leaves_unrelated_pending(monkeypatch, tmp_path):
+    """D: flock wait raises TimeoutError; unrelated pending is unchanged."""
+    import fcntl
+
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    monkeypatch.setattr(scenario_memory, "_LOCK_TIMEOUT_SECONDS", 0.05)
+    unrelated = scenario_memory.add_scenario(
+        "Unrelated", {"netuid": 9}, outcome=None, regime="bear"
+    )
+    target = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull")
+    lock_path = scenario_memory.SCENARIO_MEMORY_PATH + ".lock"
+    with open(lock_path, "a+") as holder:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+        with pytest.raises(TimeoutError):
+            scenario_memory.apply_stamps(
+                [(target["id"], "correct", {"prediction_id": "p1"}, "exact")]
+            )
+    assert _row(scen, unrelated["id"]).get("outcome") is None
+    assert _row(scen, target["id"]).get("outcome") is None
+
+
+def test_record_outcome_heuristic_skips_pid_bearing_pending(monkeypatch, tmp_path):
+    """E: name+regime must not steal a row bound to another prediction_id."""
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    claimed = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="pB"
+    )
+    created = scenario_memory.record_outcome(
+        name="A",
+        outcome="correct",
+        features={"netuid": 1},
+        regime="bull",
+        metadata={"prediction_id": "pA"},
+    )
+    assert created["id"] != claimed["id"]
+    assert _row(scen, claimed["id"]).get("outcome") is None
+    assert (_row(scen, claimed["id"]).get("metadata") or {}).get("prediction_id") == "pB"
+    assert created["outcome"] == "correct"
+    assert (created.get("metadata") or {}).get("prediction_id") == "pA"
+
+
+def test_add_scenario_does_not_collapse_onto_pid_bearing_pending(monkeypatch, tmp_path):
+    """F: id-less add_scenario must not return a pid-bearing pending twin."""
+    _setup_paths(monkeypatch, tmp_path)
+    claimed = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="pB"
+    )
+    minted = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull"
+    )
+    assert minted["id"] != claimed["id"]
+    assert (minted.get("metadata") or {}).get("prediction_id") is None
+    assert len(scenario_memory.get_memory_snapshot()["scenarios"]) == 2
+
+
+def test_shared_scenario_id_does_not_overwrite_first_grade(monkeypatch, tmp_path):
+    """I: second prediction sharing scenario_id must not replace the first outcome."""
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    row = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull")
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "p1",
+                    "name": "A",
+                    "netuid": 1,
+                    "scenario_id": row["id"],
+                    "correct": True,
+                    "status": "resolved",
+                },
+                {
+                    "id": "p2",
+                    "name": "A",
+                    "netuid": 1,
+                    "scenario_id": row["id"],
+                    "correct": False,
+                    "status": "resolved",
+                },
+            ],
+            "stats": {"total": 2, "correct": 1, "wrong": 1, "pending": 0},
+        }
+    )
+    scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert _row(scen, row["id"])["outcome"] == "correct"
+    second = scenario_memory.record_outcome(
+        name="A",
+        outcome="wrong",
+        features={"netuid": 1},
+        regime="bull",
+        scenario_id=row["id"],
+        metadata={"prediction_id": "p2"},
+    )
+    assert _row(scen, row["id"])["outcome"] == "correct"
+    assert second["id"] != row["id"] or second["outcome"] == "correct"

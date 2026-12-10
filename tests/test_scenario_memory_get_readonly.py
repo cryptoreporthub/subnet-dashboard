@@ -111,14 +111,29 @@ def test_scenario_memory_get_ok_and_stats_nested_pending(monkeypatch, tmp_path):
     client = TestClient(app)
     mem = client.get("/api/scenario-memory")
     assert mem.status_code == 200
-    assert mem.json()["status"] == "ok"
-    assert set(mem.json()) >= {"status", "scenarios", "regimes", "stats", "meta"}
+    body = mem.json()
+    assert body["status"] == "ok"
+    assert set(body) >= {"status", "scenarios", "regimes", "stats", "meta"}
+    assert len(body["scenarios"]) == 1
+    assert body["scenarios"][0]["outcome"] is None
+    assert body["stats"]["total"] == 1
+    assert body["stats"]["by_regime"]["bull"] == 1
     _reset_caches()
     stats = client.get("/api/learning/stats")
     assert stats.status_code == 200
     sm = (stats.json().get("data") or {}).get("scenario_memory") or {}
     assert sm.get("scenario_count") == 1
+    assert sm.get("outcomes_resolved") == 0
     assert sm.get("outcomes_pending") == 1
     assert sm.get("unresolvable_count") == 0
+    assert sm.get("last_scenario") == "Chutes"
+    assert sm.get("last_outcome") is None
+    pinned = scenario_outcomes.scenario_outcome_stats()
+    assert pinned["scenario_count"] == 1
+    assert pinned["outcomes_resolved"] == 0
+    assert pinned["outcomes_pending"] == 1
+    assert pinned["unresolvable_count"] == 0
+    assert pinned["last_scenario"] == "Chutes"
+    assert pinned["last_outcome"] is None
     assert "backfill_last_tick" in sm
     assert "backfill_stale" in sm

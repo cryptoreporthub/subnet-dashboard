@@ -9,7 +9,7 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci-smoke.yml"
 
 
-def test_ci_smoke_runs_cold_metrics_fallback():
+def test_ci_smoke_pytest_includes_named_file():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "tests/test_learning_metrics_cold_fallback.py" in text
     assert "tests/test_scenario_memory_get_readonly.py" in text
