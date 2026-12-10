@@ -12,6 +12,7 @@ from __future__ import annotations
 import fcntl
 import functools
 import json
+import logging
 import os
 import time
 from datetime import datetime, timezone
@@ -27,6 +28,60 @@ REGIMES = {"bull", "bear", "volatile", "neutral"}
 _F = TypeVar("_F", bound=Callable[..., Any])
 
 _LOCK_TIMEOUT_SECONDS = 5.0
+logger = logging.getLogger(__name__)
+_REFUSED_GRADES = 0
+
+
+def refused_grades() -> int:
+    return _REFUSED_GRADES
+
+
+def reset_refused_grades() -> None:
+    global _REFUSED_GRADES
+    _REFUSED_GRADES = 0
+
+
+def _row_pid(row: Dict[str, Any]) -> str:
+    return str((row.get("metadata") or {}).get("prediction_id") or "")
+
+
+def can_grade(
+    rows: List[Dict[str, Any]],
+    row: Dict[str, Any],
+    incoming_pid: Optional[str],
+    *,
+    record: bool = True,
+) -> bool:
+    """One ownership rule for both overwrite sites."""
+    global _REFUSED_GRADES
+    incoming = str(incoming_pid) if incoming_pid not in (None, "") else ""
+    stored = _row_pid(row)
+    graded = row.get("outcome") is not None
+    reason = None
+    ok = True
+    if incoming and stored and incoming == stored:
+        ok = True
+    elif incoming and any(
+        other.get("id") != row.get("id") and _row_pid(other) == incoming for other in rows
+    ):
+        ok, reason = False, "pid_claimed_other_row"
+    elif graded:
+        ok, reason = False, "graded_without_matching_pid"
+    elif stored and incoming and stored != incoming:
+        ok, reason = False, "pending_pid_mismatch"
+    elif not incoming:
+        ok = (not stored) and not graded
+        if not ok:
+            reason = "missing_pid"
+    if not ok and record:
+        _REFUSED_GRADES += 1
+        logger.warning(
+            "refused grade row=%s incoming_pid=%s reason=%s",
+            row.get("id"),
+            incoming or None,
+            reason,
+        )
+    return ok
 
 
 def _load(path: Optional[str] = None) -> Dict[str, Any]:
@@ -153,6 +208,9 @@ def add_scenario(
         meta["prediction_id"] = prediction_id
     existing = _find_scenario_by_prediction_id(data.get("scenarios", []), str(prediction_id or ""))
     if existing is not None:
+        if outcome is not None:
+            graded = _grade_loaded(data, existing, outcome, meta)
+            return graded or existing
         return existing
     # Id-less, outcome-less pending collapse only. A passed outcome always
     # mints a new row so it cannot heuristic-grade someone else's pending.
@@ -203,12 +261,22 @@ def update_outcome(
     data = _load()
     for scenario in data.get("scenarios", []):
         if scenario.get("id") == scenario_id:
-            if fill_only and scenario.get("outcome") is not None:
-                return None
-            stamp_outcome(scenario, outcome, metadata)
-            _save(data)
-            return scenario
+            return _grade_loaded(data, scenario, outcome, metadata)
     return None
+
+
+def _grade_loaded(
+    data: Dict[str, Any],
+    scenario: Dict[str, Any],
+    outcome: str,
+    metadata: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
+    incoming = (metadata or {}).get("prediction_id")
+    if not can_grade(data.get("scenarios", []) or [], scenario, incoming):
+        return None
+    stamp_outcome(scenario, outcome, metadata)
+    _save(data)
+    return scenario
 
 
 def stamp_outcome(
@@ -282,15 +350,10 @@ def _apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
         scenario = by_id.get(scenario_id)
         if scenario is None:
             continue
-        if match != "exact" and scenario.get("outcome") is not None:
+        if not can_grade(
+            data.get("scenarios", []) or [], scenario, metadata.get("prediction_id")
+        ):
             continue
-        if scenario.get("outcome") is not None and match == "exact":
-            existing_match = (scenario.get("metadata") or {}).get("match")
-            if existing_match == "exact":
-                existing_pid = (scenario.get("metadata") or {}).get("prediction_id")
-                incoming_pid = metadata.get("prediction_id")
-                if existing_pid and incoming_pid and existing_pid != incoming_pid:
-                    continue
         meta = _merge_stamp_metadata(scenario, metadata)
         meta["match"] = match
         if scenario.get("outcome") != outcome:
@@ -331,18 +394,9 @@ def record_outcome(
     exact_meta.setdefault("match", "exact")
     data = _load()
     prediction_id = (metadata or {}).get("prediction_id")
+    sid_given = bool(scenario_id)
     if scenario_id:
-        linked = next(
-            (s for s in data.get("scenarios", []) if s.get("id") == scenario_id),
-            None,
-        )
-        fill_only = not (
-            linked is not None
-            and prediction_id
-            and str((linked.get("metadata") or {}).get("prediction_id") or "")
-            == str(prediction_id)
-        )
-        updated = update_outcome(scenario_id, outcome, exact_meta, fill_only=fill_only)
+        updated = update_outcome(scenario_id, outcome, exact_meta)
         if updated is not None:
             return updated
 
@@ -353,22 +407,21 @@ def record_outcome(
             if updated is not None:
                 return updated
 
-    heuristic_meta = dict(metadata or {})
-    heuristic_meta["match"] = "heuristic"
-    candidates = [
-        s for s in data.get("scenarios", [])
-        if s.get("name") == name
-        and _normalize_regime(s.get("regime")) == regime
-        and s.get("outcome") is None
-    ]
-    if candidates:
-        latest = candidates[-1]
-        if not (latest.get("metadata") or {}).get("prediction_id"):
-            updated = update_outcome(
-                latest["id"], outcome, heuristic_meta, fill_only=True
-            )
-            if updated is not None:
-                return updated
+    if not sid_given:
+        heuristic_meta = dict(metadata or {})
+        heuristic_meta["match"] = "heuristic"
+        candidates = [
+            s for s in data.get("scenarios", [])
+            if s.get("name") == name
+            and _normalize_regime(s.get("regime")) == regime
+            and s.get("outcome") is None
+        ]
+        if candidates:
+            latest = candidates[-1]
+            if not (latest.get("metadata") or {}).get("prediction_id"):
+                updated = update_outcome(latest["id"], outcome, heuristic_meta)
+                if updated is not None:
+                    return updated
 
     return add_scenario(
         name=name,

@@ -96,12 +96,19 @@ def _netuid_of(scenario: Dict[str, Any]) -> Any:
     return feats.get("netuid", meta.get("netuid"))
 
 
-def stamp_kind(prediction: Dict[str, Any], scenario: Dict[str, Any]) -> Optional[str]:
+def stamp_kind(
+    prediction: Dict[str, Any],
+    scenario: Dict[str, Any],
+    rows: Optional[List[Dict[str, Any]]] = None,
+) -> Optional[str]:
     """How this prediction would stamp this scenario. None if it must not."""
+    rows = rows if rows is not None else scenario_memory.list_scenarios()
+    pid = prediction.get("id")
+    if not scenario_memory.can_grade(rows, scenario, pid, record=False):
+        return None
     sid = prediction.get("scenario_id")
     if sid and str(scenario.get("id")) == str(sid):
         return "exact"
-    pid = prediction.get("id")
     if pid and (scenario.get("metadata") or {}).get("prediction_id") == pid:
         return "exact"
     existing_pid = (scenario.get("metadata") or {}).get("prediction_id")
@@ -132,15 +139,19 @@ def _name_only_refused(prediction: Dict[str, Any], scenario: Dict[str, Any]) -> 
 
 class _PendingIndex:
     def __init__(self, scenarios: List[Dict[str, Any]]) -> None:
+        self._rows = scenarios
         self._by_id: Dict[Any, Dict[str, Any]] = {}
         self._by_pid: Dict[Any, List[Dict[str, Any]]] = {}
         self._by_name_netuid: Dict[Any, List[Dict[str, Any]]] = {}
+        self._claimed: Dict[Any, Dict[str, Any]] = {}
         self._stamped: set = set()
         for s in scenarios:
             self._by_id.setdefault(s.get("id"), s)
+            pid = (s.get("metadata") or {}).get("prediction_id")
+            if pid and pid not in self._claimed:
+                self._claimed[pid] = s
             if s.get("outcome"):
                 continue
-            pid = (s.get("metadata") or {}).get("prediction_id")
             if pid:
                 self._by_pid.setdefault(pid, []).append(s)
             name = s.get("name")
@@ -158,35 +169,41 @@ class _PendingIndex:
         """Stamp an existing blank scenario; never mint a new row during backfill."""
         meta = _metadata_from_prediction(pred)
         sid = pred.get("scenario_id")
-        linked = None
+        pid = pred.get("id")
         if sid:
             linked = self._by_id.get(str(sid)) or self._by_id.get(sid)
-            if linked is not None and not linked.get("outcome") and id(linked) not in self._stamped:
-                return self._record(linked, label, meta, "exact")
             if linked is None:
                 return None
-            if not linked.get("outcome"):
+            if not scenario_memory.can_grade(self._rows, linked, pid):
                 return None
+            if linked.get("outcome") or id(linked) in self._stamped:
+                return None
+            return self._record(linked, label, meta, "exact")
 
-        pid = pred.get("id")
         name = pred.get("name")
         netuid = pred.get("netuid")
-
         target = None
         match = "exact"
         if pid:
-            target = self._latest_pending(self._by_pid.get(pid))
+            if pid in self._claimed:
+                claimed = self._claimed[pid]
+                if not scenario_memory.can_grade(self._rows, claimed, pid):
+                    return None
+                target = self._latest_pending(self._by_pid.get(pid))
+                if target is None:
+                    return None
+            else:
+                target = self._latest_pending(self._by_pid.get(pid))
         if target is None and name is not None and netuid is not None:
+            if pid and pid in self._claimed:
+                return None
             target = self._latest_pending(self._by_name_netuid.get((name, netuid)))
             match = "heuristic"
-        if target is not None:
-            return self._record(target, label, meta, match)
-        if linked is not None and linked.get("outcome"):
-            scenario_id = linked.get("id")
-            if scenario_id is None:
-                return None
-            return str(scenario_id), label, meta, "exact"
-        return None
+        if target is None:
+            return None
+        if not scenario_memory.can_grade(self._rows, target, pid):
+            return None
+        return self._record(target, label, meta, match)
 
     def _record(
         self, scenario: Dict[str, Any], label: str, meta: Dict[str, Any], match: str
@@ -217,17 +234,20 @@ def _classify_unresolvable(
     """Caller already excluded scenarios still awaiting an open prediction."""
     sid = scenario.get("id")
     name = scenario.get("name")
+    resolved_ids = {p.get("id") for p in resolved if p.get("id") is not None}
+    row_pid = (scenario.get("metadata") or {}).get("prediction_id")
+    if row_pid and row_pid in resolved_ids and not _preds_link_scenario(scenario, resolved):
+        return {
+            "scenario_id": sid,
+            "name": name,
+            "reason": "prediction_already_graded",
+        }
     if any(_name_only_refused(p, scenario) for p in resolved):
         if not _preds_link_scenario(scenario, resolved):
-            reason = (
-                "prediction_already_graded"
-                if (scenario.get("metadata") or {}).get("prediction_id")
-                else "name_only_refused"
-            )
             return {
                 "scenario_id": sid,
                 "name": name,
-                "reason": reason,
+                "reason": "name_only_refused",
             }
     linked = _preds_link_scenario(scenario, resolved)
     if not linked:
@@ -378,6 +398,8 @@ def _write_tick_marker() -> None:
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(payload, f)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
 
 
@@ -459,4 +481,5 @@ def scenario_outcome_stats() -> Dict[str, Any]:
         "stats": snap.get("stats") or {},
         "backfill_last_tick": marker,
         "backfill_stale": _marker_is_stale(marker),
+        "refused_grades": scenario_memory.refused_grades(),
     }
