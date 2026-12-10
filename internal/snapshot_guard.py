@@ -30,6 +30,7 @@ _LAST_GOOD = {"at": 0.0, "data": None, "cold": True}
 _TTL = 30.0  # matches _LEARNING_SNAPSHOT_TTL in routes.py
 
 _COLD_FALLBACK = {
+    "_cold": True,
     "engine_stats": {
         "expert_weights": {},
         "accuracy": 0.0,

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from internal.api_errors import public_error
@@ -1225,7 +1225,10 @@ async def api_learning_metrics():
         snap = await _to_thread_timeout(
             _learning_snapshot, LEARNING_STATS_TIMEOUT, label="learning-metrics"
         )
-        return _compute_learning_metrics(snap)
+        payload = _compute_learning_metrics(snap)
+        if isinstance(snap, dict) and snap.get("_cold"):
+            return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+        return payload
     except asyncio.TimeoutError:
         degraded = _learning_stats_degraded(source="timeout")
         return {
