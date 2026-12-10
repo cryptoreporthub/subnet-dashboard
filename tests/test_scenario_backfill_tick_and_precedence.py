@@ -1,0 +1,338 @@
+"""Worker stamper, linking, fill_only, and feedback-path regression (#1652 PR 1)."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+
+import internal.council.scenario_memory as scenario_memory
+import internal.learning.predictions_store as predictions_store
+import internal.learning.scenario_outcomes as scenario_outcomes
+from datastore.learning_engine import LearningEngine
+
+
+def _setup_paths(monkeypatch, tmp_path):
+    scen = tmp_path / "scenario_memory.json"
+    pred = tmp_path / "predictions.json"
+    monkeypatch.setattr(scenario_memory, "SCENARIO_MEMORY_PATH", str(scen))
+    monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(pred))
+    scen.write_text(json.dumps({"scenarios": [], "regimes": {}, "meta": {}}))
+    pred.write_text(
+        json.dumps(
+            {
+                "predictions": [],
+                "resolved": [],
+                "stats": {"total": 0, "correct": 0, "wrong": 0, "pending": 0},
+            }
+        )
+    )
+    return scen, pred
+
+
+def _row(scen, scenario_id):
+    for item in json.loads(scen.read_text())["scenarios"]:
+        if item["id"] == scenario_id:
+            return item
+    raise AssertionError(scenario_id)
+
+
+def test_two_open_predictions_get_distinct_rows(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    a = scenario_memory.add_scenario(
+        "Targon", {"netuid": 4}, outcome=None, regime="bull", prediction_id="pA"
+    )
+    b = scenario_memory.add_scenario(
+        "Targon", {"netuid": 4}, outcome=None, regime="bull", prediction_id="pB"
+    )
+    assert a["id"] != b["id"]
+    rows = json.loads(scen.read_text())["scenarios"]
+    assert len(rows) == 2
+    assert _row(scen, a["id"]).get("outcome") is None
+    assert (_row(scen, a["id"]).get("metadata") or {}).get("prediction_id") == "pA"
+    assert _row(scen, b["id"]).get("outcome") is None
+    assert (_row(scen, b["id"]).get("metadata") or {}).get("prediction_id") == "pB"
+
+
+def test_idless_outcomeless_name_regime_still_dedupes(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    a = scenario_memory.add_scenario("Targon", {"price_change_24h": 5.0}, regime="bull")
+    b = scenario_memory.add_scenario("Targon", {"price_change_24h": 5.0}, regime="bull")
+    assert a["id"] == b["id"]
+    assert len(json.loads(scen.read_text())["scenarios"]) == 1
+    assert _row(scen, a["id"]).get("outcome") is None
+    assert (_row(scen, a["id"]).get("metadata") or {}).get("prediction_id") is None
+
+
+def test_feedback_graded_row_does_not_reuse_pending_same_name(monkeypatch, tmp_path):
+    """Regression guard, not a live feedback bug. Drop only if another writer left pending feedback_subnet_N."""
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    pending = scenario_memory.add_scenario(
+        "feedback_subnet_7", {"subnet_id": 7}, outcome=None, regime="neutral"
+    )
+    engine = LearningEngine()
+    engine.record_feedback(7, "quant", {"correct_prediction": True})
+    rows = json.loads(scen.read_text())["scenarios"]
+    assert len(rows) == 2
+    left = _row(scen, pending["id"])
+    assert left.get("outcome") is None
+    assert (left.get("metadata") or {}).get("prediction_id") is None
+    graded = [r for r in rows if r["id"] != pending["id"]][0]
+    assert graded["outcome"] == "correct"
+    assert (graded.get("metadata") or {}).get("prediction_id") is None
+
+
+def test_heuristic_stamp_skips_already_graded_row(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    row = scenario_memory.add_scenario("Shared", {"netuid": 7}, outcome=None, regime="bull")
+    scenario_memory.update_outcome(
+        row["id"], "wrong", {"prediction_id": "p2", "match": "exact"}
+    )
+    before = scen.read_bytes()
+    mtime = os.stat(scen).st_mtime_ns
+    updated = scenario_memory.apply_stamps(
+        [(row["id"], "correct", {"prediction_id": "p1", "backfilled": True}, "heuristic")]
+    )
+    assert updated == 0
+    assert scen.read_bytes() == before
+    assert os.stat(scen).st_mtime_ns == mtime
+    stored = _row(scen, row["id"])
+    assert stored["outcome"] == "wrong"
+    assert (stored.get("metadata") or {}).get("prediction_id") == "p2"
+    assert (stored.get("metadata") or {}).get("backfilled") is not True
+
+
+def test_mixed_batch_exact_and_heuristic_on_different_rows(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    exact_row = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="pExact"
+    )
+    heur_row = scenario_memory.add_scenario(
+        "B", {"netuid": 2}, outcome=None, regime="bear"
+    )
+    updated = scenario_memory.apply_stamps(
+        [
+            (heur_row["id"], "wrong", {"prediction_id": "pH", "backfilled": True}, "heuristic"),
+            (exact_row["id"], "correct", {"prediction_id": "pExact"}, "exact"),
+        ]
+    )
+    assert updated == 2
+    assert _row(scen, exact_row["id"])["outcome"] == "correct"
+    assert (_row(scen, exact_row["id"]).get("metadata") or {}).get("prediction_id") == "pExact"
+    assert _row(scen, heur_row["id"])["outcome"] == "wrong"
+    assert (_row(scen, heur_row["id"]).get("metadata") or {}).get("prediction_id") == "pH"
+
+
+def test_exact_then_heuristic_keeps_p2(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    row = scenario_memory.add_scenario("Shared", {"netuid": 7}, outcome=None, regime="bull")
+    scenario_memory.apply_stamps(
+        [(row["id"], "wrong", {"prediction_id": "P2"}, "exact")]
+    )
+    scenario_memory.apply_stamps(
+        [(row["id"], "correct", {"prediction_id": "P1", "backfilled": True}, "heuristic")]
+    )
+    stored = _row(scen, row["id"])
+    assert stored["outcome"] == "wrong"
+    assert (stored.get("metadata") or {}).get("prediction_id") == "P2"
+
+
+def test_heuristic_then_exact_exact_wins(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    row = scenario_memory.add_scenario("Shared", {"netuid": 7}, outcome=None, regime="bull")
+    scenario_memory.apply_stamps(
+        [(row["id"], "correct", {"prediction_id": "P1", "backfilled": True}, "heuristic")]
+    )
+    scenario_memory.apply_stamps(
+        [(row["id"], "wrong", {"prediction_id": "P2"}, "exact")]
+    )
+    stored = _row(scen, row["id"])
+    assert stored["outcome"] == "wrong"
+    assert (stored.get("metadata") or {}).get("prediction_id") == "P2"
+
+
+def test_same_prediction_id_regrade_still_overwrites(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    pending = scenario_memory.add_scenario(
+        "Rec", {"netuid": 3}, outcome=None, regime="bull", prediction_id="same"
+    )
+    first = scenario_memory.record_outcome(
+        "Rec", "wrong", features={"netuid": 3}, regime="bull",
+        metadata={"prediction_id": "same"},
+    )
+    second = scenario_memory.record_outcome(
+        "Rec", "correct", features={"netuid": 3}, regime="bull",
+        metadata={"prediction_id": "same"},
+    )
+    assert first["id"] == pending["id"] == second["id"]
+    stored = _row(scen, pending["id"])
+    assert stored["outcome"] == "correct"
+    assert (stored.get("metadata") or {}).get("prediction_id") == "same"
+
+
+def test_record_outcome_fill_only_interleave_keeps_b_and_mints_a(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    row = scenario_memory.add_scenario("Shared", {"netuid": 7}, outcome=None, regime="bull")
+    real_load = scenario_memory._load
+    loads = {"n": 0}
+
+    def hooked(path=None):
+        data = real_load(path)
+        loads["n"] += 1
+        if loads["n"] == 1:
+            scenario_memory.update_outcome(
+                row["id"], "wrong", {"prediction_id": "B", "match": "exact"}
+            )
+        return data
+
+    monkeypatch.setattr(scenario_memory, "_load", hooked)
+    created = scenario_memory.record_outcome(
+        "Shared",
+        "correct",
+        features={"netuid": 7},
+        regime="bull",
+        metadata={"prediction_id": "A"},
+    )
+    monkeypatch.setattr(scenario_memory, "_load", real_load)
+    b = _row(scen, row["id"])
+    assert b["outcome"] == "wrong"
+    assert (b.get("metadata") or {}).get("prediction_id") == "B"
+    assert created["id"] != row["id"]
+    a = _row(scen, created["id"])
+    assert a["outcome"] == "correct"
+    assert (a.get("metadata") or {}).get("prediction_id") == "A"
+
+
+def test_record_outcome_interleave_with_older_pending_same_name(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    older = scenario_memory.add_scenario("Shared", {"netuid": 1}, outcome=None, regime="bull")
+    latest = scenario_memory.add_scenario(
+        "Shared", {"netuid": 7}, outcome=None, regime="bull", prediction_id="B"
+    )
+    real_load = scenario_memory._load
+    loads = {"n": 0}
+
+    def hooked(path=None):
+        data = real_load(path)
+        loads["n"] += 1
+        if loads["n"] == 1:
+            scenario_memory.update_outcome(
+                latest["id"], "wrong", {"prediction_id": "B", "match": "exact"}
+            )
+        return data
+
+    monkeypatch.setattr(scenario_memory, "_load", hooked)
+    created = scenario_memory.record_outcome(
+        "Shared",
+        "correct",
+        features={"netuid": 7},
+        regime="bull",
+        metadata={"prediction_id": "A"},
+    )
+    monkeypatch.setattr(scenario_memory, "_load", real_load)
+    assert _row(scen, older["id"]).get("outcome") is None
+    assert (_row(scen, older["id"]).get("metadata") or {}).get("prediction_id") is None
+    assert _row(scen, latest["id"])["outcome"] == "wrong"
+    assert (_row(scen, latest["id"]).get("metadata") or {}).get("prediction_id") == "B"
+    assert created["id"] not in {older["id"], latest["id"]}
+    assert _row(scen, created["id"])["outcome"] == "correct"
+    assert (_row(scen, created["id"]).get("metadata") or {}).get("prediction_id") == "A"
+
+
+def test_idless_record_outcome_fill_only_then_new_row_on_skip(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    pending = scenario_memory.add_scenario("Solo", {"netuid": 2}, outcome=None, regime="bull")
+    filled = scenario_memory.record_outcome(
+        "Solo", "correct", features={"netuid": 2}, regime="bull"
+    )
+    assert filled["id"] == pending["id"]
+    assert _row(scen, pending["id"])["outcome"] == "correct"
+    assert (_row(scen, pending["id"]).get("metadata") or {}).get("prediction_id") is None
+    second = scenario_memory.record_outcome(
+        "Solo", "wrong", features={"netuid": 2}, regime="bull"
+    )
+    assert second["id"] != pending["id"]
+    assert _row(scen, pending["id"])["outcome"] == "correct"
+    assert _row(scen, second["id"])["outcome"] == "wrong"
+
+
+def test_empty_stamps_do_not_take_the_flock(monkeypatch, tmp_path):
+    scen, pred = _setup_paths(monkeypatch, tmp_path)
+    pending = scenario_memory.add_scenario("C", {"netuid": 3}, outcome=None, regime="neutral")
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "p3",
+                    "name": "C",
+                    "netuid": 99,
+                    "correct": True,
+                    "status": "resolved",
+                }
+            ],
+            "stats": {"total": 1, "correct": 1, "wrong": 0, "pending": 0},
+        }
+    )
+    before = scen.read_bytes()
+    mtime = os.stat(scen).st_mtime_ns
+    last_updated = json.loads(before)["meta"].get("last_updated")
+    flocks = []
+    real_apply = scenario_memory.apply_stamps
+
+    def wrapped(stamps):
+        flocks.append(list(stamps))
+        return real_apply(stamps)
+
+    monkeypatch.setattr(scenario_memory, "apply_stamps", wrapped)
+    result = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert result["updated"] == 0
+    assert flocks == []
+    assert scen.read_bytes() == before
+    assert os.stat(scen).st_mtime_ns == mtime
+    assert not os.path.exists(str(scen) + ".tmp")
+    assert json.loads(scen.read_text())["meta"].get("last_updated") == last_updated
+    assert _row(scen, pending["id"]).get("outcome") is None
+    assert pred.exists()
+
+
+def test_tick_two_is_noop_under_held_lock(monkeypatch, tmp_path):
+    import fcntl
+
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    row = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull")
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "p1",
+                    "name": "A",
+                    "netuid": 1,
+                    "scenario_id": row["id"],
+                    "correct": True,
+                    "status": "resolved",
+                }
+            ],
+            "stats": {"total": 1, "correct": 1, "wrong": 0, "pending": 0},
+        }
+    )
+    scenario_outcomes._backfill_tick()
+    assert _row(scen, row["id"])["outcome"] == "correct"
+    assert (_row(scen, row["id"]).get("metadata") or {}).get("prediction_id") == "p1"
+    before = scen.read_bytes()
+    mtime = os.stat(scen).st_mtime_ns
+    lock_path = scenario_memory.SCENARIO_MEMORY_PATH + ".lock"
+    with open(lock_path, "a+") as holder:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+        started = time.monotonic()
+        scenario_outcomes._backfill_tick()
+        elapsed = time.monotonic() - started
+    assert elapsed < 1.0
+    assert scen.read_bytes() == before
+    assert os.stat(scen).st_mtime_ns == mtime
+    marker = scenario_outcomes.read_tick_marker()
+    assert marker and marker.get("at")
+    stats = scenario_outcomes.scenario_outcome_stats()
+    assert stats.get("backfill_last_tick")
+    assert stats.get("backfill_stale") is False

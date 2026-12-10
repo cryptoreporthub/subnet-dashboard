@@ -314,10 +314,14 @@ def test_backfill_stamps_each_pending_scenario_once_in_one_pass(monkeypatch, tmp
     outcomes = {s["id"]: s.get("outcome") for s in scenario_memory.get_memory_snapshot()["scenarios"]}
     assert outcomes[by_id["id"]] == "correct"
     assert outcomes[by_name_netuid["id"]] == "wrong"
-    assert outcomes[by_name["id"]] == "correct"
+    assert outcomes[by_name["id"]] is None
     assert outcomes[untouched["id"]] is None
-    assert result["updated"] == 3
-    assert result["pending_after"] == 1
+    assert result["updated"] == 2
+    assert result["pending_after"] == 2
+    unresolvable_ids = {row["scenario_id"] for row in result.get("unresolvable") or []}
+    assert by_name["id"] in unresolvable_ids
+    name_only = next(row for row in result["unresolvable"] if row["scenario_id"] == by_name["id"])
+    assert name_only["reason"] == "name_only_refused"
 
 
 def test_backfill_does_not_restamp_a_scenario_that_already_has_the_outcome(monkeypatch, tmp_path):
