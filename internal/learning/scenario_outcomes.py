@@ -402,10 +402,15 @@ def _scenario_awaiting_prediction(
     rows: Optional[List[Dict[str, Any]]] = None,
     *,
     owner_by_pid: Optional[Dict[str, Dict[str, Any]]] = None,
+    reserved_sids: Optional[set] = None,
 ) -> bool:
     return bool(
         _preds_link_scenario(
-            scenario, pending_preds, rows=rows, owner_by_pid=owner_by_pid
+            scenario,
+            pending_preds,
+            rows=rows,
+            owner_by_pid=owner_by_pid,
+            reserved_sids=reserved_sids,
         )
     )
 
@@ -450,7 +455,9 @@ def list_unresolvable_scenarios(
     for s in scenarios:
         if s.get("outcome"):
             continue
-        if _scenario_awaiting_prediction(s, pending_preds, rows=scenarios, owner_by_pid=owners):
+        if _scenario_awaiting_prediction(
+            s, pending_preds, rows=scenarios, owner_by_pid=owners, reserved_sids=reserved_sids
+        ):
             continue
         if _scenario_awaiting_backfill(
             s, resolved, rows=scenarios, owner_by_pid=owners, reserved_sids=reserved_sids
@@ -622,7 +629,7 @@ def scenario_outcome_stats() -> Dict[str, Any]:
         reserved_sids = _reserved_sids_from_pending(pending_preds)
         for s in pending_scenarios:
             if _scenario_awaiting_prediction(
-                s, pending_preds, rows=scenarios, owner_by_pid=owners
+                s, pending_preds, rows=scenarios, owner_by_pid=owners, reserved_sids=reserved_sids
             ):
                 continue
             if _scenario_awaiting_backfill(

@@ -590,3 +590,49 @@ def test_heuristic_candidate_absent_vs_empty_sid(monkeypatch, tmp_path, sid_kind
         assert len(after_l) == 2
 
 
+def test_awaiting_prediction_respects_reserved_sids(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    s0 = scenario_memory.add_scenario(
+        "Targon", {"netuid": 4}, outcome="correct", regime="bull", prediction_id="p_open"
+    )
+    assert s0["outcome"] == "correct"
+    s1 = scenario_memory.add_scenario("Targon", {"netuid": 4}, outcome=None, regime="bull")
+    predictions_store.save_predictions(
+        {
+            "predictions": [
+                {"id": "p_open", "name": "Targon", "netuid": 4, "scenario_id": s1["id"], "status": "pending"},
+                {"id": "p_other_open", "name": "Targon", "netuid": 4, "status": "pending"},
+            ],
+            "resolved": [],
+            "stats": {},
+        }
+    )
+    unres = scenario_outcomes.list_unresolvable_scenarios()
+    assert [u["scenario_id"] for u in unres] == [s1["id"]]
+    stats = scenario_outcomes.scenario_outcome_stats()
+    assert stats["unresolvable_count"] == 1
+    assert [u["scenario_id"] for u in stats["unresolvable"]] == [s1["id"]]
+
+
+def test_id_none_persisted_row_not_mutated_in_memory(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    _write_rows(
+        scen,
+        [{"id": None, "name": "NoId", "regime": "bull", "features": {"netuid": 3}, "outcome": None}],
+    )
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [{"id": "p1", "name": "NoId", "netuid": 3, "correct": True, "status": "resolved"}],
+            "stats": {},
+        }
+    )
+    res = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert res["updated"] == 0
+    assert res["pending_after"] == 1
+    disk = json.loads(scen.read_text())["scenarios"]
+    assert disk[0]["outcome"] is None
+
+
+
+
