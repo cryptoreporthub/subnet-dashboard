@@ -841,3 +841,30 @@ def test_empty_scenario_id_does_not_heuristic_steal(monkeypatch, tmp_path):
     c_after = next(s for s in scenario_memory.list_scenarios() if s["id"] == c["id"])
     assert c_after.get("outcome") is None
     assert ret["id"] != c["id"]
+
+
+def test_worker_backfill_empty_scenario_id_does_not_heuristic_steal(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    c = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull")
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "pA",
+                    "name": "A",
+                    "netuid": 1,
+                    "scenario_id": "",
+                    "correct": True,
+                    "status": "resolved",
+                }
+            ],
+            "stats": {"total": 1, "correct": 1, "wrong": 0, "pending": 0},
+        }
+    )
+    pred = {"id": "pA", "name": "A", "netuid": 1, "scenario_id": "", "correct": True}
+    assert scenario_outcomes.stamp_kind(pred, c) is None
+    res = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert res["updated"] == 0
+    assert _row(scen, c["id"]).get("outcome") is None
+    assert (_row(scen, c["id"]).get("metadata") or {}).get("prediction_id") is None

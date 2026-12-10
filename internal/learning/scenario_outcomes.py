@@ -121,14 +121,14 @@ def stamp_kind(
     ):
         return None
     sid = prediction.get("scenario_id")
-    if sid and str(scenario.get("id")) == str(sid):
+    if sid is not None and sid != "" and str(scenario.get("id")) == str(sid):
         return "exact"
     if pid and scenario_memory._row_pid(scenario) == pid:
         return "exact"
     existing_pid = scenario_memory._row_pid(scenario)
     if existing_pid:
         return None
-    if sid:
+    if sid is not None:
         return None
     if (
         reserved_sids
@@ -214,8 +214,8 @@ class _PendingIndex:
         meta = _metadata_from_prediction(pred)
         sid = pred.get("scenario_id")
         pid = scenario_memory._norm_pid(pred.get("id"))
-        if sid:
-            linked = self._by_id.get(str(sid)) or self._by_id.get(sid)
+        if sid is not None:
+            linked = (self._by_id.get(str(sid)) or self._by_id.get(sid)) if sid != "" else None
             if linked is not None:
                 if linked.get("outcome") is not None and pid and self._owners.get(pid) is linked:
                     return None
@@ -490,7 +490,9 @@ def backfill_scenario_outcomes_from_predictions() -> Dict[str, Any]:
     index = _PendingIndex(rows, pending_preds=pending_preds)
     ordered = sorted(
         labelled,
-        key=lambda item: 0 if (item[0].get("scenario_id") or index.owns_pid(item[0].get("id"))) else 1,
+        key=lambda item: 0
+        if (item[0].get("scenario_id") is not None or index.owns_pid(item[0].get("id")))
+        else 1,
     )
     stamps = [
         stamp

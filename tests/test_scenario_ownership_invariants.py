@@ -7,6 +7,8 @@ import os
 import threading
 from unittest.mock import patch
 
+import pytest
+
 import internal.council.resolver as resolver
 import internal.council.scenario_memory as scenario_memory
 import internal.learning.predictions_store as predictions_store
@@ -428,4 +430,163 @@ def test_record_outcome_same_label_noop_direct_pid_and_own_sid(monkeypatch, tmp_
     )
     assert direct_diff is not None and direct_diff["id"] == r2["id"]
     assert _row(scen, r2["id"])["outcome"] == "wrong"
+
+
+_DECLARED_MATRIX = [
+    # (sid_kind, pid_kind, expected_tick, expected_live)
+    ("absent", "owned_pend", "graded_r1", "graded_r1"),
+    ("absent", "owned_gdiff", "none", "graded_r1"),
+    ("absent", "owned_gsame", "none", "none"),
+    ("absent", "unowned", "none", "mint"),
+    ("absent", "empty", "none", "mint"),
+    ("", "owned_pend", "graded_r1", "graded_r1"),
+    ("", "owned_gdiff", "none", "graded_r1"),
+    ("", "owned_gsame", "none", "none"),
+    ("", "unowned", "none", "mint"),
+    ("", "empty", "none", "mint"),
+    # Model expected ("stale", "owned_pend") -> tick "none", whereas real _PendingIndex.stamp
+    # intentionally redirects both refused and missing sid to pending owners[pid] -> "graded_r1".
+    ("stale", "owned_pend", "graded_r1", "graded_r1"),
+    ("stale", "owned_gdiff", "none", "graded_r1"),
+    ("stale", "owned_gsame", "none", "none"),
+    ("stale", "unowned", "none", "mint"),
+    ("stale", "empty", "none", "mint"),
+    ("valid_acc", "owned_pend", "graded_r1", "graded_r1"),
+    ("valid_acc", "owned_gdiff", "none", "graded_r1"),
+    ("valid_acc", "owned_gsame", "none", "none"),
+    ("valid_acc", "unowned", "graded_r2", "graded_r2"),
+    ("valid_acc", "empty", "graded_r2", "graded_r2"),
+    ("valid_refpend", "owned_pend", "graded_r1", "graded_r1"),
+    ("valid_refpend", "owned_gdiff", "none", "graded_r1"),
+    ("valid_refpend", "owned_gsame", "none", "none"),
+    ("valid_refpend", "unowned", "none", "mint"),
+    ("valid_refpend", "empty", "none", "none"),
+    ("valid_refgr", "owned_pend", "graded_r1", "graded_r1"),
+    ("valid_refgr", "owned_gdiff", "none", "graded_r1"),
+    ("valid_refgr", "owned_gsame", "none", "none"),
+    ("valid_refgr", "unowned", "none", "mint"),
+    ("valid_refgr", "empty", "none", "none"),
+]
+
+
+def _seed_matrix_world(scen, sid_kind, pid_kind):
+    rows = []
+    if pid_kind == "owned_pend":
+        rows.append({"id": "r1", "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": None, "metadata": {"prediction_id": "p1"}})
+    elif pid_kind == "owned_gdiff":
+        rows.append({"id": "r1", "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": "wrong", "metadata": {"prediction_id": "p1"}})
+    elif pid_kind == "owned_gsame":
+        rows.append({"id": "r1", "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": "correct", "metadata": {"prediction_id": "p1"}})
+
+    if sid_kind == "valid_acc":
+        rows.append({"id": "r2", "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": None, "metadata": {}})
+    elif sid_kind == "valid_refpend":
+        rows.append({"id": "r2", "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": None, "metadata": {"prediction_id": "p_other"}})
+    elif sid_kind == "valid_refgr":
+        rows.append({"id": "r2", "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": "wrong", "metadata": {"prediction_id": "p_other"}})
+
+    _write_rows(scen, rows)
+    sid_arg = {"absent": None, "": "", "stale": "missing_sid", "valid_acc": "r2", "valid_refpend": "r2", "valid_refgr": "r2"}[sid_kind]
+    pid_arg = None if pid_kind == "empty" else "p1"
+    return rows, sid_arg, pid_arg
+
+
+@pytest.mark.parametrize("sid_kind,pid_kind,expected_tick,expected_live", _DECLARED_MATRIX)
+def test_declared_tick_and_live_matrix(monkeypatch, tmp_path, sid_kind, pid_kind, expected_tick, expected_live):
+    # Tick world
+    tick_dir = tmp_path / "tick"
+    tick_dir.mkdir(exist_ok=True)
+    scen_t, _ = _setup_paths(monkeypatch, tick_dir)
+    initial_t, sid_arg, pid_arg = _seed_matrix_world(scen_t, sid_kind, pid_kind)
+    pred = {"name": "A", "netuid": 1, "correct": True, "status": "resolved"}
+    if pid_arg is not None:
+        pred["id"] = pid_arg
+    if sid_kind != "absent":
+        pred["scenario_id"] = sid_arg
+    predictions_store.save_predictions({"predictions": [], "resolved": [pred], "stats": {}})
+
+    res = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    after_t = json.loads(scen_t.read_text())["scenarios"]
+    assert len(after_t) == len(initial_t)
+    if expected_tick == "graded_r1":
+        assert res["updated"] == 1
+        assert _row(scen_t, "r1")["outcome"] == "correct"
+    elif expected_tick == "graded_r2":
+        assert res["updated"] == 1
+        assert _row(scen_t, "r2")["outcome"] == "correct"
+    else:
+        assert res["updated"] == 0
+        assert after_t == initial_t
+
+    # Live world
+    live_dir = tmp_path / "live"
+    live_dir.mkdir(exist_ok=True)
+    scen_l, _ = _setup_paths(monkeypatch, live_dir)
+    initial_l, sid_arg, pid_arg = _seed_matrix_world(scen_l, sid_kind, pid_kind)
+    meta = {"prediction_id": pid_arg} if pid_arg is not None else None
+    ret = scenario_memory.record_outcome(
+        "A", "correct", features={"netuid": 1}, regime="bull", metadata=meta, scenario_id=sid_arg
+    )
+    after_l = json.loads(scen_l.read_text())["scenarios"]
+    if expected_live == "graded_r1":
+        assert ret is not None and ret["id"] == "r1"
+        assert _row(scen_l, "r1")["outcome"] == "correct"
+        assert len(after_l) == len(initial_l)
+    elif expected_live == "graded_r2":
+        assert ret is not None and ret["id"] == "r2"
+        assert _row(scen_l, "r2")["outcome"] == "correct"
+        assert len(after_l) == len(initial_l)
+    elif expected_live == "mint":
+        assert ret is not None and ret["id"] not in {r["id"] for r in initial_l}
+        assert ret["outcome"] == "correct"
+        assert len(after_l) == len(initial_l) + 1
+    else:
+        assert ret is None
+        assert after_l == initial_l
+
+
+@pytest.mark.parametrize("sid_kind", ["absent", ""])
+@pytest.mark.parametrize("pid_kind", ["unowned", "empty"])
+def test_heuristic_candidate_absent_vs_empty_sid(monkeypatch, tmp_path, sid_kind, pid_kind):
+    tick_dir = tmp_path / "tick"
+    tick_dir.mkdir(exist_ok=True)
+    scen_t, _ = _setup_paths(monkeypatch, tick_dir)
+    _write_rows(
+        scen_t,
+        [{"id": "r3", "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": None, "metadata": {}}],
+    )
+    pred = {"name": "A", "netuid": 1, "correct": True, "status": "resolved"}
+    if pid_kind == "unowned":
+        pred["id"] = "p1"
+    if sid_kind == "":
+        pred["scenario_id"] = ""
+    predictions_store.save_predictions({"predictions": [], "resolved": [pred], "stats": {}})
+    t_res = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    if sid_kind == "absent":
+        assert t_res["updated"] == 1
+        assert _row(scen_t, "r3")["outcome"] == "correct"
+    else:
+        assert t_res["updated"] == 0
+        assert _row(scen_t, "r3")["outcome"] is None
+
+    live_dir = tmp_path / "live"
+    live_dir.mkdir(exist_ok=True)
+    scen_l, _ = _setup_paths(monkeypatch, live_dir)
+    _write_rows(
+        scen_l,
+        [{"id": "r3", "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": None, "metadata": {}}],
+    )
+    meta = {"prediction_id": "p1"} if pid_kind == "unowned" else None
+    ret = scenario_memory.record_outcome(
+        "A", "correct", features={"netuid": 1}, regime="bull", metadata=meta, scenario_id=(None if sid_kind == "absent" else "")
+    )
+    after_l = json.loads(scen_l.read_text())["scenarios"]
+    if sid_kind == "absent":
+        assert ret is not None and ret["id"] == "r3"
+        assert len(after_l) == 1
+    else:
+        assert ret is not None and ret["id"] != "r3"
+        assert _row(scen_l, "r3")["outcome"] is None
+        assert len(after_l) == 2
+
 
