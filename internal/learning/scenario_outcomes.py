@@ -104,6 +104,8 @@ def stamp_kind(prediction: Dict[str, Any], scenario: Dict[str, Any]) -> Optional
     pid = prediction.get("id")
     if pid and (scenario.get("metadata") or {}).get("prediction_id") == pid:
         return "exact"
+    if sid:
+        return None
     name = prediction.get("name")
     netuid = prediction.get("netuid")
     scen_netuid = _netuid_of(scenario)
@@ -154,9 +156,10 @@ class _PendingIndex:
         meta = _metadata_from_prediction(pred)
         sid = pred.get("scenario_id")
         if sid:
-            linked = self._by_id.get(str(sid))
+            linked = self._by_id.get(str(sid)) or self._by_id.get(sid)
             if linked is not None:
                 return self._record(linked, label, meta, "exact")
+            return None
 
         pid = pred.get("id")
         name = pred.get("name")

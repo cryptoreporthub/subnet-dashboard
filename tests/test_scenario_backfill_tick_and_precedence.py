@@ -296,6 +296,49 @@ def test_empty_stamps_do_not_take_the_flock(monkeypatch, tmp_path):
     assert pred.exists()
 
 
+def test_foreign_scenario_id_does_not_hide_name_twin(monkeypatch, tmp_path):
+    """A prediction aimed at another row must not heuristic-link a name twin."""
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    aimed = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p-aimed"
+    )
+    twin = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p-twin"
+    )
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "p-aimed",
+                    "name": "A",
+                    "netuid": 1,
+                    "scenario_id": aimed["id"],
+                    "correct": True,
+                    "status": "resolved",
+                }
+            ],
+            "stats": {"total": 1, "correct": 1, "wrong": 0, "pending": 0},
+        }
+    )
+    pred = {
+        "id": "p-aimed",
+        "name": "A",
+        "netuid": 1,
+        "scenario_id": aimed["id"],
+        "correct": True,
+    }
+    assert scenario_outcomes.stamp_kind(pred, aimed) == "exact"
+    assert scenario_outcomes.stamp_kind(pred, twin) is None
+    result = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert _row(scen, aimed["id"])["outcome"] == "correct"
+    assert _row(scen, twin["id"]).get("outcome") is None
+    unresolvable = scenario_outcomes.list_unresolvable_scenarios()
+    twin_ids = {row.get("scenario_id") for row in unresolvable}
+    assert twin["id"] in twin_ids
+    assert result["pending_after"] == 1
+
+
 def test_tick_two_is_noop_under_held_lock(monkeypatch, tmp_path):
     import fcntl
 
@@ -322,12 +365,21 @@ def test_tick_two_is_noop_under_held_lock(monkeypatch, tmp_path):
     assert (_row(scen, row["id"]).get("metadata") or {}).get("prediction_id") == "p1"
     before = scen.read_bytes()
     mtime = os.stat(scen).st_mtime_ns
+    flocks = []
+    real_apply = scenario_memory.apply_stamps
+
+    def wrapped(stamps):
+        flocks.append(list(stamps))
+        return real_apply(stamps)
+
+    monkeypatch.setattr(scenario_memory, "apply_stamps", wrapped)
     lock_path = scenario_memory.SCENARIO_MEMORY_PATH + ".lock"
     with open(lock_path, "a+") as holder:
         fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
         started = time.monotonic()
         scenario_outcomes._backfill_tick()
         elapsed = time.monotonic() - started
+    assert flocks == []
     assert elapsed < 1.0
     assert scen.read_bytes() == before
     assert os.stat(scen).st_mtime_ns == mtime
