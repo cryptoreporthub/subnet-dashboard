@@ -381,6 +381,13 @@ def test_backfill_keeps_a_scenario_added_while_it_is_matching(monkeypatch, tmp_p
     assert ids[added[0]["id"]] is None
 
 
+def test_apply_stamps_empty_does_not_open_lock(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    lock_path = scen.with_name(scen.name + ".lock")
+    assert scenario_memory.apply_stamps([]) == 0
+    assert not lock_path.exists()
+
+
 def test_apply_stamps_keeps_a_scenario_added_by_another_writer_mid_update(monkeypatch, tmp_path):
     import threading
 

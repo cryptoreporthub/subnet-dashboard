@@ -104,6 +104,9 @@ def stamp_kind(prediction: Dict[str, Any], scenario: Dict[str, Any]) -> Optional
     pid = prediction.get("id")
     if pid and (scenario.get("metadata") or {}).get("prediction_id") == pid:
         return "exact"
+    existing_pid = (scenario.get("metadata") or {}).get("prediction_id")
+    if existing_pid:
+        return None
     if sid:
         return None
     name = prediction.get("name")
@@ -142,7 +145,7 @@ class _PendingIndex:
                 self._by_pid.setdefault(pid, []).append(s)
             name = s.get("name")
             netuid = _netuid_of(s)
-            if name is not None and netuid is not None:
+            if name is not None and netuid is not None and not pid:
                 self._by_name_netuid.setdefault((name, netuid), []).append(s)
 
     def _latest_pending(self, bucket: Optional[List[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:

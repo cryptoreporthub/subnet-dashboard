@@ -251,8 +251,14 @@ def _merge_stamp_metadata(scenario: Dict[str, Any], metadata: Dict[str, Any]) ->
     return meta
 
 
-@_exclusive_writer
 def apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
+    if not stamps:
+        return 0
+    return _apply_stamps(stamps)
+
+
+@_exclusive_writer
+def _apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
     data = _load()
     by_id: Dict[Any, Dict[str, Any]] = {}
     for scenario in data.get("scenarios", []):

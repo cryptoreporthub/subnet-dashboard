@@ -120,3 +120,5 @@ def test_scenario_memory_get_ok_and_stats_nested_pending(monkeypatch, tmp_path):
     assert sm.get("scenario_count") == 1
     assert sm.get("outcomes_pending") == 1
     assert sm.get("unresolvable_count") == 0
+    assert "backfill_last_tick" in sm
+    assert "backfill_stale" in sm
