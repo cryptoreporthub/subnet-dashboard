@@ -543,13 +543,15 @@ def record_outcome(
                     stamp_outcome(owner, outcome, exact_meta)
                     _save(data)
                     return owner
+                minted_meta = dict(metadata or {})
+                minted_meta.setdefault("match", "minted")
                 return _append_scenario_loaded(
                     data,
                     name=name,
                     features=features,
                     outcome=outcome,
                     regime=regime,
-                    metadata=metadata,
+                    metadata=minted_meta,
                     prediction_id=pid,
                 )
             return None
@@ -581,13 +583,15 @@ def record_outcome(
                 _save(data)
                 return latest
 
+    minted_meta = dict(metadata or {})
+    minted_meta.setdefault("match", "minted")
     return _append_scenario_loaded(
         data,
         name=name,
         features=features,
         outcome=outcome,
         regime=regime,
-        metadata=metadata,
+        metadata=minted_meta,
         prediction_id=pid or None,
     )
 

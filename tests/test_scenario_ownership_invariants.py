@@ -927,3 +927,31 @@ def test_integer_scenario_id_stamped_by_backfill_and_apply_stamps(monkeypatch, t
     assert _row(scen, 42)["outcome"] == "correct"
     assert _row(scen, 42)["metadata"]["prediction_id"] == "p42"
 
+
+def test_record_outcome_minted_rows_carry_match_minted(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    claimed = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome="correct", regime="bull", prediction_id="p_claimed"
+    )
+    mint_refused_sid = scenario_memory.record_outcome(
+        "A",
+        "wrong",
+        features={"netuid": 1},
+        regime="bull",
+        scenario_id=claimed["id"],
+        metadata={"prediction_id": "p_unowned"},
+    )
+    assert mint_refused_sid is not None
+    assert _row(scen, mint_refused_sid["id"])["metadata"]["match"] == "minted"
+
+    mint_fallback = scenario_memory.record_outcome(
+        "Fresh",
+        "correct",
+        features={"netuid": 9},
+        regime="bear",
+        scenario_id="",
+        metadata={"prediction_id": "p_fresh"},
+    )
+    assert mint_fallback is not None
+    assert _row(scen, mint_fallback["id"])["metadata"]["match"] == "minted"
+
