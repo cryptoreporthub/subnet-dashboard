@@ -270,13 +270,13 @@ class _PendingIndex:
         match: str,
         pid: str = "",
     ) -> Optional[Stamp]:
+        scenario_id = scenario.get("id")
+        if scenario_id is None:
+            return None
         scenario_memory.stamp_outcome(scenario, label, meta)
         self._stamped.add(id(scenario))
         if pid and pid not in self._owners:
             self._owners[pid] = scenario
-        scenario_id = scenario.get("id")
-        if scenario_id is None:
-            return None
         return str(scenario_id), label, meta, match, None
 
 
