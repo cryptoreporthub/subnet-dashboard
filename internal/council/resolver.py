@@ -1425,6 +1425,8 @@ def _record_scenario_outcome(
     except Exception:
         logger.warning("scenario outcome failed id=%s", prediction.get("id"), exc_info=True)
         return EffectResult.FAILED
+    # None means same-label no-op or permanent ownership refusal; returning SKIPPED
+    # would omit the receipt and leave "scenario" pending for expired_recovery forever.
     return EffectResult.APPLIED
 
 

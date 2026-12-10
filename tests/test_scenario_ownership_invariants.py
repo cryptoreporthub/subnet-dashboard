@@ -387,6 +387,7 @@ def test_d7_apply_stamps_batch_dedupe_blocks_idless_overwrite(monkeypatch, tmp_p
 
 
 def test_resolver_skips_trail_emit_when_record_outcome_returns_none(monkeypatch):
+    """Returning APPLIED (not SKIPPED) avoids infinite expired_recovery retries on None."""
     emitted = []
     monkeypatch.setattr(scenario_memory, "record_outcome", lambda *_a, **_kw: None)
     monkeypatch.setattr(trail_bus, "emit_scenario_tagged", lambda sc, **kw: emitted.append((sc, kw)))
