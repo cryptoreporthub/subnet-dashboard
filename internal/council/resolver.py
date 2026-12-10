@@ -1421,10 +1421,11 @@ def _record_scenario_outcome(
 
                 if scenario is not None:
                     sid = scenario.get("id")
+                    sid_part = "" if sid is None else str(sid)
+                    meta_pid = (scenario.get("metadata") or {}).get("prediction_id") or ""
                     event_id: Optional[str] = None
-                    if sid is not None:
-                        meta_pid = (scenario.get("metadata") or {}).get("prediction_id") or ""
-                        material = f"scenario_tagged|{sid}|{meta_pid}|{scenario.get('outcome') or ''}"
+                    if sid_part or meta_pid:
+                        material = f"scenario_tagged|{sid_part}|{meta_pid}|{scenario.get('outcome') or ''}"
                         event_id = hashlib.sha256(material.encode()).hexdigest()[:16]
                     trail_bus.emit_scenario_tagged(
                         scenario,

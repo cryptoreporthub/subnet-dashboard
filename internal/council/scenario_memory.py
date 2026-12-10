@@ -274,14 +274,17 @@ def _append_scenario_loaded(
     meta = dict(metadata or {})
     if prediction_id:
         meta["prediction_id"] = prediction_id
+    now = datetime.now(timezone.utc)
     scenario: Dict[str, Any] = {
-        "id": f"sc_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}",
+        "id": f"sc_{now.strftime('%Y%m%d%H%M%S%f')}",
         "name": name,
         "regime": regime,
         "features": features,
         "outcome": outcome,
-        "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "created_at": now.isoformat().replace("+00:00", "Z"),
     }
+    if outcome is not None:
+        scenario["resolved_at"] = now.isoformat().replace("+00:00", "Z")
     if meta:
         scenario["metadata"] = meta
 
@@ -355,11 +358,13 @@ def update_outcome(
     scenario rather than minting a duplicate. Returns the updated scenario,
     or ``None`` if no record matched ``scenario_id``.
     """
-    if not scenario_id:
+    if scenario_id in (None, ""):
         return None
+    target_sid = str(scenario_id)
     data = _load()
     for scenario in data.get("scenarios", []):
-        if scenario.get("id") == scenario_id:
+        sid = scenario.get("id")
+        if sid is not None and str(sid) == target_sid:
             return _grade_loaded(data, scenario, outcome, metadata)
     return None
 
@@ -526,8 +531,12 @@ def record_outcome(
     pid = _norm_pid((metadata or {}).get("prediction_id"))
     sid_given = scenario_id is not None
 
-    if scenario_id:
-        target = next((s for s in scenarios if s.get("id") == scenario_id), None)
+    if scenario_id not in (None, ""):
+        target_sid = str(scenario_id)
+        target = next(
+            (s for s in scenarios if s.get("id") is not None and str(s.get("id")) == target_sid),
+            None,
+        )
         if target is not None:
             if can_grade(scenarios, target, pid, record=True, owner_by_pid=owners):
                 if target.get("outcome") == outcome:

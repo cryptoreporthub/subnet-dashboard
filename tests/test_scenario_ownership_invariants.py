@@ -928,6 +928,29 @@ def test_integer_scenario_id_stamped_by_backfill_and_apply_stamps(monkeypatch, t
     assert _row(scen, 42)["metadata"]["prediction_id"] == "p42"
 
 
+def test_integer_scenario_id_live_record_and_update_with_string_sid(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    _write_rows(
+        scen,
+        [{"id": 42, "name": "NumLive", "regime": "bull", "features": {"netuid": 5}, "outcome": None}],
+    )
+    ret = scenario_memory.record_outcome(
+        "NumLive",
+        "correct",
+        features={"netuid": 5},
+        regime="bull",
+        scenario_id="42",
+        metadata={"prediction_id": "p_str"},
+    )
+    assert ret is not None and ret["id"] == 42
+    assert len(scenario_memory.list_scenarios()) == 1
+    assert _row(scen, 42)["outcome"] == "correct"
+
+    upd = scenario_memory.update_outcome("42", "wrong", metadata={"prediction_id": "p_str"})
+    assert upd is not None and upd["id"] == 42
+    assert _row(scen, 42)["outcome"] == "wrong"
+
+
 def test_record_outcome_minted_rows_carry_match_minted(monkeypatch, tmp_path):
     scen, _ = _setup_paths(monkeypatch, tmp_path)
     claimed = scenario_memory.add_scenario(
@@ -942,7 +965,9 @@ def test_record_outcome_minted_rows_carry_match_minted(monkeypatch, tmp_path):
         metadata={"prediction_id": "p_unowned"},
     )
     assert mint_refused_sid is not None
-    assert _row(scen, mint_refused_sid["id"])["metadata"]["match"] == "minted"
+    stored_ref = _row(scen, mint_refused_sid["id"])
+    assert stored_ref["metadata"]["match"] == "minted"
+    assert isinstance(stored_ref.get("resolved_at"), str) and stored_ref["resolved_at"].endswith("Z")
 
     mint_fallback = scenario_memory.record_outcome(
         "Fresh",
@@ -953,5 +978,57 @@ def test_record_outcome_minted_rows_carry_match_minted(monkeypatch, tmp_path):
         metadata={"prediction_id": "p_fresh"},
     )
     assert mint_fallback is not None
-    assert _row(scen, mint_fallback["id"])["metadata"]["match"] == "minted"
+    stored_fb = _row(scen, mint_fallback["id"])
+    assert stored_fb["metadata"]["match"] == "minted"
+    assert isinstance(stored_fb.get("resolved_at"), str) and stored_fb["resolved_at"].endswith("Z")
 
+
+def test_idless_same_label_retry_dedupes_when_pid_present(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    import internal.council.weights as weights_mod
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"soul_map_state": {"learning_trail": []}, "adversarial_state": {}}))
+    monkeypatch.setattr(weights_mod, "SOUL_MAP_PATH", str(soul))
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+
+    _write_rows(
+        scen,
+        [{"id": None, "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": None, "metadata": {"prediction_id": "p1"}}],
+    )
+    pred = {"id": "p1", "name": "A", "netuid": 1, "direction": "up", "predicted_pct": 2.0, "scenario_id": None}
+    assert resolver._record_scenario_outcome(pred, 2.5, "hit", True, "quant") == resolver.EffectResult.APPLIED
+    assert resolver._record_scenario_outcome(pred, 2.5, "hit", True, "quant") == resolver.EffectResult.APPLIED
+
+    tagged = [
+        e
+        for e in json.loads(soul.read_text())["soul_map_state"]["learning_trail"]
+        if e.get("event_type") == "scenario_tagged"
+    ]
+    assert len(tagged) == 1
+
+
+def test_empty_sid_and_empty_pid_do_not_collide_in_trail(monkeypatch, tmp_path):
+    _setup_paths(monkeypatch, tmp_path)
+    import internal.council.weights as weights_mod
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"soul_map_state": {"learning_trail": []}, "adversarial_state": {}}))
+    monkeypatch.setattr(weights_mod, "SOUL_MAP_PATH", str(soul))
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+    monkeypatch.setattr(
+        scenario_memory,
+        "record_outcome",
+        lambda **kw: {"id": "", "name": kw["name"], "regime": kw["regime"], "features": kw["features"], "outcome": kw["outcome"], "metadata": {}},
+    )
+    p1 = {"id": None, "name": "S1", "netuid": 1, "direction": "up", "predicted_pct": 2.0, "scenario_id": ""}
+    p2 = {"id": None, "name": "S2", "netuid": 2, "direction": "up", "predicted_pct": 2.0, "scenario_id": ""}
+    assert resolver._record_scenario_outcome(p1, 2.5, "hit", True, "quant") == resolver.EffectResult.APPLIED
+    assert resolver._record_scenario_outcome(p2, 2.5, "hit", True, "quant") == resolver.EffectResult.APPLIED
+
+    tagged = [
+        e
+        for e in json.loads(soul.read_text())["soul_map_state"]["learning_trail"]
+        if e.get("event_type") == "scenario_tagged"
+    ]
+    assert len(tagged) == 2
