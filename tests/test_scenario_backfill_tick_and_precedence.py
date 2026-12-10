@@ -89,6 +89,36 @@ def test_heuristic_does_not_steal_pid_bearing_pending(monkeypatch, tmp_path):
     assert (_row(scen, claimed["id"]).get("metadata") or {}).get("prediction_id") == "pB"
 
 
+def test_heuristic_skips_newer_graded_name_twin(monkeypatch, tmp_path):
+    """A newer graded same-name row must not starve an older pending twin."""
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    older = scenario_memory.add_scenario(
+        "X", {"netuid": 4}, outcome=None, regime="bull"
+    )
+    newer = scenario_memory.add_scenario(
+        "X", {"netuid": 4}, outcome="wrong", regime="bull"
+    )
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "p-heur",
+                    "name": "X",
+                    "netuid": 4,
+                    "correct": True,
+                    "status": "resolved",
+                }
+            ],
+            "stats": {"total": 1, "correct": 1, "wrong": 0, "pending": 0},
+        }
+    )
+    result = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert result["updated"] == 1
+    assert _row(scen, older["id"])["outcome"] == "correct"
+    assert _row(scen, newer["id"])["outcome"] == "wrong"
+
+
 def test_idless_outcomeless_name_regime_still_dedupes(monkeypatch, tmp_path):
     scen, _ = _setup_paths(monkeypatch, tmp_path)
     a = scenario_memory.add_scenario("Targon", {"price_change_24h": 5.0}, regime="bull")

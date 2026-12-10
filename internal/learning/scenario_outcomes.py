@@ -150,7 +150,7 @@ class _PendingIndex:
 
     def _latest_pending(self, bucket: Optional[List[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
         for s in reversed(bucket or []):
-            if id(s) not in self._stamped:
+            if id(s) not in self._stamped and not s.get("outcome"):
                 return s
         return None
 
