@@ -1,4 +1,4 @@
-"""Worker stamper, linking, fill_only, and feedback-path regression (#1652 PR 1)."""
+"""Worker stamper, linking, ownership, and feedback-path regression (#1652 PR 1)."""
 
 from __future__ import annotations
 
@@ -205,7 +205,8 @@ def test_exact_then_heuristic_keeps_p2(monkeypatch, tmp_path):
     assert (stored.get("metadata") or {}).get("prediction_id") == "P2"
 
 
-def test_heuristic_then_exact_exact_wins(monkeypatch, tmp_path):
+def test_heuristic_then_exact_first_grade_wins(monkeypatch, tmp_path):
+    """First-grade-wins via apply_stamps (no lock contention): once P1 stamps, P2 is refused."""
     scen, _ = _setup_paths(monkeypatch, tmp_path)
     row = scenario_memory.add_scenario("Shared", {"netuid": 7}, outcome=None, regime="bull")
     scenario_memory.apply_stamps(
@@ -444,7 +445,8 @@ def test_foreign_scenario_id_does_not_hide_name_twin(monkeypatch, tmp_path):
     assert result["pending_after"] == 1
 
 
-def test_tick_two_is_noop_under_held_lock(monkeypatch, tmp_path):
+def test_tick_two_noop_skips_flock_even_when_held(monkeypatch, tmp_path):
+    """Verify a no-op tick never invokes apply_stamps or contends on scenario_memory.lock."""
     import fcntl
 
     scen, _ = _setup_paths(monkeypatch, tmp_path)
@@ -494,6 +496,85 @@ def test_tick_two_is_noop_under_held_lock(monkeypatch, tmp_path):
     stats = scenario_outcomes.scenario_outcome_stats()
     assert stats.get("backfill_last_tick")
     assert stats.get("backfill_stale") is False
+
+
+def test_tick_two_with_pending_stamp_contends_on_held_lock(monkeypatch, tmp_path):
+    """When tick 2 has a stamp to apply and flock is held, apply_stamps contends until timeout and leaves disk unchanged; once released, the next tick stamps it."""
+    import fcntl
+
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    unrelated = scenario_memory.add_scenario("Unrelated", {"netuid": 9}, outcome=None, regime="bear")
+    row = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull")
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "p1",
+                    "name": "A",
+                    "netuid": 1,
+                    "scenario_id": row["id"],
+                    "correct": True,
+                    "status": "resolved",
+                }
+            ],
+            "stats": {"total": 1, "correct": 1, "wrong": 0, "pending": 0},
+        }
+    )
+    scenario_outcomes._backfill_tick()
+    assert _row(scen, row["id"])["outcome"] == "correct"
+
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "p1",
+                    "name": "A",
+                    "netuid": 1,
+                    "scenario_id": row["id"],
+                    "correct": True,
+                    "status": "resolved",
+                },
+                {
+                    "id": "p2",
+                    "name": "Unrelated",
+                    "netuid": 9,
+                    "scenario_id": unrelated["id"],
+                    "correct": False,
+                    "status": "resolved",
+                },
+            ],
+            "stats": {"total": 2, "correct": 1, "wrong": 1, "pending": 0},
+        }
+    )
+
+    before = scen.read_bytes()
+    mtime = os.stat(scen).st_mtime_ns
+    flocks = []
+    real_apply = scenario_memory.apply_stamps
+
+    def wrapped(stamps):
+        flocks.append(list(stamps))
+        return real_apply(stamps)
+
+    monkeypatch.setattr(scenario_memory, "apply_stamps", wrapped)
+    monkeypatch.setattr(scenario_memory, "_LOCK_TIMEOUT_SECONDS", 0.1)
+    lock_path = scenario_memory.SCENARIO_MEMORY_PATH + ".lock"
+    with open(lock_path, "a+") as holder:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
+        started = time.monotonic()
+        scenario_outcomes._backfill_tick()
+        elapsed = time.monotonic() - started
+    assert len(flocks) == 1
+    assert elapsed >= 0.08
+    assert _row(scen, unrelated["id"]).get("outcome") is None
+    assert scen.read_bytes() == before
+    assert os.stat(scen).st_mtime_ns == mtime
+
+    scenario_outcomes._backfill_tick()
+    assert _row(scen, unrelated["id"])["outcome"] == "wrong"
+    assert (_row(scen, unrelated["id"]).get("metadata") or {}).get("prediction_id") == "p2"
 
 
 def test_next_tick_stamps_new_idless_row_after_sid_already_graded(monkeypatch, tmp_path):
