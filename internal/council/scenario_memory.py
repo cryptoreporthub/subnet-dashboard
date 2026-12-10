@@ -53,22 +53,6 @@ def _row_pid(row: Dict[str, Any]) -> str:
     return _norm_pid((row.get("metadata") or {}).get("prediction_id"))
 
 
-def _same_row(
-    a: Optional[Dict[str, Any]],
-    b: Optional[Dict[str, Any]],
-    *,
-    by_identity: bool = False,
-) -> bool:
-    if a is None or b is None:
-        return False
-    if a is b:
-        return True
-    if by_identity:
-        return False
-    aid, bid = a.get("id"), b.get("id")
-    return aid is not None and aid == bid
-
-
 def build_owner_map(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """Map each non-empty prediction_id to one canonical owner row.
 
@@ -125,6 +109,7 @@ def grade_refusal_reason(
     incoming_pid: Optional[str],
     *,
     owner_by_pid: Optional[Dict[str, Dict[str, Any]]] = None,
+    row_ids: Optional[set] = None,
 ) -> Optional[str]:
     incoming = _norm_pid(incoming_pid)
     stored = _row_pid(row)
@@ -138,9 +123,15 @@ def grade_refusal_reason(
         if owner is not None:
             if owner is row:
                 return None
-            if _same_row(owner, row, by_identity=any(other is row for other in (rows or []))):
-                return None
-            return "pid_claimed_other_row"
+            aid, bid = owner.get("id"), row.get("id")
+            if aid is None or bid is None or aid != bid:
+                return "pid_claimed_other_row"
+            in_rows = (
+                (id(row) in row_ids)
+                if row_ids is not None
+                else any(other is row for other in (rows or []))
+            )
+            return None if not in_rows else "pid_claimed_other_row"
         if graded:
             return "graded_without_matching_pid"
         if stored:
@@ -160,9 +151,12 @@ def can_grade(
     *,
     record: bool = False,
     owner_by_pid: Optional[Dict[str, Dict[str, Any]]] = None,
+    row_ids: Optional[set] = None,
 ) -> bool:
     """One ownership rule for both overwrite sites."""
-    reason = grade_refusal_reason(rows, row, incoming_pid, owner_by_pid=owner_by_pid)
+    reason = grade_refusal_reason(
+        rows, row, incoming_pid, owner_by_pid=owner_by_pid, row_ids=row_ids
+    )
     if reason is not None:
         if record:
             _record_refusal(row, _norm_pid(incoming_pid), reason)
