@@ -12,6 +12,8 @@ WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "c
 def test_ci_smoke_runs_cold_metrics_fallback():
     text = WORKFLOW.read_text(encoding="utf-8")
     assert "tests/test_learning_metrics_cold_fallback.py" in text
+    assert "tests/test_scenario_memory_get_readonly.py" in text
+    assert "tests/test_scenario_backfill_tick_and_precedence.py" in text
 
 
 def _load():
