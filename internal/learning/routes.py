@@ -664,11 +664,11 @@ def _rotation_summary() -> Dict[str, Any]:
 def _compute_learning_metrics(snap: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if snap is None:
         snap = _learning_snapshot()
-    stats = snap["engine_stats"]
-    resolver_stats = snap["resolver_stats"]
-    watchdog = snap["watchdog"]
-    trust_banner = snap["trust_banner"]
-    recent = snap["recent"]
+    stats = snap.get("engine_stats") or {}
+    resolver_stats = snap.get("resolver_stats") or {}
+    watchdog = snap.get("watchdog") or {}
+    trust_banner = snap.get("trust_banner") or {}
+    recent = snap.get("recent") or []
     return {
         "expert_weights": stats.get("expert_weights", {}),
         "judge_weights": snap.get("judge_weights", {}),

@@ -52,6 +52,10 @@ _COLD_FALLBACK = {
     "expert_graded_counts": {},
     "trust_banner": {},
     "watchdog": {},
+    "recent": [],
+    "scenario": {},
+    "resolver_state": None,
+    "loop_learned": None,
 }
 
 
