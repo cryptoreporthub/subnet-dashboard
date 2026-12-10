@@ -759,3 +759,48 @@ def test_two_idless_twins_one_pred_unresolvable_not_zero(monkeypatch, tmp_path):
     bf = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
     assert bf["pending_after"] == 1
     assert bf["unresolvable_count"] != 0
+
+
+def test_add_scenario_metadata_pid_collapses(monkeypatch, tmp_path):
+    _setup_paths(monkeypatch, tmp_path)
+    first = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull",
+        metadata={"prediction_id": "p1"},
+    )
+    second = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull",
+        metadata={"prediction_id": "p1"},
+    )
+    assert first["id"] == second["id"]
+    assert len(scenario_memory.list_scenarios()) == 1
+
+
+def test_apply_stamps_batch_keeps_first_pid(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    row = scenario_memory.add_scenario("Shared", {"netuid": 7}, outcome=None, regime="bull")
+    n = scenario_memory.apply_stamps(
+        [
+            (row["id"], "correct", {"prediction_id": "P1"}, "heuristic"),
+            (row["id"], "wrong", {"prediction_id": "P2"}, "exact"),
+        ]
+    )
+    stored = _row(scen, row["id"])
+    assert n == 1
+    assert stored["outcome"] == "correct"
+    assert (stored.get("metadata") or {}).get("prediction_id") == "P1"
+
+
+def test_empty_scenario_id_does_not_heuristic_steal(monkeypatch, tmp_path):
+    _setup_paths(monkeypatch, tmp_path)
+    c = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull")
+    ret = scenario_memory.record_outcome(
+        "A",
+        "wrong",
+        features={"netuid": 1},
+        regime="bull",
+        scenario_id="",
+        metadata={"prediction_id": "pA"},
+    )
+    c_after = next(s for s in scenario_memory.list_scenarios() if s["id"] == c["id"])
+    assert c_after.get("outcome") is None
+    assert ret["id"] != c["id"]
