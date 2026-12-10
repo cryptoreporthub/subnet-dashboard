@@ -76,7 +76,7 @@ jobs:
             The first line of the summary must be exactly the marker comment shown above.
             Do not use --body-file, -F, --editor, -e, --edit-last, --delete-last, --create-if-none or --attach: they are blocked.
             Only post GitHub comments. Do not edit files.
-          # Same model as the mention workflow, to keep subscription quota low.
+          # The automatic review deliberately uses a cheaper model than the @claude mention workflow, to keep per-push reviews cheap.
           claude_args: >-
             --model haiku
             --permission-mode default

@@ -77,4 +77,4 @@ jobs:
           # --setting-sources user ignores .claude settings and hooks a PR adds.
           # The action still writes its own settings to ~/.claude/settings.json (the
           # user source), and allowed/disallowed tools are passed as SDK options.
-          claude_args: "--model haiku --setting-sources user --strict-mcp-config"
+          claude_args: "--model sonnet --setting-sources user --strict-mcp-config"
