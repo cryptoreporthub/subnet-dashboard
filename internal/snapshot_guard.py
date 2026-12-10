@@ -54,7 +54,7 @@ _COLD_FALLBACK = {
     "trust_banner": {},
     "watchdog": {},
     "recent": [],
-    "scenario": {},
+    "scenario": None,
     "resolver_state": None,
     "loop_learned": None,
 }

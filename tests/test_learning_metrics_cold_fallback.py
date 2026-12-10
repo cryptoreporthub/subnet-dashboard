@@ -38,7 +38,7 @@ def test_cold_fallback_shape_includes_recent():
     for key in _COLD_SHAPE_KEYS:
         assert key in guard._COLD_FALLBACK
     assert isinstance(guard._COLD_FALLBACK["recent"], list)
-    assert isinstance(guard._COLD_FALLBACK["scenario"], dict)
+    assert guard._COLD_FALLBACK["scenario"] is None
     assert guard._COLD_FALLBACK["resolver_state"] is None
     assert guard._COLD_FALLBACK["loop_learned"] is None
 
@@ -51,7 +51,16 @@ def test_api_learning_metrics_cold_path_returns_empty_recent(monkeypatch):
     assert body["recent_resolutions"] == []
 
 
-def test_api_learning_metrics_warm_path_keeps_recent_resolutions_key(monkeypatch):
+def test_api_learning_stats_cold_path_scenario_memory_is_null(monkeypatch):
+    _force_cold_patched(monkeypatch)
+    resp = TestClient(app).get("/api/learning/stats")
+    assert resp.status_code == 200
+    body = resp.json()
+    data = body.get("data") if isinstance(body.get("data"), dict) else body
+    assert data.get("scenario_memory") is None
+
+
+def test_api_learning_metrics_warm_path_maps_recent_rows(monkeypatch):
     warm = {
         "engine_stats": {},
         "recent": [
