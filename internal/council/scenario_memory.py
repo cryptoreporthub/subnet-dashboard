@@ -154,10 +154,9 @@ def add_scenario(
     existing = _find_scenario_by_prediction_id(data.get("scenarios", []), str(prediction_id or ""))
     if existing is not None:
         return existing
-    # Stop minting near-duplicate PENDING records for the same name+regime
-    # (shared/raced prediction roots produced many identical rows - e.g. 50
-    # Targon scenarios sharing one prediction_id with outcome duplicate).
-    if name:
+    # Id-less, outcome-less pending collapse only. A passed outcome always
+    # mints a new row so it cannot heuristic-grade someone else's pending.
+    if name and not prediction_id and outcome is None:
         for sc in reversed(data.get("scenarios", []) or []):
             if (
                 sc.get("name") == name
@@ -188,6 +187,7 @@ def update_outcome(
     scenario_id: str,
     outcome: str,
     metadata: Optional[Dict[str, Any]] = None,
+    fill_only: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Write an actual outcome back to an existing scenario memory record.
 
@@ -202,6 +202,8 @@ def update_outcome(
     data = _load()
     for scenario in data.get("scenarios", []):
         if scenario.get("id") == scenario_id:
+            if fill_only and scenario.get("outcome") is not None:
+                return None
             stamp_outcome(scenario, outcome, metadata)
             _save(data)
             return scenario
@@ -231,24 +233,51 @@ def list_scenarios() -> List[Dict[str, Any]]:
     return _load().get("scenarios", [])
 
 
+def _normalize_stamp(
+    stamp: Tuple[Any, ...],
+) -> Tuple[str, str, Dict[str, Any], str]:
+    if len(stamp) >= 4:
+        scenario_id, outcome, metadata, match = stamp[0], stamp[1], stamp[2], stamp[3]
+    else:
+        scenario_id, outcome, metadata = stamp[0], stamp[1], stamp[2]
+        match = "exact"
+    return str(scenario_id), str(outcome), dict(metadata or {}), str(match or "exact")
+
+
+def _merge_stamp_metadata(scenario: Dict[str, Any], metadata: Dict[str, Any]) -> Dict[str, Any]:
+    meta = dict(metadata)
+    if scenario.get("outcome") is not None:
+        meta.pop("backfilled", None)
+    return meta
+
+
 @_exclusive_writer
-def apply_stamps(stamps: List[Tuple[str, str, Dict[str, Any]]]) -> int:
+def apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
     data = _load()
     by_id: Dict[Any, Dict[str, Any]] = {}
     for scenario in data.get("scenarios", []):
         by_id.setdefault(scenario.get("id"), scenario)
     changed = 0
-    latest: Dict[Any, Tuple[str, Dict[str, Any]]] = {}
-    for scenario_id, outcome, metadata in stamps:
-        latest[scenario_id] = (outcome, {**latest.get(scenario_id, (outcome, {}))[1], **metadata})
-    for scenario_id, (outcome, metadata) in latest.items():
+    latest: Dict[Any, Tuple[str, Dict[str, Any], str]] = {}
+    for raw in stamps:
+        scenario_id, outcome, metadata, match = _normalize_stamp(raw)
+        prev = latest.get(scenario_id)
+        if prev is not None and prev[2] == "exact" and match != "exact":
+            continue
+        merged_meta = {**(prev[1] if prev else {}), **metadata}
+        latest[scenario_id] = (outcome, merged_meta, match)
+    for scenario_id, (outcome, metadata, match) in latest.items():
         scenario = by_id.get(scenario_id)
         if scenario is None:
             continue
+        if match != "exact" and scenario.get("outcome") is not None:
+            continue
+        meta = _merge_stamp_metadata(scenario, metadata)
+        meta["match"] = match
         if scenario.get("outcome") != outcome:
-            stamp_outcome(scenario, outcome, metadata)
+            stamp_outcome(scenario, outcome, meta)
             changed += 1
-        elif merge_metadata(scenario, metadata):
+        elif merge_metadata(scenario, meta):
             changed += 1
     if changed:
         _save(data)
@@ -279,8 +308,10 @@ def record_outcome(
 
     # Prefer the explicitly-linked scenario id (set on the prediction at
     # creation time) so the outcome lands on the exact originating record.
+    exact_meta = dict(metadata or {})
+    exact_meta.setdefault("match", "exact")
     if scenario_id:
-        updated = update_outcome(scenario_id, outcome, metadata)
+        updated = update_outcome(scenario_id, outcome, exact_meta)
         if updated is not None:
             return updated
 
@@ -289,12 +320,12 @@ def record_outcome(
     if prediction_id:
         existing = _find_scenario_by_prediction_id(data.get("scenarios", []), str(prediction_id))
         if existing is not None:
-            updated = update_outcome(str(existing["id"]), outcome, metadata)
+            updated = update_outcome(str(existing["id"]), outcome, exact_meta)
             if updated is not None:
                 return updated
 
-    # Otherwise look for the most recent pending (outcome-less) scenario for
-    # the same name + regime and stamp the outcome onto it.
+    heuristic_meta = dict(metadata or {})
+    heuristic_meta["match"] = "heuristic"
     candidates = [
         s for s in data.get("scenarios", [])
         if s.get("name") == name
@@ -302,10 +333,12 @@ def record_outcome(
         and s.get("outcome") is None
     ]
     if candidates:
-        return update_outcome(candidates[-1]["id"], outcome, metadata) or candidates[-1]
+        updated = update_outcome(
+            candidates[-1]["id"], outcome, heuristic_meta, fill_only=True
+        )
+        if updated is not None:
+            return updated
 
-    # Fallback: no matching pending record, so create a new one with the
-    # outcome already set (legacy behavior).
     return add_scenario(
         name=name,
         features=features,

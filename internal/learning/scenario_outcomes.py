@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import threading
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from internal.council import scenario_memory
+from internal.job_scheduler import cancel_job, schedule_interval_seconds
 
 logger = logging.getLogger(__name__)
 
 _SKIP_OUTCOMES = frozenset({"duplicate", "expired", "ungradeable"})
+JOB_ID = "scenario_outcomes_backfill"
+_BACKFILL_LOCK = threading.Lock()
+Stamp = Tuple[str, str, Dict[str, Any], str]
 
 
 def _outcome_label(prediction: Dict[str, Any]) -> Optional[str]:
@@ -88,12 +96,40 @@ def _netuid_of(scenario: Dict[str, Any]) -> Any:
     return feats.get("netuid", meta.get("netuid"))
 
 
+def stamp_kind(prediction: Dict[str, Any], scenario: Dict[str, Any]) -> Optional[str]:
+    """How this prediction would stamp this scenario. None if it must not."""
+    sid = prediction.get("scenario_id")
+    if sid and str(scenario.get("id")) == str(sid):
+        return "exact"
+    pid = prediction.get("id")
+    if pid and (scenario.get("metadata") or {}).get("prediction_id") == pid:
+        return "exact"
+    name = prediction.get("name")
+    netuid = prediction.get("netuid")
+    scen_netuid = _netuid_of(scenario)
+    if (
+        name is not None
+        and netuid is not None
+        and scenario.get("name") == name
+        and scen_netuid is not None
+        and scen_netuid == netuid
+    ):
+        return "heuristic"
+    return None
+
+
+def _name_only_refused(prediction: Dict[str, Any], scenario: Dict[str, Any]) -> bool:
+    if stamp_kind(prediction, scenario) is not None:
+        return False
+    name = scenario.get("name")
+    return name is not None and prediction.get("name") == name
+
+
 class _PendingIndex:
     def __init__(self, scenarios: List[Dict[str, Any]]) -> None:
         self._by_id: Dict[Any, Dict[str, Any]] = {}
         self._by_pid: Dict[Any, List[Dict[str, Any]]] = {}
         self._by_name_netuid: Dict[Any, List[Dict[str, Any]]] = {}
-        self._by_name: Dict[Any, List[Dict[str, Any]]] = {}
         self._stamped: set = set()
         for s in scenarios:
             self._by_id.setdefault(s.get("id"), s)
@@ -103,11 +139,9 @@ class _PendingIndex:
             if pid:
                 self._by_pid.setdefault(pid, []).append(s)
             name = s.get("name")
-            if name is not None:
-                self._by_name.setdefault(name, []).append(s)
-                netuid = _netuid_of(s)
-                if netuid is not None:
-                    self._by_name_netuid.setdefault((name, netuid), []).append(s)
+            netuid = _netuid_of(s)
+            if name is not None and netuid is not None:
+                self._by_name_netuid.setdefault((name, netuid), []).append(s)
 
     def _latest_pending(self, bucket: Optional[List[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
         for s in reversed(bucket or []):
@@ -115,60 +149,48 @@ class _PendingIndex:
                 return s
         return None
 
-    def stamp(self, pred: Dict[str, Any], label: str) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+    def stamp(self, pred: Dict[str, Any], label: str) -> Optional[Stamp]:
         """Stamp an existing blank scenario; never mint a new row during backfill."""
         meta = _metadata_from_prediction(pred)
         sid = pred.get("scenario_id")
         if sid:
             linked = self._by_id.get(str(sid))
             if linked is not None:
-                return self._record(linked, label, meta)
+                return self._record(linked, label, meta, "exact")
 
         pid = pred.get("id")
         name = pred.get("name")
         netuid = pred.get("netuid")
 
         target = None
+        match = "exact"
         if pid:
             target = self._latest_pending(self._by_pid.get(pid))
         if target is None and name is not None and netuid is not None:
             target = self._latest_pending(self._by_name_netuid.get((name, netuid)))
-        if target is None and name is not None:
-            target = self._latest_pending(self._by_name.get(name))
+            match = "heuristic"
         if target is None:
             return None
-        return self._record(target, label, meta)
+        return self._record(target, label, meta, match)
 
     def _record(
-        self, scenario: Dict[str, Any], label: str, meta: Dict[str, Any]
-    ) -> Optional[Tuple[str, str, Dict[str, Any]]]:
+        self, scenario: Dict[str, Any], label: str, meta: Dict[str, Any], match: str
+    ) -> Optional[Stamp]:
         scenario_memory.stamp_outcome(scenario, label, meta)
         self._stamped.add(id(scenario))
         scenario_id = scenario.get("id")
         if scenario_id is None:
             return None
-        return str(scenario_id), label, meta
+        return str(scenario_id), label, meta, match
 
 
 def _preds_link_scenario(
     scenario: Dict[str, Any],
     preds: List[Dict[str, Any]],
 ) -> List[Dict[str, Any]]:
-    sid = scenario.get("id")
-    name = scenario.get("name")
-    netuid = _netuid_of(scenario)
-    meta_pid = (scenario.get("metadata") or {}).get("prediction_id")
     linked: List[Dict[str, Any]] = []
     for p in preds:
-        if sid and p.get("scenario_id") == sid:
-            linked.append(p)
-            continue
-        if meta_pid and p.get("id") == meta_pid:
-            linked.append(p)
-            continue
-        if name is not None and p.get("name") == name and (
-            netuid is None or p.get("netuid") == netuid
-        ):
+        if stamp_kind(p, scenario) is not None:
             linked.append(p)
     return linked
 
@@ -180,6 +202,13 @@ def _classify_unresolvable(
     """Caller already excluded scenarios still awaiting an open prediction."""
     sid = scenario.get("id")
     name = scenario.get("name")
+    if any(_name_only_refused(p, scenario) for p in resolved):
+        if not _preds_link_scenario(scenario, resolved):
+            return {
+                "scenario_id": sid,
+                "name": name,
+                "reason": "name_only_refused",
+            }
     linked = _preds_link_scenario(scenario, resolved)
     if not linked:
         return {
@@ -188,29 +217,39 @@ def _classify_unresolvable(
             "reason": "no_matching_prediction",
         }
 
+    ungradeable = None
+    missing = None
     for p in linked:
         if _outcome_label(p):
-            return {
-                "scenario_id": sid,
-                "name": name,
-                "reason": "match_failed",
-                "prediction_id": p.get("id"),
-            }
+            continue
         if p.get("outcome") in _SKIP_OUTCOMES:
-            return {
-                "scenario_id": sid,
-                "name": name,
-                "reason": "prediction_ungradeable",
-                "prediction_id": p.get("id"),
-                "outcome": p.get("outcome"),
-            }
+            ungradeable = p
+            continue
+        if missing is None:
+            missing = p
+    if ungradeable is not None and missing is None and not any(_outcome_label(p) for p in linked):
+        return {
+            "scenario_id": sid,
+            "name": name,
+            "reason": "prediction_ungradeable",
+            "prediction_id": ungradeable.get("id"),
+            "outcome": ungradeable.get("outcome"),
+        }
+    if any(_outcome_label(p) for p in linked):
+        graded = next(p for p in linked if _outcome_label(p))
+        return {
+            "scenario_id": sid,
+            "name": name,
+            "reason": "match_failed",
+            "prediction_id": graded.get("id"),
+        }
+    if missing is not None:
         return {
             "scenario_id": sid,
             "name": name,
             "reason": "prediction_missing_grade",
-            "prediction_id": p.get("id"),
+            "prediction_id": missing.get("id"),
         }
-
     return {
         "scenario_id": sid,
         "name": name,
@@ -225,12 +264,25 @@ def _scenario_awaiting_prediction(
     return bool(_preds_link_scenario(scenario, pending_preds))
 
 
+def _scenario_awaiting_backfill(
+    scenario: Dict[str, Any],
+    resolved: List[Dict[str, Any]],
+) -> bool:
+    if scenario.get("id") is None:
+        return False
+    return any(
+        stamp_kind(p, scenario) is not None and _outcome_label(p) for p in resolved
+    )
+
+
 def list_unresolvable_scenarios() -> List[Dict[str, Any]]:
     """Pending scenarios that cannot be stamped from current prediction store."""
     resolved, pending_preds = _load_prediction_buckets()
     out: List[Dict[str, Any]] = []
     for s in _pending_scenarios():
         if _scenario_awaiting_prediction(s, pending_preds):
+            continue
+        if _scenario_awaiting_backfill(s, resolved):
             continue
         out.append(_classify_unresolvable(s, resolved))
     return out
@@ -264,7 +316,10 @@ def backfill_scenario_outcomes_from_predictions() -> Dict[str, Any]:
         for stamp in (index.stamp(pred, label),)
         if stamp is not None
     ]
-    updated = scenario_memory.apply_stamps(stamps)
+    if not stamps:
+        updated = 0
+    else:
+        updated = scenario_memory.apply_stamps(stamps)
 
     pending_after = _pending_scenario_count()
     unresolvable = list_unresolvable_scenarios()
@@ -281,22 +336,107 @@ def _pending_scenario_count() -> int:
     return len(_pending_scenarios())
 
 
+def backfill_interval_seconds() -> float:
+    try:
+        return max(15.0, float(os.environ.get("SCENARIO_BACKFILL_INTERVAL_SECONDS", "60")))
+    except (TypeError, ValueError):
+        return 60.0
+
+
+def tick_marker_path() -> str:
+    base = os.path.dirname(scenario_memory.SCENARIO_MEMORY_PATH) or "."
+    return os.path.join(base, "scenario_backfill_tick.json")
+
+
+def _write_tick_marker() -> None:
+    path = tick_marker_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    payload = {
+        "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "interval_seconds": backfill_interval_seconds(),
+    }
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(payload, f)
+    os.replace(tmp, path)
+
+
+def read_tick_marker() -> Optional[Dict[str, Any]]:
+    try:
+        with open(tick_marker_path(), "r") as handle:
+            data = json.load(handle)
+        if isinstance(data, dict):
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _marker_is_stale(marker: Optional[Dict[str, Any]]) -> bool:
+    if not marker or not marker.get("at"):
+        return True
+    try:
+        raw = str(marker["at"]).replace("Z", "+00:00")
+        stamped = datetime.fromisoformat(raw)
+        if stamped.tzinfo is None:
+            stamped = stamped.replace(tzinfo=timezone.utc)
+        age = (datetime.now(timezone.utc) - stamped).total_seconds()
+    except (TypeError, ValueError):
+        return True
+    return age > 3 * backfill_interval_seconds()
+
+
+def _backfill_tick() -> None:
+    if not _BACKFILL_LOCK.acquire(blocking=False):
+        return
+    try:
+        backfill_scenario_outcomes_from_predictions()
+        _write_tick_marker()
+    except Exception:
+        logger.exception("scenario outcomes backfill tick failed")
+    finally:
+        _BACKFILL_LOCK.release()
+
+
+def start_scenario_outcomes_backfill_scheduler(*, start_delay_seconds: float = 0) -> None:
+    schedule_interval_seconds(
+        JOB_ID,
+        _backfill_tick,
+        backfill_interval_seconds(),
+        start_delay_seconds=start_delay_seconds,
+    )
+
+
+def stop_scenario_outcomes_backfill_scheduler() -> None:
+    cancel_job(JOB_ID)
+
+
 def scenario_outcome_stats() -> Dict[str, Any]:
-    """Summary for learning stats / API consumers."""
-    backfill = backfill_scenario_outcomes_from_predictions()
+    """Summary for learning stats / API consumers. Pure read."""
     snap = scenario_memory.get_memory_snapshot()
     scenarios = snap.get("scenarios", []) or []
-    resolved = sum(1 for s in scenarios if s.get("outcome"))
-    pending = len(scenarios) - resolved
-    unresolvable = backfill.get("unresolvable") or list_unresolvable_scenarios()
+    pending_scenarios = [s for s in scenarios if not s.get("outcome")]
+    resolved = len(scenarios) - len(pending_scenarios)
+    unresolvable: List[Dict[str, Any]] = []
+    if pending_scenarios:
+        resolved_preds, pending_preds = _load_prediction_buckets()
+        for s in pending_scenarios:
+            if _scenario_awaiting_prediction(s, pending_preds):
+                continue
+            if _scenario_awaiting_backfill(s, resolved_preds):
+                continue
+            unresolvable.append(_classify_unresolvable(s, resolved_preds))
+    marker = read_tick_marker()
     return {
         "scenario_count": len(scenarios),
         "outcomes_resolved": resolved,
-        "outcomes_pending": pending,
+        "outcomes_pending": len(pending_scenarios),
         "unresolvable_count": len(unresolvable),
         "unresolvable": unresolvable[:50],
         "last_scenario": scenarios[-1].get("name") if scenarios else None,
         "last_outcome": scenarios[-1].get("outcome") if scenarios else None,
         "last_updated": (snap.get("meta") or {}).get("last_updated"),
         "stats": snap.get("stats") or {},
+        "backfill_last_tick": marker,
+        "backfill_stale": _marker_is_stale(marker),
     }
