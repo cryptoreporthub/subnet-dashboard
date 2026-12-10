@@ -612,8 +612,8 @@ def test_next_tick_stamps_new_idless_row_after_sid_already_graded(monkeypatch, t
     assert lookup and lookup["id"] == r1["id"]
 
 
-def test_pid_bearing_twin_unresolvable_is_prediction_already_graded(monkeypatch, tmp_path):
-    """C1: leftover pid-bearing name twin is not name_only_refused."""
+def test_pid_bearing_twin_unresolvable_is_no_matching_prediction(monkeypatch, tmp_path):
+    """C1: leftover pid-bearing name twin reports no_matching_prediction (neither prediction_already_graded nor name_only_refused)."""
     scen, _ = _setup_paths(monkeypatch, tmp_path)
     r1 = scenario_memory.add_scenario(
         "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p1"
@@ -645,7 +645,7 @@ def test_pid_bearing_twin_unresolvable_is_prediction_already_graded(monkeypatch,
         for row in scenario_outcomes.list_unresolvable_scenarios()
         if row.get("scenario_id") == twin["id"]
     )
-    assert leftover["reason"] != "prediction_already_graded"
+    assert leftover["reason"] == "no_matching_prediction"
 
 
 def test_held_lock_timeout_leaves_unrelated_pending(monkeypatch, tmp_path):

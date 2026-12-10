@@ -835,3 +835,73 @@ def test_real_trail_same_label_retry_dedupes_via_mindmap_bridge(monkeypatch, tmp
     assert len(tagged) == 1
     assert tagged[0]["evidence"]["scenario_id"] == row["id"]
     assert tagged[0]["evidence"]["outcome"] == "correct"
+
+
+def test_chutes_orphaned_rows_not_misclassified_as_name_only_refused(monkeypatch, tmp_path):
+    _setup_paths(monkeypatch, tmp_path)
+    s1 = scenario_memory.add_scenario(
+        "Chutes", {"netuid": 64}, outcome=None, regime="bull", prediction_id="p1"
+    )
+    orphan_pid = scenario_memory.add_scenario(
+        "Chutes", {"netuid": 64}, outcome=None, regime="bull", prediction_id="p2_missing"
+    )
+    orphan_idless = scenario_memory.add_scenario(
+        "Chutes", {"netuid": 64}, outcome=None, regime="bear"
+    )
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {
+                    "id": "p1",
+                    "name": "Chutes",
+                    "netuid": 64,
+                    "scenario_id": s1["id"],
+                    "correct": True,
+                    "status": "resolved",
+                }
+            ],
+            "stats": {},
+        }
+    )
+    tick = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert tick["updated"] == 1
+    reasons = {u["scenario_id"]: u["reason"] for u in scenario_outcomes.list_unresolvable_scenarios()}
+    assert reasons[orphan_pid["id"]] == "no_matching_prediction"
+    assert reasons[orphan_idless["id"]] == "no_matching_prediction"
+
+
+def test_classify_unresolvable_prediction_already_graded_checks_owner_outcome_and_norm_pid(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    _write_rows(
+        scen,
+        [
+            {"id": "dup1", "name": "NumPid", "regime": "bull", "features": {"netuid": 1}, "outcome": None, "metadata": {"prediction_id": "42"}},
+            {"id": "dup2", "name": "NumPid", "regime": "bull", "features": {"netuid": 1}, "outcome": None, "metadata": {"prediction_id": "42"}},
+        ],
+    )
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {"id": 42, "name": "NumPid", "netuid": 1, "outcome": "expired", "status": "resolved"}
+            ],
+            "stats": {},
+        }
+    )
+    reasons_pending = {u["scenario_id"]: u["reason"] for u in scenario_outcomes.list_unresolvable_scenarios()}
+    assert reasons_pending["dup1"] == "prediction_ungradeable"
+    assert reasons_pending["dup2"] == "no_matching_prediction"
+
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {"id": 42, "name": "NumPid", "netuid": 1, "correct": True, "status": "resolved"}
+            ],
+            "stats": {},
+        }
+    )
+    assert scenario_outcomes.backfill_scenario_outcomes_from_predictions()["updated"] == 1
+    reasons_graded = {u["scenario_id"]: u["reason"] for u in scenario_outcomes.list_unresolvable_scenarios()}
+    assert reasons_graded["dup2"] == "prediction_already_graded"

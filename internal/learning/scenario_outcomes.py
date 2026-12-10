@@ -169,8 +169,33 @@ def _name_only_refused(
         is not None
     ):
         return False
+    if scenario_memory._row_pid(scenario):
+        return False
+    if prediction.get("scenario_id") is not None:
+        return False
+    if (
+        reserved_sids
+        and scenario.get("id") is not None
+        and str(scenario.get("id")) in reserved_sids
+    ):
+        return False
+    pid = scenario_memory._norm_pid(prediction.get("id"))
+    if pid:
+        if rows is None and owner_by_pid is None:
+            rows = scenario_memory.list_scenarios()
+        owner = (
+            owner_by_pid.get(pid)
+            if owner_by_pid is not None
+            else scenario_memory.canonical_owner(rows or [], pid)
+        )
+        if owner is not None:
+            return False
     name = scenario.get("name")
-    return name is not None and prediction.get("name") == name
+    if name is None or prediction.get("name") != name:
+        return False
+    netuid = prediction.get("netuid")
+    scen_netuid = _netuid_of(scenario)
+    return netuid is None or scen_netuid is None or scen_netuid != netuid
 
 
 class _PendingIndex:
@@ -326,9 +351,24 @@ def _classify_unresolvable(
         owner_by_pid=owner_by_pid,
         reserved_sids=reserved_sids,
     )
-    resolved_ids = {p.get("id") for p in resolved if p.get("id") is not None}
-    row_pid = (scenario.get("metadata") or {}).get("prediction_id")
-    if row_pid and row_pid in resolved_ids and not linked:
+    resolved_ids = {
+        pid
+        for pid in (scenario_memory._norm_pid(p.get("id")) for p in resolved)
+        if pid
+    }
+    row_pid = scenario_memory._row_pid(scenario)
+    owner = (
+        owner_by_pid.get(row_pid)
+        if (row_pid and owner_by_pid is not None)
+        else (scenario_memory.canonical_owner(rows or [], row_pid) if row_pid else None)
+    )
+    if (
+        row_pid
+        and row_pid in resolved_ids
+        and owner is not None
+        and owner.get("outcome") is not None
+        and not linked
+    ):
         return {
             "scenario_id": sid,
             "name": name,
