@@ -394,3 +394,38 @@ def test_resolver_skips_trail_emit_when_record_outcome_returns_none(monkeypatch)
     res = resolver._record_scenario_outcome(pred, 2.5, "hit", True, "quant")
     assert res == resolver.EffectResult.APPLIED
     assert emitted == []
+
+
+def test_record_outcome_same_label_noop_direct_pid_and_own_sid(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    r1 = scenario_memory.add_scenario("A", {"netuid": 1}, outcome="correct", regime="bull", prediction_id="p1")
+    r2 = scenario_memory.add_scenario("B", {"netuid": 2}, outcome="correct", regime="bull", prediction_id="p2")
+
+    before_bytes = scen.read_bytes()
+    before_mtime = os.stat(scen).st_mtime_ns
+    own_same = scenario_memory.record_outcome(
+        "A", "correct", features={"netuid": 1}, regime="bull", scenario_id=r1["id"], metadata={"prediction_id": "p1"}
+    )
+    assert own_same is None
+    assert scen.read_bytes() == before_bytes
+    assert os.stat(scen).st_mtime_ns == before_mtime
+
+    direct_same = scenario_memory.record_outcome(
+        "B", "correct", features={"netuid": 2}, regime="bull", scenario_id=None, metadata={"prediction_id": "p2"}
+    )
+    assert direct_same is None
+    assert scen.read_bytes() == before_bytes
+    assert os.stat(scen).st_mtime_ns == before_mtime
+
+    own_diff = scenario_memory.record_outcome(
+        "A", "wrong", features={"netuid": 1}, regime="bull", scenario_id=r1["id"], metadata={"prediction_id": "p1"}
+    )
+    assert own_diff is not None and own_diff["id"] == r1["id"]
+    assert _row(scen, r1["id"])["outcome"] == "wrong"
+
+    direct_diff = scenario_memory.record_outcome(
+        "B", "wrong", features={"netuid": 2}, regime="bull", scenario_id=None, metadata={"prediction_id": "p2"}
+    )
+    assert direct_diff is not None and direct_diff["id"] == r2["id"]
+    assert _row(scen, r2["id"])["outcome"] == "wrong"
+

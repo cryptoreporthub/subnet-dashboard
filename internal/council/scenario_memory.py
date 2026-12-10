@@ -524,6 +524,8 @@ def record_outcome(
         target = next((s for s in scenarios if s.get("id") == scenario_id), None)
         if target is not None:
             if can_grade(scenarios, target, pid, record=True, owner_by_pid=owners):
+                if target.get("outcome") == outcome:
+                    return None
                 stamp_outcome(target, outcome, exact_meta)
                 _save(data)
                 return target
@@ -549,6 +551,8 @@ def record_outcome(
     if pid:
         owner = owners.get(pid)
         if owner is not None:
+            if owner.get("outcome") == outcome:
+                return None
             stamp_outcome(owner, outcome, exact_meta)
             _save(data)
             return owner
