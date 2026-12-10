@@ -137,7 +137,12 @@ def emit_disposition_shift(
     )
 
 
-def emit_scenario_tagged(scenario: Dict[str, Any], *, netuid: Optional[Any] = None) -> None:
+def emit_scenario_tagged(
+    scenario: Dict[str, Any],
+    *,
+    netuid: Optional[Any] = None,
+    event_id: Optional[str] = None,
+) -> None:
     emit_trail_event(
         "scenario_tagged",
         subnet=scenario.get("name"),
@@ -150,6 +155,7 @@ def emit_scenario_tagged(scenario: Dict[str, Any], *, netuid: Optional[Any] = No
         },
         decision=scenario.get("outcome") or "pending",
         signal="scenario_memory",
+        extra={"event_id": event_id} if event_id is not None else None,
     )
 
 

@@ -113,7 +113,8 @@ def test_l1b_refused_sid_redirects_to_pid_owner_and_retry_same_label_is_noop(mon
     ret2 = scenario_memory.record_outcome(
         "A", "wrong", features={"netuid": 1}, regime="bull", scenario_id=r2["id"], metadata={"prediction_id": "p1"}
     )
-    assert ret2 is None
+    assert ret2 is not None
+    assert ret2["id"] == r1["id"]
     assert scen.read_bytes() == before_bytes
     assert os.stat(scen).st_mtime_ns == before_mtime
 
@@ -136,7 +137,8 @@ def test_i2_refused_sid_unowned_pid_mints_then_retry_noop_then_regrade_updates(m
     retry = scenario_memory.record_outcome(
         "A", "wrong", features={"netuid": 1}, regime="bull", scenario_id=r1["id"], metadata={"prediction_id": "p2"}
     )
-    assert retry is None
+    assert retry is not None
+    assert retry["id"] == minted["id"]
     assert len(scenario_memory.list_scenarios()) == 2
     assert scen.read_bytes() == before_bytes
     assert os.stat(scen).st_mtime_ns == before_mtime
@@ -409,14 +411,14 @@ def test_record_outcome_same_label_noop_direct_pid_and_own_sid(monkeypatch, tmp_
     own_same = scenario_memory.record_outcome(
         "A", "correct", features={"netuid": 1}, regime="bull", scenario_id=r1["id"], metadata={"prediction_id": "p1"}
     )
-    assert own_same is None
+    assert own_same is not None and own_same["id"] == r1["id"]
     assert scen.read_bytes() == before_bytes
     assert os.stat(scen).st_mtime_ns == before_mtime
 
     direct_same = scenario_memory.record_outcome(
         "B", "correct", features={"netuid": 2}, regime="bull", scenario_id=None, metadata={"prediction_id": "p2"}
     )
-    assert direct_same is None
+    assert direct_same is not None and direct_same["id"] == r2["id"]
     assert scen.read_bytes() == before_bytes
     assert os.stat(scen).st_mtime_ns == before_mtime
 
@@ -437,34 +439,34 @@ _DECLARED_MATRIX = [
     # (sid_kind, pid_kind, expected_tick, expected_live)
     ("absent", "owned_pend", "graded_r1", "graded_r1"),
     ("absent", "owned_gdiff", "none", "graded_r1"),
-    ("absent", "owned_gsame", "none", "none"),
+    ("absent", "owned_gsame", "none", "kept_r1"),
     ("absent", "unowned", "none", "mint"),
     ("absent", "empty", "none", "mint"),
     ("", "owned_pend", "graded_r1", "graded_r1"),
     ("", "owned_gdiff", "none", "graded_r1"),
-    ("", "owned_gsame", "none", "none"),
+    ("", "owned_gsame", "none", "kept_r1"),
     ("", "unowned", "none", "mint"),
     ("", "empty", "none", "mint"),
     # Model expected ("stale", "owned_pend") -> tick "none", whereas real _PendingIndex.stamp
     # intentionally redirects both refused and missing sid to pending owners[pid] -> "graded_r1".
     ("stale", "owned_pend", "graded_r1", "graded_r1"),
     ("stale", "owned_gdiff", "none", "graded_r1"),
-    ("stale", "owned_gsame", "none", "none"),
+    ("stale", "owned_gsame", "none", "kept_r1"),
     ("stale", "unowned", "none", "mint"),
     ("stale", "empty", "none", "mint"),
     ("valid_acc", "owned_pend", "graded_r1", "graded_r1"),
     ("valid_acc", "owned_gdiff", "none", "graded_r1"),
-    ("valid_acc", "owned_gsame", "none", "none"),
+    ("valid_acc", "owned_gsame", "none", "kept_r1"),
     ("valid_acc", "unowned", "graded_r2", "graded_r2"),
     ("valid_acc", "empty", "graded_r2", "graded_r2"),
     ("valid_refpend", "owned_pend", "graded_r1", "graded_r1"),
     ("valid_refpend", "owned_gdiff", "none", "graded_r1"),
-    ("valid_refpend", "owned_gsame", "none", "none"),
+    ("valid_refpend", "owned_gsame", "none", "kept_r1"),
     ("valid_refpend", "unowned", "none", "mint"),
     ("valid_refpend", "empty", "none", "none"),
     ("valid_refgr", "owned_pend", "graded_r1", "graded_r1"),
     ("valid_refgr", "owned_gdiff", "none", "graded_r1"),
-    ("valid_refgr", "owned_gsame", "none", "none"),
+    ("valid_refgr", "owned_gsame", "none", "kept_r1"),
     ("valid_refgr", "unowned", "none", "mint"),
     ("valid_refgr", "empty", "none", "none"),
 ]
@@ -533,6 +535,9 @@ def test_declared_tick_and_live_matrix(monkeypatch, tmp_path, sid_kind, pid_kind
         assert ret is not None and ret["id"] == "r1"
         assert _row(scen_l, "r1")["outcome"] == "correct"
         assert len(after_l) == len(initial_l)
+    elif expected_live == "kept_r1":
+        assert ret is not None and ret["id"] == "r1"
+        assert after_l == initial_l
     elif expected_live == "graded_r2":
         assert ret is not None and ret["id"] == "r2"
         assert _row(scen_l, "r2")["outcome"] == "correct"
@@ -668,6 +673,165 @@ def test_row_level_reservation_leaves_sibling_twin_open(monkeypatch, tmp_path):
     assert (_row(scen, s1["id"]).get("metadata") or {}).get("prediction_id") == "p_open"
 
 
+def test_resolver_retry_after_emit_failure_logs_one_trail_row(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    import internal.council.weights as weights_mod
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"soul_map_state": {"learning_trail": []}, "adversarial_state": {}}))
+    monkeypatch.setattr(weights_mod, "SOUL_MAP_PATH", str(soul))
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+
+    row = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p1")
+    pred = {
+        "id": "p1",
+        "name": "A",
+        "netuid": 1,
+        "direction": "up",
+        "predicted_pct": 2.0,
+        "scenario_id": row["id"],
+    }
+
+    real_emit = trail_bus.emit_scenario_tagged
+    calls = [0]
+
+    def fail_once(*args, **kwargs):
+        calls[0] += 1
+        if calls[0] == 1:
+            raise RuntimeError("crash before emit")
+        return real_emit(*args, **kwargs)
+
+    monkeypatch.setattr(trail_bus, "emit_scenario_tagged", fail_once)
+
+    r1 = resolver._record_scenario_outcome(pred, 2.5, "hit", True, "quant")
+    assert r1 == resolver.EffectResult.APPLIED
+    assert _row(scen, row["id"])["outcome"] == "correct"
+    trail_after_first = json.loads(soul.read_text())["soul_map_state"]["learning_trail"]
+    assert [e for e in trail_after_first if e.get("event_type") == "scenario_tagged"] == []
+
+    r2 = resolver._record_scenario_outcome(pred, 2.5, "hit", True, "quant")
+    assert r2 == resolver.EffectResult.APPLIED
+    trail_after_retry = json.loads(soul.read_text())["soul_map_state"]["learning_trail"]
+    tagged = [e for e in trail_after_retry if e.get("event_type") == "scenario_tagged"]
+    assert len(tagged) == 1
+    assert tagged[0]["evidence"]["scenario_id"] == row["id"]
 
 
+def test_tick_first_then_live_resolver_merges_actual_pct_and_emits_trail(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    import internal.council.weights as weights_mod
 
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"soul_map_state": {"learning_trail": []}, "adversarial_state": {}}))
+    monkeypatch.setattr(weights_mod, "SOUL_MAP_PATH", str(soul))
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+
+    row = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p1")
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [{"id": "p1", "name": "A", "netuid": 1, "scenario_id": row["id"], "correct": True, "status": "resolved"}],
+            "stats": {},
+        }
+    )
+    tick = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert tick["updated"] == 1
+    assert _row(scen, row["id"])["outcome"] == "correct"
+
+    pred = {
+        "id": "p1",
+        "name": "A",
+        "netuid": 1,
+        "direction": "up",
+        "predicted_pct": 2.0,
+        "scenario_id": row["id"],
+    }
+    res = resolver._record_scenario_outcome(pred, 2.5, "hit", True, "quant")
+    assert res == resolver.EffectResult.APPLIED
+    stored = _row(scen, row["id"])
+    assert stored["outcome"] == "correct"
+    assert stored["metadata"]["actual_pct"] == 2.5
+
+    tagged = [
+        e
+        for e in json.loads(soul.read_text())["soul_map_state"]["learning_trail"]
+        if e.get("event_type") == "scenario_tagged"
+    ]
+    assert len(tagged) == 1
+    assert tagged[0]["evidence"]["outcome"] == "correct"
+
+
+def test_different_label_regrade_emits_second_trail_row(monkeypatch, tmp_path):
+    _setup_paths(monkeypatch, tmp_path)
+    import internal.council.weights as weights_mod
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"soul_map_state": {"learning_trail": []}, "adversarial_state": {}}))
+    monkeypatch.setattr(weights_mod, "SOUL_MAP_PATH", str(soul))
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+
+    row = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p1")
+    pred = {"id": "p1", "name": "A", "netuid": 1, "direction": "up", "predicted_pct": 2.0, "scenario_id": row["id"]}
+    assert resolver._record_scenario_outcome(pred, 2.5, "hit", True, "quant") == resolver.EffectResult.APPLIED
+    assert resolver._record_scenario_outcome(pred, -1.5, "miss", False, "quant") == resolver.EffectResult.APPLIED
+
+    tagged = [
+        e
+        for e in json.loads(soul.read_text())["soul_map_state"]["learning_trail"]
+        if e.get("event_type") == "scenario_tagged"
+    ]
+    assert len(tagged) == 2
+    assert [e["evidence"]["outcome"] for e in tagged] == ["correct", "wrong"]
+
+
+def test_two_idless_scenarios_both_emit_distinct_trail_rows(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    import internal.council.weights as weights_mod
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"soul_map_state": {"learning_trail": []}, "adversarial_state": {}}))
+    monkeypatch.setattr(weights_mod, "SOUL_MAP_PATH", str(soul))
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+
+    _write_rows(
+        scen,
+        [
+            {"id": None, "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": None, "metadata": {"prediction_id": "p1"}},
+            {"id": None, "name": "A", "regime": "bull", "features": {"netuid": 1}, "outcome": None, "metadata": {"prediction_id": "p2"}},
+        ],
+    )
+    p1 = {"id": "p1", "name": "A", "netuid": 1, "direction": "up", "predicted_pct": 2.0, "scenario_id": None}
+    p2 = {"id": "p2", "name": "A", "netuid": 1, "direction": "up", "predicted_pct": 2.0, "scenario_id": None}
+    assert resolver._record_scenario_outcome(p1, 2.5, "hit", True, "quant") == resolver.EffectResult.APPLIED
+    assert resolver._record_scenario_outcome(p2, 2.5, "hit", True, "quant") == resolver.EffectResult.APPLIED
+
+    tagged = [
+        e
+        for e in json.loads(soul.read_text())["soul_map_state"]["learning_trail"]
+        if e.get("event_type") == "scenario_tagged"
+    ]
+    assert len(tagged) == 2
+
+
+def test_real_trail_same_label_retry_dedupes_via_mindmap_bridge(monkeypatch, tmp_path):
+    _setup_paths(monkeypatch, tmp_path)
+    import internal.council.weights as weights_mod
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"soul_map_state": {"learning_trail": []}, "adversarial_state": {}}))
+    monkeypatch.setattr(weights_mod, "SOUL_MAP_PATH", str(soul))
+    monkeypatch.setattr(resolver, "_cycle_writes_revoked_safe", lambda: False)
+
+    row = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p1")
+    pred = {"id": "p1", "name": "A", "netuid": 1, "direction": "up", "predicted_pct": 2.0, "scenario_id": row["id"]}
+    assert resolver._record_scenario_outcome(pred, 2.5, "hit", True, "quant") == resolver.EffectResult.APPLIED
+    assert resolver._record_scenario_outcome(pred, 2.5, "hit", True, "quant") == resolver.EffectResult.APPLIED
+
+    tagged = [
+        e
+        for e in json.loads(soul.read_text())["soul_map_state"]["learning_trail"]
+        if e.get("event_type") == "scenario_tagged"
+    ]
+    assert len(tagged) == 1
+    assert tagged[0]["evidence"]["scenario_id"] == row["id"]
+    assert tagged[0]["evidence"]["outcome"] == "correct"

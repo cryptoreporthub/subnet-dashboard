@@ -482,6 +482,16 @@ def _apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
     return changed
 
 
+def _finish_same_label(
+    data: Dict[str, Any],
+    scenario: Dict[str, Any],
+    metadata: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    if merge_metadata(scenario, metadata):
+        _save(data)
+    return scenario
+
+
 @_exclusive_writer
 def record_outcome(
     name: str,
@@ -519,7 +529,7 @@ def record_outcome(
         if target is not None:
             if can_grade(scenarios, target, pid, record=True, owner_by_pid=owners):
                 if target.get("outcome") == outcome:
-                    return None
+                    return _finish_same_label(data, target, metadata)
                 stamp_outcome(target, outcome, exact_meta)
                 _save(data)
                 return target
@@ -527,7 +537,7 @@ def record_outcome(
                 owner = owners.get(pid)
                 if owner is not None:
                     if owner.get("outcome") == outcome:
-                        return None
+                        return _finish_same_label(data, owner, metadata)
                     stamp_outcome(owner, outcome, exact_meta)
                     _save(data)
                     return owner
@@ -546,7 +556,7 @@ def record_outcome(
         owner = owners.get(pid)
         if owner is not None:
             if owner.get("outcome") == outcome:
-                return None
+                return _finish_same_label(data, owner, metadata)
             stamp_outcome(owner, outcome, exact_meta)
             _save(data)
             return owner
