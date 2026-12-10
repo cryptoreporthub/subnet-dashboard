@@ -1418,7 +1418,8 @@ def _record_scenario_outcome(
             try:
                 from internal.learning import trail_bus
 
-                trail_bus.emit_scenario_tagged(scenario, netuid=prediction.get("netuid"))
+                if scenario is not None:
+                    trail_bus.emit_scenario_tagged(scenario, netuid=prediction.get("netuid"))
             except Exception:
                 pass
     except Exception:

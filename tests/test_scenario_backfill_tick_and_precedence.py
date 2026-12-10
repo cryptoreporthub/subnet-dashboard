@@ -239,29 +239,51 @@ def test_same_prediction_id_regrade_still_overwrites(monkeypatch, tmp_path):
 
 
 def test_record_outcome_fill_only_interleave_keeps_b_and_mints_a(monkeypatch, tmp_path):
+    import threading
+
     scen, _ = _setup_paths(monkeypatch, tmp_path)
     row = scenario_memory.add_scenario("Shared", {"netuid": 7}, outcome=None, regime="bull")
     real_load = scenario_memory._load
+    b_in_lock = threading.Event()
+    a_started = threading.Event()
     loads = {"n": 0}
+    result_a = {}
+    errors = []
 
     def hooked(path=None):
         data = real_load(path)
         loads["n"] += 1
         if loads["n"] == 1:
-            scenario_memory.update_outcome(
-                row["id"], "wrong", {"prediction_id": "B", "match": "exact"}
-            )
+            b_in_lock.set()
+            a_started.wait(timeout=2.0)
+            time.sleep(0.05)
         return data
 
+    def run_a():
+        try:
+            assert b_in_lock.wait(timeout=2.0)
+            a_started.set()
+            result_a["row"] = scenario_memory.record_outcome(
+                "Shared",
+                "correct",
+                features={"netuid": 7},
+                regime="bull",
+                metadata={"prediction_id": "A"},
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
     monkeypatch.setattr(scenario_memory, "_load", hooked)
-    created = scenario_memory.record_outcome(
-        "Shared",
-        "correct",
-        features={"netuid": 7},
-        regime="bull",
-        metadata={"prediction_id": "A"},
+    thread_a = threading.Thread(target=run_a, daemon=True)
+    thread_a.start()
+    scenario_memory.update_outcome(
+        row["id"], "wrong", {"prediction_id": "B", "match": "exact"}
     )
+    thread_a.join(timeout=3.0)
     monkeypatch.setattr(scenario_memory, "_load", real_load)
+    assert errors == []
+    assert not thread_a.is_alive()
+    created = result_a["row"]
     b = _row(scen, row["id"])
     assert b["outcome"] == "wrong"
     assert (b.get("metadata") or {}).get("prediction_id") == "B"
@@ -272,6 +294,8 @@ def test_record_outcome_fill_only_interleave_keeps_b_and_mints_a(monkeypatch, tm
 
 
 def test_record_outcome_interleave_with_older_pending_same_name(monkeypatch, tmp_path):
+    import threading
+
     scen, _ = _setup_paths(monkeypatch, tmp_path)
     older = scenario_memory.add_scenario("Shared", {"netuid": 1}, outcome=None, regime="bull")
     latest = scenario_memory.add_scenario(
@@ -279,14 +303,24 @@ def test_record_outcome_interleave_with_older_pending_same_name(monkeypatch, tmp
     )
     real_load = scenario_memory._load
     loads = {"n": 0}
+    errors = []
+
+    def run_b():
+        try:
+            scenario_memory.update_outcome(
+                latest["id"], "wrong", {"prediction_id": "B", "match": "exact"}
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    writer = threading.Thread(target=run_b, daemon=True)
 
     def hooked(path=None):
         data = real_load(path)
         loads["n"] += 1
         if loads["n"] == 1:
-            scenario_memory.update_outcome(
-                latest["id"], "wrong", {"prediction_id": "B", "match": "exact"}
-            )
+            writer.start()
+            writer.join(timeout=0.05)
         return data
 
     monkeypatch.setattr(scenario_memory, "_load", hooked)
@@ -297,7 +331,10 @@ def test_record_outcome_interleave_with_older_pending_same_name(monkeypatch, tmp
         regime="bull",
         metadata={"prediction_id": "A"},
     )
+    writer.join(timeout=3.0)
     monkeypatch.setattr(scenario_memory, "_load", real_load)
+    assert errors == []
+    assert not writer.is_alive()
     assert _row(scen, older["id"]).get("outcome") is None
     assert (_row(scen, older["id"]).get("metadata") or {}).get("prediction_id") is None
     assert _row(scen, latest["id"])["outcome"] == "wrong"

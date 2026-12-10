@@ -30,6 +30,9 @@ _F = TypeVar("_F", bound=Callable[..., Any])
 _LOCK_TIMEOUT_SECONDS = 5.0
 logger = logging.getLogger(__name__)
 _REFUSED_GRADES = 0
+_SEEN_REFUSALS: Dict[Tuple[str, Optional[str], str], None] = {}
+_MAX_SEEN_REFUSALS = 4096
+_UNSET = object()
 
 
 def refused_grades() -> int:
@@ -39,10 +42,115 @@ def refused_grades() -> int:
 def reset_refused_grades() -> None:
     global _REFUSED_GRADES
     _REFUSED_GRADES = 0
+    _SEEN_REFUSALS.clear()
+
+
+def _norm_pid(value: Any) -> str:
+    return "" if value in (None, "") else str(value)
 
 
 def _row_pid(row: Dict[str, Any]) -> str:
-    return str((row.get("metadata") or {}).get("prediction_id") or "")
+    return _norm_pid((row.get("metadata") or {}).get("prediction_id"))
+
+
+def _same_row(
+    a: Optional[Dict[str, Any]],
+    b: Optional[Dict[str, Any]],
+    *,
+    by_identity: bool = False,
+) -> bool:
+    if a is None or b is None:
+        return False
+    if a is b:
+        return True
+    if by_identity:
+        return False
+    aid, bid = a.get("id"), b.get("id")
+    return aid is not None and aid == bid
+
+
+def build_owner_map(rows: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Map each non-empty prediction_id to one canonical owner row.
+
+    Prefers the earliest already-graded row carrying that id; otherwise the
+    earliest row carrying it.
+    """
+    owners: Dict[str, Dict[str, Any]] = {}
+    for row in rows or []:
+        pid = _row_pid(row)
+        if not pid:
+            continue
+        prev = owners.get(pid)
+        if prev is None or (prev.get("outcome") is None and row.get("outcome") is not None):
+            owners[pid] = row
+    return owners
+
+
+def canonical_owner(
+    rows: List[Dict[str, Any]], prediction_id: Any
+) -> Optional[Dict[str, Any]]:
+    pid = _norm_pid(prediction_id)
+    if not pid:
+        return None
+    first_any: Optional[Dict[str, Any]] = None
+    for row in rows or []:
+        if _row_pid(row) == pid:
+            if row.get("outcome") is not None:
+                return row
+            if first_any is None:
+                first_any = row
+    return first_any
+
+
+def _record_refusal(row: Dict[str, Any], incoming: str, reason: str) -> None:
+    global _REFUSED_GRADES
+    key = (str(row.get("id") or ""), incoming or None, reason)
+    if key in _SEEN_REFUSALS:
+        return
+    if len(_SEEN_REFUSALS) >= _MAX_SEEN_REFUSALS:
+        _SEEN_REFUSALS.pop(next(iter(_SEEN_REFUSALS)))
+    _SEEN_REFUSALS[key] = None
+    _REFUSED_GRADES += 1
+    logger.warning(
+        "refused grade row=%s incoming_pid=%s reason=%s",
+        row.get("id"),
+        incoming or None,
+        reason,
+    )
+
+
+def grade_refusal_reason(
+    rows: List[Dict[str, Any]],
+    row: Dict[str, Any],
+    incoming_pid: Optional[str],
+    *,
+    owner_by_pid: Optional[Dict[str, Dict[str, Any]]] = None,
+) -> Optional[str]:
+    incoming = _norm_pid(incoming_pid)
+    stored = _row_pid(row)
+    graded = row.get("outcome") is not None
+    if incoming:
+        owner = (
+            owner_by_pid.get(incoming)
+            if owner_by_pid is not None
+            else canonical_owner(rows, incoming)
+        )
+        if owner is not None:
+            if owner is row:
+                return None
+            if _same_row(owner, row, by_identity=any(other is row for other in (rows or []))):
+                return None
+            return "pid_claimed_other_row"
+        if graded:
+            return "graded_without_matching_pid"
+        if stored:
+            return "pending_pid_mismatch"
+        return None
+    if graded:
+        return "graded_without_matching_pid"
+    if stored:
+        return "missing_pid"
+    return None
 
 
 def can_grade(
@@ -50,38 +158,16 @@ def can_grade(
     row: Dict[str, Any],
     incoming_pid: Optional[str],
     *,
-    record: bool = True,
+    record: bool = False,
+    owner_by_pid: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> bool:
     """One ownership rule for both overwrite sites."""
-    global _REFUSED_GRADES
-    incoming = str(incoming_pid) if incoming_pid not in (None, "") else ""
-    stored = _row_pid(row)
-    graded = row.get("outcome") is not None
-    reason = None
-    ok = True
-    if incoming and stored and incoming == stored:
-        ok = True
-    elif incoming and any(
-        other.get("id") != row.get("id") and _row_pid(other) == incoming for other in rows
-    ):
-        ok, reason = False, "pid_claimed_other_row"
-    elif graded:
-        ok, reason = False, "graded_without_matching_pid"
-    elif stored and incoming and stored != incoming:
-        ok, reason = False, "pending_pid_mismatch"
-    elif not incoming:
-        ok = (not stored) and not graded
-        if not ok:
-            reason = "missing_pid"
-    if not ok and record:
-        _REFUSED_GRADES += 1
-        logger.warning(
-            "refused grade row=%s incoming_pid=%s reason=%s",
-            row.get("id"),
-            incoming or None,
-            reason,
-        )
-    return ok
+    reason = grade_refusal_reason(rows, row, incoming_pid, owner_by_pid=owner_by_pid)
+    if reason is not None:
+        if record:
+            _record_refusal(row, _norm_pid(incoming_pid), reason)
+        return False
+    return True
 
 
 def _load(path: Optional[str] = None) -> Dict[str, Any]:
@@ -178,12 +264,37 @@ def classify_regime(features: Optional[Dict[str, Any]]) -> str:
 def _find_scenario_by_prediction_id(
     scenarios: List[Dict[str, Any]], prediction_id: str
 ) -> Optional[Dict[str, Any]]:
-    if not prediction_id:
-        return None
-    for sc in reversed(scenarios or []):
-        if (sc.get("metadata") or {}).get("prediction_id") == prediction_id:
-            return sc
-    return None
+    return canonical_owner(scenarios, prediction_id)
+
+
+def _append_scenario_loaded(
+    data: Dict[str, Any],
+    *,
+    name: str,
+    features: Dict[str, Any],
+    outcome: Optional[str],
+    regime: str,
+    metadata: Optional[Dict[str, Any]] = None,
+    prediction_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    meta = dict(metadata or {})
+    if prediction_id:
+        meta["prediction_id"] = prediction_id
+    scenario: Dict[str, Any] = {
+        "id": f"sc_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}",
+        "name": name,
+        "regime": regime,
+        "features": features,
+        "outcome": outcome,
+        "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    if meta:
+        scenario["metadata"] = meta
+
+    data.setdefault("scenarios", []).append(scenario)
+    data.setdefault("regimes", {}).setdefault(regime, []).append(scenario["id"])
+    _save(data)
+    return scenario
 
 
 @_exclusive_writer
@@ -206,7 +317,7 @@ def add_scenario(
     meta = dict(metadata or {})
     if prediction_id:
         meta["prediction_id"] = prediction_id
-    pid = str(prediction_id or meta.get("prediction_id") or "")
+    pid = _norm_pid(prediction_id or meta.get("prediction_id"))
     existing = _find_scenario_by_prediction_id(data.get("scenarios", []), pid)
     if existing is not None:
         if outcome is not None:
@@ -221,25 +332,19 @@ def add_scenario(
                 sc.get("name") == name
                 and _normalize_regime(sc.get("regime")) == regime
                 and sc.get("outcome") is None
-                and not (sc.get("metadata") or {}).get("prediction_id")
+                and not _row_pid(sc)
             ):
                 return sc
 
-    scenario: Dict[str, Any] = {
-        "id": f"sc_{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}",
-        "name": name,
-        "regime": regime,
-        "features": features,
-        "outcome": outcome,
-        "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-    }
-    if meta:
-        scenario["metadata"] = meta
-
-    data["scenarios"].append(scenario)
-    data["regimes"].setdefault(regime, []).append(scenario["id"])
-    _save(data)
-    return scenario
+    return _append_scenario_loaded(
+        data,
+        name=name,
+        features=features,
+        outcome=outcome,
+        regime=regime,
+        metadata=meta,
+        prediction_id=pid or None,
+    )
 
 
 @_exclusive_writer
@@ -247,7 +352,6 @@ def update_outcome(
     scenario_id: str,
     outcome: str,
     metadata: Optional[Dict[str, Any]] = None,
-    fill_only: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """Write an actual outcome back to an existing scenario memory record.
 
@@ -271,9 +375,17 @@ def _grade_loaded(
     scenario: Dict[str, Any],
     outcome: str,
     metadata: Optional[Dict[str, Any]],
+    *,
+    owner_by_pid: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     incoming = (metadata or {}).get("prediction_id")
-    if not can_grade(data.get("scenarios", []) or [], scenario, incoming):
+    if not can_grade(
+        data.get("scenarios", []) or [],
+        scenario,
+        incoming,
+        record=True,
+        owner_by_pid=owner_by_pid,
+    ):
         return None
     stamp_outcome(scenario, outcome, metadata)
     _save(data)
@@ -305,13 +417,14 @@ def list_scenarios() -> List[Dict[str, Any]]:
 
 def _normalize_stamp(
     stamp: Tuple[Any, ...],
-) -> Tuple[str, str, Dict[str, Any], str]:
+) -> Tuple[str, str, Dict[str, Any], str, Any]:
     if len(stamp) >= 4:
         scenario_id, outcome, metadata, match = stamp[0], stamp[1], stamp[2], stamp[3]
     else:
         scenario_id, outcome, metadata = stamp[0], stamp[1], stamp[2]
         match = "exact"
-    return str(scenario_id), str(outcome), dict(metadata or {}), str(match or "exact")
+    expected = stamp[4] if len(stamp) >= 5 else _UNSET
+    return str(scenario_id), str(outcome), dict(metadata or {}), str(match or "exact"), expected
 
 
 def _merge_stamp_metadata(scenario: Dict[str, Any], metadata: Dict[str, Any]) -> Dict[str, Any]:
@@ -330,29 +443,35 @@ def apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
 @_exclusive_writer
 def _apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
     data = _load()
+    scenarios = data.get("scenarios", []) or []
     by_id: Dict[Any, Dict[str, Any]] = {}
-    for scenario in data.get("scenarios", []):
+    for scenario in scenarios:
         by_id.setdefault(scenario.get("id"), scenario)
+    owners = build_owner_map(scenarios)
     changed = 0
-    latest: Dict[Any, Tuple[str, Dict[str, Any], str]] = {}
+    latest: Dict[Any, Tuple[str, Dict[str, Any], str, Any]] = {}
     for raw in stamps:
-        scenario_id, outcome, metadata, match = _normalize_stamp(raw)
+        scenario_id, outcome, metadata, match, expected = _normalize_stamp(raw)
         prev = latest.get(scenario_id)
         if prev is not None:
-            prev_pid = (prev[1] or {}).get("prediction_id")
-            new_pid = metadata.get("prediction_id")
-            if prev_pid and new_pid and prev_pid != new_pid:
+            prev_pid = _norm_pid((prev[1] or {}).get("prediction_id"))
+            new_pid = _norm_pid(metadata.get("prediction_id"))
+            if prev_pid != new_pid:
                 continue
             if prev[2] == "exact" and match != "exact":
                 continue
         merged_meta = {**(prev[1] if prev else {}), **metadata}
-        latest[scenario_id] = (outcome, merged_meta, match)
-    for scenario_id, (outcome, metadata, match) in latest.items():
+        keep_expected = prev[3] if (prev is not None and expected is _UNSET) else expected
+        latest[scenario_id] = (outcome, merged_meta, match, keep_expected)
+    for scenario_id, (outcome, metadata, match, expected) in latest.items():
         scenario = by_id.get(scenario_id)
         if scenario is None:
             continue
+        if expected is not _UNSET and scenario.get("outcome") != expected:
+            continue
+        incoming = _norm_pid(metadata.get("prediction_id"))
         if not can_grade(
-            data.get("scenarios", []) or [], scenario, metadata.get("prediction_id")
+            scenarios, scenario, incoming, record=True, owner_by_pid=owners
         ):
             continue
         meta = _merge_stamp_metadata(scenario, metadata)
@@ -362,11 +481,14 @@ def _apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
             changed += 1
         elif merge_metadata(scenario, meta):
             changed += 1
+        if incoming and incoming not in owners:
+            owners[incoming] = scenario
     if changed:
         _save(data)
     return changed
 
 
+@_exclusive_writer
 def record_outcome(
     name: str,
     outcome: str,
@@ -374,14 +496,13 @@ def record_outcome(
     regime: Optional[str] = None,
     metadata: Optional[Dict[str, Any]] = None,
     scenario_id: Optional[str] = None,
-) -> Dict[str, Any]:
+) -> Optional[Dict[str, Any]]:
     """Record a resolved outcome, wiring it back to an existing record when possible.
 
     If ``scenario_id`` is supplied (or a recent pending scenario for the same
-    ``name`` + ``regime`` exists), the outcome is stamped onto that record via
-    :func:`update_outcome` so the learning loop grades the original scenario in
-    place. Otherwise a new scenario is created carrying the outcome — preserving
-    the previous behavior as a fallback.
+    ``name`` + ``regime`` exists), the outcome is stamped onto that record under
+    the exclusive writer lock so the learning loop grades the original scenario
+    in place. Otherwise a new scenario is created carrying the outcome.
     """
     features = features or {}
     if regime is None:
@@ -394,43 +515,70 @@ def record_outcome(
     exact_meta = dict(metadata or {})
     exact_meta.setdefault("match", "exact")
     data = _load()
-    prediction_id = (metadata or {}).get("prediction_id")
+    scenarios = data.get("scenarios", []) or []
+    owners = build_owner_map(scenarios)
+    pid = _norm_pid((metadata or {}).get("prediction_id"))
     sid_given = scenario_id is not None
-    if scenario_id:
-        updated = update_outcome(scenario_id, outcome, exact_meta)
-        if updated is not None:
-            return updated
 
-    if prediction_id:
-        existing = _find_scenario_by_prediction_id(data.get("scenarios", []), str(prediction_id))
-        if existing is not None:
-            updated = update_outcome(str(existing["id"]), outcome, exact_meta)
-            if updated is not None:
-                return updated
+    if scenario_id:
+        target = next((s for s in scenarios if s.get("id") == scenario_id), None)
+        if target is not None:
+            if can_grade(scenarios, target, pid, record=True, owner_by_pid=owners):
+                stamp_outcome(target, outcome, exact_meta)
+                _save(data)
+                return target
+            if pid:
+                owner = owners.get(pid)
+                if owner is not None:
+                    if owner.get("outcome") == outcome:
+                        return None
+                    stamp_outcome(owner, outcome, exact_meta)
+                    _save(data)
+                    return owner
+                return _append_scenario_loaded(
+                    data,
+                    name=name,
+                    features=features,
+                    outcome=outcome,
+                    regime=regime,
+                    metadata=metadata,
+                    prediction_id=pid,
+                )
+            return None
+
+    if pid:
+        owner = owners.get(pid)
+        if owner is not None:
+            stamp_outcome(owner, outcome, exact_meta)
+            _save(data)
+            return owner
 
     if not sid_given:
-        heuristic_meta = dict(metadata or {})
-        heuristic_meta["match"] = "heuristic"
         candidates = [
-            s for s in data.get("scenarios", [])
+            s for s in scenarios
             if s.get("name") == name
             and _normalize_regime(s.get("regime")) == regime
             and s.get("outcome") is None
         ]
         if candidates:
             latest = candidates[-1]
-            if not (latest.get("metadata") or {}).get("prediction_id"):
-                updated = update_outcome(latest["id"], outcome, heuristic_meta)
-                if updated is not None:
-                    return updated
+            if not _row_pid(latest) and can_grade(
+                scenarios, latest, pid, record=True, owner_by_pid=owners
+            ):
+                heuristic_meta = dict(metadata or {})
+                heuristic_meta["match"] = "heuristic"
+                stamp_outcome(latest, outcome, heuristic_meta)
+                _save(data)
+                return latest
 
-    return add_scenario(
+    return _append_scenario_loaded(
+        data,
         name=name,
         features=features,
         outcome=outcome,
         regime=regime,
         metadata=metadata,
-        prediction_id=str(prediction_id) if prediction_id else None,
+        prediction_id=pid or None,
     )
 
 
