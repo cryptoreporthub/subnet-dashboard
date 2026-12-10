@@ -15,6 +15,7 @@ uvicorn imports server:app, and by the dedicated worker lifespan.
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import threading
@@ -67,16 +68,16 @@ def _patched():
     if _BUILDING.is_set():
         if not _LAST_GOOD.get("cold") and isinstance(lg, dict):
             return lg
-        return _COLD_FALLBACK
+        return copy.deepcopy(_COLD_FALLBACK)
     if not _LOCK.acquire(blocking=False):
         if not _LAST_GOOD.get("cold") and isinstance(lg, dict):
             return lg
-        return _COLD_FALLBACK
+        return copy.deepcopy(_COLD_FALLBACK)
     try:
         if _BUILDING.is_set():
             if not _LAST_GOOD.get("cold") and isinstance(lg, dict):
                 return lg
-            return _COLD_FALLBACK
+            return copy.deepcopy(_COLD_FALLBACK)
         _BUILDING.set()
         try:
             data = _ORIG()

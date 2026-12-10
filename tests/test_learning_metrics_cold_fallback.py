@@ -10,6 +10,8 @@ import internal.snapshot_guard as guard
 from internal.learning import routes
 from server import app
 
+_COLD_SHAPE_KEYS = ("recent", "scenario", "resolver_state", "loop_learned")
+
 
 def _force_cold_patched(monkeypatch) -> None:
     monkeypatch.setattr(guard, "_ORIG", lambda: {"engine_stats": {}})
@@ -25,8 +27,20 @@ def test_compute_learning_metrics_accepts_cold_fallback():
     assert metrics["recent_resolutions"] == []
 
 
+def test_compute_learning_metrics_empty_snapshot_does_not_keyerror():
+    metrics = routes._compute_learning_metrics({})
+    assert metrics["recent_resolutions"] == []
+    assert metrics["expert_weights"] == {}
+    assert metrics["accuracy"] == 0.0
+
+
 def test_cold_fallback_shape_includes_recent():
-    assert isinstance(guard._COLD_FALLBACK.get("recent"), list)
+    for key in _COLD_SHAPE_KEYS:
+        assert key in guard._COLD_FALLBACK
+    assert isinstance(guard._COLD_FALLBACK["recent"], list)
+    assert isinstance(guard._COLD_FALLBACK["scenario"], dict)
+    assert guard._COLD_FALLBACK["resolver_state"] is None
+    assert guard._COLD_FALLBACK["loop_learned"] is None
 
 
 def test_api_learning_metrics_cold_path_returns_empty_recent(monkeypatch):
@@ -37,7 +51,29 @@ def test_api_learning_metrics_cold_path_returns_empty_recent(monkeypatch):
     assert body["recent_resolutions"] == []
 
 
-def test_api_learning_metrics_warm_path_keeps_recent_resolutions_key():
+def test_api_learning_metrics_warm_path_keeps_recent_resolutions_key(monkeypatch):
+    warm = {
+        "engine_stats": {},
+        "recent": [
+            {
+                "name": "SN64",
+                "predicted_pct": 1.0,
+                "actual_pct": 2.0,
+                "correct": True,
+                "statement": "graded",
+            }
+        ],
+    }
+    monkeypatch.setattr(routes, "_learning_snapshot", lambda: warm)
     resp = TestClient(app).get("/api/learning-metrics")
     assert resp.status_code == 200
-    assert "recent_resolutions" in resp.json()
+    body = resp.json()
+    assert body["recent_resolutions"] == [
+        {
+            "name": "SN64",
+            "predicted_pct": 1.0,
+            "actual_pct": 2.0,
+            "correct": True,
+            "statement": "graded",
+        }
+    ]
