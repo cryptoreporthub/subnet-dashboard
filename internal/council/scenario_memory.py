@@ -438,9 +438,11 @@ def apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
 def _apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
     data = _load()
     scenarios = data.get("scenarios", []) or []
-    by_id: Dict[Any, Dict[str, Any]] = {}
+    by_id: Dict[str, Dict[str, Any]] = {}
     for scenario in scenarios:
-        by_id.setdefault(scenario.get("id"), scenario)
+        sid = scenario.get("id")
+        if sid is not None:
+            by_id.setdefault(str(sid), scenario)
     owners = build_owner_map(scenarios)
     changed = 0
     latest: Dict[Any, Tuple[str, Dict[str, Any], str, Any]] = {}

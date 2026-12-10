@@ -905,3 +905,25 @@ def test_classify_unresolvable_prediction_already_graded_checks_owner_outcome_an
     assert scenario_outcomes.backfill_scenario_outcomes_from_predictions()["updated"] == 1
     reasons_graded = {u["scenario_id"]: u["reason"] for u in scenario_outcomes.list_unresolvable_scenarios()}
     assert reasons_graded["dup2"] == "prediction_already_graded"
+
+
+def test_integer_scenario_id_stamped_by_backfill_and_apply_stamps(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    _write_rows(
+        scen,
+        [{"id": 42, "name": "NumId", "regime": "bull", "features": {"netuid": 5}, "outcome": None}],
+    )
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {"id": "p42", "name": "NumId", "netuid": 5, "scenario_id": 42, "correct": True, "status": "resolved"}
+            ],
+            "stats": {},
+        }
+    )
+    res = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert res["updated"] == 1
+    assert _row(scen, 42)["outcome"] == "correct"
+    assert _row(scen, 42)["metadata"]["prediction_id"] == "p42"
+
