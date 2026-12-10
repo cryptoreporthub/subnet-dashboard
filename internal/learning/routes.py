@@ -664,6 +664,9 @@ def _rotation_summary() -> Dict[str, Any]:
 def _compute_learning_metrics(snap: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if snap is None:
         snap = _learning_snapshot()
+    for key in ("engine_stats", "resolver_stats", "watchdog", "trust_banner", "recent"):
+        if key not in snap:
+            logger.warning("learning metrics snapshot missing key %s", key)
     stats = snap.get("engine_stats") or {}
     resolver_stats = snap.get("resolver_stats") or {}
     watchdog = snap.get("watchdog") or {}
