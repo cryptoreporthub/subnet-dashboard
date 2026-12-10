@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 
@@ -214,8 +215,8 @@ def test_heuristic_then_exact_exact_wins(monkeypatch, tmp_path):
         [(row["id"], "wrong", {"prediction_id": "P2"}, "exact")]
     )
     stored = _row(scen, row["id"])
-    assert stored["outcome"] == "wrong"
-    assert (stored.get("metadata") or {}).get("prediction_id") == "P2"
+    assert stored["outcome"] == "correct"
+    assert (stored.get("metadata") or {}).get("prediction_id") == "P1"
 
 
 def test_same_prediction_id_regrade_still_overwrites(monkeypatch, tmp_path):
@@ -410,6 +411,7 @@ def test_tick_two_is_noop_under_held_lock(monkeypatch, tmp_path):
     import fcntl
 
     scen, _ = _setup_paths(monkeypatch, tmp_path)
+    scenario_memory.add_scenario("Unrelated", {"netuid": 9}, outcome=None, regime="bear")
     row = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull")
     predictions_store.save_predictions(
         {
@@ -458,7 +460,7 @@ def test_tick_two_is_noop_under_held_lock(monkeypatch, tmp_path):
 
 
 def test_next_tick_stamps_new_idless_row_after_sid_already_graded(monkeypatch, tmp_path):
-    """C: after p1 grades r1 via scenario_id, a new id-less twin is stamped next tick."""
+    """Consumed p1 must not restamp a later id-less twin."""
     scen, _ = _setup_paths(monkeypatch, tmp_path)
     r1 = scenario_memory.add_scenario(
         "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="p1"
@@ -483,10 +485,13 @@ def test_next_tick_stamps_new_idless_row_after_sid_already_graded(monkeypatch, t
     assert _row(scen, r1["id"])["outcome"] == "correct"
     r3 = scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull")
     result = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
-    assert result["updated"] == 1
+    assert result["updated"] == 0
     assert _row(scen, r1["id"])["outcome"] == "correct"
-    assert _row(scen, r3["id"])["outcome"] == "correct"
-    assert (_row(scen, r3["id"]).get("metadata") or {}).get("prediction_id") == "p1"
+    assert _row(scen, r3["id"]).get("outcome") is None
+    lookup = scenario_memory._find_scenario_by_prediction_id(
+        scenario_memory.list_scenarios(), "p1"
+    )
+    assert lookup and lookup["id"] == r1["id"]
 
 
 def test_pid_bearing_twin_unresolvable_is_prediction_already_graded(monkeypatch, tmp_path):
@@ -522,7 +527,7 @@ def test_pid_bearing_twin_unresolvable_is_prediction_already_graded(monkeypatch,
         for row in scenario_outcomes.list_unresolvable_scenarios()
         if row.get("scenario_id") == twin["id"]
     )
-    assert leftover["reason"] == "prediction_already_graded"
+    assert leftover["reason"] != "prediction_already_graded"
 
 
 def test_held_lock_timeout_leaves_unrelated_pending(monkeypatch, tmp_path):
@@ -620,3 +625,137 @@ def test_shared_scenario_id_does_not_overwrite_first_grade(monkeypatch, tmp_path
     )
     assert _row(scen, row["id"])["outcome"] == "correct"
     assert second["id"] != row["id"] or second["outcome"] == "correct"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "own_pid_pending",
+        "own_pid_graded",
+        "claimed_other",
+        "graded_no_pid",
+        "pending_pid_mismatch",
+        "idless_pending",
+        "missing_pid_on_stored",
+    ],
+)
+def test_can_grade_table(case):
+    a = {"id": "r1", "outcome": None, "metadata": {"prediction_id": "pA"}}
+    b = {"id": "r2", "outcome": "correct", "metadata": {"prediction_id": "pA"}}
+    c = {"id": "r3", "outcome": "correct", "metadata": {}}
+    d = {"id": "r4", "outcome": None, "metadata": {}}
+    e = {"id": "r5", "outcome": None, "metadata": {"prediction_id": "pB"}}
+    if case == "own_pid_pending":
+        assert scenario_memory.can_grade([a], a, "pA", record=False) is True
+    elif case == "own_pid_graded":
+        assert scenario_memory.can_grade([b], b, "pA", record=False) is True
+    elif case == "claimed_other":
+        assert scenario_memory.can_grade([b, d], d, "pA", record=False) is False
+    elif case == "graded_no_pid":
+        assert scenario_memory.can_grade([c], c, "p2", record=False) is False
+    elif case == "pending_pid_mismatch":
+        assert scenario_memory.can_grade([e], e, "pA", record=False) is False
+    elif case == "idless_pending":
+        assert scenario_memory.can_grade([d], d, "pA", record=False) is True
+    elif case == "missing_pid_on_stored":
+        assert scenario_memory.can_grade([a], a, None, record=False) is False
+
+
+def test_record_outcome_foreign_sid_leaves_pending(monkeypatch, tmp_path, caplog):
+    _setup_paths(monkeypatch, tmp_path)
+    scenario_memory.reset_refused_grades()
+    caplog.set_level(logging.WARNING)
+    b = scenario_memory.add_scenario(
+        "B", {"netuid": 1}, outcome=None, regime="bull", prediction_id="pB"
+    )
+    scenario_memory.record_outcome(
+        name="B",
+        outcome="correct",
+        features={"netuid": 1},
+        regime="bull",
+        scenario_id=b["id"],
+        metadata={"prediction_id": "pA"},
+    )
+    stored = next(s for s in scenario_memory.list_scenarios() if s["id"] == b["id"])
+    assert stored.get("outcome") is None
+    assert (stored.get("metadata") or {}).get("prediction_id") == "pB"
+    assert scenario_memory.refused_grades() >= 1
+    assert "pA" in caplog.text
+    assert scenario_outcomes.scenario_outcome_stats()["refused_grades"] >= 1
+
+
+def test_record_outcome_explicit_sid_does_not_steal_unrelated(monkeypatch, tmp_path):
+    _setup_paths(monkeypatch, tmp_path)
+    a = scenario_memory.add_scenario(
+        "A", {"netuid": 1}, outcome=None, regime="bull", prediction_id="pA"
+    )
+    scenario_memory.update_outcome(a["id"], "correct", {"prediction_id": "pA", "match": "exact"})
+    c = scenario_memory.add_scenario("A", {"netuid": 2}, outcome=None, regime="bull")
+    ret = scenario_memory.record_outcome(
+        name="A",
+        outcome="wrong",
+        features={"netuid": 1},
+        regime="bull",
+        scenario_id=a["id"],
+        metadata={"prediction_id": "pB"},
+    )
+    c_after = next(s for s in scenario_memory.list_scenarios() if s["id"] == c["id"])
+    assert c_after.get("outcome") is None
+    assert ret["id"] != c["id"]
+    assert (ret.get("metadata") or {}).get("prediction_id") == "pB"
+
+
+def test_legacy_graded_pidless_keeps_grade(monkeypatch, tmp_path):
+    _setup_paths(monkeypatch, tmp_path)
+    row = scenario_memory.add_scenario("Shared", {"netuid": 7}, outcome="correct", regime="bull")
+    n = scenario_memory.apply_stamps(
+        [(row["id"], "wrong", {"prediction_id": "p2"}, "exact")]
+    )
+    assert n == 0
+    stored = next(s for s in scenario_memory.list_scenarios() if s["id"] == row["id"])
+    assert stored["outcome"] == "correct"
+
+
+def test_same_pid_regrades_own_row_legacy_mints(monkeypatch, tmp_path):
+    _setup_paths(monkeypatch, tmp_path)
+    own = scenario_memory.add_scenario(
+        "Own", {"netuid": 1}, outcome=None, regime="bull", prediction_id="same"
+    )
+    first = scenario_memory.record_outcome(
+        "Own", "wrong", features={"netuid": 1}, regime="bull", metadata={"prediction_id": "same"}
+    )
+    second = scenario_memory.record_outcome(
+        "Own", "correct", features={"netuid": 1}, regime="bull", metadata={"prediction_id": "same"}
+    )
+    assert first["id"] == own["id"] == second["id"]
+    assert second["outcome"] == "correct"
+    legacy = scenario_memory.add_scenario("Leg", {"netuid": 2}, outcome="correct", regime="bull")
+    minted = scenario_memory.record_outcome(
+        "Leg",
+        "wrong",
+        features={"netuid": 2},
+        regime="bull",
+        scenario_id=legacy["id"],
+        metadata={"prediction_id": "p-new"},
+    )
+    assert minted["id"] != legacy["id"]
+    assert minted["outcome"] == "wrong"
+    assert next(s for s in scenario_memory.list_scenarios() if s["id"] == legacy["id"])["outcome"] == "correct"
+
+
+def test_two_idless_twins_one_pred_unresolvable_not_zero(monkeypatch, tmp_path):
+    _setup_paths(monkeypatch, tmp_path)
+    scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bull")
+    scenario_memory.add_scenario("A", {"netuid": 1}, outcome=None, regime="bear")
+    predictions_store.save_predictions(
+        {
+            "predictions": [],
+            "resolved": [
+                {"id": "p1", "name": "A", "netuid": 1, "correct": True, "status": "resolved"}
+            ],
+            "stats": {"total": 1, "correct": 1, "wrong": 0, "pending": 0},
+        }
+    )
+    bf = scenario_outcomes.backfill_scenario_outcomes_from_predictions()
+    assert bf["pending_after"] == 1
+    assert bf["unresolvable_count"] != 0

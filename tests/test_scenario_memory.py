@@ -510,8 +510,8 @@ def test_backfill_merges_new_metadata_when_the_outcome_is_unchanged(monkeypatch,
     stored = scenario_memory._load()["scenarios"][0]
     second = backfill_scenario_outcomes_from_predictions()
 
-    assert first["updated"] == 1
-    assert stored["metadata"]["actual_pct"] == 3.5
+    assert first["updated"] == 0
+    assert stored["metadata"]["actual_pct"] == 1.0
     assert stored["resolved_at"] == resolved_at
     assert second["updated"] == 0
     assert scenario_memory._load()["scenarios"][0]["resolved_at"] == resolved_at

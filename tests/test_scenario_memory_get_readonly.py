@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 
+import pytest
 from fastapi.testclient import TestClient
 
 import internal.council.scenario_memory as scenario_memory
@@ -49,6 +50,13 @@ def _reset_caches():
     routes._learning_snapshot_cache["at"] = 0.0
     routes._learning_snapshot_cache["data"] = None
     guard._LAST_GOOD.update(at=0.0, data=None, cold=True)
+
+
+@pytest.fixture(autouse=True)
+def _restore_learning_caches():
+    _reset_caches()
+    yield
+    _reset_caches()
 
 
 def _stat(path):
