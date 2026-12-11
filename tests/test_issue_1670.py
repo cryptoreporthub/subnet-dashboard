@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from fastapi import Request
 from fastapi.testclient import TestClient
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, StreamingResponse
 
 from internal.council.daily_pick_engine import _today_str
 from internal.investigation import routes as investigation_routes
@@ -241,6 +241,37 @@ def test_cache_rebuild_keeps_repeated_headers_and_correct_length():
     assert response.headers.getlist("set-cookie") == ["a=1; Path=/", "b=2; Path=/"]
     assert response.headers["content-length"] == str(len(response.body))
     assert response.headers.getlist("content-length") == [str(len(response.body))]
+
+
+def test_streaming_rebuild_drops_chunked_keeps_length_and_cookies():
+    """A multi-chunk StreamingResponse is buffered and rebuilt with a real length."""
+    chunks = [b'{"status": "success", ', b'"items": [1, 2, 3], ', b'"pad": "xyz"}']
+    expected = b"".join(chunks)
+
+    async def _stream():
+        for chunk in chunks:
+            yield chunk
+
+    async def _call_next(_request):
+        resp = StreamingResponse(_stream(), media_type="application/json")
+        resp.headers["transfer-encoding"] = "chunked"
+        resp.headers.append("set-cookie", "a=1; Path=/")
+        resp.headers.append("set-cookie", "b=2; Path=/")
+        return resp
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/registry",
+        "headers": [],
+        "query_string": b"",
+        "client": ("127.0.0.1", 12345),
+    }
+    response = asyncio.run(add_cors_headers(Request(scope), _call_next))
+    assert response.body == expected
+    assert "transfer-encoding" not in response.headers
+    assert response.headers.getlist("content-length") == [str(len(expected))]
+    assert response.headers.getlist("set-cookie") == ["a=1; Path=/", "b=2; Path=/"]
 
 
 def test_investigate_ask_422_is_documented_with_body_schema():

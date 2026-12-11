@@ -12,6 +12,8 @@ missing_horizon_candles even when a live fetch would cover them.
 from __future__ import annotations
 
 import logging
+import uuid
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -390,9 +392,55 @@ def recover_overdue_pump_leads(
 ) -> Dict[str, Any]:
     """Move overdue pending pump_lead → resolved/ungradeable with candle grades."""
     resolved_path = path or PREDICTIONS_PATH
-    data = safe_read_json(resolved_path, default={})
-    if not isinstance(data, dict):
-        data = {}
+    from internal.learning.predictions_store import (
+        PersistOutcome, PredictionsLedgerUnreadable, _row_key, load_predictions,
+        merge_ledger_changes,
+    )
+    from internal.council.learning_effects import pending_pump_learning, reconcile_pump_learning
+
+    def _learning_counts(
+        before_counts: Optional[Dict[str, int]],
+        after_counts: Optional[Dict[str, int]] = None,
+    ) -> Dict[str, int]:
+        if before_counts is None:
+            return {}
+        keys = (
+            "applied", "recovered", "indeterminate",
+            "indeterminate_historic", "failed", "busy",
+        )
+        # Terminal transitions sum across completed passes. Point-in-time failed/busy
+        # come from the last completed pass (pass 2 when it ran, else pass 1).
+        if after_counts is None:
+            return {f"learning_{name}": before_counts.get(name, 0) for name in keys}
+        return {
+            "learning_applied": before_counts.get("applied", 0) + after_counts.get("applied", 0),
+            "learning_recovered": before_counts.get("recovered", 0) + after_counts.get("recovered", 0),
+            "learning_indeterminate": before_counts.get("indeterminate", 0) + after_counts.get("indeterminate", 0),
+            "learning_failed": after_counts.get("failed", 0),
+            "learning_busy": after_counts.get("busy", 0),
+            # reconcile_pump_learning counts rows marked indeterminate in pass 1 as
+            # indeterminate_historic in pass 2 (internal/council/learning_effects.py,
+            # around lines 78-80); subtract pass-1 transitions so they are not
+            # reported as both new and historic on the same call.
+            "learning_indeterminate_historic": max(
+                before_counts.get("indeterminate_historic", 0),
+                after_counts.get("indeterminate_historic", 0) - before_counts.get("indeterminate", 0),
+            ),
+        }
+
+    learning_before: Optional[Dict[str, int]] = None
+    try:
+        cycle_run_id = str(uuid.uuid4())
+        learning_before = (
+            reconcile_pump_learning(resolved_path, cycle_run_id=cycle_run_id)
+            if not dry_run else None
+        )
+        data = load_predictions(path=resolved_path, fail_closed=True)
+    except (PredictionsLedgerUnreadable, OSError) as exc:
+        err: Dict[str, Any] = {"ok": False, "reason": "ledger_unreadable", "error": str(exc)}
+        err.update(_learning_counts(learning_before))
+        return err
+    before = deepcopy(data)
     pending: List[Dict[str, Any]] = list(data.get("predictions") or [])
     resolved: List[Dict[str, Any]] = list(data.get("resolved") or [])
     now = _utcnow()
@@ -461,14 +509,9 @@ def recover_overdue_pump_leads(
             still.append(result)
             kept_pending += 1
         elif status == "resolved":
+            result["learning"] = pending_pump_learning(result)
             graded.append(result)
             resolved.append(result)
-            try:
-                from internal.learning.pump_calibration import maybe_adapt_after_resolve
-
-                maybe_adapt_after_resolve(prediction=result)
-            except Exception:
-                logger.exception("pump calibration online update failed")
         else:
             rejected.append(result)
             resolved.append(result)
@@ -507,10 +550,46 @@ def recover_overdue_pump_leads(
         data["stats"] = _compute_stats(data)
     except Exception:
         pass
-    from internal.learning.predictions_store import locked_predictions_file
+    from internal.council.resolver import _compute_stats
 
-    with locked_predictions_file():
-        safe_write_json(resolved_path, data)
+    persisted = merge_ledger_changes(
+        before, data, path=resolved_path, caller="pump_lead_recover", trigger="recover",
+        stats_fn=_compute_stats,
+    )
+    if persisted.outcome is not PersistOutcome.APPLIED:
+        return {
+            "ok": False,
+            "reason": "persist_refused",
+            "persist_outcome": persisted.outcome.value,
+            "persist_reason": persisted.reason.value if persisted.reason is not None else None,
+            **_learning_counts(learning_before),
+        }
+    committed = set(persisted.committed_keys)
+    committed_grades = [row for row in graded if _row_key(row) in committed]
+    summary["graded"] = len(committed_grades)
+    summary["graded_netuids"] = [row.get("netuid") for row in committed_grades]
+    summary["hits"] = sum(row.get("correct") is True for row in committed_grades)
+    summary["misses"] = sum(row.get("correct") is False for row in committed_grades)
+    if persisted.conflicts:
+        summary["ok"] = False
+        summary["reason"] = "ledger_conflicts"
+        summary["conflicts"] = list(persisted.conflicts)
+    try:
+        learning_after = reconcile_pump_learning(
+            resolved_path, cycle_run_id=cycle_run_id, recovered=False
+        )
+    except (PredictionsLedgerUnreadable, OSError) as exc:
+        return {
+            **summary,
+            **_learning_counts(learning_before),
+            "ok": False,
+            "reason": "learning_reconcile_failed",
+            "error": str(exc),
+        }
+    summary.update(_learning_counts(learning_before, learning_after))
+    if summary["learning_indeterminate"] or summary["learning_failed"] or summary["learning_busy"]:
+        summary["ok"] = False
+        summary.setdefault("reason", "learning_incomplete")
     logger.info(
         "pump_lead recover graded=%s rejected=%s hits=%s misses=%s",
         summary["graded"],

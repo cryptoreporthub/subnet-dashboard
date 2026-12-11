@@ -46,6 +46,7 @@ data/predictions.json
 data/pump_ladder.json
 data/pump_pattern_ledger.json
 data/scenario_memory.json
+data/scenario_backfill_tick.json
 data/soul_map.json
 data/whale_intelligence.json
 data/decision_trace.json
@@ -74,6 +75,13 @@ config/registry.json
 config/watchlist.json
 
 # Runtime artifacts written by the app/tests (locks, score cache, latency log)
+data/learning_effect_receipts.json
+data/learning_effect_receipts.json.apply
+data/learning_effect_receipts.json.apply.lock
+data/**/*.tmp
 data/*.lock
 data/pick_score_cache.json
 data/pick_score_latency.jsonl
+
+# Unit 1 gate junit output (scripts/gated_unit1_pytest.sh)
+reports/

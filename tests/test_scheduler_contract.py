@@ -104,6 +104,14 @@ INVENTORIED = [
         "in_liveness": False,  # no LivenessTracker
     },
     {
+        "name": "scenario_outcomes_backfill",
+        "start_symbol": "start_scenario_outcomes_backfill_scheduler",
+        "module": "internal/learning/scenario_outcomes.py",
+        "boot_marker": "_start_scenario_outcomes_backfill",
+        "exception": "interval job without LivenessTracker",
+        "in_liveness": False,
+    },
+    {
         "name": "whale_ledger_warm",
         "start_symbol": "schedule_interval_seconds",
         "module": "internal/background_boot.py",

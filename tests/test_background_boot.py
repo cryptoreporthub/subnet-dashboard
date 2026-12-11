@@ -1,6 +1,6 @@
 """Phase B — web/worker split boot gating."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -111,6 +111,7 @@ def test_start_background_workers_essential_skips_live_subnets(monkeypatch):
     monkeypatch.setattr("internal.message_intel.listener_service.start_message_intel_listeners", MagicMock())
     monkeypatch.setattr("internal.background_boot._start_pump_ladder", MagicMock())
     monkeypatch.setattr("internal.background_boot._start_resolver", MagicMock())
+    monkeypatch.setattr("internal.background_boot._start_scenario_outcomes_backfill", MagicMock())
     monkeypatch.setattr("internal.background_boot._start_whale_warm_scheduler", MagicMock())
 
     from internal.background_boot import start_background_workers
@@ -166,6 +167,7 @@ def test_worker_essential_starts_pump_snapshot_but_skips_heavy_jobs(
     assert "live-subnets-boot" in scheduled
     assert "tmp-reaper-hourly" in scheduled
     assert "pump-desk-snapshot" in scheduled
+    assert "scenario-outcomes-backfill" in scheduled
     boot_fn = next(fn for name, fn in captured if name == "live-subnets-boot")
     boot_fn()
     bootstrap.assert_called_once()
@@ -220,6 +222,7 @@ def test_start_background_workers_starts_resolver(monkeypatch):
     whale = MagicMock()
     monkeypatch.setattr("internal.background_boot._start_resolver", resolver)
     monkeypatch.setattr("internal.background_boot._start_pump_ladder", pump)
+    monkeypatch.setattr("internal.background_boot._start_scenario_outcomes_backfill", MagicMock())
     monkeypatch.setattr("internal.background_boot._start_whale_warm_scheduler", whale)
     monkeypatch.setattr("internal.freshness.start_background_sync", MagicMock())
     monkeypatch.setattr("internal.message_intel.listener_service.start_message_intel_listeners", MagicMock())
@@ -461,3 +464,41 @@ def test_ops_readiness_worker_mode_field():
     assert resp.status_code == 200
     body = resp.json()
     assert body.get("worker_mode") in ("web", "worker", "combined", "split", "split_v2")
+
+
+def test_boot_heal_runs_when_epoch_archive_reconcile_raises(monkeypatch):
+    import internal.background_boot as background_boot
+    import internal.learning.ledger_heal as ledger_heal
+
+    class _InlineThread:
+        def __init__(self, target=None, **_kwargs):
+            self._target = target
+
+        def start(self):
+            self._target()
+
+    reconcile = MagicMock(side_effect=OSError(28, "No space left on device"))
+    heal = MagicMock(return_value={"ok": True})
+
+    monkeypatch.setattr(background_boot.threading, "Thread", _InlineThread)
+    monkeypatch.setattr(
+        "internal.background_boot.defer_boot", lambda _name, fn, delay=0: fn()
+    )
+    monkeypatch.setattr(
+        "internal.council.resolver_scheduler.start_prediction_resolver_scheduler",
+        MagicMock(return_value={}),
+    )
+    monkeypatch.setattr(ledger_heal, "reconcile_epoch_archives", reconcile)
+    monkeypatch.setattr(ledger_heal, "heal_daily_pick_ledger", heal)
+    monkeypatch.setattr(
+        "internal.learning.pump_lead_recover.recover_overdue_pump_leads",
+        MagicMock(return_value={"ok": False}),
+    )
+
+    order = MagicMock()
+    order.attach_mock(reconcile, "reconcile")
+    order.attach_mock(heal, "heal")
+
+    background_boot._start_resolver()
+
+    assert order.mock_calls == [call.reconcile(), call.heal(dry_run=False)]

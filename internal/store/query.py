@@ -42,12 +42,12 @@ def _row_to_record(row: sqlite3.Row) -> Dict[str, Any]:
 
 
 def record_trace_row(record: Dict[str, Any], *, db_path: Optional[str] = None) -> Dict[str, Any]:
-    """Insert one trace row into SQLite (idempotent on duplicate id)."""
+    """Insert one trace row into SQLite (idempotent on duplicate id; never overwrites)."""
     with db_conn(db_path) as conn:
         create_tables(conn)
         conn.execute(
             """
-            INSERT OR REPLACE INTO trail_rows
+            INSERT OR IGNORE INTO trail_rows
                 (id, created_at, decision_type, decision_json, signals_json, subnet, netuid)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,

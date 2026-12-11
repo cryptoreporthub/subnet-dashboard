@@ -147,8 +147,14 @@ def _start_resolver() -> None:
 
         def _recover() -> None:
             try:
-                from internal.learning.ledger_heal import heal_daily_pick_ledger
+                from internal.learning.ledger_heal import heal_daily_pick_ledger, reconcile_epoch_archives
 
+                try:
+                    archive_summary = reconcile_epoch_archives()
+                    if not archive_summary.get("ok"):
+                        logger.warning("epoch archive reconciliation failed: %s", archive_summary)
+                except Exception as exc:
+                    logger.warning("epoch archive reconciliation raised: %s", exc)
                 summary = heal_daily_pick_ledger(dry_run=False)
                 logger.info("daily pick ledger heal on boot: %s", summary)
             except Exception as exc:
@@ -158,7 +164,10 @@ def _start_resolver() -> None:
                 from internal.learning.pump_lead_recover import recover_overdue_pump_leads
 
                 summary = recover_overdue_pump_leads(dry_run=False)
-                logger.info("pump_lead recover on boot: %s", summary)
+                if summary.get("ok") is True:
+                    logger.info("pump_lead recover on boot: %s", summary)
+                else:
+                    logger.warning("pump_lead recover on boot failed: %s", summary)
             except Exception as exc:
                 logger.warning("pump_lead recover boot failed: %s", exc)
 
@@ -185,6 +194,22 @@ def _start_resolver() -> None:
 
     delay = 0 if is_worker_mode() else max(BOOT_DEFER_SECONDS + 10, 15)
     defer_boot("prediction-resolver", _run, delay=delay)
+
+
+def _start_scenario_outcomes_backfill() -> None:
+    def _run() -> None:
+        from internal.learning.scenario_outcomes import (
+            backfill_interval_seconds,
+            start_scenario_outcomes_backfill_scheduler,
+        )
+
+        start_scenario_outcomes_backfill_scheduler(start_delay_seconds=0)
+        logger.info(
+            "scenario outcomes backfill scheduler every %ss",
+            backfill_interval_seconds(),
+        )
+
+    defer_boot("scenario-outcomes-backfill", _run, delay=max(BOOT_DEFER_SECONDS, 5))
 
 
 def _start_whale_warm_scheduler() -> None:
@@ -686,6 +711,7 @@ def start_background_workers(*, heavy: Optional[bool] = None) -> None:
 
     _start_pump_ladder()
     _start_resolver()
+    _start_scenario_outcomes_backfill()
     _start_whale_warm_scheduler()
     _start_tmp_reaper_scheduler()
     _start_pick_schedulers()
@@ -863,6 +889,12 @@ def stop_background_workers() -> None:
         from internal.council.score_snapshots import stop_score_snapshot_scheduler
 
         stop_score_snapshot_scheduler()
+    except Exception:
+        pass
+    try:
+        from internal.learning.scenario_outcomes import stop_scenario_outcomes_backfill_scheduler
+
+        stop_scenario_outcomes_backfill_scheduler()
     except Exception:
         pass
     try:

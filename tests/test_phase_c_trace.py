@@ -68,7 +68,7 @@ def test_record_lineage_persists_and_summarizes(tmp_path, monkeypatch):
     )
 
 
-def test_trace_api_list_and_record(tmp_path, monkeypatch):
+def test_trace_api_list_and_detail_and_no_public_record(tmp_path, monkeypatch):
     store_path = str(tmp_path / "decision_trace.json")
     soul_path = tmp_path / "soul_map.json"
     soul_path.write_text(
@@ -89,20 +89,24 @@ def test_trace_api_list_and_record(tmp_path, monkeypatch):
         assert empty.status_code == 200
         assert empty.json()["count"] == 0
 
-        post = client.post(
+        gone = client.post(
             "/api/trace/record",
             json={
                 "decision_type": "weight_change",
                 "decision": {"expert": "quant", "delta": 0.02},
                 "signals": [{"type": "soul_map_disposition", "payload": {"action": "accumulate"}}],
-                "subnet": "Alpha",
-                "netuid": 3,
             },
         )
-        assert post.status_code == 200
-        body = post.json()
-        assert body["status"] == "success"
-        trace_id = body["record"]["id"]
+        assert gone.status_code in (404, 405)
+
+        record = record_lineage(
+            decision_type="weight_change",
+            decision={"expert": "quant", "delta": 0.02},
+            signals=[{"type": "soul_map_disposition", "payload": {"action": "accumulate"}}],
+            subnet="Alpha",
+            netuid=3,
+        )
+        trace_id = record["id"]
 
         listed = client.get("/api/trace/list")
         assert listed.status_code == 200

@@ -283,17 +283,17 @@ def test_postmortem_lock_timeout_recovers_only_if_save_crashed(
     row = _miss_row("pred-lock-crash-1")
     _write_pending(resolve_harness, [row])
     tracker.on_prediction_created(row)
-    real_save = resolver._save_json
+    real_commit = resolver._commit_predictions_mutation
     state = {"n": 0}
 
-    def _crash_first_predictions(path, data, **kwargs):
+    def _crash_first_predictions(fn, *, path, caller, trigger):
         if path == str(resolve_harness["predictions"]):
             state["n"] += 1
             if state["n"] == 1:
                 raise OSError("crash before save")
-        return real_save(path, data, **kwargs)
+        return real_commit(fn, path=path, caller=caller, trigger=trigger)
 
-    monkeypatch.setattr(resolver, "_save_json", _crash_first_predictions)
+    monkeypatch.setattr(resolver, "_commit_predictions_mutation", _crash_first_predictions)
     lock_path = resolve_harness["pm_dir"] / "oracle.json.lock"
     holder = open(lock_path, "a+", encoding="utf-8")
     fcntl.flock(holder.fileno(), fcntl.LOCK_EX)
@@ -304,7 +304,7 @@ def test_postmortem_lock_timeout_recovers_only_if_save_crashed(
     finally:
         fcntl.flock(holder.fileno(), fcntl.LOCK_UN)
         holder.close()
-    monkeypatch.setattr(resolver, "_save_json", real_save)
+    monkeypatch.setattr(resolver, "_commit_predictions_mutation", real_commit)
     _cycle()
     assert len(postmortems.list_for_judge("oracle")) == 1
     _cycle()
