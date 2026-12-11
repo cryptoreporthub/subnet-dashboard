@@ -41,7 +41,7 @@ def test_select_hourly_pick_caches_within_ttl(monkeypatch):
     )
     monkeypatch.setattr(
         "internal.council.hourly_pick.attach_council_prediction",
-        lambda *args, **kwargs: None,
+        lambda *args, **kwargs: {},
     )
     monkeypatch.setattr(
         "internal.council.hourly_pick.unpack_score_learning_fields",
@@ -84,7 +84,7 @@ def test_select_hourly_pick_cache_invalidates_on_universe_change(monkeypatch):
     )
     monkeypatch.setattr(
         "internal.council.hourly_pick.attach_council_prediction",
-        lambda *args, **kwargs: None,
+        lambda *args, **kwargs: {},
     )
     monkeypatch.setattr(
         "internal.council.hourly_pick.unpack_score_learning_fields",
