@@ -4,7 +4,7 @@ Hand-maintained since 2026-11-26. The generator build_diagram.py is not in the r
 
 ### Gating view (21 nodes)
 
-Read top to bottom. Dashed arrows are owner decisions that gate a row (10 drawn). Solid arrows are one row blocking another (13 drawn, thick ones included). The red outline marks every node on the critical path from section 7.3, in the order that section gives: PATHFILTER, D3, STACKVERIFY, SKIPROW, NB1, R0GATE, then lanes R0 to R9. Thick arrows are only the path steps that have a direct blocker edge in the row data (3 of 6). The other path steps are 1 drawn as a dashed decision edge and 2 with no arrow, which section 7.3 orders alone. No file in the repo lists them; they are hand-maintained. Rows with no gate are left out here and appear in the full graph.
+Read top to bottom. Dashed arrows are owner decisions that gate a row (10 drawn). Solid arrows are one row blocking another (13 drawn, thick ones included). The red outline marks every node on the critical path from section 7.3, in the order that section gives: PATHFILTER, D3, STACKVERIFY, SKIPROW, NB1, R0GATE, then lanes R0 to R9. PATHFILTER and D3 are done (Dec 11, see Current state in ROADMAP-MERGED.md), so the open critical path starts at STACKVERIFY. Green marks a node that has landed. Thick arrows are only the path steps that have a direct blocker edge in the row data (3 of 6). The other path steps are 1 drawn as a dashed decision edge and 2 with no arrow, which section 7.3 orders alone. No file in the repo lists them; they are hand-maintained. Rows with no gate are left out here and appear in the full graph.
 
 ```mermaid
 flowchart TB
@@ -13,6 +13,7 @@ flowchart TB
   classDef need fill:#e5e7eb,stroke:#4b5563,color:#111827,stroke-dasharray:4 3
   classDef gate fill:#bbf7d0,stroke:#166534,color:#052e16,stroke-width:2px
   classDef crit stroke:#b91c1c,stroke-width:3px
+  classDef done fill:#dcfce7,stroke:#15803d,color:#14532d
   subgraph L0["Decide first"]
     direction LR
     n_OD12["OD12 held items stay held (go)"]:::dec
@@ -23,8 +24,8 @@ flowchart TB
   end
   subgraph L1["Land the stack"]
     direction LR
-    n_PATHFILTER["PATHFILTER 1605 path filter"]:::unit
-    n_D3["D3 stack 1599-1605 (landed)"]:::unit
+    n_PATHFILTER["PATHFILTER 1605 path filter (done)"]:::done
+    n_D3["D3 stack 1599-1605 (landed)"]:::done
     n_F48["F48 1 GB ledger measurement"]:::need
     n_D2["D2 land 1591"]:::unit
     n_STACKVERIFY["STACKVERIFY rerun repros on main"]:::unit
@@ -72,7 +73,7 @@ flowchart TB
   n_RCHAIN --> n_R10
   n_R10 --> n_R11
   n_R11 --> n_R12
-  class n_PATHFILTER,n_D3,n_STACKVERIFY,n_SKIPROW,n_NB1,n_R0GATE,n_RCHAIN crit
+  class n_STACKVERIFY,n_SKIPROW,n_NB1,n_R0GATE,n_RCHAIN crit
 ```
 
 ### Lifecycle of one work row
@@ -100,7 +101,7 @@ stateDiagram-v2
 <details>
 <summary>Full graph, all 120 rows</summary>
 
-Amber is an owner decision, blue is a PR-sized unit, grey dashed is a row that needs a repro first. Dashed arrows are decisions, solid arrows are blockers.
+Amber is an owner decision, blue is a PR-sized unit, grey dashed is a row that needs a repro first. Dashed arrows are decisions, solid arrows are blockers. This graph does not show status; for what has landed, see Current state (Dec 11) in ROADMAP-MERGED.md.
 
 ```mermaid
 flowchart LR
