@@ -56,7 +56,7 @@ def test_breakdown_unreadable_smaps_is_unknown_not_fatal(caplog, monkeypatch):
 
     monkeypatch.setattr("builtins.open", _open)
     pm.log_heavy_job_rss("job_x", "end", started_at=0.0)
-    assert any("anon_kb=unknown" in m and "threads=" in m for m in _msgs(caplog))
+    assert any("anon_kb=unknown" in m and "threads=" in m for m in _msgs(caplog, job="name=job_x"))
 
 
 def test_trim_flag_off_does_not_call_trim(caplog, monkeypatch, fake_libc):
@@ -74,7 +74,7 @@ def test_trim_flag_on_trims_and_logs_before_after(caplog, monkeypatch, fake_libc
     monkeypatch.setenv("MEMORY_MALLOC_TRIM_AFTER_JOBS", "1")
     pm.log_heavy_job_rss(name, "end", started_at=0.0)
     assert fake_libc.calls == [0]
-    line = next(m for m in _msgs(caplog) if "malloc_trim" in m)
+    line = next(m for m in _msgs(caplog, job=f"name={name}") if "malloc_trim" in m)
     assert f"name={name}" in line and "rss_before_kb=" in line and "rss_after_kb=" in line
 
 
@@ -94,8 +94,8 @@ def test_trim_non_glibc_is_guarded(caplog, monkeypatch):
 
     monkeypatch.setattr("ctypes.CDLL", _boom)
     pm.log_heavy_job_rss("pump_ladder_scan", "end", started_at=0.0)
-    assert any("unavailable" in m for m in _msgs(caplog))
-    assert any("phase=end" in m for m in _msgs(caplog))
+    assert any("unavailable" in m for m in _msgs(caplog, job="name=pump_ladder_scan"))
+    assert any("phase=end" in m for m in _msgs(caplog, job="name=pump_ladder_scan"))
 
 
 def test_worker_entrypoints_arena_cap_is_opt_in_web_never_capped():
@@ -129,7 +129,7 @@ def test_end_line_still_emitted_when_rss_unreadable(caplog, monkeypatch):
     caplog.set_level(logging.INFO, logger="process_memory")
     monkeypatch.setattr("internal.process_memory.read_rss_kb", lambda pid=None: None)
     pm.log_heavy_job_rss("job_x", "end", started_at=0.0)
-    line = next(m for m in _msgs(caplog) if "phase=end" in m)
+    line = next(m for m in _msgs(caplog, job="name=job_x") if "phase=end" in m)
     assert "rss_kb=unknown" in line and "anon_kb=" in line and "threads=" in line
     for rx in _workflow_rss_regexes():
         assert rx.search(line) is None
