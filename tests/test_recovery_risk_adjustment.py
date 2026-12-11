@@ -116,9 +116,29 @@ def test_unknown_evidence_never_triggers_haircut():
 # Day (long-pick) scorer integration
 # ---------------------------------------------------------------------------
 def _score_day(monkeypatch, sn, indicators, history):
-    monkeypatch.setattr(state_vector, "_get_price_history", lambda *_: history)
-    monkeypatch.setattr(state_vector, "_compute_technical_indicators", lambda *_: indicators)
+    monkeypatch.setattr(state_vector, "_get_price_history", lambda *_a, **_k: history)
+    monkeypatch.setattr(state_vector, "_compute_technical_indicators", lambda *_a, **_k: indicators)
     return state_vector.score_subnet_for_day(sn, {"skip_pump_overlay": True})
+
+
+def test_day_scorer_never_hydrates_cold_history(monkeypatch):
+    calls = {"history": [], "indicators": []}
+
+    def _history(*_a, **kw):
+        calls["history"].append(kw)
+        return CORRECTION_HISTORY
+
+    def _indicators_stub(*_a, **kw):
+        calls["indicators"].append(kw)
+        return _indicators(macd="bearish", rsi=58.0)
+
+    monkeypatch.setattr(state_vector, "_get_price_history", _history)
+    monkeypatch.setattr(state_vector, "_compute_technical_indicators", _indicators_stub)
+    state_vector.score_subnet_for_day(CORRECTION_SN, {"skip_pump_overlay": True})
+
+    for name, recorded in calls.items():
+        assert recorded, f"{name} stub was never called"
+        assert all(kw.get("allow_hydration") is False for kw in recorded), name
 
 
 def test_day_score_takes_haircut_on_correction_risk(monkeypatch):
