@@ -111,6 +111,7 @@ def test_start_background_workers_essential_skips_live_subnets(monkeypatch):
     monkeypatch.setattr("internal.message_intel.listener_service.start_message_intel_listeners", MagicMock())
     monkeypatch.setattr("internal.background_boot._start_pump_ladder", MagicMock())
     monkeypatch.setattr("internal.background_boot._start_resolver", MagicMock())
+    monkeypatch.setattr("internal.background_boot._start_scenario_outcomes_backfill", MagicMock())
     monkeypatch.setattr("internal.background_boot._start_whale_warm_scheduler", MagicMock())
 
     from internal.background_boot import start_background_workers
@@ -166,6 +167,7 @@ def test_worker_essential_starts_pump_snapshot_but_skips_heavy_jobs(
     assert "live-subnets-boot" in scheduled
     assert "tmp-reaper-hourly" in scheduled
     assert "pump-desk-snapshot" in scheduled
+    assert "scenario-outcomes-backfill" in scheduled
     boot_fn = next(fn for name, fn in captured if name == "live-subnets-boot")
     boot_fn()
     bootstrap.assert_called_once()
@@ -220,6 +222,7 @@ def test_start_background_workers_starts_resolver(monkeypatch):
     whale = MagicMock()
     monkeypatch.setattr("internal.background_boot._start_resolver", resolver)
     monkeypatch.setattr("internal.background_boot._start_pump_ladder", pump)
+    monkeypatch.setattr("internal.background_boot._start_scenario_outcomes_backfill", MagicMock())
     monkeypatch.setattr("internal.background_boot._start_whale_warm_scheduler", whale)
     monkeypatch.setattr("internal.freshness.start_background_sync", MagicMock())
     monkeypatch.setattr("internal.message_intel.listener_service.start_message_intel_listeners", MagicMock())

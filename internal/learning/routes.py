@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from internal.api_errors import public_error
@@ -664,11 +664,14 @@ def _rotation_summary() -> Dict[str, Any]:
 def _compute_learning_metrics(snap: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if snap is None:
         snap = _learning_snapshot()
-    stats = snap["engine_stats"]
-    resolver_stats = snap["resolver_stats"]
-    watchdog = snap["watchdog"]
-    trust_banner = snap["trust_banner"]
-    recent = snap["recent"]
+    for key in ("engine_stats", "resolver_stats", "watchdog", "trust_banner", "recent"):
+        if key not in snap:
+            logger.warning("learning metrics snapshot missing key %s", key)
+    stats = snap.get("engine_stats") or {}
+    resolver_stats = snap.get("resolver_stats") or {}
+    watchdog = snap.get("watchdog") or {}
+    trust_banner = snap.get("trust_banner") or {}
+    recent = snap.get("recent") or []
     return {
         "expert_weights": stats.get("expert_weights", {}),
         "judge_weights": snap.get("judge_weights", {}),
@@ -1225,7 +1228,10 @@ async def api_learning_metrics():
         snap = await _to_thread_timeout(
             _learning_snapshot, LEARNING_STATS_TIMEOUT, label="learning-metrics"
         )
-        return _compute_learning_metrics(snap)
+        payload = _compute_learning_metrics(snap)
+        if isinstance(snap, dict) and snap.get("_cold"):
+            return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+        return payload
     except asyncio.TimeoutError:
         degraded = _learning_stats_degraded(source="timeout")
         return {
@@ -1671,9 +1677,6 @@ async def api_pump_lead_train(request: Request, dry_run: bool = True):
 async def api_scenario_memory():
     """Return the full regime-aware scenario memory snapshot."""
     try:
-        from internal.learning.scenario_outcomes import backfill_scenario_outcomes_from_predictions
-
-        backfill_scenario_outcomes_from_predictions()
         return {"status": "ok", **scenario_memory.get_memory_snapshot()}
     except Exception as exc:
         logger.error("Error fetching scenario memory: %s", exc)
