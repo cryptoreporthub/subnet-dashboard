@@ -55,6 +55,12 @@ access are required to run it locally.
 
 Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](https://github.com/DietrichGebert/ponytail)): YAGNI, minimal diff, reuse existing patterns before adding files or dependencies. Do not cut validation, security, error handling, or contract-test coverage.
 
+### Enforced rules
+
+| Rule | Enforced by |
+|---|---|
+| Route handlers never send exception text (`str(e)`, `f"{e}"`) to clients; log it and return `internal.api_errors.public_error(...)` | `tests/test_no_raw_exception_in_responses.py` (ci-smoke). Leaks that existed when it landed are in `tests/raw_exception_response_baseline.json`, which may only shrink. |
+
 ### Agent coordination
 
 **Post-H-full boot order:** `cursor-agents-communication/board.md` → `cursor-agents-communication/shared-workspace.md` → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.
