@@ -116,8 +116,8 @@ def test_unknown_evidence_never_triggers_haircut():
 # Day (long-pick) scorer integration
 # ---------------------------------------------------------------------------
 def _score_day(monkeypatch, sn, indicators, history):
-    monkeypatch.setattr(state_vector, "_get_price_history", lambda *_: history)
-    monkeypatch.setattr(state_vector, "_compute_technical_indicators", lambda *_: indicators)
+    monkeypatch.setattr(state_vector, "_get_price_history", lambda *_a, **_k: history)
+    monkeypatch.setattr(state_vector, "_compute_technical_indicators", lambda *_a, **_k: indicators)
     return state_vector.score_subnet_for_day(sn, {"skip_pump_overlay": True})
 
 
