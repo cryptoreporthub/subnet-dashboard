@@ -7,9 +7,17 @@ import time
 import internal.indicators.price_fetcher as pf
 
 
+def _tmc_only_pairs(tmp_path, *netuids):
+    """Pairs file with no geckoterminal mapping, so taomarketcap is the first source."""
+    path = tmp_path / "price_pairs.json"
+    path.write_text(json.dumps({n: {"taomarketcap_netuid": n} for n in netuids}))
+    return str(path)
+
+
 def test_concurrent_fetches_keep_both_subnet_keys(tmp_path, monkeypatch):
     cache_path = tmp_path / "price_cache.json"
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    pairs_path = _tmc_only_pairs(tmp_path, "1", "2")
     started = threading.Barrier(2)
 
     def fake_candles(netuid, days=7):
@@ -22,7 +30,7 @@ def test_concurrent_fetches_keep_both_subnet_keys(tmp_path, monkeypatch):
 
     def run(netuid):
         try:
-            pf.fetch_ohlcv(netuid, cache_path=str(cache_path), use_cache=True)
+            pf.fetch_ohlcv(netuid, cache_path=str(cache_path), pairs_path=pairs_path, use_cache=True)
         except Exception as exc:  # pragma: no cover - surfaced below
             errors.append(exc)
 
@@ -61,7 +69,9 @@ def test_unavailable_cache_expires_after_30_seconds(tmp_path, monkeypatch):
         return [{"close": 9.0}]
 
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", fake_candles)
-    candles = pf.fetch_ohlcv("1", cache_path=str(cache_path), use_cache=True)
+    candles = pf.fetch_ohlcv(
+        "1", cache_path=str(cache_path), pairs_path=_tmc_only_pairs(tmp_path, "1"), use_cache=True
+    )
     assert calls["n"] == 1
     assert candles[0]["close"] == 9.0
 
@@ -103,6 +113,7 @@ def test_bust_and_fetch_keep_both_keys(tmp_path, monkeypatch):
         )
     )
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    pairs_path = _tmc_only_pairs(tmp_path, "2")
     started = threading.Barrier(2)
 
     def fake_candles(netuid, days=7):
@@ -124,7 +135,7 @@ def test_bust_and_fetch_keep_both_keys(tmp_path, monkeypatch):
 
     def fetch():
         try:
-            pf.fetch_ohlcv("2", cache_path=str(cache_path), use_cache=True)
+            pf.fetch_ohlcv("2", cache_path=str(cache_path), pairs_path=pairs_path, use_cache=True)
         except Exception as exc:  # pragma: no cover
             errors.append(exc)
 
@@ -153,7 +164,9 @@ def test_lock_timeout_returns_fetched_candles(tmp_path, monkeypatch):
         yield  # pragma: no cover
 
     monkeypatch.setattr(pf, "_locked_price_cache", boom)
-    candles = pf.fetch_ohlcv("3", cache_path=str(cache_path), use_cache=True)
+    candles = pf.fetch_ohlcv(
+        "3", cache_path=str(cache_path), pairs_path=_tmc_only_pairs(tmp_path, "3"), use_cache=True
+    )
     assert candles[0]["close"] == 4.0
     assert not cache_path.exists()
 
