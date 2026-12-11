@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from internal.council.hourly_pick import clear_hourly_pick_cache, select_hourly_pick
+
+
+@pytest.fixture(autouse=True)
+def _clear_pick_cache_after_test():
+    yield
+    clear_hourly_pick_cache()
 
 
 def _subnet(netuid: int, name: str = "Test") -> dict:

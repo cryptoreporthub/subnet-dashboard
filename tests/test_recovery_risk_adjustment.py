@@ -116,9 +116,24 @@ def test_unknown_evidence_never_triggers_haircut():
 # Day (long-pick) scorer integration
 # ---------------------------------------------------------------------------
 def _score_day(monkeypatch, sn, indicators, history):
-    monkeypatch.setattr(state_vector, "_get_price_history", lambda *_a, **_k: history)
-    monkeypatch.setattr(state_vector, "_compute_technical_indicators", lambda *_a, **_k: indicators)
-    return state_vector.score_subnet_for_day(sn, {"skip_pump_overlay": True})
+    history_calls: list[dict] = []
+    indicator_calls: list[dict] = []
+
+    def _history(*_a, **kw):
+        history_calls.append(kw)
+        return history
+
+    def _indicators_stub(*_a, **kw):
+        indicator_calls.append(kw)
+        return indicators
+
+    monkeypatch.setattr(state_vector, "_get_price_history", _history)
+    monkeypatch.setattr(state_vector, "_compute_technical_indicators", _indicators_stub)
+    result = state_vector.score_subnet_for_day(sn, {"skip_pump_overlay": True})
+    for calls in (history_calls, indicator_calls):
+        assert calls
+        assert all(kw.get("allow_hydration") is False for kw in calls)
+    return result
 
 
 def test_day_score_takes_haircut_on_correction_risk(monkeypatch):
