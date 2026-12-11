@@ -8,6 +8,7 @@ weights, atomic ledger resolution, and dedupe before resolve.
 from __future__ import annotations
 
 import enum
+import hashlib
 import json
 import logging
 import math
@@ -1418,12 +1419,26 @@ def _record_scenario_outcome(
             try:
                 from internal.learning import trail_bus
 
-                trail_bus.emit_scenario_tagged(scenario, netuid=prediction.get("netuid"))
+                if scenario is not None:
+                    sid = scenario.get("id")
+                    sid_part = "" if sid is None else str(sid)
+                    meta_pid = (scenario.get("metadata") or {}).get("prediction_id") or ""
+                    event_id: Optional[str] = None
+                    if sid_part or meta_pid:
+                        material = f"scenario_tagged|{sid_part}|{meta_pid}|{scenario.get('outcome') or ''}"
+                        event_id = hashlib.sha256(material.encode()).hexdigest()[:16]
+                    trail_bus.emit_scenario_tagged(
+                        scenario,
+                        netuid=prediction.get("netuid"),
+                        event_id=event_id,
+                    )
             except Exception:
                 pass
     except Exception:
         logger.warning("scenario outcome failed id=%s", prediction.get("id"), exc_info=True)
         return EffectResult.FAILED
+    # None means permanent ownership refusal only; returning SKIPPED
+    # would omit the receipt and leave "scenario" pending for expired_recovery forever.
     return EffectResult.APPLIED
 
 

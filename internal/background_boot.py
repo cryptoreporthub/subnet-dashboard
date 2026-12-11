@@ -196,6 +196,22 @@ def _start_resolver() -> None:
     defer_boot("prediction-resolver", _run, delay=delay)
 
 
+def _start_scenario_outcomes_backfill() -> None:
+    def _run() -> None:
+        from internal.learning.scenario_outcomes import (
+            backfill_interval_seconds,
+            start_scenario_outcomes_backfill_scheduler,
+        )
+
+        start_scenario_outcomes_backfill_scheduler(start_delay_seconds=0)
+        logger.info(
+            "scenario outcomes backfill scheduler every %ss",
+            backfill_interval_seconds(),
+        )
+
+    defer_boot("scenario-outcomes-backfill", _run, delay=max(BOOT_DEFER_SECONDS, 5))
+
+
 def _start_whale_warm_scheduler() -> None:
     def _tick() -> None:
         import contextlib
@@ -695,6 +711,7 @@ def start_background_workers(*, heavy: Optional[bool] = None) -> None:
 
     _start_pump_ladder()
     _start_resolver()
+    _start_scenario_outcomes_backfill()
     _start_whale_warm_scheduler()
     _start_tmp_reaper_scheduler()
     _start_pick_schedulers()
@@ -872,6 +889,12 @@ def stop_background_workers() -> None:
         from internal.council.score_snapshots import stop_score_snapshot_scheduler
 
         stop_score_snapshot_scheduler()
+    except Exception:
+        pass
+    try:
+        from internal.learning.scenario_outcomes import stop_scenario_outcomes_backfill_scheduler
+
+        stop_scenario_outcomes_backfill_scheduler()
     except Exception:
         pass
     try:

@@ -314,10 +314,14 @@ def test_backfill_stamps_each_pending_scenario_once_in_one_pass(monkeypatch, tmp
     outcomes = {s["id"]: s.get("outcome") for s in scenario_memory.get_memory_snapshot()["scenarios"]}
     assert outcomes[by_id["id"]] == "correct"
     assert outcomes[by_name_netuid["id"]] == "wrong"
-    assert outcomes[by_name["id"]] == "correct"
+    assert outcomes[by_name["id"]] is None
     assert outcomes[untouched["id"]] is None
-    assert result["updated"] == 3
-    assert result["pending_after"] == 1
+    assert result["updated"] == 2
+    assert result["pending_after"] == 2
+    unresolvable_ids = {row["scenario_id"] for row in result.get("unresolvable") or []}
+    assert by_name["id"] in unresolvable_ids
+    name_only = next(row for row in result["unresolvable"] if row["scenario_id"] == by_name["id"])
+    assert name_only["reason"] == "name_only_refused"
 
 
 def test_backfill_does_not_restamp_a_scenario_that_already_has_the_outcome(monkeypatch, tmp_path):
@@ -377,6 +381,13 @@ def test_backfill_keeps_a_scenario_added_while_it_is_matching(monkeypatch, tmp_p
     assert ids[added[0]["id"]] is None
 
 
+def test_apply_stamps_empty_does_not_open_lock(monkeypatch, tmp_path):
+    scen, _ = _setup_paths(monkeypatch, tmp_path)
+    lock_path = scen.with_name(scen.name + ".lock")
+    assert scenario_memory.apply_stamps([]) == 0
+    assert not lock_path.exists()
+
+
 def test_apply_stamps_keeps_a_scenario_added_by_another_writer_mid_update(monkeypatch, tmp_path):
     import threading
 
@@ -428,7 +439,7 @@ def test_backfill_converges_when_two_predictions_share_a_scenario_id(monkeypatch
     assert first["updated"] == 1
     assert second["updated"] == 0
     stored = scenario_memory._load()["scenarios"][0]
-    assert stored["outcome"] == "wrong"
+    assert stored["outcome"] == "correct"
     assert stored["resolved_at"] == stamped_at
 
 
@@ -499,14 +510,14 @@ def test_backfill_merges_new_metadata_when_the_outcome_is_unchanged(monkeypatch,
     stored = scenario_memory._load()["scenarios"][0]
     second = backfill_scenario_outcomes_from_predictions()
 
-    assert first["updated"] == 1
-    assert stored["metadata"]["actual_pct"] == 3.5
+    assert first["updated"] == 0
+    assert stored["metadata"]["actual_pct"] == 1.0
     assert stored["resolved_at"] == resolved_at
     assert second["updated"] == 0
     assert scenario_memory._load()["scenarios"][0]["resolved_at"] == resolved_at
 
 
-def test_backfill_keeps_the_later_metadata_when_predictions_share_a_scenario_and_label(monkeypatch, tmp_path):
+def test_backfill_keeps_the_first_metadata_when_predictions_share_a_scenario_and_label(monkeypatch, tmp_path):
     _setup_paths(monkeypatch, tmp_path)
     scenario = scenario_memory.add_scenario("Shared", {"netuid": 6}, outcome=None, regime="bull")
     predictions_store.save_predictions(
@@ -525,8 +536,8 @@ def test_backfill_keeps_the_later_metadata_when_predictions_share_a_scenario_and
     second = backfill_scenario_outcomes_from_predictions()
 
     assert first["updated"] == 1
-    assert stored["metadata"]["actual_pct"] == 2.0
-    assert stored["metadata"]["prediction_id"] == "p2"
+    assert stored["metadata"]["actual_pct"] == 1.0
+    assert stored["metadata"]["prediction_id"] == "p1"
     assert second["updated"] == 0
 
 

@@ -1677,9 +1677,6 @@ async def api_pump_lead_train(request: Request, dry_run: bool = True):
 async def api_scenario_memory():
     """Return the full regime-aware scenario memory snapshot."""
     try:
-        from internal.learning.scenario_outcomes import backfill_scenario_outcomes_from_predictions
-
-        backfill_scenario_outcomes_from_predictions()
         return {"status": "ok", **scenario_memory.get_memory_snapshot()}
     except Exception as exc:
         logger.error("Error fetching scenario memory: %s", exc)
