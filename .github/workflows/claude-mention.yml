@@ -73,8 +73,8 @@ jobs:
         with:
           # Uses Joshua's Claude subscription (no per-token API billing).
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # Joshua chose Haiku to save subscription quota (no Opus).
+          # Joshua chose a stronger model for @claude mentions; the automatic review stays on the cheaper one.
           # --setting-sources user ignores .claude settings and hooks a PR adds.
           # The action still writes its own settings to ~/.claude/settings.json (the
           # user source), and allowed/disallowed tools are passed as SDK options.
-          claude_args: "--model haiku --setting-sources user --strict-mcp-config"
+          claude_args: "--model sonnet --setting-sources user --strict-mcp-config"

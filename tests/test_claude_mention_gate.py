@@ -240,7 +240,7 @@ def test_checkout_is_pinned_and_does_not_persist_the_workflow_token():
 
 
 def test_human_job_opts_into_subprocess_env_scrub():
-    # claude_args is only `--model haiku`, so Claude can run Bash. The scrub without
+    # claude_args sets only the model and the setting-source and MCP flags, so Claude can run Bash. The scrub without
     # the sandbox deps would stall those calls, as it did on the review job.
     assert _human()["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
     args = _step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"]
@@ -264,7 +264,7 @@ def test_human_job_uses_only_user_setting_sources():
     assert "--setting-sources" in args
     assert args[args.index("--setting-sources") + 1] == "user"
     # The only other arg is the model, as Joshua chose.
-    assert "--model" in args and args[args.index("--model") + 1] == "haiku"
+    assert "--model" in args and args[args.index("--model") + 1] == "sonnet"
 
 
 def test_human_job_uses_only_the_actions_own_mcp_servers():
