@@ -30,15 +30,15 @@ def fake_libc(monkeypatch):
     return libc
 
 
-def _msgs(caplog):
-    return [r.message for r in caplog.records]
+def _msgs(caplog, job=""):
+    return [r.message for r in caplog.records if r.name == "process_memory" and job in r.message]
 
 
 def test_end_phase_has_breakdown_fields_start_does_not(caplog):
     caplog.set_level(logging.INFO, logger="process_memory")
     pm.log_heavy_job_rss("job_x", "start", started_at=0.0)
     pm.log_heavy_job_rss("job_x", "end", started_at=0.0)
-    start, end = _msgs(caplog)
+    start, end = _msgs(caplog, job="name=job_x")
     assert "anon_kb" not in start
     for field in ("anon_kb=", "pss_file_kb=", "breakdown_ms=", "threads=", "gc=", "arena_max=", "mi_arena_kb="):
         assert field in end

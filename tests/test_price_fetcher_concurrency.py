@@ -7,6 +7,14 @@ import time
 import internal.indicators.price_fetcher as pf
 
 
+def _forbid_network_fallback(monkeypatch):
+    def _boom(*_a, **_k):
+        raise AssertionError("unexpected network fallback")
+
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", _boom)
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", _boom)
+
+
 def _tmc_only_pairs(tmp_path, *netuids):
     """Pairs file with no geckoterminal mapping, so taomarketcap is the first source."""
     path = tmp_path / "price_pairs.json"
@@ -25,6 +33,7 @@ def test_concurrent_fetches_keep_both_subnet_keys(tmp_path, monkeypatch):
         return [{"close": float(netuid), "source_netuid": str(netuid)}]
 
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", fake_candles)
+    _forbid_network_fallback(monkeypatch)
 
     errors = []
 
@@ -69,6 +78,7 @@ def test_unavailable_cache_expires_after_30_seconds(tmp_path, monkeypatch):
         return [{"close": 9.0}]
 
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", fake_candles)
+    _forbid_network_fallback(monkeypatch)
     candles = pf.fetch_ohlcv(
         "1", cache_path=str(cache_path), pairs_path=_tmc_only_pairs(tmp_path, "1"), use_cache=True
     )
@@ -97,7 +107,10 @@ def test_unavailable_cache_hits_inside_30_seconds(tmp_path, monkeypatch):
         return [{"close": 9.0}]
 
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", fake_candles)
-    candles = pf.fetch_ohlcv("1", cache_path=str(cache_path), use_cache=True)
+    _forbid_network_fallback(monkeypatch)
+    candles = pf.fetch_ohlcv(
+        "1", cache_path=str(cache_path), pairs_path=_tmc_only_pairs(tmp_path, "1"), use_cache=True
+    )
     assert calls["n"] == 0
     assert candles == []
 
@@ -121,6 +134,7 @@ def test_bust_and_fetch_keep_both_keys(tmp_path, monkeypatch):
         return [{"close": 2.0}]
 
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", fake_candles)
+    _forbid_network_fallback(monkeypatch)
 
     from internal.council.price_reference import _bust_cache_ttl
 
@@ -155,6 +169,7 @@ def test_lock_timeout_returns_fetched_candles(tmp_path, monkeypatch):
     cache_path = tmp_path / "price_cache.json"
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda netuid, days=7: [{"close": 4.0}])
+    _forbid_network_fallback(monkeypatch)
 
     from contextlib import contextmanager
 
