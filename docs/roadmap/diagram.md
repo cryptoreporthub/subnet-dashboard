@@ -24,7 +24,7 @@ flowchart TB
   subgraph L1["Land the stack"]
     direction LR
     n_PATHFILTER["PATHFILTER 1605 path filter"]:::unit
-    n_D3["D3 land 1599 to 1605"]:::unit
+    n_D3["D3 stack 1599-1605 (landed)"]:::unit
     n_F48["F48 1 GB ledger measurement"]:::need
     n_D2["D2 land 1591"]:::unit
     n_STACKVERIFY["STACKVERIFY rerun repros on main"]:::unit

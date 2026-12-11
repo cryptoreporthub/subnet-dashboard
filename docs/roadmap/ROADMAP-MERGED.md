@@ -2,7 +2,7 @@
 
 ## Start here
 
-**What this is.** A proposed order of work for the subnet-dashboard known-bug backlog: 120 work rows in 6 lanes, merged from 7 source documents (the phase plan, the earlier proposal, the refactor plan, the Grok bug register, the bug sweep, the roadmap proposal and the master plan), plus one row (W119) from an external review and one row (W120), added by hand on 2026-11-26. This file is under review in a draft PR and no work row has been started. The phase plan at 254e099c stays the plan of record. That commit is not on main: it exists only on origin/claude/trusting-mendel-8eg87v, and `docs/phase-plan-known-bugs.md` has no history on origin/main (checked 2026-12-11).
+**What this is.** A proposed order of work for the subnet-dashboard known-bug backlog: 120 work rows in 6 lanes, merged from 7 source documents (the phase plan, the earlier proposal, the refactor plan, the Grok bug register, the bug sweep, the roadmap proposal and the master plan), plus one row (W119) from an external review and one row (W120), added by hand on 2026-11-26. This file is under review in a draft PR. Work rows in 7.2 are the plan. Current state (Dec 11) records what has already landed. The phase plan at 254e099c stays the plan of record. That commit is not on main: it exists only on origin/claude/trusting-mendel-8eg87v, and `docs/phase-plan-known-bugs.md` has no history on origin/main (checked 2026-12-11).
 
 **What the lanes mean.** Each row has a class: (a) needs an owner decision, (b) is a PR-sized fix, (c) is a finding that needs a repro before it can be scheduled. Each row also has a lane, which says when it runs relative to refactor lanes R0 to R9: `Before R0` (before the refactor starts), `Bundled` (fixed inside another row's PR), `Beside R0 to R9` (can run in parallel with the refactor), `After the #1578 stack` (waits for the PR stack described below), `After R9` (after the refactor ends), and `Dropped` (deleted by the refactor, so it needs no PR).
 
@@ -19,7 +19,7 @@ Tags: **[NEW - BUGFIX]** a new bug row; **[BUNDLED WITH <step>]** a bug folded i
 
 ## Current state (Dec 11)
 
-Status as of 2026-12-11, from the saved status artifact (version 1796963772-1fcf) with the overrides below applied. Table 7.2 carries the matching status in its "Blockers and notes" column, prefixed "Status (Dec 11)". Plan of record: `docs/phase-plan-known-bugs.md` @ 254e099c is not on main (see "Start here").
+Status as of 2026-12-11, from the saved status artifact (version 1796963772-1fcf) with the overrides below applied. Where a 7.2 row names one of these items, its "Blockers and notes" cell starts with "Status (Dec 11)". Most 7.2 rows name none of them, so 7.2 does not mirror this table. Plan of record: `docs/phase-plan-known-bugs.md` @ 254e099c is not on main (see "Start here").
 
 | id | label | status | horizon |
 |---|---|---|---|
@@ -77,7 +77,7 @@ Sources are cited per line. "Relay" means the coordinator's note; those facts we
 - **Bug #1618 is open** ("Gate-then-rebalance race: a reset between the unpublished-epoch check and the rebalance can still save skewed weights"). It carries no label and no row yet.
 - **Open issues labelled `bug`:** only #1113 ("F1: cycle timeout abandons unjoined pool threads").
 - **Pin dates.** Pins below are as-of their measurement. 1205412e was the #1605 head when measured; the live #1605 head observed 2026-11-26 is `f3eb3f17` (1205412e is its ancestor). Pins of "stack head 1205412e" name the stack as measured and are not rewritten.
-- **Review infrastructure:** PR #1620 (gate and test; head `a08979da` as pinned on 2026-11-26, current head `12f813a2`) is open and not merged. Its exit criterion is row W120.
+- **Review infrastructure:** PR #1620 (gate and test; head `a08979da` as pinned on 2026-11-26, current head `12f813a2`) was open and not merged as of 2026-11-26. It merged later as 010e1277, so W120 now covers post-merge verification only.
 
 ## Executive summary
 
@@ -727,7 +727,7 @@ A `(b)` row is ready when every blocker in its note is merged. A pre-existing un
 | W35 | (b) | Per-PR gate recipe: check_invariants.py --check reports 0 new and tests/test_endpoint_contract.py passes (B6). Met at stack tip 1205412e, not on main (2 new hits); the CLAUDE.md gate cannot run as written on main | - | stack landed for the 0-new reading; BLOCKED: scripts/check_invariants.py and scripts/invariants_baseline.json absent on main at 2a199aec, 2026-11-24 (git cat-file -e fails); the gate cannot run on main until they land | B6, B6, J.6, bs-howto.1 | unchanged plan step | After the #1578 stack |
 | W36 | (b) | D.8: R0 starts only after #1600 to #1605 landed and the null-block fix (#1604 d3cd254c) is on main. [BUNDLED WITH D.8] NB-1 lands first | - | Status (Dec 11): blocked (R0GATE). D3; NB1 | D.8, E.2, E.4, T.D.8, rp-sa.7 | unchanged plan step | Before R0 |
 | W37 | (b) | Skip-row fix (I): heavy_job_busy skip at resolver_scheduler.py:858-866 overwrites a completed success. Branch fix/skip-row-overwrites-last-success at cacdb982, do not push to it. Re-port after #1605 lands (one conflict hunk in _ensure_cycle_generation_seeded) plus the #1608 helper fix (Infinity in last_cycle). PROPOSAL B10: skip-row tests pass on main | - | Status (Dec 11): todo (SKIPROW). after D3 (#1605) | AC8, B10, I.1, M1, T.skip, UB-11, rp-oi.10 | unchanged plan step | After the #1578 stack |
-| W38 | (b) | #1605 path-filter A-blocker (I): unit1-slice.yml filter omits files the 62 gated tests load (206 uncovered files upper bound). Head moved to 1205412e. No Actions run exists for that SHA; trigger-rule proof only after merge to main; review sources unfinished; PR title stale ('path-filtered') | - | Status (Dec 11): done (PATHFILTER). blocks #1605 merge-ready; OD12 | I.4, I.5, I.6, I.7, I.8, I.10 | unchanged plan step | Before R0 |
+| W38 | (b) | #1605 path-filter A-blocker (I): unit1-slice.yml filter omits files the 62 gated tests load (206 uncovered files upper bound). Head moved to 1205412e. No Actions run exists for that SHA; trigger-rule proof only after merge to main; review sources unfinished; PR title stale ('path-filtered') | - | Status (Dec 11): done (PATHFILTER). PATHFILTER merged (c5884801); this earlier blocker text is historical. OD12 | I.4, I.5, I.6, I.7, I.8, I.10 | unchanged plan step | Before R0 |
 | W39 | (b) | #1605 review nits 1 to 4 (I): parse YAML in the sync test; pin branches: [main] on push; trailer naming dismissed; required-check pending behavior needs branch-protection check | - | after PATHFILTER | I.9, I.9.1, I.9.2, I.9.3, I.9.4 | unchanged plan step | Before R0 |
 | W40 | (b) | G-F26: MindmapBridge saves an old soul_map_state and drops other writers' keys (mindmap_bridge.py:172-225, pin 2a199aec). Delete dead _save_raw; mutator that writes only changed keys | - | after the stack | G-F26, G-R6 | [NEW - BUGFIX] | After the #1578 stack |
 | W41 | (b) | G-F27: watchlist.json race wipes every profile (a27: 200 -> 0). Unique temp file (safe_write_json), file_lock, refuse to save after a read error. Warning from the G-F27 row: a unique temp file plus file_lock does NOT fix G-F68 or G-F64 unless save_watchlist mutates existing[profiles][owner] in place; those two sit in row W76 (G-R2 bundles the three), so shipping this row alone leaves the Telegram link wipe | - | none per Grok; confirm file is outside the stack | G-F27, G-R2 | [NEW - BUGFIX] | Beside R0 to R9 |
@@ -852,7 +852,7 @@ A `(b)` row is ready when every blocker in its note is merged. A pre-existing un
 
 **Wave 2, around the stack**
 
-- W38 (b) #1605 path-filter A-blocker (I). Blocker: blocks #1605 merge-ready; OD12
+- W38 (b) #1605 path-filter A-blocker (I). Blocker: PATHFILTER merged (c5884801); this earlier blocker text is historical. OD12
 - W24 (b) D.2. Blocker: OD12 owner GO
 - W28 (b) F1-A. Blocker: OD12; user must request the PR
 - W29 (b) F2-A. Blocker: OD12; user must request the PR
