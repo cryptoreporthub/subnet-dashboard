@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -30,9 +31,12 @@ def fake_libc(monkeypatch):
     return libc
 
 
-def _msgs(caplog, job=""):
-    token = f"name={job} " if job else ""
-    return [r.message for r in caplog.records if r.name == "process_memory" and token in r.message]
+def _msgs(caplog, job: str | None = None):
+    """process_memory messages; job=None is the only unscoped value."""
+    if job == "":
+        raise ValueError("job must be a job name, or None for every record")
+    pattern = None if job is None else re.compile(rf"(?<!\S)name={re.escape(job)}(?=\s|$)")
+    return [r.message for r in caplog.records if r.name == "process_memory" and (pattern is None or pattern.search(r.message))]
 
 
 def test_end_phase_has_breakdown_fields_start_does_not(caplog):
@@ -66,7 +70,10 @@ def test_trim_flag_off_does_not_call_trim(caplog, monkeypatch, fake_libc):
     pm.log_heavy_job_rss("daily_pick_scheduler", "end", started_at=0.0)
     pm.log_heavy_job_rss("pump_ladder_scan", "end", started_at=0.0)
     assert fake_libc.calls == []
-    assert not any("malloc_trim" in m for m in _msgs(caplog))
+    for job in ("daily_pick_scheduler", "pump_ladder_scan"):
+        msgs = _msgs(caplog, job=job)
+        assert msgs, f"expected heavy_job_rss records for {job}"
+        assert not any("malloc_trim" in m for m in msgs)
 
 
 @pytest.mark.parametrize("name", ["daily_pick_scheduler", "pump_ladder_scan"])

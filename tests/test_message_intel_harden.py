@@ -583,6 +583,17 @@ def test_forced_backfill_cache_not_published_after_restart_midflight(monkeypatch
 
     monkeypatch.setenv("TELEGRAM_FEED_STALE_SECONDS", "60")
     monkeypatch.setenv("TELEGRAM_BACKFILL_INTERVAL_SECONDS", "0")
+    # Heartbeat/watchdog threads leaked by earlier tests call these hooks on the module-global
+    # _listener; a wake-up mid-restart adds a stray tag-2 trigger_backfill ([1, 2, 2]).
+    # This isolates this one test. It reduces the flake and does not remove it, and the source of
+    # the leaked threads is not fixed here.
+    for hook in (
+        "_maybe_backfill_if_stale",
+        "_maybe_backfill_if_quiet",
+        "_maybe_backfill_on_listener_start",
+        "_maybe_restart_listener_if_feed_stale",
+    ):
+        monkeypatch.setattr(listener_service, hook, lambda *a, **k: None)
     listener_service._clear_forced_backfill_cache()
     listener_service._last_backfill_attempt = 0.0
     calls: list[int] = []

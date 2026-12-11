@@ -3,6 +3,7 @@
 import json
 import threading
 import time
+from pathlib import Path
 
 import internal.indicators.price_fetcher as pf
 
@@ -31,6 +32,9 @@ def test_concurrent_fetches_keep_both_subnet_keys(tmp_path, monkeypatch):
     cache_path = tmp_path / "price_cache.json"
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     pairs_path = _tmc_only_pairs(tmp_path, "1", "2")
+    pairs = json.loads(Path(pairs_path).read_text())
+    for netuid in ("1", "2"):
+        assert pf._price_sources_for_subnet(netuid, pairs)[0]["source"] == "taomarketcap"
     started = threading.Barrier(2)
 
     def fake_candles(netuid, days=7):
