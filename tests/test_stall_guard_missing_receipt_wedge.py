@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import os
-import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -25,7 +24,14 @@ from tests.score_snapshot_testutil import complete_snapshot_payload
 REPO_SEED = str(Path(__file__).resolve().parents[1] / "data_seeds" / "score_snapshots.json")
 
 
-_REAL_SLEEP = time.sleep
+class _GuardTime:
+    """Stand-in for the guard module's ``time``: fake sleep, everything else real."""
+
+    def __init__(self, sleep):
+        self.sleep = sleep
+
+    def __getattr__(self, name):
+        return getattr(time, name)
 
 
 class _Exit(Exception):
@@ -83,12 +89,7 @@ def _run_guard(
 
     state = {"n": 0, "t": 1000.0}
 
-    guard_thread = threading.current_thread()
-
     def _sleep(s):
-        # g.time is the global time module: other threads' sleeps must not tick the fake clock.
-        if threading.current_thread() is not guard_thread:
-            return _REAL_SLEEP(s)
         state["n"] += 1
         state["t"] += g.INTERVAL_SECONDS
         if state["n"] > ticks:
@@ -109,7 +110,7 @@ def _run_guard(
     if not real_revive:
         monkeypatch.setattr(g, "_try_revive", _revive)
     monkeypatch.setattr(g, "_resolver_tick_age_seconds", lambda: None)
-    monkeypatch.setattr(g.time, "sleep", _sleep)
+    monkeypatch.setattr(g, "time", _GuardTime(_sleep))
     monkeypatch.setattr(g.os, "_exit", _exit)
     try:
         g._guard_loop()

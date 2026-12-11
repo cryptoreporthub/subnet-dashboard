@@ -10,7 +10,8 @@ from internal.council.hourly_pick import clear_hourly_pick_cache, select_hourly_
 
 
 @pytest.fixture(autouse=True)
-def _clear_pick_cache_after_test():
+def _clear_pick_cache_around_test():
+    clear_hourly_pick_cache()
     yield
     clear_hourly_pick_cache()
 
@@ -26,7 +27,6 @@ def _subnet(netuid: int, name: str = "Test") -> dict:
 
 
 def test_select_hourly_pick_caches_within_ttl(monkeypatch):
-    clear_hourly_pick_cache()
     calls = {"n": 0}
 
     def hour(sn, ctx):
@@ -72,7 +72,6 @@ def test_select_hourly_pick_caches_within_ttl(monkeypatch):
 
 
 def test_select_hourly_pick_cache_invalidates_on_universe_change(monkeypatch):
-    clear_hourly_pick_cache()
     hour = MagicMock(
         side_effect=lambda sn, ctx: {
             "total_score": float(sn["netuid"]),
