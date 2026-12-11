@@ -4,7 +4,7 @@ Hand-maintained since 2026-11-26. The generator build_diagram.py is not in the r
 
 ### Gating view (21 nodes)
 
-Read top to bottom. Dashed arrows are owner decisions that gate a row (10 drawn). Solid arrows are one row blocking another (13 drawn, thick ones included). The red outline marks every node on the critical path from section 7.3, in the order that section gives: PATHFILTER, D3, STACKVERIFY, SKIPROW, NB1, R0GATE, then lanes R0 to R9. PATHFILTER and D3 are done (Dec 11, see Current state in ROADMAP-MERGED.md), so the open critical path starts at STACKVERIFY. Green marks a node that has landed. Thick arrows are only the path steps that have a direct blocker edge in the row data (3 of 6). The other path steps are 1 drawn as a dashed decision edge and 2 with no arrow, which section 7.3 orders alone. No file in the repo lists them; they are hand-maintained. Rows with no gate are left out here and appear in the full graph.
+Read top to bottom. Dashed arrows are owner decisions that gate a row (10 drawn). Solid arrows are one row blocking another (13 drawn, thick ones included). The red outline marks the open steps on the critical path from section 7.3, in the order that section gives: STACKVERIFY, SKIPROW, NB1, R0GATE, then lanes R0 to R9. PATHFILTER and D3 are done as of Dec 11 and are shown in green. See Current state in ROADMAP-MERGED.md. Thick arrows are only the path steps that have a direct blocker edge in the row data (3 of 6). The other path steps are 1 drawn as a dashed decision edge and 2 with no arrow, which section 7.3 orders alone. No file in the repo lists them; they are hand-maintained. Rows with no gate are left out here and appear in the full graph.
 
 ```mermaid
 flowchart TB
@@ -101,7 +101,7 @@ stateDiagram-v2
 <details>
 <summary>Full graph, all 120 rows</summary>
 
-Amber is an owner decision, blue is a PR-sized unit, grey dashed is a row that needs a repro first. Dashed arrows are decisions, solid arrows are blockers. This graph does not show status; for what has landed, see Current state (Dec 11) in ROADMAP-MERGED.md.
+Amber is an owner decision, blue is a PR-sized unit, grey dashed is a row that needs a repro first. Dashed arrows are decisions, solid arrows are blockers. Green marks a node that has landed (Dec 11). Other nodes are not status-marked here; see Current state (Dec 11) in ROADMAP-MERGED.md.
 
 ```mermaid
 flowchart LR
@@ -110,6 +110,7 @@ flowchart LR
   classDef need fill:#e5e7eb,stroke:#4b5563,color:#111827,stroke-dasharray:4 3
   classDef gate fill:#bbf7d0,stroke:#166534,color:#052e16,stroke-width:2px
   classDef crit stroke:#b91c1c,stroke-width:3px
+  classDef done fill:#dcfce7,stroke:#15803d,color:#14532d
   subgraph g_a["Owner decisions (23)"]
     direction TB
     n_OD6["OD6"]:::dec
@@ -140,7 +141,7 @@ flowchart LR
     direction TB
     n_D1["D1"]:::unit
     n_D2["D2"]:::unit
-    n_D3["D3"]:::unit
+    n_D3["D3 (done)"]:::done
     n_STACKVERIFY["STACKVERIFY"]:::unit
     n_D4["D4"]:::unit
     n_F1A["F1A"]:::unit
@@ -153,7 +154,7 @@ flowchart LR
     n_GATES["GATES"]:::unit
     n_R0GATE["R0GATE"]:::unit
     n_SKIPROW["SKIPROW"]:::unit
-    n_PATHFILTER["PATHFILTER"]:::unit
+    n_PATHFILTER["PATHFILTER (done)"]:::done
     n_NITS["NITS"]:::unit
     n_F26["F26"]:::unit
     n_F27["F27"]:::unit
