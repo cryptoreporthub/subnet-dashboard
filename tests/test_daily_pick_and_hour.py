@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+from datetime import datetime, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -134,6 +135,17 @@ def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
     cand = data["candidate"]
     assert float(cand["final_confidence"]) < publish_gate_fraction()
     assert "subnet" in cand
+
+
+def test_daily_pick_pending_hold_when_no_pick_stored(client):
+    with open(daily_pick_engine.DAILY_PICKS_PATH, "w") as f:
+        json.dump([], f)
+    data = client.get("/api/daily-pick").json()
+    assert data["status"] == "pending"
+    assert data["action"] == "HOLD"
+    assert data["pick"] is None
+    assert data["reason"] == "today's pick forming"
+    assert data["date"] == datetime.now(timezone.utc).date().isoformat()
 
 
 def test_daily_pick_never_publishes_root(client, monkeypatch):
