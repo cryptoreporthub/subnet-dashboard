@@ -6,7 +6,44 @@ import pytest
 from fastapi.testclient import TestClient
 
 from internal.council import daily_pick_engine
+from internal.council.publish_gate import publish_gate_fraction
 from server import app
+
+SUBNETS = [
+    {"netuid": 0, "name": "Root", "symbol": "TAO", "price": 1.0, "volume": 1_000_000},
+    {"netuid": 1, "name": "Apex", "symbol": "APEX", "price": 0.05, "volume": 500_000},
+]
+
+
+def _scored_pick(final_confidence):
+    return {
+        "subnet": {"netuid": 1, "name": "Apex", "symbol": "APEX"},
+        "score": 70.0,
+        "confidence": final_confidence,
+        "final_confidence": final_confidence,
+        "action": "long",
+        "expert_contributions": {},
+        "scenario_tags": {},
+        "audit": {"approved": True, "concerns": [], "adjusted_confidence": final_confidence},
+        "signal_impact": {"net_direction": "bullish", "net_predicted_pct": 1.0},
+        "prediction": {
+            "statement": "predicted to move +1.0% within 24 hours",
+            "horizon_hours": 24,
+        },
+    }
+
+
+def seed_today(monkeypatch, final_confidence, force=False):
+    """Run the real publish path (gates, upsert, save) with a fixed scorer.
+
+    select_daily_pick, record_pick_prediction and record_hold_decision are
+    stubbed because the real ones write runtime state under data/ and depend on
+    it for their output.
+    """
+    monkeypatch.setattr(daily_pick_engine, "select_daily_pick", lambda subnets, ctx: _scored_pick(final_confidence))
+    monkeypatch.setattr("internal.learning.prediction_loop.record_pick_prediction", lambda *a, **k: None)
+    monkeypatch.setattr("internal.learning.prediction_loop.record_hold_decision", lambda *a, **k: None)
+    return daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=force)
 
 
 @pytest.fixture
@@ -15,10 +52,15 @@ def client():
 
 
 @pytest.fixture(autouse=True)
-def isolated_daily_picks(tmp_path):
-    """Keep daily-pick persistence out of the repo data directory."""
+def isolated_daily_picks(tmp_path, monkeypatch):
+    """Keep daily-pick persistence out of the repo data directory.
+
+    /api/daily-pick only reads a stored pick, so seed today's published pick.
+    """
     original_path = daily_pick_engine.DAILY_PICKS_PATH
     daily_pick_engine.DAILY_PICKS_PATH = str(tmp_path / "daily_picks.json")
+    published = seed_today(monkeypatch, 0.80)
+    assert published["action"] != "HOLD" and published["pick"], "seed must publish a pick"
     yield
     daily_pick_engine.DAILY_PICKS_PATH = original_path
 
@@ -79,24 +121,37 @@ def test_daily_pick_returns_structured_payload(client):
         assert "final_confidence" in data["pick"]
 
 
-def test_daily_pick_hold_exposes_candidate_not_published(client):
+def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
     """HOLD must not invent a BUY; candidate is display-only under the audit gate."""
+    held = seed_today(monkeypatch, max(0.0, publish_gate_fraction() - 0.1), force=True)
+    assert held["action"] == "HOLD", "seed must be a HOLD or this test is vacuous"
     data = client.get("/api/daily-pick").json()
     assert data["status"] == "ok"
-    if data["action"] != "HOLD":
-        return
+    assert data["action"] == "HOLD"
     assert data["pick"] is None
-    cand = data.get("candidate")
-    if cand is None:
-        return
-    assert float(cand.get("final_confidence") or 0) < 0.45
+    cand = data["candidate"]
+    assert float(cand["final_confidence"]) < publish_gate_fraction()
     assert "subnet" in cand
 
 
-def test_daily_pick_never_publishes_root(client):
-    """Root (netuid 0) must never appear as pick or candidate."""
+def test_daily_pick_never_publishes_root(client, monkeypatch):
+    """A scorer that favours Root (highest volume) must never see or publish it."""
+
+    def pick_highest_volume(subnets, ctx):
+        top = max(subnets, key=lambda s: s["volume"])
+        pick = _scored_pick(0.80)
+        pick["subnet"] = {k: top[k] for k in ("netuid", "name", "symbol")}
+        return pick
+
+    monkeypatch.setattr(daily_pick_engine, "select_daily_pick", pick_highest_volume)
+    monkeypatch.setattr("internal.learning.prediction_loop.record_pick_prediction", lambda *a, **k: None)
+    monkeypatch.setattr("internal.learning.prediction_loop.record_hold_decision", lambda *a, **k: None)
+    published = daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=True)
+    assert published["pick"]["subnet"]["netuid"] != 0
+
     data = client.get("/api/daily-pick").json()
     assert data["status"] == "ok"
+    assert data["pick"] is not None, "Apex must be published once Root is filtered"
     for key in ("pick", "candidate"):
         block = data.get(key)
         if not isinstance(block, dict):
