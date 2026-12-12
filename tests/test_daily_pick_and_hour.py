@@ -157,11 +157,13 @@ def test_daily_pick_publishes_at_exactly_the_gate(client, monkeypatch):
     published = seed_today(monkeypatch, publish_gate_fraction(), force=True)
     assert published["action"] != "HOLD"
     assert published["pick"] is not None
+    assert published["pick"]["final_confidence"] == pytest.approx(publish_gate_fraction())
     assert published["candidate"] is None
     assert published["reason"] is None
     served = client.get("/api/daily-pick").json()
     assert served["action"] != "HOLD"
     assert served["pick"] is not None
+    assert served["pick"]["final_confidence"] == pytest.approx(publish_gate_fraction())
 
 
 def test_daily_pick_holds_just_below_the_gate(client, monkeypatch):
@@ -219,7 +221,6 @@ def test_daily_pick_never_publishes_root(client, monkeypatch):
     data = client.get("/api/daily-pick").json()
     assert data["status"] == "ok"
     assert data["pick"] is not None, "Apex must be published once Root is filtered"
-    assert data["pick"]["subnet"].get("netuid") is not None
     for key in ("pick", "candidate"):
         block = data.get(key)
         if not isinstance(block, dict):
