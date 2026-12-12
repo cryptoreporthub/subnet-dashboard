@@ -12,6 +12,8 @@ from server import app
 @pytest.fixture(autouse=True)
 def _heartbeat_isolation(monkeypatch, tmp_path):
     monkeypatch.setenv("MESSAGE_INTEL_LISTENER_HEARTBEAT", str(tmp_path / ".message_intel_listener"))
+    assert listener_service._stop_listener_watchdog(join_timeout=5.0)
+    assert listener_service._stop_heartbeat_loop(join_timeout=5.0)
     yield
     assert listener_service._stop_listener_watchdog(join_timeout=5.0)
     assert listener_service._stop_heartbeat_loop(join_timeout=5.0)

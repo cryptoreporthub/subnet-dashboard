@@ -35,6 +35,9 @@ _lifecycle_lock = threading.Lock()
 # Leaf lock for loop-thread handles. Taken under _lifecycle_lock, never the reverse,
 # and never held across a join.
 _loop_lock = threading.Lock()
+# Per-thread handle to the watchdog's stop event, so a pass that was told to stop
+# cannot create a listener or touch the heartbeat after shutdown.
+_watchdog_tls = threading.local()
 _backfill_lock = threading.Lock()
 _listener_generation: int = 0
 _forced_backfill_generation: int = -1
@@ -55,6 +58,12 @@ _test_pause_before_strike_clear: Optional[Any] = None
 _test_reached_before_restart: Optional[Any] = None
 _test_pause_before_restart: Optional[Any] = None
 _DEFAULT_HEARTBEAT = "data/.message_intel_listener"
+
+
+def _watchdog_pass_fenced() -> bool:
+    """True on a watchdog thread whose stop event is set. Read-only, takes no lock."""
+    stop = getattr(_watchdog_tls, "stop", None)
+    return stop is not None and stop.is_set()
 
 
 def _heartbeat_path() -> str:
@@ -878,6 +887,8 @@ def _reset_listener_if_dead() -> None:
     """Clear handle only after the worker thread has actually exited."""
     global _listener
     with _lifecycle_lock:
+        if _watchdog_pass_fenced():
+            return
         if _listener is None:
             return
         if _listener_thread_alive(_listener):
@@ -899,6 +910,7 @@ def _listener_watchdog_interval_seconds() -> float:
 
 def _watchdog_loop(stop: Any) -> None:
     global _watchdog_stop, _watchdog_thread
+    _watchdog_tls.stop = stop
     try:
         while not stop.wait(_listener_watchdog_interval_seconds()):
             if not _listener_enabled():
@@ -918,6 +930,7 @@ def _watchdog_loop(stop: Any) -> None:
             except Exception as exc:
                 logger.warning("message-intel listener watchdog: restart failed: %s", exc)
     finally:
+        _watchdog_tls.stop = None
         with _loop_lock:
             if _watchdog_thread is threading.current_thread():
                 _watchdog_thread = None
@@ -928,7 +941,12 @@ def _start_listener_watchdog() -> None:
     """Restart Telegram listener when its thread or cross-process heartbeat goes stale."""
     global _watchdog_stop, _watchdog_thread
     with _loop_lock:
-        if _watchdog_thread is not None and _watchdog_thread.is_alive():
+        if (
+            _watchdog_thread is not None
+            and _watchdog_thread.is_alive()
+            and _watchdog_stop is not None
+            and not _watchdog_stop.is_set()
+        ):
             return
         stop = threading.Event()
         thread = threading.Thread(
@@ -960,6 +978,8 @@ def _stop_listener_watchdog(join_timeout: float = 0.0) -> bool:
 def _start_message_intel_listeners_locked() -> bool:
     """Create/start listener; caller must hold _lifecycle_lock (no blocking join)."""
     global _listener, _pending_start_backfill
+    if _watchdog_pass_fenced():
+        return False
     if not _listener_enabled():
         logger.info("Message-intel listeners disabled (MESSAGE_INTEL_LISTENER=off)")
         return False
@@ -1008,6 +1028,8 @@ def start_message_intel_listeners() -> bool:
     global _listener
     old_to_join: Any = None
     with _lifecycle_lock:
+        if _watchdog_pass_fenced():
+            return False
         if not _listener_enabled():
             logger.info("Message-intel listeners disabled (MESSAGE_INTEL_LISTENER=off)")
             return False
@@ -1036,9 +1058,13 @@ def start_message_intel_listeners() -> bool:
         return _start_message_intel_listeners_locked()
 
 
+# ponytail: shutdown does not join the watchdog or the heartbeat. A pass already past its
+# guard can still write the heartbeat after the clear, so the file can read as alive for up
+# to 120 s. Upgrade path: a bounded join of both loops before the clear, with a log line
+# when one is still alive.
 def stop_message_intel_listeners() -> None:
     global _pending_start_backfill
+    _stop_listener_watchdog(join_timeout=0.0)
     with _lifecycle_lock:
         _pending_start_backfill = False
-    _stop_listener_watchdog(join_timeout=0.0)
     _retire_listener(heartbeat_join_timeout=0.0)
