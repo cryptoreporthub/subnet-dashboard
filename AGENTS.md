@@ -55,6 +55,12 @@ access are required to run it locally.
 
 Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](https://github.com/DietrichGebert/ponytail)): YAGNI, minimal diff, reuse existing patterns before adding files or dependencies. Do not cut validation, security, error handling, or contract-test coverage.
 
+### Enforced rules
+
+| Rule | Enforced by |
+|---|---|
+| Smoke pytest module list lives in `scripts/ci_smoke_pytest.sh`; the workflow only calls that script | `tests/test_ci_smoke_workflow.py` (ci-smoke) |
+
 ### Agent coordination
 
 **Post-H-full boot order:** `cursor-agents-communication/board.md` → `cursor-agents-communication/shared-workspace.md` → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.
