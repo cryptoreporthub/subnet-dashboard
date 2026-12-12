@@ -15,6 +15,8 @@ def test_ci_smoke_pytest_includes_named_file():
     assert "tests/test_scenario_memory_get_readonly.py" in text
     assert "tests/test_scenario_backfill_tick_and_precedence.py" in text
     assert "tests/test_scenario_ownership_invariants.py" in text
+    assert "tests/test_listener_heartbeat_stop_model.py" in text
+    assert "test_heartbeat_stop_check_runs_inside_the_file_lock" in text
 
 
 def _load():
