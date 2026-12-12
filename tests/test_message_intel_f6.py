@@ -25,11 +25,13 @@ def _heartbeat_isolation(monkeypatch, tmp_path):
 
 
 def test_heartbeat_isolation_setup_survives_a_stop_survivor(tmp_path):
+    stop_calls = []
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(listener_service, "_stop_listener_watchdog", lambda join_timeout: False)
-        mp.setattr(listener_service, "_stop_heartbeat_loop", lambda join_timeout: False)
+        mp.setattr(listener_service, "_stop_listener_watchdog", lambda join_timeout: stop_calls.append("watchdog") or False)
+        mp.setattr(listener_service, "_stop_heartbeat_loop", lambda join_timeout: stop_calls.append("heartbeat") or False)
         isolation = _heartbeat_isolation_body(mp, tmp_path)
         next(isolation)
+        assert stop_calls == ["watchdog", "heartbeat"], "setup did not stop both threads"
         with pytest.raises(AssertionError, match="outlived teardown"):
             next(isolation)
 
@@ -46,6 +48,7 @@ def test_heartbeat_isolation_teardown_stops_heartbeat_when_watchdog_survives(tmp
         )
         isolation = _heartbeat_isolation_body(mp, tmp_path)
         next(isolation)
+        assert len(heartbeat_calls) == 1, "setup did not make exactly one heartbeat stop"
         with pytest.raises(AssertionError):
             next(isolation)
     assert len(heartbeat_calls) == 2, "teardown skipped the heartbeat stop after the watchdog survived"
