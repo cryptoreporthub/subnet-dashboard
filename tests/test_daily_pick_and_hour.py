@@ -125,7 +125,9 @@ def test_daily_pick_returns_structured_payload(client):
     assert data["action"] != "HOLD"
     assert data["pick"] is not None
     assert "subnet" in data["pick"]
-    assert isinstance(data["pick"]["final_confidence"], (int, float))
+    confidence = data["pick"]["final_confidence"]
+    assert isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
+    assert float(confidence) >= publish_gate_fraction(), "served LONG must clear the publish gate"
 
 
 def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
@@ -206,7 +208,7 @@ def test_daily_pick_never_publishes_root(client, monkeypatch):
 
 def test_daily_pick_root_never_surfaces_on_hold_path(client, monkeypatch):
     """Root must not reach a HOLD candidate. tradable_subnets filters Root before scoring, so the scorer
-    itself never sees it; this test checks the published HOLD output, and the filter is guarded separately."""
+    never sees it. Only the HOLD output is checked here."""
 
     def pick_highest_volume(subnets, ctx):
         top = max(subnets, key=lambda s: s["volume"])
@@ -224,7 +226,8 @@ def test_daily_pick_root_never_surfaces_on_hold_path(client, monkeypatch):
     assert isinstance(held["candidate"], dict), "HOLD must carry a candidate for display"
     assert isinstance(data.get("candidate"), dict), "endpoint must carry the HOLD candidate"
     for block in (held["candidate"], data["candidate"]):
-        assert block["subnet"]["netuid"] != 0
+        netuid = block["subnet"]["netuid"]
+        assert netuid not in (0, "0") and str(block["subnet"].get("name", "")).lower() != "root"
 
 
 def test_daily_pick_is_deterministic_and_cached(client):
