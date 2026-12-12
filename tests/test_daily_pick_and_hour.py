@@ -125,9 +125,10 @@ def test_daily_pick_returns_structured_payload(client):
     assert data["action"] != "HOLD"
     assert data["pick"] is not None
     assert "subnet" in data["pick"]
+    assert "final_confidence" in data["pick"]
     confidence = data["pick"]["final_confidence"]
     assert isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
-    assert float(confidence) >= publish_gate_fraction(), "served LONG must clear the publish gate"
+    assert confidence == pytest.approx(0.80), "endpoint must serve the stored pick, not a recomputed one"
 
 
 def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
@@ -226,8 +227,9 @@ def test_daily_pick_root_never_surfaces_on_hold_path(client, monkeypatch):
     assert isinstance(held["candidate"], dict), "HOLD must carry a candidate for display"
     assert isinstance(data.get("candidate"), dict), "endpoint must carry the HOLD candidate"
     for block in (held["candidate"], data["candidate"]):
-        netuid = block["subnet"]["netuid"]
-        assert netuid not in (0, "0") and str(block["subnet"].get("name", "")).lower() != "root"
+        netuid = block["subnet"].get("netuid")
+        assert netuid is not None and netuid not in (0, "0")
+        assert str(block["subnet"].get("name", "")).lower() != "root"
 
 
 def test_daily_pick_is_deterministic_and_cached(client):
