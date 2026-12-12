@@ -61,62 +61,77 @@ def _call_name(call: ast.Call) -> str:
     return ""
 
 
-def count_get_handlers(root: Path = REPO_ROOT) -> int:
-    files = []
+def _iter_scan_files(root: Path):
     for entry in SCAN_ROOTS:
         path = root / entry
         if path.is_file():
-            files.append(path)
+            yield path
         elif path.is_dir():
-            files.extend(sorted(path.rglob("*.py")))
-    n = 0
-    for path in files:
-        try:
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        except (SyntaxError, UnicodeDecodeError):
-            continue
-        for fn in ast.walk(tree):
-            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_get_route(fn):
-                n += 1
-    return n
+            yield from sorted(path.rglob("*.py"))
 
 
-def find_get_mutations(root: Path = REPO_ROOT):
-    """Return [(relpath, function, lineno, call_name)] for forbidden GET calls."""
-    files = []
-    for entry in SCAN_ROOTS:
-        path = root / entry
-        if path.is_file():
-            files.append(path)
-        elif path.is_dir():
-            files.extend(sorted(path.rglob("*.py")))
+def scan_get_routes(root: Path = REPO_ROOT):
+    """Return (handler_count, hits, parse_errors).
+
+    hits: [(relpath, function, lineno, call_name)]
+    parse_errors: [(relpath, exc_type_name)]
+    """
+    handler_count = 0
     hits = []
-    for path in files:
+    parse_errors = []
+    for path in _iter_scan_files(root):
+        rel = path.relative_to(root).as_posix()
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        except (SyntaxError, UnicodeDecodeError):
+        except (SyntaxError, UnicodeDecodeError) as exc:
+            parse_errors.append((rel, type(exc).__name__))
             continue
-        rel = path.relative_to(root).as_posix()
         for fn in ast.walk(tree):
             if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             if not _is_get_route(fn):
                 continue
+            handler_count += 1
             for node in ast.walk(fn):
                 if isinstance(node, ast.Call):
                     name = _call_name(node)
                     if name in FORBIDDEN_CALLS:
                         hits.append((rel, fn.name, node.lineno, name))
+    return handler_count, hits, parse_errors
+
+
+def count_get_handlers(root: Path = REPO_ROOT) -> int:
+    handlers, _hits, errors = scan_get_routes(root)
+    if errors:
+        raise AssertionError(
+            "GET-handler scan hit unreadable/unparseable files:\n  "
+            + "\n  ".join(f"{rel}: {kind}" for rel, kind in errors)
+        )
+    return handlers
+
+
+def find_get_mutations(root: Path = REPO_ROOT):
+    """Return [(relpath, function, lineno, call_name)] for forbidden GET calls."""
+    _handlers, hits, errors = scan_get_routes(root)
+    if errors:
+        raise AssertionError(
+            "GET-handler scan hit unreadable/unparseable files:\n  "
+            + "\n  ".join(f"{rel}: {kind}" for rel, kind in errors)
+        )
     return hits
 
 
 def test_get_routes_do_not_call_forbidden_mutators():
-    handlers = count_get_handlers()
+    handlers, hits, errors = scan_get_routes()
+    assert not errors, (
+        "GET-handler scan hit unreadable/unparseable files "
+        "(fail closed — a SyntaxError/UnicodeDecodeError must not hide a route):\n  "
+        + "\n  ".join(f"{rel}: {kind}" for rel, kind in errors)
+    )
     assert handlers >= MIN_GET_HANDLERS, (
         f"GET-handler scan found only {handlers} handlers under {SCAN_ROOTS}; "
         f"expected at least {MIN_GET_HANDLERS}. A broken SCAN_ROOTS must not pass."
     )
-    hits = find_get_mutations()
     assert not hits, (
         "GET route calls a known write/stamp/trigger helper:\n  "
         + "\n  ".join(
@@ -152,3 +167,13 @@ async def api_scenario_memory():
             "backfill_scenario_outcomes_from_predictions",
         )
     ]
+
+
+def test_guard_fails_closed_on_unparseable_scan_file(tmp_path):
+    bad = tmp_path / "internal" / "broken.py"
+    bad.parent.mkdir(parents=True)
+    bad.write_text("def nope(:\n    safe_write_json()\n")
+    handlers, hits, errors = scan_get_routes(tmp_path)
+    assert errors == [("internal/broken.py", "SyntaxError")]
+    assert handlers == 0
+    assert hits == []
