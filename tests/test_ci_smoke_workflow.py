@@ -62,7 +62,9 @@ def _pytest_block(script_text: str) -> str:
 
 def _listed_modules(script_text: str | None = None) -> list[str]:
     block = _pytest_block(script_text if script_text is not None else _script_text())
-    modules = _MODULE.findall(block)
+    # Bash ignores text after #; do not treat commented-out paths as listed.
+    stripped = "\n".join(line.split("#", 1)[0] for line in block.splitlines())
+    modules = _MODULE.findall(stripped)
     assert modules, "no tests/test_*.py paths in the smoke pytest command"
     assert len(modules) == len(set(modules)), "a test path is listed twice in scripts/ci_smoke_pytest.sh"
     return modules
@@ -100,6 +102,18 @@ def test_ci_smoke_pytest_includes_named_file():
         assert module in listed, (
             f"{module} missing from smoke list; add it to scripts/ci_smoke_pytest.sh"
         )
+
+
+def test_commented_out_required_pin_is_not_listed():
+    pin = "tests/test_pick_scheduler.py"
+    broken = _script_text().replace(f"  {pin} \\", f"  # {pin} \\", 1)
+    assert broken != _script_text()
+    listed = set(_listed_modules(broken))
+    assert pin not in listed
+    for module in REQUIRED_SMOKE_MODULES:
+        if module == pin:
+            continue
+        assert module in listed
 
 
 def test_every_listed_smoke_module_exists():
