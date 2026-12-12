@@ -1128,7 +1128,7 @@ def test_heartbeat_loop_binds_its_own_stop_event(monkeypatch):
     touches = []
     second_touched = threading.Event()
 
-    def _touch():
+    def _touch(stop_event=None):
         touches.append(threading.get_ident())
         second_touched.set()
 
@@ -1177,14 +1177,14 @@ def test_restart_waits_for_the_retired_heartbeat_pass(monkeypatch):
     claimed = []
     touches = []
 
-    def _touch():
+    def _touch(stop_event=None):
         slow = threading.current_thread().name == "mi-listener-heartbeat" and not claimed
         if slow:
             claimed.append(True)
             entered.set()
             time.sleep(0.3)
         generation = listener_service._listener_generation
-        real_touch()
+        real_touch(stop_event=stop_event)
         touches.append((generation, threading.get_ident()))
         if slow:
             finished.set()
@@ -1269,6 +1269,81 @@ def test_retire_without_listener_joins_retired_heartbeat_then_clears_only_if_sti
     assert not alive_on_return, "retire returned before the retired heartbeat thread exited"
     assert listener_service._listener is not None
     assert os.path.exists(path), "retire cleared the heartbeat of a listener that came up mid-join"
+
+
+def test_parked_heartbeat_writer_cannot_recreate_file_after_shutdown(monkeypatch, tmp_path):
+    listener_service, _starts = _fence_env(monkeypatch, tmp_path, stub_running=True)
+    path = listener_service._heartbeat_path()
+    entered = threading.Event()
+    release = threading.Event()
+    real_chmod = os.chmod
+
+    def _chmod(target, mode, *args, **kwargs):
+        if threading.current_thread().name == "mi-listener-heartbeat":
+            entered.set()
+            release.wait(timeout=10.0)
+        return real_chmod(target, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", _chmod)
+    heartbeat = None
+    try:
+        assert listener_service.start_message_intel_listeners() is True
+        heartbeat = _live_threads("mi-listener-heartbeat")[0]
+        _track(heartbeat, release)
+        assert entered.wait(timeout=5.0), "heartbeat writer never reached the parked chmod"
+
+        listener_service.stop_message_intel_listeners()
+        assert not os.path.exists(path), "heartbeat file survived shutdown"
+    finally:
+        release.set()
+    heartbeat.join(timeout=5.0)
+    assert not heartbeat.is_alive(), "heartbeat thread did not exit after release"
+    assert not os.path.exists(path), "parked heartbeat writer recreated the file after shutdown"
+    assert [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")] == []
+
+
+def test_stop_joins_a_retired_watchdog_still_in_a_pass(monkeypatch, tmp_path):
+    listener_service, _starts = _fence_env(monkeypatch, tmp_path, stub_running=False)
+    entered, release = _gate_on_watchdog(monkeypatch, listener_service, "_reset_listener_if_dead")
+    timer = threading.Timer(0.3, release.set)
+    timer.daemon = True
+    try:
+        listener_service._start_listener_watchdog()
+        assert entered.wait(timeout=5.0), "watchdog never reached the gate"
+        (first,) = _live_threads("mi-listener-watchdog")
+        listener_service._stop_listener_watchdog(join_timeout=0.0)
+        listener_service._start_listener_watchdog()
+        assert first.is_alive(), "first watchdog should still be parked"
+
+        timer.start()
+        assert listener_service._stop_listener_watchdog(join_timeout=5.0) is True
+        assert _live_threads("mi-listener-watchdog") == [], "a watchdog outlived the stop"
+        assert not first.is_alive()
+    finally:
+        release.set()
+        timer.cancel()
+
+
+def test_watchdog_survives_a_pass_that_raises(monkeypatch, tmp_path):
+    listener_service, _starts = _fence_env(monkeypatch, tmp_path, stub_running=True)
+    assert listener_service.start_message_intel_listeners() is True
+    calls = []
+
+    def _boom():
+        if threading.current_thread().name != "mi-listener-watchdog":
+            return
+        calls.append(1)
+        raise RuntimeError("backfill exploded")
+
+    monkeypatch.setattr(listener_service, "_maybe_backfill_if_quiet", _boom)
+    listener_service._start_listener_watchdog()
+    (watchdog,) = _live_threads("mi-listener-watchdog")
+    assert _wait_until(lambda: len(calls) >= 2, timeout=5.0), (
+        "watchdog stopped running passes after one raised"
+    )
+    assert watchdog.is_alive()
+    listener_service.stop_message_intel_listeners()
+    assert _wait_until(lambda: not watchdog.is_alive())
 
 
 @pytest.mark.parametrize(
@@ -1507,3 +1582,158 @@ def test_stop_leaves_no_pending_start_backfill(monkeypatch, tmp_path):
     assert listener_service._pending_start_backfill is True
     listener_service.stop_message_intel_listeners()
     assert listener_service._pending_start_backfill is False
+
+
+class _ParkingLock:
+    """Stand-in for the heartbeat file lock that parks the heartbeat thread on entry."""
+
+    def __init__(self, real, entered, release):
+        self._real, self._entered, self._release = real, entered, release
+
+    def __enter__(self):
+        if threading.current_thread().name == "mi-listener-heartbeat":
+            self._entered.set()
+            self._release.wait(timeout=10.0)
+        self._real.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._real.release()
+
+
+def test_heartbeat_stop_check_runs_inside_the_file_lock(monkeypatch, tmp_path):
+    listener_service, _starts = _fence_env(monkeypatch, tmp_path, stub_running=True)
+    path = listener_service._heartbeat_path()
+    entered, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(
+        listener_service,
+        "_heartbeat_file_lock",
+        _ParkingLock(listener_service._heartbeat_file_lock, entered, release),
+    )
+    try:
+        assert listener_service.start_message_intel_listeners() is True
+        heartbeat = _live_threads("mi-listener-heartbeat")[0]
+        _track(heartbeat, release)
+        assert entered.wait(timeout=5.0), "heartbeat writer never reached the lock"
+        listener_service.stop_message_intel_listeners()
+    finally:
+        release.set()
+    heartbeat.join(timeout=5.0)
+    assert not heartbeat.is_alive(), "heartbeat thread did not exit after release"
+    assert not os.path.exists(path), "writer past an unlocked stop check recreated the file"
+
+
+def test_clear_waits_on_the_file_lock_held_by_a_parked_replace(monkeypatch, tmp_path):
+    listener_service, _starts = _fence_env(monkeypatch, tmp_path, stub_running=True)
+    path = listener_service._heartbeat_path()
+    in_replace, release = threading.Event(), threading.Event()
+    clear_entered, clear_returned = threading.Event(), threading.Event()
+    real_replace = os.replace
+    real_clear = listener_service._clear_listener_heartbeat
+
+    def _replace(src, dst, *args, **kwargs):
+        if threading.current_thread().name == "mi-listener-heartbeat":
+            in_replace.set()
+            release.wait(timeout=10.0)
+        return real_replace(src, dst, *args, **kwargs)
+
+    def _clear():
+        clear_entered.set()
+        try:
+            return real_clear()
+        finally:
+            clear_returned.set()
+
+    monkeypatch.setattr(os, "replace", _replace)
+    monkeypatch.setattr(listener_service, "_clear_listener_heartbeat", _clear)
+    stopper = threading.Thread(target=listener_service.stop_message_intel_listeners, daemon=True)
+    try:
+        assert listener_service.start_message_intel_listeners() is True
+        heartbeat = _live_threads("mi-listener-heartbeat")[0]
+        _track(heartbeat, release)
+        _track(stopper)
+        assert in_replace.wait(timeout=5.0), "heartbeat never reached the replace"
+        stopper.start()
+        assert clear_entered.wait(timeout=5.0), "stop never reached the clear"
+        assert not clear_returned.wait(timeout=0.3), "clear ran while a replace held the lock"
+    finally:
+        release.set()
+    stopper.join(timeout=5.0)
+    heartbeat.join(timeout=5.0)
+    assert not stopper.is_alive() and not heartbeat.is_alive()
+    assert not os.path.exists(path), "heartbeat file survived shutdown"
+
+
+def _park_and_count(monkeypatch, listener_service, thread_name, park, counted):
+    """Park `park` on the named thread; count calls to `counted` made on that thread."""
+    entered, release = threading.Event(), threading.Event()
+    counts = {name: 0 for name in counted}
+
+    def _parker(*a, **k):
+        if threading.current_thread().name == thread_name:
+            entered.set()
+            release.wait(timeout=10.0)
+
+    def _counter(name):
+        def _count(*a, **k):
+            if threading.current_thread().name == thread_name:
+                counts[name] += 1
+
+        return _count
+
+    monkeypatch.setattr(listener_service, park, _parker)
+    for name in counted:
+        monkeypatch.setattr(listener_service, name, _counter(name))
+    return entered, release, counts
+
+
+def test_stopped_watchdog_skips_the_remaining_steps_of_its_pass(monkeypatch, tmp_path):
+    listener_service, _starts = _fence_env(monkeypatch, tmp_path, stub_running=True)
+    entered, release, counts = _park_and_count(
+        monkeypatch,
+        listener_service,
+        "mi-listener-watchdog",
+        "_maybe_backfill_if_quiet",
+        ["_maybe_backfill_if_stale", "_maybe_restart_listener_if_feed_stale"],
+    )
+    try:
+        assert listener_service.start_message_intel_listeners() is True
+        listener_service._start_listener_watchdog()
+        (watchdog,) = _live_threads("mi-listener-watchdog")
+        _track(watchdog, release)
+        assert entered.wait(timeout=5.0), "watchdog never reached the parked step"
+        listener_service._stop_listener_watchdog(join_timeout=0.0)
+    finally:
+        release.set()
+    watchdog.join(timeout=5.0)
+    assert not watchdog.is_alive(), "watchdog thread did not exit after release"
+    assert counts == {"_maybe_backfill_if_stale": 0, "_maybe_restart_listener_if_feed_stale": 0}
+    listener_service.stop_message_intel_listeners()
+
+
+@pytest.mark.parametrize(
+    "park, later",
+    [
+        ("_maybe_backfill_on_listener_start", ["_maybe_backfill_if_quiet", "_maybe_backfill_if_stale"]),
+        ("_maybe_backfill_if_quiet", ["_maybe_backfill_if_stale"]),
+    ],
+)
+def test_stopped_heartbeat_skips_the_remaining_steps_of_its_pass(
+    monkeypatch, tmp_path, park, later
+):
+    listener_service, _starts = _fence_env(monkeypatch, tmp_path, stub_running=True)
+    entered, release, counts = _park_and_count(
+        monkeypatch, listener_service, "mi-listener-heartbeat", park, later
+    )
+    try:
+        assert listener_service.start_message_intel_listeners() is True
+        (heartbeat,) = _live_threads("mi-listener-heartbeat")
+        _track(heartbeat, release)
+        assert entered.wait(timeout=5.0), "heartbeat never reached the parked step"
+        listener_service._stop_heartbeat_loop(join_timeout=0.0)
+    finally:
+        release.set()
+    heartbeat.join(timeout=5.0)
+    assert not heartbeat.is_alive(), "heartbeat thread did not exit after release"
+    assert counts == {name: 0 for name in later}
+    listener_service.stop_message_intel_listeners()
