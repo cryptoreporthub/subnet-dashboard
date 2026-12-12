@@ -145,12 +145,27 @@ def _is_metadata_use(name_node: ast.Name, parents: dict[int, ast.AST]) -> bool:
     return False
 
 
+_TEXT_ATTRS = frozenset(
+    {
+        "args",
+        "msg",
+        "message",
+        "strerror",
+        "filename",
+        "__str__",
+        "__repr__",
+        "__format__",
+        "__traceback__",
+    }
+)
+
+
 def _is_attribute_metadata(name_node: ast.Name, parents: dict[int, ast.AST]) -> bool:
-    """exc.errno-style attribute reads (not .args) are metadata, not raw text."""
+    """exc.errno-style attribute reads (not text attrs) are metadata."""
     parent = parents.get(id(name_node))
     if not isinstance(parent, ast.Attribute) or parent.value is not name_node:
         return False
-    return parent.attr not in {"args", "msg", "message", "strerror", "filename"}
+    return parent.attr not in _TEXT_ATTRS
 
 
 def _expr_extracts_text(
@@ -172,14 +187,13 @@ def _expr_extracts_text(
             if isinstance(func, ast.Attribute) and func.attr in TEXT_BUILTINS:
                 if any(_uses_any(a, exc_names) for a in node.args):
                     return True
-        if isinstance(node, ast.Attribute) and node.attr in {
-            "args",
-            "msg",
-            "message",
-            "strerror",
-        }:
+        if isinstance(node, ast.Attribute) and node.attr in _TEXT_ATTRS:
             if isinstance(node.value, ast.Name) and node.value.id in exc_names:
                 return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            if node.func.attr in {"__str__", "__repr__", "__format__"}:
+                if isinstance(node.func.value, ast.Name) and node.func.value.id in exc_names:
+                    return True
         if isinstance(node, ast.Name) and node.id in exc_names:
             if _is_metadata_use(node, parents) or _is_attribute_metadata(node, parents):
                 continue
@@ -203,6 +217,8 @@ def _assign_targets_and_value(node: ast.AST):
     if isinstance(node, ast.AnnAssign) and node.value is not None:
         return [node.target], node.value
     if isinstance(node, ast.AugAssign):
+        return [node.target], node.value
+    if isinstance(node, ast.NamedExpr):
         return [node.target], node.value
     return [], None
 
@@ -316,7 +332,9 @@ def _iter_direct_handlers(fn: ast.AST):
 
 def _fingerprint(line: str) -> str:
     normalized = " ".join(line.strip().split())
-    return hashlib.sha1(normalized.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1(
+        normalized.encode("utf-8"), usedforsecurity=False
+    ).hexdigest()[:12]
 
 
 def find_helper_leaks(root: Path = REPO_ROOT):
@@ -602,3 +620,38 @@ def test_site_key_stable_across_line_shift():
     fp_after = _fingerprint(after.splitlines()[5])
     assert fp_before == fp_after
     assert _site_key("x.py", "h", fp_before) == _site_key("x.py", "h", fp_after)
+
+
+def test_guard_catches_dunder_str():
+    sample = '''
+def helper():
+    try:
+        return load()
+    except Exception as e:
+        return {"error": e.__str__()}
+'''
+    tree = ast.parse(sample)
+    leaks = []
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef):
+            for handler in _iter_direct_handlers(fn):
+                leaks.extend(_leaks_in_handler(handler))
+    assert len(leaks) == 1
+
+
+def test_guard_catches_walrus_stored_then_returned():
+    sample = '''
+def helper():
+    try:
+        return load()
+    except Exception as e:
+        if (msg := str(e)):
+            return {"error": msg}
+'''
+    tree = ast.parse(sample)
+    leaks = []
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef):
+            for handler in _iter_direct_handlers(fn):
+                leaks.extend(_leaks_in_handler(handler))
+    assert len(leaks) == 1
