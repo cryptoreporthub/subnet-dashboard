@@ -85,3 +85,8 @@ data/pick_score_latency.jsonl
 
 # Unit 1 gate junit output (scripts/gated_unit1_pytest.sh)
 reports/
+
+# TLC traces
+formal/**/HeartbeatStop_TTrace_*
+formal/**/states/
+states/
