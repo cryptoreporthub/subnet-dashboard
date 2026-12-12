@@ -14,8 +14,9 @@ def _heartbeat_isolation_body(monkeypatch, tmp_path):
     listener_service._stop_listener_watchdog(join_timeout=5.0)
     listener_service._stop_heartbeat_loop(join_timeout=5.0)
     yield
-    assert listener_service._stop_listener_watchdog(join_timeout=5.0)
-    assert listener_service._stop_heartbeat_loop(join_timeout=5.0)
+    watchdog_stopped = listener_service._stop_listener_watchdog(join_timeout=5.0)
+    heartbeat_stopped = listener_service._stop_heartbeat_loop(join_timeout=5.0)
+    assert watchdog_stopped and heartbeat_stopped, "listener service threads outlived teardown"
 
 
 @pytest.fixture(autouse=True)
@@ -25,12 +26,29 @@ def _heartbeat_isolation(monkeypatch, tmp_path):
 
 def test_heartbeat_isolation_setup_survives_a_stop_survivor(tmp_path):
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(listener_service, "_stop_listener_watchdog", lambda **_: False)
-        mp.setattr(listener_service, "_stop_heartbeat_loop", lambda **_: False)
+        mp.setattr(listener_service, "_stop_listener_watchdog", lambda join_timeout: False)
+        mp.setattr(listener_service, "_stop_heartbeat_loop", lambda join_timeout: False)
         isolation = _heartbeat_isolation_body(mp, tmp_path)
         next(isolation)
-        with pytest.raises(AssertionError):
+        with pytest.raises(AssertionError, match="outlived teardown"):
             next(isolation)
+
+
+def test_heartbeat_isolation_teardown_stops_heartbeat_when_watchdog_survives(tmp_path):
+    heartbeat_calls = []
+    watchdog_results = iter([True, False])
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(listener_service, "_stop_listener_watchdog", lambda join_timeout: next(watchdog_results))
+        mp.setattr(
+            listener_service,
+            "_stop_heartbeat_loop",
+            lambda join_timeout: heartbeat_calls.append(join_timeout) or True,
+        )
+        isolation = _heartbeat_isolation_body(mp, tmp_path)
+        next(isolation)
+        with pytest.raises(AssertionError, match="outlived teardown"):
+            next(isolation)
+    assert len(heartbeat_calls) == 2, "teardown skipped the heartbeat stop after the watchdog survived"
 
 
 def test_listener_status_honest_without_creds(monkeypatch):
