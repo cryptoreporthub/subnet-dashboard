@@ -55,6 +55,12 @@ access are required to run it locally.
 
 Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](https://github.com/DietrichGebert/ponytail)): YAGNI, minimal diff, reuse existing patterns before adding files or dependencies. Do not cut validation, security, error handling, or contract-test coverage.
 
+### Enforced rules
+
+| Rule | Source of truth |
+|------|-----------------|
+| Claude mention / review model names | `.github/claude-models.json` — workflows resolve `--model` from it; tests assert match and `mention != review` |
+
 ### Agent coordination
 
 **Post-H-full boot order:** `cursor-agents-communication/board.md` → `cursor-agents-communication/shared-workspace.md` → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.

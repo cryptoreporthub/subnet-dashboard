@@ -68,13 +68,18 @@ jobs:
           fi
           bwrap --unshare-all --ro-bind / / true
           command -v socat
+      - name: Resolve Claude model
+        # Model from .github/claude-models.json (mention key).
+        run: |
+          MODEL=$(python -c 'import json; print(json.load(open(".github/claude-models.json"))["mention"])')
+          echo "CLAUDE_MODEL=$MODEL" >> "$GITHUB_ENV"
       - name: Run Claude
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1.0.290
         with:
           # Uses Joshua's Claude subscription (no per-token API billing).
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # Joshua chose a stronger model for @claude mentions; the automatic review stays on the cheaper one.
+          # Model from .github/claude-models.json (mention key).
           # --setting-sources user ignores .claude settings and hooks a PR adds.
           # The action still writes its own settings to ~/.claude/settings.json (the
           # user source), and allowed/disallowed tools are passed as SDK options.
-          claude_args: "--model sonnet --setting-sources user --strict-mcp-config"
+          claude_args: "--model ${{ env.CLAUDE_MODEL }} --setting-sources user --strict-mcp-config"

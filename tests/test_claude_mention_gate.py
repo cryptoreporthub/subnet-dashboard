@@ -6,10 +6,13 @@ comments that mention "@claude" start the write-capable claude-human job.
 
 import json
 import re
+import shlex
 from pathlib import Path
 
 import pytest
 import yaml
+
+from test_claude_models_source import load_claude_models, resolved_workflow_model
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "claude-mention.yml"
 
@@ -259,18 +262,17 @@ def test_sandbox_dependencies_are_installed_before_claude():
     assert "bwrap --unshare-all" in install["run"]
 
 def test_human_job_uses_only_user_setting_sources():
-    import shlex
     args = shlex.split(_step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"])
     assert "--setting-sources" in args
     assert args[args.index("--setting-sources") + 1] == "user"
-    # The only other arg is the model, as Joshua chose.
-    assert "--model" in args and args[args.index("--model") + 1] == "sonnet"
+    # Model from .github/claude-models.json (mention key), not a hard-coded literal.
+    assert "--model" in args
+    assert resolved_workflow_model(WORKFLOW, "claude-human", "mention") == load_claude_models()["mention"]
 
 
 def test_human_job_uses_only_the_actions_own_mcp_servers():
     # The mention job runs the action in tag mode, which passes its GitHub servers with
     # --mcp-config; --strict-mcp-config keeps those and drops any other MCP source.
-    import shlex
     args = shlex.split(_step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"])
     assert "--strict-mcp-config" in args
 
