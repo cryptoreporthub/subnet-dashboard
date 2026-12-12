@@ -31,6 +31,8 @@ java -cp "$TLA2TOOLS" tlc2.TLC -config formal/listener_heartbeat_stop/HeartbeatS
 
 Or use the pstack `/statechart` skill with `--view formal/listener_heartbeat_stop/view.mjs`.
 
-CI enforces the same rule via `tests/test_listener_heartbeat_stop_model.py` (no Java required).
+CI enforces the production fence via
+`tests/test_message_intel_harden.py::test_heartbeat_stop_check_runs_inside_the_file_lock`
+and freezes the design via `tests/test_listener_heartbeat_stop_model.py` (no Java required).
 
 This checks the model, not that every future Python edit matches it. When you change the stop/touch fence, update the model and the Python twin together.

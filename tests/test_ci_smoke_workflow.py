@@ -9,8 +9,17 @@ import yaml
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "ci-smoke.yml"
 
 
+def _active_workflow_text() -> str:
+    """YAML body with # comments stripped so commented-out pins fail."""
+    lines = []
+    for line in WORKFLOW.read_text(encoding="utf-8").splitlines():
+        code, _sep, _comment = line.partition("#")
+        lines.append(code)
+    return "\n".join(lines)
+
+
 def test_ci_smoke_pytest_includes_named_file():
-    text = WORKFLOW.read_text(encoding="utf-8")
+    text = _active_workflow_text()
     assert "tests/test_learning_metrics_cold_fallback.py" in text
     assert "tests/test_scenario_memory_get_readonly.py" in text
     assert "tests/test_scenario_backfill_tick_and_precedence.py" in text
