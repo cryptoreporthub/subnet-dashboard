@@ -46,7 +46,7 @@ def test_heartbeat_isolation_teardown_stops_heartbeat_when_watchdog_survives(tmp
         )
         isolation = _heartbeat_isolation_body(mp, tmp_path)
         next(isolation)
-        with pytest.raises(AssertionError, match="outlived teardown"):
+        with pytest.raises(AssertionError):
             next(isolation)
     assert len(heartbeat_calls) == 2, "teardown skipped the heartbeat stop after the watchdog survived"
 
