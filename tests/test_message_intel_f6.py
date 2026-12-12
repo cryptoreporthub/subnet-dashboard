@@ -9,14 +9,28 @@ from internal.message_intel import listener_service
 from server import app
 
 
-@pytest.fixture(autouse=True)
-def _heartbeat_isolation(monkeypatch, tmp_path):
+def _heartbeat_isolation_body(monkeypatch, tmp_path):
     monkeypatch.setenv("MESSAGE_INTEL_LISTENER_HEARTBEAT", str(tmp_path / ".message_intel_listener"))
     listener_service._stop_listener_watchdog(join_timeout=5.0)
     listener_service._stop_heartbeat_loop(join_timeout=5.0)
     yield
     assert listener_service._stop_listener_watchdog(join_timeout=5.0)
     assert listener_service._stop_heartbeat_loop(join_timeout=5.0)
+
+
+@pytest.fixture(autouse=True)
+def _heartbeat_isolation(monkeypatch, tmp_path):
+    yield from _heartbeat_isolation_body(monkeypatch, tmp_path)
+
+
+def test_heartbeat_isolation_setup_survives_a_stop_survivor(tmp_path):
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(listener_service, "_stop_listener_watchdog", lambda **_: False)
+        mp.setattr(listener_service, "_stop_heartbeat_loop", lambda **_: False)
+        isolation = _heartbeat_isolation_body(mp, tmp_path)
+        next(isolation)
+        with pytest.raises(AssertionError):
+            next(isolation)
 
 
 def test_listener_status_honest_without_creds(monkeypatch):
