@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
+import tempfile
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Dict, Literal, NamedTuple, Optional
 
@@ -21,10 +24,24 @@ logger = logging.getLogger(__name__)
 
 _listener: Any = None
 _heartbeat_stop: Optional[Any] = None
+_heartbeat_thread: Optional[Any] = None
+_retired_heartbeat_threads: list = []
+_retired_watchdog_threads: list = []
+_watchdog_stop: Optional[Any] = None
+_watchdog_thread: Optional[Any] = None
 _last_backfill_attempt: float = 0.0
 _last_backfill_outcome: Optional[BackfillOutcome] = None
 _last_backfill_outcome_at: float = 0.0
 _lifecycle_lock = threading.Lock()
+# Leaf lock for loop-thread handles. Taken under _lifecycle_lock, never the reverse,
+# and never held across a join.
+_loop_lock = threading.Lock()
+# Leaf lock for the heartbeat file. Nothing run under it may take _lifecycle_lock or
+# _loop_lock; its critical sections hold only os.replace or os.remove.
+_heartbeat_file_lock = threading.Lock()
+# Per-thread handle to the watchdog's stop event, so a pass that was told to stop
+# cannot create a listener or touch the heartbeat after shutdown.
+_watchdog_tls = threading.local()
 _backfill_lock = threading.Lock()
 _listener_generation: int = 0
 _forced_backfill_generation: int = -1
@@ -45,6 +62,12 @@ _test_pause_before_strike_clear: Optional[Any] = None
 _test_reached_before_restart: Optional[Any] = None
 _test_pause_before_restart: Optional[Any] = None
 _DEFAULT_HEARTBEAT = "data/.message_intel_listener"
+
+
+def _watchdog_pass_fenced() -> bool:
+    """True on a watchdog thread whose stop event is set. Read-only, takes no lock."""
+    stop = getattr(_watchdog_tls, "stop", None)
+    return stop is not None and stop.is_set()
 
 
 def _heartbeat_path() -> str:
@@ -85,7 +108,8 @@ def _has_session_file() -> bool:
     return has_telegram_session()
 
 
-def _touch_listener_heartbeat() -> None:
+def _touch_listener_heartbeat(stop_event: Optional[Any] = None) -> None:
+    """Write the heartbeat atomically. With stop_event, skip the write once it is set."""
     path = _heartbeat_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     payload: Dict[str, Any] = {
@@ -94,13 +118,35 @@ def _touch_listener_heartbeat() -> None:
     }
     if _listener is not None:
         payload["group_connected"] = bool(getattr(_listener, "group_connected", False))
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh)
+    directory = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".hb.", suffix=".tmp")
+    replaced = False
+    try:
+        try:
+            fh_ctx = os.fdopen(fd, "w", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with fh_ctx as fh:
+            json.dump(payload, fh)
+            fh.flush()
+        os.chmod(tmp, 0o644)
+        with _heartbeat_file_lock:
+            if stop_event is None or not stop_event.is_set():
+                os.replace(tmp, path)
+                replaced = True
+    finally:
+        if not replaced:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
 
 def _clear_listener_heartbeat() -> None:
     try:
-        os.remove(_heartbeat_path())
+        with _heartbeat_file_lock:
+            os.remove(_heartbeat_path())
     except FileNotFoundError:
         pass
     except Exception as exc:
@@ -700,44 +746,100 @@ def _on_telegram_message(normalized: Dict[str, Any]) -> None:
 
     try:
         ingest_message(normalized, snapshot_price=True)
+        # Unfenced on purpose: _retire_listener clears the file only after the listener
+        # join succeeds, and a timed-out join skips the clear.
         _touch_listener_heartbeat()
     except Exception as exc:
         logger.warning("Telegram ingest failed: %s", exc)
 
 
-def _start_heartbeat_loop() -> None:
-    """Keep cross-process status fresh while the listener thread is alive."""
-    global _heartbeat_stop
-    import threading
+def _prune_retired_heartbeats_unlocked() -> None:
+    _retired_heartbeat_threads[:] = [t for t in _retired_heartbeat_threads if t.is_alive()]
 
-    if _heartbeat_stop is not None:
-        return
-    stop = threading.Event()
-    _heartbeat_stop = stop
 
-    def _loop() -> None:
-        stop = _heartbeat_stop  # captured: _stop_heartbeat_loop() nulls the global mid-loop
-        while True:
+def _join_threads(threads: list, timeout: float) -> bool:
+    """Join threads within one shared budget. True when none are left alive."""
+    me = threading.current_thread()
+    others = [t for t in threads if t is not me]
+    if timeout > 0:
+        deadline = time.monotonic() + timeout
+        for thread in others:
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+    return not any(t.is_alive() for t in others)
+
+
+def _heartbeat_loop(stop: Any) -> None:
+    global _heartbeat_stop, _heartbeat_thread
+    try:
+        while not stop.is_set():
             if not _listener_running_local():
                 break
             try:
-                _touch_listener_heartbeat()
-                _maybe_backfill_on_listener_start()
-                _maybe_backfill_if_quiet()
-                _maybe_backfill_if_stale()
+                _touch_listener_heartbeat(stop_event=stop)
+                for step in (
+                    _maybe_backfill_on_listener_start,
+                    _maybe_backfill_if_quiet,
+                    _maybe_backfill_if_stale,
+                ):
+                    if stop.is_set():
+                        break
+                    step()
             except Exception as exc:
                 logger.debug("listener heartbeat refresh failed: %s", exc)
-            if stop is None or stop.wait(45):
+            if stop.wait(45):
                 break
+    finally:
+        me = threading.current_thread()
+        with _loop_lock:
+            if _heartbeat_thread is me:
+                _heartbeat_thread = None
+                _heartbeat_stop = None
+            if me in _retired_heartbeat_threads:
+                _retired_heartbeat_threads.remove(me)
 
-    threading.Thread(target=_loop, daemon=True, name="mi-listener-heartbeat").start()
+
+def _start_heartbeat_loop() -> None:
+    """Keep cross-process status fresh while the listener thread is alive."""
+    global _heartbeat_stop, _heartbeat_thread
+    with _loop_lock:
+        _prune_retired_heartbeats_unlocked()
+        prior = _heartbeat_thread
+        if prior is not None and prior.is_alive():
+            if _heartbeat_stop is not None and not _heartbeat_stop.is_set():
+                return
+            _retired_heartbeat_threads.append(prior)
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=_heartbeat_loop, args=(stop,), daemon=True, name="mi-listener-heartbeat"
+        )
+        thread.start()
+        _heartbeat_stop = stop
+        _heartbeat_thread = thread
 
 
-def _stop_heartbeat_loop() -> None:
-    global _heartbeat_stop
-    if _heartbeat_stop is not None:
-        _heartbeat_stop.set()
+def _stop_heartbeat_loop(join_timeout: float = 0.0) -> bool:
+    """Stop the heartbeat loop. True when no heartbeat thread is left alive."""
+    global _heartbeat_stop, _heartbeat_thread
+    with _loop_lock:
+        if _heartbeat_stop is not None:
+            _heartbeat_stop.set()
+        if _heartbeat_thread is not None and _heartbeat_thread.is_alive():
+            _retired_heartbeat_threads.append(_heartbeat_thread)
         _heartbeat_stop = None
+        _heartbeat_thread = None
+        _prune_retired_heartbeats_unlocked()
+        pending = list(_retired_heartbeat_threads)
+    return _join_threads(pending, join_timeout)
+
+
+def _join_retired_heartbeats(timeout: float) -> None:
+    """Bounded and non-fatal. Call with no lock held."""
+    if timeout <= 0:
+        return
+    with _loop_lock:
+        pending = list(_retired_heartbeat_threads)
+    if not _join_threads(pending, timeout):
+        logger.warning("message-intel heartbeat thread still running after %.1fs join", timeout)
 
 
 def _stop_and_join_listener(listener: Any, join_timeout: Optional[float] = None) -> bool:
@@ -763,6 +865,7 @@ def _stop_and_join_listener(listener: Any, join_timeout: Optional[float] = None)
 def _retire_listener(
     join_timeout: Optional[float] = None,
     expected_owner: Any = None,
+    heartbeat_join_timeout: float = 2.0,
 ) -> bool:
     """Stop listener, join its thread, and clear handles. Fail closed if join times out."""
     global _listener
@@ -770,15 +873,22 @@ def _retire_listener(
         if expected_owner is not None and _listener is not expected_owner:
             return False
         old = _listener
-        if old is None:
-            _stop_heartbeat_loop()
+        _stop_heartbeat_loop()
+        if old is None and heartbeat_join_timeout <= 0:
             _clear_listener_heartbeat()
             return True
-        _stop_heartbeat_loop()
+
+    if old is None:
+        _join_retired_heartbeats(heartbeat_join_timeout)
+        with _lifecycle_lock:
+            if _listener is None:
+                _clear_listener_heartbeat()
+        return True
 
     if not _stop_and_join_listener(old, join_timeout):
         return False
 
+    _join_retired_heartbeats(heartbeat_join_timeout)
     with _lifecycle_lock:
         if _listener is not old:
             return True
@@ -799,6 +909,8 @@ def _reset_listener_if_dead() -> None:
     """Clear handle only after the worker thread has actually exited."""
     global _listener
     with _lifecycle_lock:
+        if _watchdog_pass_fenced():
+            return
         if _listener is None:
             return
         if _listener_thread_alive(_listener):
@@ -810,42 +922,97 @@ def _reset_listener_if_dead() -> None:
 
 def _listener_watchdog_interval_seconds() -> float:
     try:
-        return float(os.environ.get("MESSAGE_INTEL_LISTENER_WATCHDOG_SECONDS", "300"))
+        value = float(os.environ.get("MESSAGE_INTEL_LISTENER_WATCHDOG_SECONDS", "300"))
     except ValueError:
         return 300.0
+    if not math.isfinite(value) or value <= 0:
+        return 300.0
+    return max(5.0, value)
+
+
+def _watchdog_loop(stop: Any) -> None:
+    global _watchdog_stop, _watchdog_thread
+    _watchdog_tls.stop = stop
+    try:
+        while not stop.wait(_listener_watchdog_interval_seconds()):
+            try:
+                if not _listener_enabled():
+                    continue
+                if _listener_running_local() or _listener_alive_cross_process():
+                    if _listener_running_local():
+                        for step in (
+                            _maybe_backfill_if_quiet,
+                            _maybe_backfill_if_stale,
+                            _maybe_restart_listener_if_feed_stale,
+                        ):
+                            if stop.is_set():
+                                break
+                            step()
+                    continue
+                if not _has_telegram_creds() or not _has_session_file():
+                    continue
+                if stop.is_set():
+                    break
+                logger.info("message-intel listener watchdog: restarting listener")
+                _reset_listener_if_dead()
+                start_message_intel_listeners()
+            except Exception as exc:
+                logger.warning("message-intel listener watchdog pass failed: %s", exc)
+    finally:
+        _watchdog_tls.stop = None
+        me = threading.current_thread()
+        with _loop_lock:
+            if _watchdog_thread is me:
+                _watchdog_thread = None
+                _watchdog_stop = None
+            if me in _retired_watchdog_threads:
+                _retired_watchdog_threads.remove(me)
 
 
 def _start_listener_watchdog() -> None:
     """Restart Telegram listener when its thread or cross-process heartbeat goes stale."""
-    import threading
-    import time
+    global _watchdog_stop, _watchdog_thread
+    with _loop_lock:
+        _retired_watchdog_threads[:] = [t for t in _retired_watchdog_threads if t.is_alive()]
+        prior = _watchdog_thread
+        if prior is not None and prior.is_alive():
+            if _watchdog_stop is not None and not _watchdog_stop.is_set():
+                return
+            _retired_watchdog_threads.append(prior)
+        stop = threading.Event()
+        thread = threading.Thread(
+            target=_watchdog_loop, args=(stop,), daemon=True, name="mi-listener-watchdog"
+        )
+        thread.start()
+        _watchdog_stop = stop
+        _watchdog_thread = thread
 
-    def _loop() -> None:
-        while True:
-            time.sleep(_listener_watchdog_interval_seconds())
-            if not _listener_enabled():
-                continue
-            if _listener_running_local() or _listener_alive_cross_process():
-                if _listener_running_local():
-                    _maybe_backfill_if_quiet()
-                    _maybe_backfill_if_stale()
-                    _maybe_restart_listener_if_feed_stale()
-                continue
-            if not _has_telegram_creds() or not _has_session_file():
-                continue
-            logger.info("message-intel listener watchdog: restarting listener")
-            try:
-                _reset_listener_if_dead()
-                start_message_intel_listeners()
-            except Exception as exc:
-                logger.warning("message-intel listener watchdog: restart failed: %s", exc)
 
-    threading.Thread(target=_loop, daemon=True, name="mi-listener-watchdog").start()
+def _stop_listener_watchdog(join_timeout: float = 0.0) -> bool:
+    """Stop the watchdog. True when no watchdog thread, retired ones included, is alive."""
+    global _watchdog_stop, _watchdog_thread
+    with _loop_lock:
+        stop, thread = _watchdog_stop, _watchdog_thread
+        if stop is not None:
+            stop.set()
+        _retired_watchdog_threads[:] = [t for t in _retired_watchdog_threads if t.is_alive()]
+        pending = list(_retired_watchdog_threads)
+    if thread is not None:
+        pending.append(thread)
+    if not _join_threads(pending, join_timeout):
+        return False
+    with _loop_lock:
+        if thread is not None and _watchdog_thread is thread:
+            _watchdog_thread = None
+            _watchdog_stop = None
+    return True
 
 
 def _start_message_intel_listeners_locked() -> bool:
     """Create/start listener; caller must hold _lifecycle_lock (no blocking join)."""
     global _listener, _pending_start_backfill
+    if _watchdog_pass_fenced():
+        return False
     if not _listener_enabled():
         logger.info("Message-intel listeners disabled (MESSAGE_INTEL_LISTENER=off)")
         return False
@@ -894,6 +1061,8 @@ def start_message_intel_listeners() -> bool:
     global _listener
     old_to_join: Any = None
     with _lifecycle_lock:
+        if _watchdog_pass_fenced():
+            return False
         if not _listener_enabled():
             logger.info("Message-intel listeners disabled (MESSAGE_INTEL_LISTENER=off)")
             return False
@@ -922,8 +1091,12 @@ def start_message_intel_listeners() -> bool:
         return _start_message_intel_listeners_locked()
 
 
+# ponytail: heartbeat writes are fenced, so nothing recreates the file after the clear.
+# Shutdown joins neither loop, so a backfill already inside trigger_backfill can finish after stop.
+# Upgrade path: a bounded join of both loops before the clear, logged when one is still alive.
 def stop_message_intel_listeners() -> None:
     global _pending_start_backfill
+    _stop_listener_watchdog(join_timeout=0.0)
     with _lifecycle_lock:
         _pending_start_backfill = False
-    _retire_listener()
+    _retire_listener(heartbeat_join_timeout=0.0)
