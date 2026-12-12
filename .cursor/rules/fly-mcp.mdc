@@ -25,7 +25,7 @@ Prod validation pattern for subnet-dashboard:
 
 ## Standing gates (same as sprint)
 - Do not bump daily-pick 90s timeout or unmute `LOOP_STALL_GUARD_KILL` without explicit ask.
-- Deploy still gated by `tests/test_endpoint_contract.py` + Fly Deploy Guard on push to main.
+- Deploy is `workflow_dispatch` only (not push-to-main). Deploy Guard still runs `tests/test_endpoint_contract.py` inside that dispatch workflow.
 
 ## Anti-patterns
 - No warm-cache speedup quotes as prod truth.

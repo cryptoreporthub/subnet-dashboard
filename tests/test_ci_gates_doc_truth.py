@@ -1,0 +1,50 @@
+"""CI guard: docs/ci-gates.md must not contradict the live deploy/smoke truth.
+
+Agents read docs/ci-gates.md and .cursor/rules/fly-mcp.mdc as standing
+rules. Both used to say Deploy Guard runs on every main push, while
+fly.yml has been workflow_dispatch-only since the 2026-08-19 incident.
+This test fails when that lie creeps back.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+CI_GATES = ROOT / "docs" / "ci-gates.md"
+FLY_MCP = ROOT / ".cursor" / "rules" / "fly-mcp.mdc"
+FLY_YML = ROOT / ".github" / "workflows" / "fly.yml"
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def test_ci_gates_doc_says_dispatch_only_not_push_deploy():
+    text = CI_GATES.read_text(encoding="utf-8")
+    flat = _norm(text)
+    assert "workflow_dispatch" in flat
+    assert "every main push" not in flat
+    assert "on every `main` push" not in text.lower()
+    assert "on every main push" not in flat
+
+
+def test_fly_mcp_rule_does_not_claim_push_to_main_deploy():
+    text = FLY_MCP.read_text(encoding="utf-8")
+    flat = _norm(text)
+    assert "on push to main" not in flat
+    assert "workflow_dispatch" in flat
+
+
+def test_fly_yml_is_still_dispatch_only():
+    yml = FLY_YML.read_text(encoding="utf-8")
+    on_block = yml.split("jobs:", 1)[0]
+    assert "workflow_dispatch:" in on_block
+    assert "\n  push:" not in on_block
+
+
+def test_ci_gates_doc_does_not_claim_smoke_is_only_two_pytest_files():
+    """Old text listed only test_endpoint_contract + test_server; smoke is ~50+."""
+    text = CI_GATES.read_text(encoding="utf-8")
+    flat = _norm(text)
+    assert "pytest tests/test_endpoint_contract.py tests/test_server.py" not in flat

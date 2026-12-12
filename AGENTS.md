@@ -55,6 +55,12 @@ access are required to run it locally.
 
 Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](https://github.com/DietrichGebert/ponytail)): YAGNI, minimal diff, reuse existing patterns before adding files or dependencies. Do not cut validation, security, error handling, or contract-test coverage.
 
+### Enforced rules
+
+| Rule | Enforced by |
+|---|---|
+| Deploy is `workflow_dispatch` only; agent docs must not claim Deploy Guard / fly deploy runs on every main push | `tests/test_ci_gates_doc_truth.py` + `tests/test_fly_telegram_worker_config.py::test_fly_yml_dispatch_only_not_push` (ci-smoke) |
+
 ### Agent coordination
 
 **Post-H-full boot order:** `cursor-agents-communication/board.md` → `cursor-agents-communication/shared-workspace.md` → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.
