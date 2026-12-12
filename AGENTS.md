@@ -107,6 +107,19 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   session or a Haiku subagent.
 - Merges and deploys need an explicit go from the user. Every PR needs a Gemini
   review of its final head before the merge go-ahead.
+- Replit and Gemini PR review comments start with the verdict on line 1.
+  Line 1, and line 2 when line 1 is itself a strict owner line, are exactly
+  `REPLIT: PASS|PASS-WITH-NITS|<BLOCK-WORD> @ <head sha>` or the same with
+  `GEMINI:`. No bold, no backticks, no list marker, and no prefix text, then a
+  blank line. Block words are `BLOCK`, `CHANGES REQUESTED`, `REQUEST CHANGES`,
+  `DO NOT MERGE`, `NOT READY`, `ISSUES FOUND`, `REJECT`, `FAIL`, `FAILED`,
+  `MODIFY`, `REVISE`. A `PASS` uses the exact 40-hex head. A `BLOCK` may use a
+  7 to 40 hex prefix of that head. A line whose `@` slot names a different
+  commit is ignored, whatever the word after `REPLIT:` or `GEMINI:`. Any other
+  line that names the role is `PENDING` and supersedes an earlier verdict;
+  it is never a `BLOCK`. Keep verdict lines pure ASCII on line 1. Every
+  verdict comment names its role on line 1. Coordinator or relay comments
+  must not name a role on line 1.
 
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was
