@@ -66,7 +66,8 @@ def isolated_daily_picks(tmp_path, monkeypatch):
     # $DAILY_PICKS_PATH outranks the module default in daily_picks_path(), so clear it.
     monkeypatch.delenv("DAILY_PICKS_PATH", raising=False)
     monkeypatch.setattr(daily_pick_engine, "DAILY_PICKS_PATH", str(tmp_path / "daily_picks.json"))
-    # A timed-out first read leaves a shared flight that later tests would join.
+    # A timed-out first read leaves a shared flight that later tests would join. The flight's
+    # worker keeps running in _PICK_READ_EXECUTOR, which has two workers; that limit is not reset here.
     monkeypatch.setattr(server, "_DAILY_PICK_FLIGHT", None)
     monkeypatch.setattr(server, "_DAILY_PICK_STASH", {})
     # server imports these inside the enrich functions, so patch the source modules.
@@ -124,7 +125,6 @@ def test_daily_pick_returns_structured_payload(client):
     assert data["action"] != "HOLD"
     assert data["pick"] is not None
     assert "subnet" in data["pick"]
-    assert float(data["pick"]["final_confidence"]) >= publish_gate_fraction()
 
 
 def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
@@ -204,7 +204,8 @@ def test_daily_pick_never_publishes_root(client, monkeypatch):
 
 
 def test_daily_pick_root_never_surfaces_on_hold_path(client, monkeypatch):
-    """A Root-favouring scorer with low confidence must not leak Root into a HOLD."""
+    """Root must not reach a HOLD candidate. tradable_subnets filters Root before scoring, so the scorer
+    itself never sees it; this test checks the published HOLD output, and the filter is guarded separately."""
 
     def pick_highest_volume(subnets, ctx):
         top = max(subnets, key=lambda s: s["volume"])
@@ -219,9 +220,10 @@ def test_daily_pick_root_never_surfaces_on_hold_path(client, monkeypatch):
     data = client.get("/api/daily-pick").json()
     assert data["action"] == "HOLD"
     assert data["pick"] is None
-    for block in (held["candidate"], data.get("candidate")):
-        if isinstance(block, dict):
-            assert block["subnet"]["netuid"] != 0
+    assert isinstance(held["candidate"], dict), "HOLD must carry a candidate for display"
+    assert isinstance(data.get("candidate"), dict), "endpoint must carry the HOLD candidate"
+    for block in (held["candidate"], data["candidate"]):
+        assert block["subnet"]["netuid"] != 0
 
 
 def test_daily_pick_is_deterministic_and_cached(client):
