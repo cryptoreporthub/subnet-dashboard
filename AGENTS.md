@@ -103,7 +103,10 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   `pr-review` and `architect`. In cloud sessions (`CLAUDE_CODE_REMOTE=true`),
   `.claude/hooks/` installs the pstack skills and the Ditto CLI at session start and
   enforces the workflow rules (subagent models, and a built-in `advisor` check before a
-  turn that did work ends). Basic lookups and one-file edits stay with the main
+  turn that did work ends). Work excludes read-only tools: a Bash call counts as work
+  unless the hook proves it read-only (a short list of git and `gh api` reads, piped
+  only into read-only filters, no file redirects), and only the MCP reads named in
+  `READ_ONLY_MCP_TOOLS` are free. Basic lookups and one-file edits stay with the main
   session or a Haiku subagent.
 - Merges and deploys need an explicit go from the user. Every PR needs a Gemini
   review of its final head before the merge go-ahead.
