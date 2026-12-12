@@ -1,5 +1,8 @@
 """Tests for the live SimiVision engine and server endpoints."""
 
+import copy
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -17,8 +20,49 @@ except ImportError:
     SimiVisionEngine = None  # type: ignore[misc,assignment]
 
 
+@pytest.fixture(scope="module")
+def _simivision_seed(tmp_path_factory):
+    """One real build per module from local registry rows, network stubbed, caution-cells state off tracked files."""
+    import internal.simivision.caution_cells as caution_cells
+    import internal.subnet_names as subnet_names
+    import server as srv
+    from internal.subnets.tradable import tradable_subnets
+
+    path = str(tmp_path_factory.mktemp("simivision_seed") / "caution_cells_seen.json")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("CAUTION_CELLS_SEEN_PATH", path)
+        mp.setattr(caution_cells, "SEEN_PATH", path)
+        mp.setattr(subnet_names, "_remote_registry", lambda: {})
+        mp.setattr(subnet_names, "_tmc_display_names", lambda: {})
+        # get_registry() falls back to a live feed when config/registry.json is absent.
+        mp.setattr(srv, "load_subnets_source", lambda timeout=None: [])
+        rows = tradable_subnets(list(srv.get_registry().values())) or tradable_subnets(
+            [dict(s) for s in srv._STATIC_SUBNETS]
+        )
+        mp.setattr(srv, "_get_subnets_with_source", lambda *, timeout=None: (copy.deepcopy(rows), "registry"))
+        mp.setattr(srv, "_get_subnets_hydrate", lambda: (copy.deepcopy(rows), "registry-fallback"))
+        mp.setattr(
+            srv,
+            "_safe_macro_overlay",
+            lambda: {"mood": "unavailable", "tailwind": 0.0, "sources": [], "signal_count": 0},
+        )
+        payload = srv._simivision_build_inner()
+    assert payload["data"]["top"], "seed must have at least one top row, or canonical_names passes vacuously"
+    return payload
+
+
 @pytest.fixture
-def client():
+def client(_simivision_seed, monkeypatch):
+    """Warm a private SimiVision cache so /api/simivision does not depend on earlier modules."""
+    import server as srv
+
+    deadline = time.time() + 10
+    while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
+        time.sleep(0.02)
+    if srv._SIMIVISION_BG_REFRESHING:
+        pytest.fail("simivision refresh still running before test setup")
+    monkeypatch.setattr(srv, "_SIMIVISION_CACHE", {"at": time.time(), "payload": copy.deepcopy(_simivision_seed)})
+    monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
     return TestClient(app)
 
 

@@ -19,6 +19,25 @@ from server import app
 
 
 @pytest.fixture(autouse=True)
+def _private_simivision_cache(monkeypatch):
+    """Give each test its own SimiVision cache so stubs never leak into other modules."""
+    import server as srv
+
+    deadline = time.time() + 10
+    while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
+        time.sleep(0.02)
+    if srv._SIMIVISION_BG_REFRESHING:
+        pytest.fail("simivision refresh still running before test setup")
+    monkeypatch.setattr(srv, "_SIMIVISION_CACHE", {"at": 0.0, "payload": None})
+    monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
+    yield
+    deadline = time.time() + 5
+    while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
+        time.sleep(0.02)
+    assert not srv._SIMIVISION_BG_REFRESHING, "simivision refresh still running at teardown"
+
+
+@pytest.fixture(autouse=True)
 def _reset_daily_pick_flight():
     """Rank-1 coalesce reuses a process-global Future; don't leak hangs across tests."""
     import server as srv
@@ -365,9 +384,6 @@ def test_learning_health_ok_while_judges_blocked(monkeypatch):
 def test_api_simivision_cold_miss_returns_busy_immediately(monkeypatch):
     import server as srv
 
-    srv._SIMIVISION_CACHE["payload"] = None
-    srv._SIMIVISION_CACHE["at"] = 0.0
-    srv._SIMIVISION_BG_REFRESHING = False
     kicked = {"n": 0}
 
     def _kick():
@@ -393,7 +409,6 @@ def test_api_simivision_ttl_miss_serves_stale_immediately(monkeypatch):
     stale = {"top": [{"netuid": 7, "name": "cached"}], "meta": {"count": 1, "source": "cache"}}
     srv._SIMIVISION_CACHE["payload"] = stale
     srv._SIMIVISION_CACHE["at"] = time.time() - 999
-    srv._SIMIVISION_BG_REFRESHING = False
     kicked = {"n": 0}
     monkeypatch.setattr(
         srv, "_kick_simivision_background_refresh", lambda: kicked.__setitem__("n", kicked["n"] + 1)
@@ -412,9 +427,6 @@ def test_api_simivision_ttl_miss_serves_stale_immediately(monkeypatch):
 def test_simivision_bg_success_clears_flag(monkeypatch):
     import server as srv
 
-    srv._SIMIVISION_CACHE["payload"] = None
-    srv._SIMIVISION_CACHE["at"] = 0.0
-    srv._SIMIVISION_BG_REFRESHING = False
     warm = {
         "status": "success",
         "data": {"top": [{"netuid": 9, "name": "ok"}], "meta": {"count": 1, "source": "test"}},
@@ -435,9 +447,6 @@ def test_simivision_bg_refresh_build_may_read_cached_rows(monkeypatch):
 
     import server as srv
 
-    srv._SIMIVISION_CACHE["payload"] = None
-    srv._SIMIVISION_CACHE["at"] = 0.0
-    srv._SIMIVISION_BG_REFRESHING = False
     monkeypatch.setattr(srv, "_SIMIVISION_LOCK", threading.Lock())
     warm = {"status": "success", "data": {"top": [], "meta": {"count": 0, "source": "test"}}}
 
@@ -461,9 +470,6 @@ def test_simivision_cache_reader_does_not_wait_on_running_build(monkeypatch):
 
     import server as srv
 
-    srv._SIMIVISION_CACHE["payload"] = None
-    srv._SIMIVISION_CACHE["at"] = 0.0
-    srv._SIMIVISION_BG_REFRESHING = False
     monkeypatch.setattr(srv, "_SIMIVISION_LOCK", threading.Lock())
     started, gate = threading.Event(), threading.Event()
 
@@ -1094,9 +1100,6 @@ def test_simivision_concurrent_kicks_start_one_build(monkeypatch):
 
     import server as srv
 
-    monkeypatch.setitem(srv._SIMIVISION_CACHE, "payload", None)
-    monkeypatch.setitem(srv._SIMIVISION_CACHE, "at", 0.0)
-    monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
     builds = []
     started, gate = threading.Event(), threading.Event()
 
