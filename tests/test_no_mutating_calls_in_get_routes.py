@@ -3,15 +3,19 @@
 Past mistakes:
 - #1652 / 7eee8169: GET /api/scenario-memory called
   backfill_scenario_outcomes_from_predictions() and wrote scenario_memory.json
-- #1634 / #1656: GET resolver entry points triggered resolve_due_predictions
+- #1634 / #1656: GET resolver entry points triggered resolve work
 
 Behavior tests already cover some paths. This AST denylist fails when a GET
 handler gains a new call to a known mutator, with an error that names the fix.
+
+ponytail: ceiling: body-local Call names only (no 1-hop helpers, no aliased
+callables, no api_route GET). Upgrade: runtime spy or 1-hop call graph.
 """
 
 from __future__ import annotations
 
 import ast
+import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -24,9 +28,7 @@ GET_METHODS = {"get"}
 FORBIDDEN_CALLS = {
     "backfill_scenario_outcomes_from_predictions",
     "resolve_due_predictions",
-    "run_resolver",
-    "start_resolver",
-    "trigger_resolve",
+    "run_once",  # scheduler.run_once — live resolver trigger on POST paths
     "fire_weights",
     "save_predictions",
     "safe_write_json",
@@ -37,6 +39,9 @@ FIX_HINT = (
     "GET handlers must stay read-only for these mutators: "
     + ", ".join(sorted(FORBIDDEN_CALLS))
 )
+
+# Floor so an empty/broken SCAN_ROOTS cannot silently pass.
+MIN_GET_HANDLERS = 100
 
 
 def _is_get_route(fn: ast.AST) -> bool:
@@ -54,6 +59,26 @@ def _call_name(call: ast.Call) -> str:
     if isinstance(func, ast.Attribute):
         return func.attr
     return ""
+
+
+def count_get_handlers(root: Path = REPO_ROOT) -> int:
+    files = []
+    for entry in SCAN_ROOTS:
+        path = root / entry
+        if path.is_file():
+            files.append(path)
+        elif path.is_dir():
+            files.extend(sorted(path.rglob("*.py")))
+    n = 0
+    for path in files:
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        except (SyntaxError, UnicodeDecodeError):
+            continue
+        for fn in ast.walk(tree):
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_get_route(fn):
+                n += 1
+    return n
 
 
 def find_get_mutations(root: Path = REPO_ROOT):
@@ -86,6 +111,11 @@ def find_get_mutations(root: Path = REPO_ROOT):
 
 
 def test_get_routes_do_not_call_forbidden_mutators():
+    handlers = count_get_handlers()
+    assert handlers >= MIN_GET_HANDLERS, (
+        f"GET-handler scan found only {handlers} handlers under {SCAN_ROOTS}; "
+        f"expected at least {MIN_GET_HANDLERS}. A broken SCAN_ROOTS must not pass."
+    )
     hits = find_get_mutations()
     assert not hits, (
         "GET route calls a known write/stamp/trigger helper:\n  "
@@ -98,8 +128,8 @@ def test_get_routes_do_not_call_forbidden_mutators():
     )
 
 
-def test_guard_would_catch_pre_7eee8169_scenario_memory_get():
-    """Reproduce the #1652 GET stamper that 7eee8169 removed."""
+def test_guard_would_catch_pre_7eee8169_scenario_memory_get(tmp_path):
+    """Reproduce the #1652 GET stamper that 7eee8169 removed via find_get_mutations."""
     sample = '''
 from fastapi import APIRouter
 learning_router = APIRouter()
@@ -110,11 +140,15 @@ async def api_scenario_memory():
     backfill_scenario_outcomes_from_predictions()
     return {"status": "ok"}
 '''
-    tree = ast.parse(sample)
-    hits = []
-    for fn in ast.walk(tree):
-        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and _is_get_route(fn):
-            for node in ast.walk(fn):
-                if isinstance(node, ast.Call) and _call_name(node) in FORBIDDEN_CALLS:
-                    hits.append((fn.name, node.lineno, _call_name(node)))
-    assert hits == [("api_scenario_memory", 8, "backfill_scenario_outcomes_from_predictions")]
+    weed = tmp_path / "internal" / "weed.py"
+    weed.parent.mkdir(parents=True)
+    weed.write_text(sample)
+    hits = find_get_mutations(tmp_path)
+    assert hits == [
+        (
+            "internal/weed.py",
+            "api_scenario_memory",
+            8,
+            "backfill_scenario_outcomes_from_predictions",
+        )
+    ]
