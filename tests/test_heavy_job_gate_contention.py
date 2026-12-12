@@ -109,7 +109,7 @@ def test_three_schedulers_wedge_while_resolver_holds_gate(
     snap_sched._scoring_in_progress = lambda: False
     pump_sched = PumpLadderScheduler(refresh_minutes=20)
 
-    resolver_thread = threading.Thread(target=resolver_sched._tick)
+    resolver_thread = threading.Thread(target=resolver_sched.run_once)
     resolver_thread.start()
     assert gate_held.wait(timeout=3), "resolver never acquired heavy_job_slot"
     assert current_holder() == "prediction_resolver"
@@ -209,7 +209,7 @@ def test_three_schedulers_race_one_winner_two_rejects(monkeypatch, caplog, conte
         results[name] = fn()
 
     threads = [
-        threading.Thread(target=_run, args=("resolver", resolver_sched._tick)),
+        threading.Thread(target=_run, args=("resolver", resolver_sched.run_once)),
         threading.Thread(target=_run, args=("snapshot", lambda: snap_sched._tick(reschedule=False))),
         threading.Thread(target=_run, args=("pump", pump_sched._tick)),
     ]
