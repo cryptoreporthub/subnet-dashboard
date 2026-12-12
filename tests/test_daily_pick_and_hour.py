@@ -125,6 +125,7 @@ def test_daily_pick_returns_structured_payload(client):
     assert data["action"] != "HOLD"
     assert data["pick"] is not None
     assert "subnet" in data["pick"]
+    assert isinstance(data["pick"]["final_confidence"], (int, float))
 
 
 def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
