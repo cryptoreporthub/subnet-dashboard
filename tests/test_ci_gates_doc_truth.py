@@ -17,7 +17,8 @@ FLY_YML = ROOT / ".github" / "workflows" / "fly.yml"
 
 
 def _norm(text: str) -> str:
-    return " ".join(text.lower().split())
+    """Lowercase, drop markdown backticks, collapse whitespace."""
+    return " ".join(text.lower().replace("`", "").split())
 
 
 def test_ci_gates_doc_says_dispatch_only_not_push_deploy():
@@ -25,7 +26,6 @@ def test_ci_gates_doc_says_dispatch_only_not_push_deploy():
     flat = _norm(text)
     assert "workflow_dispatch" in flat
     assert "every main push" not in flat
-    assert "on every `main` push" not in text.lower()
     assert "on every main push" not in flat
 
 
@@ -37,10 +37,13 @@ def test_fly_mcp_rule_does_not_claim_push_to_main_deploy():
 
 
 def test_fly_yml_is_still_dispatch_only():
+    """Mirror of Deploy Guard's dispatch-only shape (also in fly.yml CI)."""
     yml = FLY_YML.read_text(encoding="utf-8")
     on_block = yml.split("jobs:", 1)[0]
     assert "workflow_dispatch:" in on_block
     assert "\n  push:" not in on_block
+    assert "pull_request:" not in on_block
+    assert "types: [labeled]" not in on_block
 
 
 def test_ci_gates_doc_does_not_claim_smoke_is_only_two_pytest_files():

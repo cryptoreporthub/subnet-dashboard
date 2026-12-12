@@ -59,7 +59,7 @@ Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](ht
 
 | Rule | Enforced by |
 |---|---|
-| Deploy is `workflow_dispatch` only; agent docs must not claim Deploy Guard / fly deploy runs on every main push | `tests/test_ci_gates_doc_truth.py` + `tests/test_fly_telegram_worker_config.py::test_fly_yml_dispatch_only_not_push` (ci-smoke) |
+| Deploy is `workflow_dispatch` only; agent docs must not claim Deploy Guard / fly deploy runs on every main push | `tests/test_ci_gates_doc_truth.py` (ci-smoke). Live `fly.yml` shape: `tests/test_fly_telegram_worker_config.py::test_fly_yml_dispatch_only_not_push` (Deploy Guard). |
 
 ### Agent coordination
 

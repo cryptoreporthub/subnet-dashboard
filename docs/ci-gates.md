@@ -4,15 +4,10 @@
 
 Branch protection requires **`smoke`** from [`.github/workflows/ci-smoke.yml`](../.github/workflows/ci-smoke.yml).
 
-That single job runs (see the workflow for the live list — do not restate pytest modules here):
-
-1. Static foundation guards (FastAPI/uvicorn, Procfile, no second server)
-2. `py_compile server.py`
-3. Restless OpenAPI sync check
-4. The pinned pytest module list in `ci-smoke.yml` (or `scripts/ci_smoke_pytest.sh` once that owns the list) with `DISABLE_BACKGROUND_SCANS=1`
-5. Homepage hydration smoke
-6. `bandit` (high severity)
-7. Lint report (black/flake8, **non-blocking**)
+That single job’s steps live in the workflow (do not restate pytest modules here).
+At a high level: static foundation guards, `py_compile`, OpenAPI sync, the pinned
+pytest list, homepage hydration, bandit, non-blocking lint, and the remaining
+runtime health curls — see `.github/workflows/ci-smoke.yml` for the live order.
 
 ## Removed (2026-07-24)
 

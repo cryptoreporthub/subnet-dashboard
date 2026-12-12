@@ -117,8 +117,8 @@ print(f"version verified: {expected}")
 
 Or: [Actions → Fly Deploy → Run workflow](https://github.com/cryptoreporthub/subnet-dashboard/actions/workflows/fly.yml) (after merging deploy-fix PR).
 
-Deploys are manual (`workflow_dispatch`) only. The retired `fly-deploy`
-label; a `main` push does not deploy automatically.
+Deploys are manual (`workflow_dispatch`) only. A `main` push does not deploy
+automatically. The `fly-deploy` label path is retired (2026-10-18).
 
 ### Image context and fresh volumes
 
