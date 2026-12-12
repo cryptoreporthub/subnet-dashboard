@@ -21,12 +21,30 @@ def _norm(text: str) -> str:
     return " ".join(text.lower().replace("`", "").split())
 
 
+# Phrases that restate the retired "deploy/guard runs on main push" lie.
+# Keep expanding when a paraphrase greens the test (Auto-Review #1707).
+_FORBIDDEN_PUSH_DEPLOY = (
+    "every main push",
+    "on every main push",
+    "each push of main",
+    "each push to main",
+    "on each push of main",
+    "on each push to main",
+    "every push to main",
+    "every push of main",
+    "on every push to main",
+    "on every push of main",
+    "runs on each push",
+    "runs on every push",
+)
+
+
 def test_ci_gates_doc_says_dispatch_only_not_push_deploy():
     text = CI_GATES.read_text(encoding="utf-8")
     flat = _norm(text)
     assert "workflow_dispatch" in flat
-    assert "every main push" not in flat
-    assert "on every main push" not in flat
+    hits = [p for p in _FORBIDDEN_PUSH_DEPLOY if p in flat]
+    assert not hits, f"docs/ci-gates.md restates push-to-main deploy: {hits}"
 
 
 def test_fly_mcp_rule_does_not_claim_push_to_main_deploy():
