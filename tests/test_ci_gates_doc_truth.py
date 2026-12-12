@@ -48,3 +48,16 @@ def test_ci_gates_doc_does_not_claim_smoke_is_only_two_pytest_files():
     text = CI_GATES.read_text(encoding="utf-8")
     flat = _norm(text)
     assert "pytest tests/test_endpoint_contract.py tests/test_server.py" not in flat
+
+
+def test_deploy_md_does_not_claim_fly_deploy_label_path():
+    text = (ROOT / "DEPLOY.md").read_text(encoding="utf-8")
+    flat = _norm(text)
+    assert "applies the exact label fly-deploy" not in flat
+    assert "workflow_dispatch" in flat
+
+
+def test_deploy_notes_does_not_claim_push_triggers_deploy():
+    text = (ROOT / "DEPLOY_NOTES.md").read_text(encoding="utf-8")
+    flat = _norm(text)
+    assert "push to main (or merge the pr) to trigger a deploy" not in flat

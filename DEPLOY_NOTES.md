@@ -61,7 +61,7 @@ old machine, one for the new).
 ```bash
 fly volumes create data_volume --app subnet-dashboard --region sjc -n 2
 ```
-Then push to `main` (or merge the PR) to trigger a deploy.
+Then open Actions → Fly Deploy → Run workflow (`workflow_dispatch`). Push to `main` does not deploy.
 
 ### Verification (after a successful deploy)
 ```bash
