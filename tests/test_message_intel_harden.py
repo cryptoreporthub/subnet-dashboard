@@ -82,6 +82,20 @@ def _listener_service_isolation(monkeypatch, tmp_path):
     yield from _isolation_body(monkeypatch, tmp_path)
 
 
+def test_isolation_setup_does_not_skip_teardown_when_a_stop_reports_a_survivor(tmp_path):
+    from internal.message_intel import listener_service
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(listener_service, "_stop_listener_watchdog", lambda **_: False)
+        mp.setattr(listener_service, "_stop_heartbeat_loop", lambda **_: False)
+        isolation = _isolation_body(mp, tmp_path)
+        next(isolation)
+        listener_service._pending_start_backfill = True
+        with pytest.raises(AssertionError):
+            next(isolation)
+        assert listener_service._pending_start_backfill is False
+
+
 @pytest.fixture
 def intel_env(tmp_path, monkeypatch):
     db_path = str(tmp_path / "message_intel.db")
