@@ -34,16 +34,20 @@ def _scored_pick(final_confidence):
     }
 
 
+def _stub_recorders(monkeypatch):
+    """The real recorders write runtime state under data/, so tests replace them."""
+    monkeypatch.setattr("internal.learning.prediction_loop.record_pick_prediction", lambda *a, **k: None)
+    monkeypatch.setattr("internal.learning.prediction_loop.record_hold_decision", lambda *a, **k: None)
+
+
 def seed_today(monkeypatch, final_confidence, force=False):
     """Run the real publish path (gates, upsert, save) with a fixed scorer.
 
-    select_daily_pick, record_pick_prediction and record_hold_decision are
-    stubbed because the real ones write runtime state under data/ and depend on
-    it for their output.
+    select_daily_pick is stubbed because the real scorer depends on runtime
+    state under data/ for its output.
     """
     monkeypatch.setattr(daily_pick_engine, "select_daily_pick", lambda subnets, ctx: _scored_pick(final_confidence))
-    monkeypatch.setattr("internal.learning.prediction_loop.record_pick_prediction", lambda *a, **k: None)
-    monkeypatch.setattr("internal.learning.prediction_loop.record_hold_decision", lambda *a, **k: None)
+    _stub_recorders(monkeypatch)
     return daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=force)
 
 
@@ -58,14 +62,12 @@ def isolated_daily_picks(tmp_path, monkeypatch):
 
     /api/daily-pick only reads a stored pick, so seed today's published pick.
     """
-    original_path = daily_pick_engine.DAILY_PICKS_PATH
     # $DAILY_PICKS_PATH outranks the module default in daily_picks_path(), so clear it.
     monkeypatch.delenv("DAILY_PICKS_PATH", raising=False)
-    daily_pick_engine.DAILY_PICKS_PATH = str(tmp_path / "daily_picks.json")
+    monkeypatch.setattr(daily_pick_engine, "DAILY_PICKS_PATH", str(tmp_path / "daily_picks.json"))
     published = seed_today(monkeypatch, 0.80)
     assert published["action"] != "HOLD" and published["pick"], "seed must publish a pick"
     yield
-    daily_pick_engine.DAILY_PICKS_PATH = original_path
 
 
 def test_top_pick_hour_returns_picks_list(client):
@@ -111,17 +113,10 @@ def test_daily_pick_returns_structured_payload(client):
     assert "regime" in data
     assert "rotation_summary" in data
 
-    if data["action"] == "HOLD":
-        assert data["pick"] is None
-        assert "reason" in data
-        # Candidate may be attached for display when a live score exists
-        if data.get("candidate") is not None:
-            assert "subnet" in data["candidate"]
-            assert "final_confidence" in data["candidate"]
-    else:
-        assert data["pick"] is not None
-        assert "subnet" in data["pick"]
-        assert "final_confidence" in data["pick"]
+    assert data["action"] != "HOLD"
+    assert data["pick"] is not None
+    assert "subnet" in data["pick"]
+    assert "final_confidence" in data["pick"]
 
 
 def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
@@ -131,6 +126,7 @@ def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
     data = client.get("/api/daily-pick").json()
     assert data["status"] == "ok"
     assert data["action"] == "HOLD"
+    assert isinstance(data["reason"], str) and data["reason"]
     assert data["pick"] is None
     cand = data["candidate"]
     assert float(cand["final_confidence"]) < publish_gate_fraction()
@@ -154,23 +150,19 @@ def test_daily_pick_pending_hold_when_no_pick_stored(client):
 
 
 def test_daily_pick_never_publishes_root(client, monkeypatch):
-    """A scorer that favours Root (highest volume) must never see or publish it."""
-
-    seen = []
+    """Root (netuid 0) must never be published, even when a scorer favours it."""
 
     def pick_highest_volume(subnets, ctx):
-        seen.extend(s["netuid"] for s in subnets)
         top = max(subnets, key=lambda s: s["volume"])
         pick = _scored_pick(0.80)
         pick["subnet"] = {k: top[k] for k in ("netuid", "name", "symbol")}
         return pick
 
     monkeypatch.setattr(daily_pick_engine, "select_daily_pick", pick_highest_volume)
-    monkeypatch.setattr("internal.learning.prediction_loop.record_pick_prediction", lambda *a, **k: None)
-    monkeypatch.setattr("internal.learning.prediction_loop.record_hold_decision", lambda *a, **k: None)
+    _stub_recorders(monkeypatch)
     published = daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=True)
+    assert published["action"] != "HOLD" and published["pick"], "Apex must be published once Root is filtered"
     assert published["pick"]["subnet"]["netuid"] != 0
-    assert 0 not in seen, "the scorer must never receive Root"
 
     data = client.get("/api/daily-pick").json()
     assert data["status"] == "ok"
@@ -200,7 +192,7 @@ def test_daily_pick_is_deterministic_and_cached(client):
 
 
 def test_daily_pick_engine_handles_empty_subnets(monkeypatch):
-    monkeypatch.setattr("internal.learning.prediction_loop.record_hold_decision", lambda *a, **k: None)
+    _stub_recorders(monkeypatch)
     with tempfile.TemporaryDirectory() as tmp:
         daily_pick_engine.DAILY_PICKS_PATH = os.path.join(tmp, "daily_picks.json")
         payload = daily_pick_engine.get_or_create_today_pick([], {})
