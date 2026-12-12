@@ -1,9 +1,9 @@
 """CI guard: helpers must not embed raw exception text in returned values.
 
-Route handlers are covered by PR #1699. This catches the gap that keep
+Route handlers are covered by PR #1699. This catches the gap that keeps
 coming back: non-route helpers (cockpit builders, summarizers) that put
 `str(exc)` / f"{exc}" into a return value, including when the text is
-stored in a local first and then returned.
+stored in a local first (even inside nested if/for/with) and then returned.
 
 Fixed by hand in #1663 (cockpit section builders) and #1665 (panel
 summarizers). This test fails when a helper adds a new one.
@@ -12,14 +12,14 @@ Fix: log with logger.exception(...) and return fixed user-facing copy
 (or public_error for API-shaped dicts). Do not interpolate the exception.
 
 Sites that already leaked when this guard landed are listed in
-tests/raw_exception_helper_baseline.json. The list may only shrink.
+tests/raw_exception_helper_baseline.json as path::fn::lineno keys.
+The list may only shrink.
 """
 
 from __future__ import annotations
 
 import ast
 import json
-from collections import Counter
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -56,30 +56,41 @@ def _uses(node: ast.AST, name: str) -> bool:
     return any(isinstance(n, ast.Name) and n.id == name for n in ast.walk(node))
 
 
-def _taint_from_assign(stmt: ast.AST, exc_name: str, tainted: set[str]) -> None:
-    if not isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-        return
-    value = stmt.value
-    if value is None:
-        return
-    if _uses(value, exc_name) or any(_uses(value, t) for t in tainted):
-        targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-        for target in targets:
-            if isinstance(target, ast.Name):
-                tainted.add(target.id)
+def _collect_tainted(handler: ast.ExceptHandler) -> set[str]:
+    """Names that hold the exception (or text derived from it) in this handler."""
+    name = handler.name
+    if not name:
+        return set()
+    tainted = {name}
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(handler):
+            if isinstance(node, ast.Assign):
+                value = node.value
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                value = node.value
+                targets = [node.target]
+            else:
+                continue
+            if not (_uses(value, name) or any(_uses(value, t) for t in tainted)):
+                continue
+            for target in targets:
+                if isinstance(target, ast.Name) and target.id not in tainted:
+                    tainted.add(target.id)
+                    changed = True
+    return tainted
 
 
 def _leaks_in_handler(handler: ast.ExceptHandler):
-    name = handler.name
-    if not name:
+    tainted = _collect_tainted(handler)
+    if not tainted:
         return
-    tainted = {name}
-    for stmt in handler.body:
-        _taint_from_assign(stmt, name, tainted)
-        for node in ast.walk(stmt):
-            if isinstance(node, ast.Return) and node.value is not None:
-                if any(_uses(node.value, t) for t in tainted):
-                    yield node.lineno
+    for node in ast.walk(handler):
+        if isinstance(node, ast.Return) and node.value is not None:
+            if any(_uses(node.value, t) for t in tainted):
+                yield node.lineno
 
 
 def find_helper_leaks(root: Path = REPO_ROOT):
@@ -112,26 +123,32 @@ def find_helper_leaks(root: Path = REPO_ROOT):
     return leaks
 
 
-def _baseline() -> Counter:
+def _site_key(rel: str, fn: str, lineno: int) -> str:
+    return f"{rel}::{fn}::{lineno}"
+
+
+def _baseline_sites() -> set[str]:
     data = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-    return Counter({key: int(n) for key, n in data.items()})
+    # Accept either a list of site keys or the old count map during transition.
+    if isinstance(data, list):
+        return set(data)
+    if isinstance(data, dict) and data and all(isinstance(v, int) for v in data.values()):
+        raise AssertionError(
+            "tests/raw_exception_helper_baseline.json still uses count-per-function "
+            "keys. Regenerate as a sorted list of path::fn::lineno site keys."
+        )
+    return set(data)
 
 
-def _count(leaks) -> Counter:
-    return Counter(f"{rel}::{fn}" for rel, fn, _ in leaks)
+def _current_sites(leaks) -> set[str]:
+    return {_site_key(rel, fn, lineno) for rel, fn, lineno in leaks}
 
 
 def test_no_new_raw_exception_text_in_helper_returns():
-    baseline = _baseline()
+    baseline = _baseline_sites()
     leaks = find_helper_leaks()
-    current = _count(leaks)
-    new = sorted(
-        {
-            f"{rel}:{lineno} in {fn}()"
-            for rel, fn, lineno in leaks
-            if current[f"{rel}::{fn}"] > baseline.get(f"{rel}::{fn}", 0)
-        }
-    )
+    current = _current_sites(leaks)
+    new = sorted(current - baseline)
     assert not new, (
         "Helper returns raw exception text to its caller "
         "(which may reach the client):\n  "
@@ -142,13 +159,12 @@ def test_no_new_raw_exception_text_in_helper_returns():
 
 
 def test_helper_baseline_only_lists_sites_that_still_leak():
-    baseline = _baseline()
-    current = _count(find_helper_leaks())
-    stale = sorted(k for k, n in baseline.items() if current.get(k, 0) < n)
+    baseline = _baseline_sites()
+    current = _current_sites(find_helper_leaks())
+    stale = sorted(baseline - current)
     assert not stale, (
-        "These helpers no longer leak (or leak less). Lower or delete their "
-        "entries in tests/raw_exception_helper_baseline.json so the list "
-        "keeps shrinking:\n  "
+        "These helper sites no longer leak. Delete their entries in "
+        "tests/raw_exception_helper_baseline.json so the list keeps shrinking:\n  "
         + "\n  ".join(stale)
     )
 
@@ -180,6 +196,26 @@ def summarize_picks_lite():
     except Exception as exc:
         msg = f"Pick snapshot unavailable: {exc}"
         return {"sentences": [msg], "degraded": True}
+'''
+    tree = ast.parse(sample)
+    leaks = []
+    for fn in ast.walk(tree):
+        if isinstance(fn, ast.FunctionDef):
+            for node in ast.walk(fn):
+                if isinstance(node, ast.ExceptHandler):
+                    leaks.extend(_leaks_in_handler(node))
+    assert len(leaks) == 1
+
+
+def test_guard_catches_nested_if_stored_then_returned():
+    sample = '''
+def helper():
+    try:
+        return load()
+    except Exception as e:
+        if True:
+            msg = f"err: {e}"
+            return {"error": msg}
 '''
     tree = ast.parse(sample)
     leaks = []
