@@ -54,6 +54,7 @@ jobs:
         # Model from .github/claude-models.json (review key).
         run: |
           MODEL=$(python -c 'import json; print(json.load(open(".github/claude-models.json"))["review"])')
+          case "$MODEL" in sonnet|haiku|opus) ;; *) echo "refusing model: $MODEL" >&2; exit 1 ;; esac
           echo "CLAUDE_MODEL=$MODEL" >> "$GITHUB_ENV"
       - name: Review pull request
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1.0.290
