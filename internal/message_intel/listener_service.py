@@ -110,6 +110,8 @@ def _has_session_file() -> bool:
 
 def _touch_listener_heartbeat(stop_event: Optional[Any] = None) -> None:
     """Write the heartbeat atomically. With stop_event, skip the write once it is set."""
+    if stop_event is not None and stop_event.is_set():
+        return
     path = _heartbeat_path()
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     payload: Dict[str, Any] = {
@@ -123,13 +125,11 @@ def _touch_listener_heartbeat(stop_event: Optional[Any] = None) -> None:
     replaced = False
     try:
         try:
-            fh_ctx = os.fdopen(fd, "w", encoding="utf-8")
-        except BaseException:
+            with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as fh:
+                json.dump(payload, fh)
+                fh.flush()
+        finally:
             os.close(fd)
-            raise
-        with fh_ctx as fh:
-            json.dump(payload, fh)
-            fh.flush()
         os.chmod(tmp, 0o644)
         with _heartbeat_file_lock:
             if stop_event is None or not stop_event.is_set():

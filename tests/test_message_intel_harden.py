@@ -1650,6 +1650,44 @@ def test_touch_heartbeat_closes_descriptor_when_fdopen_fails(monkeypatch, tmp_pa
     assert not [name for name in os.listdir(heartbeat_dir) if name.startswith(".hb.")]
 
 
+def test_touch_heartbeat_reports_fdopen_error_not_a_second_close(monkeypatch, tmp_path):
+    listener_service, _starts = _fence_env(monkeypatch, tmp_path, stub_running=False)
+    heartbeat_dir = os.path.dirname(listener_service._heartbeat_path())
+    real_fdopen = os.fdopen
+
+    def _bad_codec_fdopen(fd, mode="r", *args, **kwargs):
+        kwargs["encoding"] = "no-such-codec-xyz"
+        return real_fdopen(fd, mode, *args, **kwargs)
+
+    monkeypatch.setattr(listener_service.os, "fdopen", _bad_codec_fdopen)
+
+    with pytest.raises(LookupError) as excinfo:
+        listener_service._touch_listener_heartbeat()
+
+    assert type(excinfo.value) is LookupError
+    assert not [name for name in os.listdir(heartbeat_dir) if name.startswith(".hb.")]
+
+
+def test_touch_heartbeat_with_stop_set_creates_no_temp_file(monkeypatch, tmp_path):
+    listener_service, _starts = _fence_env(monkeypatch, tmp_path, stub_running=False)
+    heartbeat_dir = os.path.dirname(listener_service._heartbeat_path())
+    real_mkstemp = listener_service.tempfile.mkstemp
+    calls = []
+
+    def _recording_mkstemp(*args, **kwargs):
+        calls.append(args)
+        return real_mkstemp(*args, **kwargs)
+
+    monkeypatch.setattr(listener_service.tempfile, "mkstemp", _recording_mkstemp)
+    stop = threading.Event()
+    stop.set()
+
+    listener_service._touch_listener_heartbeat(stop)
+
+    assert calls == []
+    assert not [name for name in os.listdir(heartbeat_dir) if name.startswith(".hb.")]
+
+
 class _ParkingLock:
     """Stand-in for the heartbeat file lock that parks the heartbeat thread on entry."""
 
