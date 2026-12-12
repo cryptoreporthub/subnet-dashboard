@@ -30,8 +30,9 @@ _STANDING_DOCS = (
 
 
 def _norm(text: str) -> str:
-    """Lowercase, drop markdown backticks, collapse whitespace."""
-    return " ".join(text.lower().replace("`", "").split())
+    """Lowercase, drop backticks, treat hyphens as spaces, collapse whitespace."""
+    flat = text.lower().replace("`", "").replace("-", " ")
+    return " ".join(flat.split())
 
 
 # Phrases that restate the retired push-triggered deploy/guard lie.
@@ -52,6 +53,8 @@ _FORBIDDEN_PUSH_DEPLOY = (
     "whenever main is pushed",
     "push to main deploys",
     "a push to main deploys",
+    "push of main deploys",
+    "a push of main deploys",
     "runs on each push",
     "runs on every push",
     "on push to main",
