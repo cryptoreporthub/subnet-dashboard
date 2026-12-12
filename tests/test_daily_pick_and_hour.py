@@ -1,7 +1,7 @@
 import json
 import os
 import tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -112,7 +112,9 @@ def test_top_pick_hour_returns_picks_list(client):
 
 
 def test_daily_pick_returns_structured_payload(client):
+    date_before = datetime.now(timezone.utc).date().isoformat()
     response = client.get("/api/daily-pick")
+    date_after = datetime.now(timezone.utc).date().isoformat()
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "ok"
@@ -124,7 +126,10 @@ def test_daily_pick_returns_structured_payload(client):
 
     assert data["action"] != "HOLD"
     assert data["pick"] is not None
+    assert data["date"] in {date_before, date_after}
     assert "subnet" in data["pick"]
+    assert isinstance(data["pick"]["subnet"], dict)
+    assert data["pick"]["subnet"].get("netuid") == 1
     assert "final_confidence" in data["pick"]
     confidence = data["pick"]["final_confidence"]
     assert isinstance(confidence, (int, float)) and not isinstance(confidence, bool)
@@ -138,25 +143,46 @@ def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
     data = client.get("/api/daily-pick").json()
     assert data["status"] == "ok"
     assert data["action"] == "HOLD"
-    assert isinstance(data["reason"], str) and data["reason"]
+    assert isinstance(data["reason"], str) and data["reason"].strip()
     assert data["pick"] is None
     cand = data["candidate"]
+    assert isinstance(cand, dict)
+    assert isinstance(cand["final_confidence"], (int, float)) and not isinstance(cand["final_confidence"], bool)
     assert float(cand["final_confidence"]) < publish_gate_fraction()
     assert isinstance(cand["subnet"], dict)
-    assert cand["subnet"]["netuid"] == 1
+    assert cand["subnet"].get("netuid") == 1
 
 
-def test_daily_pick_publishes_at_exactly_the_gate(monkeypatch):
+def test_daily_pick_publishes_at_exactly_the_gate(client, monkeypatch):
     published = seed_today(monkeypatch, publish_gate_fraction(), force=True)
     assert published["action"] != "HOLD"
     assert published["pick"] is not None
+    assert published["candidate"] is None
+    assert published["reason"] is None
+    served = client.get("/api/daily-pick").json()
+    assert served["action"] != "HOLD"
+    assert served["pick"] is not None
 
 
-def test_daily_pick_holds_just_below_the_gate(monkeypatch):
+def test_daily_pick_holds_just_below_the_gate(client, monkeypatch):
     held = seed_today(monkeypatch, publish_gate_fraction() - 0.01, force=True)
     assert held["action"] == "HOLD"
     assert held["pick"] is None
     assert isinstance(held["candidate"], dict)
+    served = client.get("/api/daily-pick").json()
+    assert served["action"] == "HOLD"
+    assert served["pick"] is None
+
+
+def test_daily_pick_yesterday_only_store_is_pending(client):
+    yesterday = (datetime.now(timezone.utc).date() - timedelta(days=1)).isoformat()
+    record = {"status": "ok", "date": yesterday, "action": "long", "pick": _scored_pick(0.80), "candidate": None}
+    with open(daily_pick_engine.DAILY_PICKS_PATH, "w") as f:
+        json.dump([record], f)
+    data = client.get("/api/daily-pick").json()
+    assert data["status"] == "pending"
+    assert data["action"] == "HOLD"
+    assert data["pick"] is None
 
 
 def test_daily_pick_pending_hold_when_no_pick_stored(client):
@@ -171,7 +197,7 @@ def test_daily_pick_pending_hold_when_no_pick_stored(client):
     assert data["action"] == "HOLD"
     assert data["pick"] is None
     assert data.get("candidate") is None
-    assert isinstance(data["reason"], str) and data["reason"]
+    assert isinstance(data["reason"], str) and data["reason"].strip()
     assert data["date"] in {date_before, date_after}
 
 
@@ -193,6 +219,7 @@ def test_daily_pick_never_publishes_root(client, monkeypatch):
     data = client.get("/api/daily-pick").json()
     assert data["status"] == "ok"
     assert data["pick"] is not None, "Apex must be published once Root is filtered"
+    assert data["pick"]["subnet"].get("netuid") is not None
     for key in ("pick", "candidate"):
         block = data.get(key)
         if not isinstance(block, dict):
@@ -237,6 +264,7 @@ def test_daily_pick_is_deterministic_and_cached(client):
     r2 = client.get("/api/daily-pick").json()
     assert r1["status"] == "ok"
     assert r1["pick"] is not None
+    assert r1["pick"] == r2["pick"]
     assert r1["date"] == r2["date"]
     assert r1["action"] == r2["action"]
     assert r1["timestamp_utc"] == r2["timestamp_utc"]
