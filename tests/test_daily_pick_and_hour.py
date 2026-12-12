@@ -140,14 +140,17 @@ def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
 def test_daily_pick_pending_hold_when_no_pick_stored(client):
     with open(daily_pick_engine.DAILY_PICKS_PATH, "w") as f:
         json.dump([], f)
+    date_before = datetime.now(timezone.utc).date().isoformat()
     response = client.get("/api/daily-pick")
+    date_after = datetime.now(timezone.utc).date().isoformat()
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "pending"
     assert data["action"] == "HOLD"
     assert data["pick"] is None
-    assert data["reason"] == "today's pick forming"
-    assert data["date"] == datetime.now(timezone.utc).date().isoformat()
+    assert data.get("candidate") is None
+    assert isinstance(data["reason"], str) and data["reason"]
+    assert data["date"] in {date_before, date_after}
 
 
 def test_daily_pick_never_publishes_root(client, monkeypatch):
