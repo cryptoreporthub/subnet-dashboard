@@ -55,6 +55,12 @@ access are required to run it locally.
 
 Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](https://github.com/DietrichGebert/ponytail)): YAGNI, minimal diff, reuse existing patterns before adding files or dependencies. Do not cut validation, security, error handling, or contract-test coverage.
 
+### Enforced rules
+
+| Rule | Enforced by |
+|---|---|
+| After stop clears the message-intel heartbeat file, an in-flight touch must not rewrite it (stop check shares the file lock with `os.replace`) | `tests/test_listener_heartbeat_stop_model.py` (ci-smoke); TLA+ twin in `formal/listener_heartbeat_stop/` (Broken violates, Fixed holds). Skill: `.cursor/skills/verify-listener-heartbeat-stop/`. |
+
 ### Agent coordination
 
 **Post-H-full boot order:** `cursor-agents-communication/board.md` → `cursor-agents-communication/shared-workspace.md` → `master-plan-merged.md` (repo root). Ditto planning: `cursor-agents-communication/ditto-phase-l-handoff.md`.

@@ -120,7 +120,8 @@ jobs:
             tests/test_issue_1637_panel_postmortem.py \
             tests/test_mindmap_state_cache.py \
             tests/test_api_errors.py \
-            tests/test_raw_errors_issue_1.py -q 2>&1 | tee ci-test-output.txt
+            tests/test_raw_errors_issue_1.py \
+            tests/test_listener_heartbeat_stop_model.py -q 2>&1 | tee ci-test-output.txt
       - name: Upload test output artifact
         if: failure()
         continue-on-error: true
