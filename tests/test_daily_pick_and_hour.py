@@ -58,6 +58,8 @@ def isolated_daily_picks(tmp_path, monkeypatch):
     /api/daily-pick only reads a stored pick, so seed today's published pick.
     """
     original_path = daily_pick_engine.DAILY_PICKS_PATH
+    # $DAILY_PICKS_PATH outranks the module default in daily_picks_path(), so clear it.
+    monkeypatch.delenv("DAILY_PICKS_PATH", raising=False)
     daily_pick_engine.DAILY_PICKS_PATH = str(tmp_path / "daily_picks.json")
     published = seed_today(monkeypatch, 0.80)
     assert published["action"] != "HOLD" and published["pick"], "seed must publish a pick"
@@ -169,6 +171,8 @@ def test_daily_pick_never_publishes_root(client, monkeypatch):
 def test_daily_pick_is_deterministic_and_cached(client):
     r1 = client.get("/api/daily-pick").json()
     r2 = client.get("/api/daily-pick").json()
+    assert r1["status"] == "ok"
+    assert r1["pick"] is not None
     assert r1["date"] == r2["date"]
     assert r1["action"] == r2["action"]
     assert r1["timestamp_utc"] == r2["timestamp_utc"]
