@@ -1584,9 +1584,16 @@ def test_stop_clears_pending_backfill_set_by_a_pass_that_started_before_the_fenc
     entered, release = _gate_on_watchdog(monkeypatch, listener_service, "_reset_listener_if_dead")
     real_stop_watchdog = listener_service._stop_listener_watchdog
 
+    first_call = []
+
     def _stop_watchdog_after_the_pass_starts(*args, **kwargs):
-        release.set()
-        assert _wait_until(lambda: starts, timeout=5.0), "parked pass never started a listener"
+        if not first_call:
+            first_call.append(True)
+            release.set()
+            assert _wait_until(lambda: starts, timeout=5.0), "parked pass never started a listener"
+            assert _wait_until(
+                lambda: listener_service._pending_start_backfill is True, timeout=5.0
+            ), "parked pass never set the pending backfill"
         return real_stop_watchdog(*args, **kwargs)
 
     monkeypatch.setattr(listener_service, "_stop_listener_watchdog", _stop_watchdog_after_the_pass_starts)
@@ -1597,9 +1604,36 @@ def test_stop_clears_pending_backfill_set_by_a_pass_that_started_before_the_fenc
         listener_service.stop_message_intel_listeners()
     finally:
         release.set()
+        monkeypatch.setattr(listener_service, "_stop_listener_watchdog", real_stop_watchdog)
     assert _wait_until(lambda: not _live_threads("mi-listener-watchdog"), timeout=5.0)
     assert len(starts) == 1
     assert listener_service._pending_start_backfill is False
+
+
+def test_touch_heartbeat_closes_descriptor_when_fdopen_fails(monkeypatch, tmp_path):
+    listener_service, _starts = _fence_env(monkeypatch, tmp_path, stub_running=False)
+    heartbeat_dir = os.path.dirname(listener_service._heartbeat_path())
+    real_mkstemp = listener_service.tempfile.mkstemp
+    fds = []
+
+    def _recording_mkstemp(*args, **kwargs):
+        fd, tmp = real_mkstemp(*args, **kwargs)
+        fds.append(fd)
+        return fd, tmp
+
+    def _raising_fdopen(*args, **kwargs):
+        raise OSError("boom")
+
+    monkeypatch.setattr(listener_service.tempfile, "mkstemp", _recording_mkstemp)
+    monkeypatch.setattr(listener_service.os, "fdopen", _raising_fdopen)
+
+    with pytest.raises(OSError):
+        listener_service._touch_listener_heartbeat()
+
+    (fd,) = fds
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    assert not [name for name in os.listdir(heartbeat_dir) if name.startswith(".hb.")]
 
 
 class _ParkingLock:
