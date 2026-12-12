@@ -17,7 +17,7 @@ Any change to heartbeat write/clear, `_heartbeat_file_lock`, or stop/join of the
 python -m pytest tests/test_listener_heartbeat_stop_model.py -q
 ```
 
-`test_broken_touch_reaches_heartbeat_after_clear` must still fail the broken algorithm (it asserts bad states exist). `test_fixed_touch_never_rewrites_after_clear` must pass.
+`test_broken_touch_reaches_heartbeat_after_clear` must still **pass** — it asserts the broken algorithm reaches bad states. `test_fixed_touch_never_rewrites_after_clear` must pass with an empty bad set.
 
 2. TLA+ (when Java + tla2tools.jar are available):
 
