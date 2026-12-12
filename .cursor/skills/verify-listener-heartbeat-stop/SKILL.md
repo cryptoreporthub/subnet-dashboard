@@ -11,7 +11,13 @@ Any change to heartbeat write/clear, `_heartbeat_file_lock`, or stop/join of the
 
 ## Commands
 
-1. CI twin (always):
+1. Production fence (always — this is what catches a real `listener_service.py` regression):
+
+```sh
+python -m pytest tests/test_message_intel_harden.py::test_heartbeat_stop_check_runs_inside_the_file_lock -q
+```
+
+2. CI twin / design freeze (always):
 
 ```sh
 python -m pytest tests/test_listener_heartbeat_stop_model.py -q
@@ -19,7 +25,7 @@ python -m pytest tests/test_listener_heartbeat_stop_model.py -q
 
 `test_broken_touch_reaches_heartbeat_after_clear` must still **pass** — it asserts the broken algorithm reaches bad states. `test_fixed_touch_never_rewrites_after_clear` must pass with an empty bad set.
 
-2. TLA+ (when Java + tla2tools.jar are available):
+3. TLA+ (when Java + tla2tools.jar are available):
 
 ```sh
 export TLA2TOOLS=/path/to/tla2tools.jar

@@ -1,13 +1,15 @@
-"""Exhaustive model of the #1704 heartbeat stop race (CI-enforced).
+"""Exhaustive model of the #1704 heartbeat stop race (design freeze).
 
 Mirrors formal/listener_heartbeat_stop/HeartbeatStop.tla. The broken
 algorithm (stop check outside the file lock) reaches a state where the
 heartbeat file exists after Clear. The fixed algorithm (check inside the
 lock) never does.
 
-This does not prove the Python implementation; it freezes the design rule
-so the race class cannot return unnoticed. Re-run the TLA+ specs with the
-statechart skill when changing _touch_listener_heartbeat.
+This is a hand-written twin of the algorithm, not a driver of
+listener_service.py. Production fence is
+tests/test_message_intel_harden.py::test_heartbeat_stop_check_runs_inside_the_file_lock.
+Re-check invariants with tlc2.TLC (see formal/listener_heartbeat_stop/README.md);
+the statechart skill only renders charts.
 """
 
 from __future__ import annotations
