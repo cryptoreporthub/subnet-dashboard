@@ -17,6 +17,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCAN_ROOTS = ("internal", "server.py", "asgi_entry.py")
 GET_METHODS = {"get"}
@@ -177,3 +179,17 @@ def test_guard_fails_closed_on_unparseable_scan_file(tmp_path):
     assert errors == [("internal/broken.py", "SyntaxError")]
     assert handlers == 0
     assert hits == []
+    with pytest.raises(AssertionError, match="unparseable"):
+        find_get_mutations(tmp_path)
+    with pytest.raises(AssertionError, match="unparseable"):
+        count_get_handlers(tmp_path)
+
+
+def test_guard_fails_closed_on_undecodable_scan_file(tmp_path):
+    bad = tmp_path / "internal" / "badenc.py"
+    bad.parent.mkdir(parents=True)
+    bad.write_bytes(b"\xff\xfe not utf-8")
+    _handlers, _hits, errors = scan_get_routes(tmp_path)
+    assert errors == [("internal/badenc.py", "UnicodeDecodeError")]
+    with pytest.raises(AssertionError, match="unparseable"):
+        find_get_mutations(tmp_path)
