@@ -353,3 +353,7 @@
 
 - **Wave 2:** `loop_health.py` worker-ok over web failure; daemon watcher assert fix in `test_resolver_revive.py`; pytest proofs (endpoint **149**, loop+revive **48**, scheduler **76**). Store: `internal/pr1571-wave2-review-triage-2026-11-07.md`, `internal/pr1571-wave1-evidence-2026-11-07.md`.
 - **Replit handoff:** short PR comment supersedes [#6700529886](https://github.com/cryptoreporthub/subnet-dashboard/pull/1571#issuecomment-6700529886); suggest `@ditto review` on tip (no in-repo trigger found). CI pending post-push. No merge/deploy.
+
+## 2026-12-12 — gardening pass (weeds → enforced checks)
+
+Opened against main (do not merge): #1706 helper exception returns; #1707 deploy-doc truth; #1708 GET mutator denylist; #1709 ci-smoke list → script; #1710 heartbeat stop fence model; #1711 Claude model JSON source. Did not touch #1693/#1682; did not redo #1699.
