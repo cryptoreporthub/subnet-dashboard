@@ -70,19 +70,24 @@ def _explore(successors) -> Tuple[List[State], List[State]]:
     return list(seen), bad
 
 
+# Documented Broken counterexample end state (README / TLC path).
+BROKEN_END = State(True, True, True, 0, False)
+
+
 def test_broken_touch_reaches_heartbeat_after_clear():
     """Proof the past bug is visible: BrokenBeginTouch outside the lock."""
-    _, bad = _explore(_successors_broken)
-    assert bad, (
+    states, bad = _explore(_successors_broken)
+    assert len(states) == 10, f"Broken state count drifted: {len(states)}"
+    assert BROKEN_END in bad, (
         "Broken model should reach heartbeat_exists after cleared "
-        "(the #1704 race). If this is empty, the model no longer replays the bug."
+        "(the #1704 race). If this is missing, the model no longer replays the bug."
     )
 
 
 def test_fixed_touch_never_rewrites_after_clear():
     """The post-#1704 rule: check stop inside the file lock."""
     states, bad = _explore(_successors_fixed)
-    assert states, "fixed model explored no states"
+    assert len(states) == 6, f"Fixed state count drifted: {len(states)}"
     assert not bad, (
         "Fixed model must keep AfterStopClearedNoHeartbeat. Bad states: "
         + ", ".join(repr(s) for s in bad)

@@ -59,7 +59,7 @@ Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](ht
 
 | Rule | Enforced by |
 |---|---|
-| After stop clears the message-intel heartbeat file, an in-flight touch must not rewrite it (stop check shares the file lock with `os.replace`) | `tests/test_listener_heartbeat_stop_model.py` (ci-smoke); TLA+ twin in `formal/listener_heartbeat_stop/` (Broken violates, Fixed holds). Skill: `.cursor/skills/verify-listener-heartbeat-stop/`. |
+| After stop clears the message-intel heartbeat file, an in-flight touch must not rewrite it (stop check shares the file lock with `os.replace`) | Production fence: `tests/test_message_intel_harden.py::test_heartbeat_stop_check_runs_inside_the_file_lock` (ci-smoke). Design freeze: `tests/test_listener_heartbeat_stop_model.py` + TLA+ in `formal/listener_heartbeat_stop/` (Broken violates, Fixed holds). Skill: `.cursor/skills/verify-listener-heartbeat-stop/`. |
 
 ### Agent coordination
 

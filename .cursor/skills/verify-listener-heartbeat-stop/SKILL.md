@@ -34,7 +34,7 @@ Optional chart: pstack `/statechart` on `HeartbeatStop.tla` with `--view formal/
 ## Coverage record
 
 - Code: `_touch_listener_heartbeat`, `_clear_listener_heartbeat`, `_heartbeat_file_lock` in `internal/message_intel/listener_service.py`
-- Model sync commit: update this line when you confirm the model still matches the code after a fence change — last confirmed at the commit that added this skill.
+- Model sync commit: update this line when you confirm the model still matches the code after a fence change — last confirmed at `d88d0e5fff4133330e9963445d11657be687092d` (pre-cardinality pin); re-confirm after fence edits.
 
 ## Honesty
 
