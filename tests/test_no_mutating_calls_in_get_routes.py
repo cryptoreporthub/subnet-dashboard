@@ -15,7 +15,6 @@ callables, no api_route GET). Upgrade: runtime spy or 1-hop call graph.
 from __future__ import annotations
 
 import ast
-import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -40,8 +39,9 @@ FIX_HINT = (
     + ", ".join(sorted(FORBIDDEN_CALLS))
 )
 
-# Floor so an empty/broken SCAN_ROOTS cannot silently pass.
-MIN_GET_HANDLERS = 100
+# Floor equals the measured GET-handler count at land time so dropping a
+# SCAN_ROOTS entry (e.g. server.py) cannot silently pass.
+MIN_GET_HANDLERS = 164
 
 
 def _is_get_route(fn: ast.AST) -> bool:
