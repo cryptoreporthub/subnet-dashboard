@@ -140,7 +140,9 @@ def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
 def test_daily_pick_pending_hold_when_no_pick_stored(client):
     with open(daily_pick_engine.DAILY_PICKS_PATH, "w") as f:
         json.dump([], f)
-    data = client.get("/api/daily-pick").json()
+    response = client.get("/api/daily-pick")
+    assert response.status_code == 200
+    data = response.json()
     assert data["status"] == "pending"
     assert data["action"] == "HOLD"
     assert data["pick"] is None
@@ -151,7 +153,10 @@ def test_daily_pick_pending_hold_when_no_pick_stored(client):
 def test_daily_pick_never_publishes_root(client, monkeypatch):
     """A scorer that favours Root (highest volume) must never see or publish it."""
 
+    seen = []
+
     def pick_highest_volume(subnets, ctx):
+        seen.extend(s["netuid"] for s in subnets)
         top = max(subnets, key=lambda s: s["volume"])
         pick = _scored_pick(0.80)
         pick["subnet"] = {k: top[k] for k in ("netuid", "name", "symbol")}
@@ -162,6 +167,7 @@ def test_daily_pick_never_publishes_root(client, monkeypatch):
     monkeypatch.setattr("internal.learning.prediction_loop.record_hold_decision", lambda *a, **k: None)
     published = daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=True)
     assert published["pick"]["subnet"]["netuid"] != 0
+    assert 0 not in seen, "the scorer must never receive Root"
 
     data = client.get("/api/daily-pick").json()
     assert data["status"] == "ok"
@@ -190,7 +196,8 @@ def test_daily_pick_is_deterministic_and_cached(client):
     assert r1["timestamp_utc"] == r2["timestamp_utc"]
 
 
-def test_daily_pick_engine_handles_empty_subnets():
+def test_daily_pick_engine_handles_empty_subnets(monkeypatch):
+    monkeypatch.setattr("internal.learning.prediction_loop.record_hold_decision", lambda *a, **k: None)
     with tempfile.TemporaryDirectory() as tmp:
         daily_pick_engine.DAILY_PICKS_PATH = os.path.join(tmp, "daily_picks.json")
         payload = daily_pick_engine.get_or_create_today_pick([], {})
