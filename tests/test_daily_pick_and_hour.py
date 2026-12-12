@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from internal.council import daily_pick_engine
 from internal.council.publish_gate import publish_gate_fraction
+import server
 from server import app
 
 SUBNETS = [
@@ -65,6 +66,13 @@ def isolated_daily_picks(tmp_path, monkeypatch):
     # $DAILY_PICKS_PATH outranks the module default in daily_picks_path(), so clear it.
     monkeypatch.delenv("DAILY_PICKS_PATH", raising=False)
     monkeypatch.setattr(daily_pick_engine, "DAILY_PICKS_PATH", str(tmp_path / "daily_picks.json"))
+    # A timed-out first read leaves a shared flight that later tests would join.
+    monkeypatch.setattr(server, "_DAILY_PICK_FLIGHT", None)
+    monkeypatch.setattr(server, "_DAILY_PICK_STASH", {})
+    # server imports these inside the enrich functions, so patch the source modules.
+    # The live versions call TaoMarketCap and write data/*.db.
+    monkeypatch.setattr("internal.subnet_names.refresh_daily_pick_names", lambda payload: payload)
+    monkeypatch.setattr("internal.learning.dpick_copy.attach_brief_to_daily_pick", lambda payload: payload)
     published = seed_today(monkeypatch, 0.80)
     assert published["action"] != "HOLD" and published["pick"], "seed must publish a pick"
     yield
@@ -116,7 +124,7 @@ def test_daily_pick_returns_structured_payload(client):
     assert data["action"] != "HOLD"
     assert data["pick"] is not None
     assert "subnet" in data["pick"]
-    assert "final_confidence" in data["pick"]
+    assert float(data["pick"]["final_confidence"]) >= publish_gate_fraction()
 
 
 def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
@@ -130,7 +138,21 @@ def test_daily_pick_hold_exposes_candidate_not_published(client, monkeypatch):
     assert data["pick"] is None
     cand = data["candidate"]
     assert float(cand["final_confidence"]) < publish_gate_fraction()
-    assert "subnet" in cand
+    assert isinstance(cand["subnet"], dict)
+    assert cand["subnet"]["netuid"] == 1
+
+
+def test_daily_pick_publishes_at_exactly_the_gate(monkeypatch):
+    published = seed_today(monkeypatch, publish_gate_fraction(), force=True)
+    assert published["action"] != "HOLD"
+    assert published["pick"] is not None
+
+
+def test_daily_pick_holds_just_below_the_gate(monkeypatch):
+    held = seed_today(monkeypatch, publish_gate_fraction() - 0.01, force=True)
+    assert held["action"] == "HOLD"
+    assert held["pick"] is None
+    assert isinstance(held["candidate"], dict)
 
 
 def test_daily_pick_pending_hold_when_no_pick_stored(client):
@@ -181,6 +203,27 @@ def test_daily_pick_never_publishes_root(client, monkeypatch):
         assert pred.get("horizon_hours", 0) == 24
 
 
+def test_daily_pick_root_never_surfaces_on_hold_path(client, monkeypatch):
+    """A Root-favouring scorer with low confidence must not leak Root into a HOLD."""
+
+    def pick_highest_volume(subnets, ctx):
+        top = max(subnets, key=lambda s: s["volume"])
+        pick = _scored_pick(0.10)
+        pick["subnet"] = {k: top[k] for k in ("netuid", "name", "symbol")}
+        return pick
+
+    monkeypatch.setattr(daily_pick_engine, "select_daily_pick", pick_highest_volume)
+    _stub_recorders(monkeypatch)
+    held = daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=True)
+    assert held["action"] == "HOLD", "seed must be a HOLD or this test is vacuous"
+    data = client.get("/api/daily-pick").json()
+    assert data["action"] == "HOLD"
+    assert data["pick"] is None
+    for block in (held["candidate"], data.get("candidate")):
+        if isinstance(block, dict):
+            assert block["subnet"]["netuid"] != 0
+
+
 def test_daily_pick_is_deterministic_and_cached(client):
     r1 = client.get("/api/daily-pick").json()
     r2 = client.get("/api/daily-pick").json()
@@ -194,7 +237,7 @@ def test_daily_pick_is_deterministic_and_cached(client):
 def test_daily_pick_engine_handles_empty_subnets(monkeypatch):
     _stub_recorders(monkeypatch)
     with tempfile.TemporaryDirectory() as tmp:
-        daily_pick_engine.DAILY_PICKS_PATH = os.path.join(tmp, "daily_picks.json")
+        monkeypatch.setattr(daily_pick_engine, "DAILY_PICKS_PATH", os.path.join(tmp, "daily_picks.json"))
         payload = daily_pick_engine.get_or_create_today_pick([], {})
         assert payload["action"] == "HOLD"
         assert payload["pick"] is None
