@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from internal.message_intel import listener_service
 from server import app
+
+
+@pytest.fixture(autouse=True)
+def _heartbeat_isolation(monkeypatch, tmp_path):
+    monkeypatch.setenv("MESSAGE_INTEL_LISTENER_HEARTBEAT", str(tmp_path / ".message_intel_listener"))
+    yield
+    assert listener_service._stop_listener_watchdog(join_timeout=5.0)
+    assert listener_service._stop_heartbeat_loop(join_timeout=5.0)
 
 
 def test_listener_status_honest_without_creds(monkeypatch):

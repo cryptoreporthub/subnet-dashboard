@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import threading
+import time
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -12,30 +14,71 @@ from fastapi.testclient import TestClient
 from server import app
 
 
-@pytest.fixture(autouse=True)
-def _listener_service_isolation():
+_TRACKED: list = []
+_JOIN_BUDGET = 5.0
+
+
+def _track(thread, *events):
+    """Register a test-started thread and the events that release it for teardown."""
+    _TRACKED.append((thread, events))
+
+
+def _join_tracked():
+    leaked = []
+    for thread, events in _TRACKED:
+        for event in events:
+            event.set()
+        thread.join(timeout=_JOIN_BUDGET)
+        if thread.is_alive():
+            leaked.append(thread.name)
+    _TRACKED.clear()
+    return leaked
+
+
+def _isolation_body(monkeypatch, tmp_path):
     from internal.message_intel import listener_service
     from internal.message_intel.store import reset_db_cache
 
+    monkeypatch.setenv(
+        "MESSAGE_INTEL_LISTENER_HEARTBEAT", str(tmp_path / ".message_intel_listener")
+    )
+    listener_service._stop_listener_watchdog(join_timeout=_JOIN_BUDGET)
+    listener_service._stop_heartbeat_loop(join_timeout=_JOIN_BUDGET)
     reset_db_cache()
     listener_service._clear_forced_backfill_cache()
-    yield
-    listener_service._stop_heartbeat_loop()
-    listener_service._pending_start_backfill = False
-    listener_service._feed_stale_watchdog_strikes = 0
-    listener_service._watchdog_strike_generation = -1
-    listener_service._watchdog_strike_listener_id = 0
-    listener_service._listener = None
-    listener_service._clear_forced_backfill_cache()
-    listener_service._test_reached_after_recovery = None
-    listener_service._test_pause_after_recovery = None
-    listener_service._test_reached_before_strike_increment = None
-    listener_service._test_pause_before_strike_increment = None
-    listener_service._test_reached_before_strike_clear = None
-    listener_service._test_pause_before_strike_clear = None
-    listener_service._test_reached_before_restart = None
-    listener_service._test_pause_before_restart = None
-    reset_db_cache()
+    try:
+        yield
+    finally:
+        for name in dir(listener_service):
+            if name.startswith("_test_pause_"):
+                event = getattr(listener_service, name)
+                if event is not None:
+                    event.set()
+        leaked = _join_tracked()
+        watchdog_stopped = listener_service._stop_listener_watchdog(join_timeout=_JOIN_BUDGET)
+        heartbeat_stopped = listener_service._stop_heartbeat_loop(join_timeout=_JOIN_BUDGET)
+        listener_service._pending_start_backfill = False
+        listener_service._feed_stale_watchdog_strikes = 0
+        listener_service._watchdog_strike_generation = -1
+        listener_service._watchdog_strike_listener_id = 0
+        listener_service._listener = None
+        listener_service._clear_forced_backfill_cache()
+        listener_service._test_reached_after_recovery = None
+        listener_service._test_pause_after_recovery = None
+        listener_service._test_reached_before_strike_increment = None
+        listener_service._test_pause_before_strike_increment = None
+        listener_service._test_reached_before_strike_clear = None
+        listener_service._test_pause_before_strike_clear = None
+        listener_service._test_reached_before_restart = None
+        listener_service._test_pause_before_restart = None
+        reset_db_cache()
+        assert not leaked, f"tracked test threads outlived teardown: {leaked}"
+        assert watchdog_stopped and heartbeat_stopped, "listener service threads outlived teardown"
+
+
+@pytest.fixture(autouse=True)
+def _listener_service_isolation(monkeypatch, tmp_path):
+    yield from _isolation_body(monkeypatch, tmp_path)
 
 
 @pytest.fixture
@@ -271,7 +314,8 @@ def _watchdog_lifecycle_env(monkeypatch):
     listener_service._last_backfill_outcome_at = 0.0
     listener_service._pending_start_backfill = False
     listener_service._listener = None
-    listener_service._heartbeat_stop = None
+    listener_service._stop_listener_watchdog(join_timeout=5.0)
+    listener_service._stop_heartbeat_loop(join_timeout=5.0)
     listener_service._listener_generation = 0
     listener_service._clear_forced_backfill_cache()
     return listener_service
@@ -583,17 +627,6 @@ def test_forced_backfill_cache_not_published_after_restart_midflight(monkeypatch
 
     monkeypatch.setenv("TELEGRAM_FEED_STALE_SECONDS", "60")
     monkeypatch.setenv("TELEGRAM_BACKFILL_INTERVAL_SECONDS", "0")
-    # Heartbeat/watchdog threads leaked by earlier tests call these hooks on the module-global
-    # _listener; a wake-up mid-restart adds a stray tag-2 trigger_backfill ([1, 2, 2]).
-    # This isolates this one test. It reduces the flake and does not remove it, and the source of
-    # the leaked threads is not fixed here.
-    for hook in (
-        "_maybe_backfill_if_stale",
-        "_maybe_backfill_if_quiet",
-        "_maybe_backfill_on_listener_start",
-        "_maybe_restart_listener_if_feed_stale",
-    ):
-        monkeypatch.setattr(listener_service, hook, lambda *a, **k: None)
     listener_service._clear_forced_backfill_cache()
     listener_service._last_backfill_attempt = 0.0
     calls: list[int] = []
@@ -627,6 +660,7 @@ def test_forced_backfill_cache_not_published_after_restart_midflight(monkeypatch
 
     t_backfill = threading.Thread(target=_backfill)
     t_backfill.start()
+    _track(t_backfill, release_backfill)
     assert in_backfill.wait(timeout=3)
 
     listener_service._bump_listener_generation()
@@ -682,6 +716,7 @@ def test_watchdog_ignores_stale_failed_outcome_after_restart_midflight(monkeypat
 
     t_backfill = threading.Thread(target=_stale_backfill)
     t_backfill.start()
+    _track(t_backfill, release_backfill)
     assert in_backfill.wait(timeout=3)
 
     listener_service._bump_listener_generation()
@@ -752,6 +787,7 @@ def test_watchdog_fenced_after_failed_recovery_concurrent_restart(monkeypatch):
 
     t = threading.Thread(target=_watchdog)
     t.start()
+    _track(t, release)
     assert reached.wait(timeout=3)
     listener_service._bump_listener_generation()
     listener_service._listener = new
@@ -809,6 +845,7 @@ def test_watchdog_two_strike_restart_fenced_same_invocation(monkeypatch):
 
     t = threading.Thread(target=_watchdog)
     t.start()
+    _track(t, release)
     assert reached.wait(timeout=3)
     listener_service._bump_listener_generation()
     listener_service._listener = new
@@ -864,6 +901,7 @@ def test_watchdog_strike_increment_fenced_before_lifecycle_race(monkeypatch):
 
     t = threading.Thread(target=_watchdog)
     t.start()
+    _track(t, release)
     assert reached.wait(timeout=3)
     listener_service._bump_listener_generation()
     listener_service._listener = new
@@ -940,6 +978,7 @@ def test_watchdog_early_clear_not_running_fenced_against_new_strikes(monkeypatch
 
     t = threading.Thread(target=_watchdog)
     t.start()
+    _track(t, release)
     assert reached.wait(timeout=3)
     listener_service._bump_listener_generation()
     listener_service._listener = new
@@ -982,6 +1021,7 @@ def test_watchdog_early_clear_not_feed_stale_fenced_against_new_strikes(monkeypa
 
     t = threading.Thread(target=_watchdog)
     t.start()
+    _track(t, release)
     assert reached.wait(timeout=3)
     listener_service._bump_listener_generation()
     listener_service._listener = new
@@ -997,3 +1037,323 @@ def test_watchdog_early_clear_not_feed_stale_fenced_against_new_strikes(monkeypa
     listener_service._listener = None
     listener_service._test_pause_before_strike_clear = None
 
+
+
+def _live_threads(name):
+    return [t for t in threading.enumerate() if t.name == name and t.is_alive()]
+
+
+def _wait_until(predicate, timeout=3.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.005)
+    return predicate()
+
+
+def _install_stub_listener(monkeypatch):
+    instances = []
+
+    class _StubTelegramListener:
+        def __init__(self, **kwargs):
+            self._running = False
+            self._thread = None
+            self.group_connected = True
+            self._monitor_entity = object()
+            self._loop = object()
+            self._client = object()
+            instances.append(self)
+
+        def start(self):
+            self._running = True
+            self._thread = _alive_thread()
+            return True
+
+        def stop(self):
+            self._running = False
+            if self._thread is not None:
+                self._thread.join()
+
+        def trigger_backfill(self, limit=None):
+            return False
+
+    monkeypatch.setattr(
+        "message_intel.telegram_listener.TelegramListener",
+        _StubTelegramListener,
+    )
+    return instances
+
+
+def _stub_backfill_hooks(monkeypatch, listener_service):
+    for hook in (
+        "_maybe_backfill_on_listener_start",
+        "_maybe_backfill_if_quiet",
+        "_maybe_backfill_if_stale",
+    ):
+        monkeypatch.setattr(listener_service, hook, lambda *a, **k: None)
+
+
+def test_watchdog_start_is_a_singleton(monkeypatch):
+    from internal.message_intel import listener_service
+
+    monkeypatch.setenv("MESSAGE_INTEL_LISTENER", "off")
+    monkeypatch.setenv("MESSAGE_INTEL_LISTENER_WATCHDOG_SECONDS", "60")
+    before = _live_threads("mi-listener-watchdog")
+    for _ in range(3):
+        listener_service._start_listener_watchdog()
+    started = [t for t in _live_threads("mi-listener-watchdog") if t not in before]
+    assert len(started) == 1
+
+
+def test_stop_message_intel_listeners_stops_the_watchdog(monkeypatch):
+    from internal.message_intel import listener_service
+
+    monkeypatch.setenv("MESSAGE_INTEL_LISTENER", "off")
+    monkeypatch.setenv("MESSAGE_INTEL_LISTENER_WATCHDOG_SECONDS", "60")
+    before = _live_threads("mi-listener-watchdog")
+    listener_service._start_listener_watchdog()
+    started = [t for t in _live_threads("mi-listener-watchdog") if t not in before]
+    assert len(started) == 1
+    listener_service.stop_message_intel_listeners()
+    assert _wait_until(lambda: not started[0].is_alive())
+    assert _live_threads("mi-listener-watchdog") == []
+
+
+def test_heartbeat_loop_binds_its_own_stop_event(monkeypatch):
+    from internal.message_intel import listener_service
+
+    monkeypatch.setattr(listener_service, "_listener_running_local", lambda: True)
+    touches = []
+    second_touched = threading.Event()
+
+    def _touch():
+        touches.append(threading.get_ident())
+        second_touched.set()
+
+    monkeypatch.setattr(listener_service, "_touch_listener_heartbeat", _touch)
+
+    gate = threading.Event()
+    heartbeat_threads = []
+    real_thread = threading.Thread
+
+    class _GatedThread(real_thread):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if self.name == "mi-listener-heartbeat":
+                heartbeat_threads.append(self)
+
+        def run(self):
+            if heartbeat_threads and self is heartbeat_threads[0]:
+                gate.wait(timeout=5)
+            super().run()
+
+    monkeypatch.setattr(threading, "Thread", _GatedThread)
+
+    listener_service._start_heartbeat_loop()
+    first = heartbeat_threads[0]
+    listener_service._stop_heartbeat_loop()
+    listener_service._start_heartbeat_loop()
+    second = heartbeat_threads[1]
+    assert second_touched.wait(timeout=2), "second heartbeat loop never ran"
+    assert second.is_alive()
+
+    gate.set()
+    first.join(timeout=2.0)
+    assert not first.is_alive(), "stopped heartbeat thread kept running on the newer loop's event"
+    assert first.ident not in touches, "stopped heartbeat thread touched the file"
+    assert _live_threads("mi-listener-heartbeat") == [second]
+
+
+def test_restart_waits_for_the_retired_heartbeat_pass(monkeypatch):
+    _install_stub_listener(monkeypatch)
+    listener_service = _watchdog_lifecycle_env(monkeypatch)
+    _stub_backfill_hooks(monkeypatch, listener_service)
+
+    real_touch = listener_service._touch_listener_heartbeat
+    entered = threading.Event()
+    finished = threading.Event()
+    claimed = []
+    touches = []
+
+    def _touch():
+        slow = threading.current_thread().name == "mi-listener-heartbeat" and not claimed
+        if slow:
+            claimed.append(True)
+            entered.set()
+            time.sleep(0.3)
+        generation = listener_service._listener_generation
+        real_touch()
+        touches.append((generation, threading.get_ident()))
+        if slow:
+            finished.set()
+
+    monkeypatch.setattr(listener_service, "_touch_listener_heartbeat", _touch)
+
+    assert listener_service.start_message_intel_listeners() is True
+    old = _live_threads("mi-listener-heartbeat")[0]
+    assert entered.wait(timeout=2.0), "heartbeat pass never started"
+    if not entered.is_set() or finished.is_set():
+        pytest.fail("inconclusive: the slow heartbeat pass was not mid-flight before the restart")
+    generation_before = listener_service._listener_generation
+
+    assert listener_service.restart_message_intel_listeners() is True
+    alive_on_return = old.is_alive()
+    old.join(timeout=2.0)
+    late = [g for g, ident in touches if ident == old.ident and g > generation_before]
+    assert not alive_on_return, "retired heartbeat thread outlived the restart"
+    assert late == [], "retired heartbeat thread touched the file after the generation bump"
+    assert (generation_before, old.ident) in touches
+
+    results = []
+    threads = [
+        threading.Thread(target=lambda: results.append(listener_service.restart_message_intel_listeners()))
+        for _ in range(4)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert True in results
+
+    assert listener_service._stop_heartbeat_loop(join_timeout=5.0) is True
+    assert listener_service._retired_heartbeat_threads == []
+    assert _live_threads("mi-listener-heartbeat") == []
+    listener_service.stop_message_intel_listeners()
+
+
+def test_retire_without_listener_joins_retired_heartbeat_then_clears_only_if_still_none():
+    from internal.message_intel import listener_service
+
+    path = listener_service._heartbeat_path()
+
+    def _park_retired(on_exit=None):
+        release = threading.Event()
+
+        def _body():
+            release.wait()
+            if on_exit is not None:
+                on_exit()
+
+        thread = threading.Thread(target=_body, daemon=True, name="mi-retired-heartbeat")
+        thread.start()
+        _track(thread, release)
+        listener_service._retired_heartbeat_threads.append(thread)
+        timer = threading.Timer(0.2, release.set)
+        timer.start()
+        return thread, timer
+
+    listener_service._listener = None
+    listener_service._touch_listener_heartbeat()
+    thread, timer = _park_retired()
+    assert listener_service._retire_listener(heartbeat_join_timeout=2.0) is True
+    alive_on_return = thread.is_alive()
+    timer.join(timeout=2.0)
+    assert not alive_on_return, "retire returned before the retired heartbeat thread exited"
+    assert not os.path.exists(path), "heartbeat file survived retire with no listener"
+
+    def _listener_comes_up():
+        listener_service._listener = _backfill_ready_listener()
+        listener_service._touch_listener_heartbeat()
+
+    thread, timer = _park_retired(on_exit=_listener_comes_up)
+    assert listener_service._retire_listener(heartbeat_join_timeout=2.0) is True
+    alive_on_return = thread.is_alive()
+    timer.join(timeout=2.0)
+    assert not alive_on_return, "retire returned before the retired heartbeat thread exited"
+    assert listener_service._listener is not None
+    assert os.path.exists(path), "retire cleared the heartbeat of a listener that came up mid-join"
+
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [("-1", 300.0), ("0", 300.0), ("nan", 300.0), ("inf", 300.0), ("bad", 300.0), ("0.001", 5.0)],
+)
+def test_watchdog_interval_is_clamped(monkeypatch, raw, expected):
+    from internal.message_intel import listener_service
+
+    monkeypatch.setenv("MESSAGE_INTEL_LISTENER_WATCHDOG_SECONDS", raw)
+    assert listener_service._listener_watchdog_interval_seconds() == expected
+
+
+def test_heartbeat_write_is_atomic_against_concurrent_reads(monkeypatch):
+    from internal.message_intel import listener_service
+
+    listener_service._listener = None
+    path = listener_service._heartbeat_path()
+    listener_service._touch_listener_heartbeat()
+    writers_done = threading.Event()
+    none_reads = []
+    reads = []
+
+    def _write():
+        for _ in range(1000):
+            listener_service._touch_listener_heartbeat()
+
+    def _read():
+        while not writers_done.is_set():
+            reads.append(1)
+            if listener_service._heartbeat_age_seconds() is None:
+                none_reads.append(1)
+
+    writers = [threading.Thread(target=_write) for _ in range(2)]
+    readers = [threading.Thread(target=_read) for _ in range(2)]
+    for t in readers + writers:
+        t.start()
+    for t in writers:
+        t.join(timeout=30)
+    writers_done.set()
+    for t in readers:
+        t.join(timeout=10)
+    assert len(reads) > 0
+    assert len(none_reads) == 0, f"{len(none_reads)} of {len(reads)} reads saw a torn heartbeat"
+    assert [n for n in os.listdir(os.path.dirname(path)) if n.endswith(".tmp")] == []
+
+
+def test_isolation_teardown_releases_parked_threads_after_failed_assertion(monkeypatch, tmp_path):
+    from internal.message_intel import listener_service
+
+    tracked_release = threading.Event()
+    pause_release = threading.Event()
+    tracked = threading.Thread(target=tracked_release.wait, daemon=True, name="parked-tracked")
+    paused = threading.Thread(target=pause_release.wait, daemon=True, name="parked-paused")
+    body = _isolation_body(monkeypatch, tmp_path)
+    next(body)
+    try:
+        tracked.start()
+        paused.start()
+        _track(tracked, tracked_release)
+        listener_service._test_pause_before_restart = pause_release
+        try:
+            assert False, "simulated failing assertion"
+        except AssertionError:
+            pass
+        with pytest.raises(StopIteration):
+            next(body)
+        tracked.join(timeout=2.0)
+        paused.join(timeout=2.0)
+        assert not tracked.is_alive(), "tracked thread survived teardown"
+        assert not paused.is_alive(), "thread parked on a _test_pause_ event survived teardown"
+    finally:
+        tracked_release.set()
+        pause_release.set()
+
+
+def test_watchdog_survives_restart_and_stops_on_shutdown(monkeypatch):
+    _install_stub_listener(monkeypatch)
+    listener_service = _watchdog_lifecycle_env(monkeypatch)
+    monkeypatch.setenv("MESSAGE_INTEL_LISTENER_WATCHDOG_SECONDS", "60")
+
+    assert listener_service.start_message_intel_listeners() is True
+    before = _live_threads("mi-listener-watchdog")
+    listener_service._start_listener_watchdog()
+    watchdog = [t for t in _live_threads("mi-listener-watchdog") if t not in before][0]
+
+    assert listener_service.restart_message_intel_listeners() is True
+    assert watchdog.is_alive()
+    assert not _wait_until(lambda: not watchdog.is_alive(), timeout=0.3), (
+        "watchdog stopped by the restart"
+    )
+
+    listener_service.stop_message_intel_listeners()
+    assert _wait_until(lambda: not watchdog.is_alive())
