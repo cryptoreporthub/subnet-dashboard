@@ -57,9 +57,9 @@ Follow [`.cursor/rules/ponytail.mdc`](.cursor/rules/ponytail.mdc) ([Ponytail](ht
 
 ### Enforced rules
 
-| Rule | Source of truth |
-|------|-----------------|
-| Claude mention / review model names | `.github/claude-models.json` — workflows resolve `--model` from it; tests assert match and `mention != review` |
+| Rule | Enforced by |
+|---|---|
+| Claude mention / review `--model` values come from `.github/claude-models.json` (mention != review); workflows resolve the model, tests assert the match | `tests/test_claude_models_source.py` (ci-smoke) |
 
 ### Agent coordination
 
