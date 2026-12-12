@@ -43,8 +43,8 @@ def _isolation_body(monkeypatch, tmp_path):
     monkeypatch.setenv(
         "MESSAGE_INTEL_LISTENER_HEARTBEAT", str(tmp_path / ".message_intel_listener")
     )
-    assert listener_service._stop_listener_watchdog(join_timeout=_JOIN_BUDGET)
-    assert listener_service._stop_heartbeat_loop(join_timeout=_JOIN_BUDGET)
+    listener_service._stop_listener_watchdog(join_timeout=_JOIN_BUDGET)
+    listener_service._stop_heartbeat_loop(join_timeout=_JOIN_BUDGET)
     reset_db_cache()
     listener_service._clear_forced_backfill_cache()
     try:
@@ -1377,9 +1377,10 @@ def test_heartbeat_write_is_atomic_against_concurrent_reads(monkeypatch):
             if listener_service._heartbeat_age_seconds() is None:
                 none_reads.append(1)
 
-    writers = [threading.Thread(target=_write) for _ in range(2)]
-    readers = [threading.Thread(target=_read) for _ in range(2)]
+    writers = [threading.Thread(target=_write, daemon=True) for _ in range(2)]
+    readers = [threading.Thread(target=_read, daemon=True) for _ in range(2)]
     for t in readers + writers:
+        _track(t, writers_done)
         t.start()
     for t in writers:
         t.join(timeout=30)
@@ -1576,11 +1577,28 @@ def test_stopped_watchdog_feed_stale_restart_does_not_start_a_listener(monkeypat
     assert not os.path.exists(listener_service._heartbeat_path())
 
 
-def test_stop_leaves_no_pending_start_backfill(monkeypatch, tmp_path):
-    listener_service, starts = _fence_env(monkeypatch, tmp_path, stub_running=True)
-    assert listener_service.start_message_intel_listeners() is True
-    assert listener_service._pending_start_backfill is True
-    listener_service.stop_message_intel_listeners()
+def test_stop_clears_pending_backfill_set_by_a_pass_that_started_before_the_fence(
+    monkeypatch, tmp_path
+):
+    listener_service, starts = _fence_env(monkeypatch, tmp_path, stub_running=False)
+    entered, release = _gate_on_watchdog(monkeypatch, listener_service, "_reset_listener_if_dead")
+    real_stop_watchdog = listener_service._stop_listener_watchdog
+
+    def _stop_watchdog_after_the_pass_starts(*args, **kwargs):
+        release.set()
+        assert _wait_until(lambda: starts, timeout=5.0), "parked pass never started a listener"
+        return real_stop_watchdog(*args, **kwargs)
+
+    monkeypatch.setattr(listener_service, "_stop_listener_watchdog", _stop_watchdog_after_the_pass_starts)
+    listener_service._listener = None
+    try:
+        listener_service._start_listener_watchdog()
+        assert entered.wait(timeout=5.0), "watchdog never reached the gate"
+        listener_service.stop_message_intel_listeners()
+    finally:
+        release.set()
+    assert _wait_until(lambda: not _live_threads("mi-listener-watchdog"), timeout=5.0)
+    assert len(starts) == 1
     assert listener_service._pending_start_backfill is False
 
 

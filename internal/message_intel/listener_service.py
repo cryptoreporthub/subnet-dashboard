@@ -122,7 +122,12 @@ def _touch_listener_heartbeat(stop_event: Optional[Any] = None) -> None:
     fd, tmp = tempfile.mkstemp(dir=directory, prefix=".hb.", suffix=".tmp")
     replaced = False
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        try:
+            fh_ctx = os.fdopen(fd, "w", encoding="utf-8")
+        except BaseException:
+            os.close(fd)
+            raise
+        with fh_ctx as fh:
             json.dump(payload, fh)
             fh.flush()
         os.chmod(tmp, 0o644)
