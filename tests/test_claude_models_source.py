@@ -27,11 +27,14 @@ _JSON_KEY = re.compile(
 _GITHUB_ENV_WRITE = 'echo "CLAUDE_MODEL=$MODEL" >> "$GITHUB_ENV"'
 _ACTION_PREFIX = "anthropics/claude-code-action"
 _RESOLVE_NAME = "Resolve Claude model"
+_ALLOWED_MODELS = frozenset({"sonnet", "haiku", "opus"})
+_ALLOWLIST_CASE = "sonnet|haiku|opus"
 
 
 def load_claude_models() -> dict:
     data = json.loads(MODELS_PATH.read_text())
     assert "mention" in data and "review" in data, data
+    assert set(data.values()) <= _ALLOWED_MODELS, data
     return data
 
 
@@ -75,6 +78,9 @@ def resolved_workflow_model(workflow_path: Path, job: str, key: str) -> str:
     run = resolve.get("run") or ""
     assert _GITHUB_ENV_WRITE in run, (
         f"{workflow_path.name}: resolve step must write CLAUDE_MODEL to GITHUB_ENV"
+    )
+    assert _ALLOWLIST_CASE in run, (
+        f"{workflow_path.name}: resolve step must allowlist {_ALLOWLIST_CASE}"
     )
     keys = _JSON_KEY.findall(run)
     assert keys == [key], (
