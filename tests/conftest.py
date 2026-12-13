@@ -18,6 +18,7 @@ import inspect
 import os
 import shutil
 import tempfile
+import time
 
 import pytest
 
@@ -47,15 +48,63 @@ import internal.simivision.caution_cells as caution_cells
 def _isolate_price_reference_cache():
     """price_reference hardcodes data/price_cache.json and binds it as a default argument."""
     import internal.council.price_reference as price_reference
+    import internal.council.resolver as resolver
 
     old = price_reference.PRICE_CACHE_PATH
     new = os.environ["PRICE_CACHE_PATH"]
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(price_reference, "PRICE_CACHE_PATH", new)
+        # The resolver keeps its own copy and passes it to price_reference as an explicit cache_path.
+        mp.setattr(resolver, "PRICE_CACHE_PATH", new)
         for fn in vars(price_reference).values():
             if inspect.isfunction(fn) and fn.__module__ == price_reference.__name__ and fn.__defaults__ and old in fn.__defaults__:
                 mp.setattr(fn, "__defaults__", tuple(new if d == old else d for d in fn.__defaults__))
         yield
+
+
+@pytest.fixture(scope="session")
+def drain_simivision_refresh():
+    """Wait for the SimiVision background refresh thread to finish; False if it outlives the timeout."""
+    import server as srv
+
+    def _drain(timeout: float = 10.0) -> bool:
+        deadline = time.time() + timeout
+        while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
+            time.sleep(0.02)
+        return not srv._SIMIVISION_BG_REFRESHING
+
+    return _drain
+
+
+@pytest.fixture
+def _private_simivision_cache(monkeypatch, drain_simivision_refresh):
+    """Give a test its own SimiVision cache so stubs never leak into other modules."""
+    import server as srv
+
+    if not drain_simivision_refresh(10):
+        pytest.fail("simivision refresh still running before test setup")
+    monkeypatch.setattr(srv, "_SIMIVISION_CACHE", {"at": 0.0, "payload": None})
+    monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
+    yield
+    assert drain_simivision_refresh(5), "simivision refresh still running at teardown"
+
+
+@pytest.fixture
+def _reset_daily_pick_flight():
+    """Rank-1 coalesce reuses a process-global Future; don't leak hangs across tests."""
+    import server as srv
+
+    srv._DAILY_PICK_FLIGHT = None
+    srv._DAILY_PICK_STASH = {}
+    yield
+    flight = srv._DAILY_PICK_FLIGHT
+    if flight is not None:
+        try:
+            flight.result(timeout=5.0)
+        except Exception:
+            pass
+    srv._DAILY_PICK_FLIGHT = None
+    srv._DAILY_PICK_STASH = {}
 
 
 @pytest.fixture(autouse=True)

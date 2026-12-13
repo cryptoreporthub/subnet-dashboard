@@ -30,7 +30,7 @@ def _redirect_path_defaults(mp, module, old, new):
 
 
 @pytest.fixture(scope="module")
-def _simivision_seed(tmp_path_factory):
+def _simivision_seed(tmp_path_factory, drain_simivision_refresh):
     """One real build per module from local registry rows, network stubbed, every runtime file redirected to a temp path."""
     import internal.council.resolver as resolver
     import internal.council.scenario_memory as scenario_memory
@@ -47,9 +47,7 @@ def _simivision_seed(tmp_path_factory):
     import server as srv
     from internal.subnets.tradable import tradable_subnets
 
-    deadline = time.time() + 10
-    while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
-        time.sleep(0.02)
+    drain_simivision_refresh(10)
     path = str(tmp_path_factory.mktemp("simivision_seed") / "caution_cells_seen.json")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("CAUTION_CELLS_SEEN_PATH", path)
@@ -106,24 +104,15 @@ def _simivision_seed(tmp_path_factory):
 
 
 @pytest.fixture
-def client(_simivision_seed, monkeypatch):
+def client(_simivision_seed, monkeypatch, drain_simivision_refresh, _reset_daily_pick_flight):
     """Warm a private SimiVision cache so /api/simivision does not depend on earlier modules."""
     import server as srv
 
-    deadline = time.time() + 10
-    while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
-        time.sleep(0.02)
-    if srv._SIMIVISION_BG_REFRESHING:
+    if not drain_simivision_refresh(10):
         pytest.fail("simivision refresh still running before test setup")
     monkeypatch.setattr(srv, "_SIMIVISION_CACHE", {"at": time.time(), "payload": copy.deepcopy(_simivision_seed)})
     monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
-    yield TestClient(app)
-    flight = srv._DAILY_PICK_FLIGHT
-    if flight is not None:
-        try:
-            flight.result(timeout=5.0)
-        except Exception:
-            pass
+    return TestClient(app)
 
 
 def test_api_simivision_shape(client):

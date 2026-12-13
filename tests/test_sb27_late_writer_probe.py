@@ -6,49 +6,59 @@ import concurrent.futures
 import threading
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 
 from server import app
-from tests.test_api_handler_timeouts import _private_simivision_cache, _reset_daily_pick_flight  # noqa: F401
-
-_LATE = {}
 
 
-def test_slow_pick_read_serves_stored_pick_without_waiting(monkeypatch):
+def test_shed_pick_read_leaves_no_late_writer_after_teardown(drain_simivision_refresh):
     import server as srv
     from internal.council.daily_pick_engine import _today_str
 
-    monkeypatch.setattr(srv, "PICK_READ_TIMEOUT", 0.05)
-    monkeypatch.setattr(
-        "internal.council.daily_pick_engine._load",
-        lambda _path=None: [{"date": _today_str(), "action": "HOLD", "pick": None}],
-    )
+    assert drain_simivision_refresh(10), "an earlier test left a refresh running"
+    real_cache = srv._SIMIVISION_CACHE
+    real_cache_before = dict(real_cache)
 
-    def _slow_names(payload):
-        time.sleep(0.5)
-        srv._kick_simivision_background_refresh()
-        return payload
+    # The test's own setup and teardown, done inline so the assertions below run after the teardown.
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.setattr(srv, "_SIMIVISION_CACHE", {"at": 0.0, "payload": None})
+        mp.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
+        mp.setattr(srv, "_DAILY_PICK_FLIGHT", None)
+        mp.setattr(srv, "_DAILY_PICK_STASH", {})
+        mp.setattr(srv, "PICK_READ_TIMEOUT", 0.05)
+        mp.setattr(
+            "internal.council.daily_pick_engine._load",
+            lambda _path=None: [{"date": _today_str(), "action": "HOLD", "pick": None}],
+        )
 
-    monkeypatch.setattr("internal.subnet_names.refresh_daily_pick_names", _slow_names)
-    monkeypatch.setattr(srv, "_simivision_build_inner", lambda: {"data": {"top": [], "marker": "late"}})
+        def _slow_names(payload):
+            time.sleep(0.5)
+            srv._kick_simivision_background_refresh()
+            return payload
 
-    started = time.monotonic()
-    resp = TestClient(app).get("/api/daily-pick")
-    elapsed = time.monotonic() - started
+        mp.setattr("internal.subnet_names.refresh_daily_pick_names", _slow_names)
+        mp.setattr(srv, "_simivision_build_inner", lambda: {"data": {"top": [], "marker": "late"}})
 
-    assert resp.status_code == 200
-    assert resp.json()["date"] == _today_str()
-    assert elapsed < 0.4
-    _LATE["flight"] = srv._DAILY_PICK_FLIGHT
+        started = time.monotonic()
+        resp = TestClient(app).get("/api/daily-pick")
+        elapsed = time.monotonic() - started
 
+        # The reader gets today's stored pick right away instead of waiting on the slow hydrate.
+        assert resp.status_code == 200
+        assert resp.json()["date"] == _today_str()
+        assert elapsed < 0.4
 
-def test_shed_read_leaves_no_late_writer_behind():
-    import server as srv
+        flight = srv._DAILY_PICK_FLIGHT
+        assert flight is not None, "the read must have started a hydrate flight"
+        concurrent.futures.wait([flight], timeout=5.0)
+        assert drain_simivision_refresh(5), "the late refresh never finished"
+        # The late writer ran, and it wrote only into the test's private cache.
+        assert srv._SIMIVISION_CACHE["payload"] == {"data": {"top": [], "marker": "late"}}
+    finally:
+        mp.undo()
 
-    flight = _LATE.get("flight")
-    assert flight is not None, "the shedding test must run first"
-    concurrent.futures.wait([flight], timeout=5.0)
-
-    refreshers = [t.name for t in threading.enumerate() if t.name == "simivision-cache-refresh" and t.is_alive()]
-    assert refreshers == []
-    assert srv._SIMIVISION_CACHE == {"at": 0.0, "payload": None}
+    assert [t.name for t in threading.enumerate() if t.name == "simivision-cache-refresh"] == []
+    assert srv._SIMIVISION_CACHE is real_cache
+    assert srv._SIMIVISION_CACHE == real_cache_before

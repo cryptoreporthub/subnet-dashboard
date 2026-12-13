@@ -18,41 +18,7 @@ from internal.letter import routes as letter_routes
 from server import app
 
 
-@pytest.fixture(autouse=True)
-def _private_simivision_cache(monkeypatch):
-    """Give each test its own SimiVision cache so stubs never leak into other modules."""
-    import server as srv
-
-    deadline = time.time() + 10
-    while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
-        time.sleep(0.02)
-    if srv._SIMIVISION_BG_REFRESHING:
-        pytest.fail("simivision refresh still running before test setup")
-    monkeypatch.setattr(srv, "_SIMIVISION_CACHE", {"at": 0.0, "payload": None})
-    monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
-    yield
-    deadline = time.time() + 5
-    while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
-        time.sleep(0.02)
-    assert not srv._SIMIVISION_BG_REFRESHING, "simivision refresh still running at teardown"
-
-
-@pytest.fixture(autouse=True)
-def _reset_daily_pick_flight():
-    """Rank-1 coalesce reuses a process-global Future; don't leak hangs across tests."""
-    import server as srv
-
-    srv._DAILY_PICK_FLIGHT = None
-    srv._DAILY_PICK_STASH = {}
-    yield
-    flight = srv._DAILY_PICK_FLIGHT
-    if flight is not None:
-        try:
-            flight.result(timeout=5.0)
-        except Exception:
-            pass
-    srv._DAILY_PICK_FLIGHT = None
-    srv._DAILY_PICK_STASH = {}
+pytestmark = pytest.mark.usefixtures("_private_simivision_cache", "_reset_daily_pick_flight")
 
 
 def test_api_judges_timeout_returns_degraded(monkeypatch):
