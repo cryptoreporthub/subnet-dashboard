@@ -1,7 +1,6 @@
 """Tests for the live SimiVision engine and server endpoints."""
 
 import copy
-import inspect
 import os
 import time
 
@@ -22,15 +21,8 @@ except ImportError:
     SimiVisionEngine = None  # type: ignore[misc,assignment]
 
 
-def _redirect_path_defaults(mp, module, old, new):
-    """Rebind a path that module functions capture as a default argument at import."""
-    for fn in vars(module).values():
-        if inspect.isfunction(fn) and fn.__module__ == module.__name__ and fn.__defaults__ and old in fn.__defaults__:
-            mp.setattr(fn, "__defaults__", tuple(new if d == old else d for d in fn.__defaults__))
-
-
 @pytest.fixture(scope="module")
-def _simivision_seed(tmp_path_factory, drain_simivision_refresh):
+def _simivision_seed(tmp_path_factory, drain_simivision_refresh, redirect_path_defaults):
     """One real build per module from local registry rows, network stubbed, every runtime file redirected to a temp path."""
     import internal.council.resolver as resolver
     import internal.council.scenario_memory as scenario_memory
@@ -64,7 +56,7 @@ def _simivision_seed(tmp_path_factory, drain_simivision_refresh):
         # argument, env var, literal path). They point at paths that never exist, so every reader takes its
         # empty or tracked-seed default.
         mp.setattr(weights, "SOUL_MAP_PATH", soul_path)
-        _redirect_path_defaults(mp, weights, os.path.join("data", "soul_map.json"), soul_path)
+        redirect_path_defaults(mp, weights, os.path.join("data", "soul_map.json"), soul_path)
         mp.setattr(judge_weights, "SOUL_MAP_PATH", soul_path)
         absent = tmp_path_factory.mktemp("simivision_absent")
         predictions_path = str(absent / "predictions.json")

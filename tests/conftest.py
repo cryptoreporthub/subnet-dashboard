@@ -52,6 +52,12 @@ def _redirect_path_defaults(mp, module, old, new):
             mp.setattr(fn, "__defaults__", tuple(new if d == old else d for d in fn.__defaults__))
 
 
+@pytest.fixture(scope="session")
+def redirect_path_defaults():
+    """Hand the helper to test modules, which must not import conftest."""
+    return _redirect_path_defaults
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_price_reference_cache():
     """price_reference hardcodes data/price_cache.json and binds it as a default argument."""
