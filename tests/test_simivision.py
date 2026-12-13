@@ -47,6 +47,9 @@ def _simivision_seed(tmp_path_factory):
     import server as srv
     from internal.subnets.tradable import tradable_subnets
 
+    deadline = time.time() + 10
+    while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
+        time.sleep(0.02)
     path = str(tmp_path_factory.mktemp("simivision_seed") / "caution_cells_seen.json")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("CAUTION_CELLS_SEEN_PATH", path)
@@ -114,7 +117,13 @@ def client(_simivision_seed, monkeypatch):
         pytest.fail("simivision refresh still running before test setup")
     monkeypatch.setattr(srv, "_SIMIVISION_CACHE", {"at": time.time(), "payload": copy.deepcopy(_simivision_seed)})
     monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
-    return TestClient(app)
+    yield TestClient(app)
+    flight = srv._DAILY_PICK_FLIGHT
+    if flight is not None:
+        try:
+            flight.result(timeout=5.0)
+        except Exception:
+            pass
 
 
 def test_api_simivision_shape(client):

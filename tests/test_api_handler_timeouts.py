@@ -45,6 +45,12 @@ def _reset_daily_pick_flight():
     srv._DAILY_PICK_FLIGHT = None
     srv._DAILY_PICK_STASH = {}
     yield
+    flight = srv._DAILY_PICK_FLIGHT
+    if flight is not None:
+        try:
+            flight.result(timeout=5.0)
+        except Exception:
+            pass
     srv._DAILY_PICK_FLIGHT = None
     srv._DAILY_PICK_STASH = {}
 

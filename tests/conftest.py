@@ -13,9 +13,49 @@ fixture runs — that's fine, because the lru_cache has already been cleared.
 
 from __future__ import annotations
 
+import atexit
+import inspect
+import os
+import shutil
+import tempfile
+
 import pytest
 
+# Late background writers (SimiVision refresh, price-cache normalise) resolve these paths at import,
+# so the scratch copies must exist before any internal module loads.
+_SCRATCH_SEEDS = {
+    "ALERTS_PATH": "alerts.json",
+    "CAUTION_CELLS_SEEN_PATH": "caution_cells_seen.json",
+    "CONVICTION_INDEX_PATH": "conviction_index.json",
+    "PICK_HISTORY_PATH": "pick_history.json",
+    "PRICE_CACHE_PATH": "price_cache.json",
+    "SIGNALS_PATH": "signals.json",
+}
+_SCRATCH_DIR = tempfile.mkdtemp(prefix="pytest_runtime_data_")
+atexit.register(shutil.rmtree, _SCRATCH_DIR, ignore_errors=True)
+_REPO_DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+for _env, _name in _SCRATCH_SEEDS.items():
+    _seed = os.path.join(_REPO_DATA, _name)
+    if os.path.exists(_seed):
+        shutil.copyfile(_seed, os.path.join(_SCRATCH_DIR, _name))
+    os.environ.setdefault(_env, os.path.join(_SCRATCH_DIR, _name))
+
 import internal.simivision.caution_cells as caution_cells
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_price_reference_cache():
+    """price_reference hardcodes data/price_cache.json and binds it as a default argument."""
+    import internal.council.price_reference as price_reference
+
+    old = price_reference.PRICE_CACHE_PATH
+    new = os.environ["PRICE_CACHE_PATH"]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(price_reference, "PRICE_CACHE_PATH", new)
+        for fn in vars(price_reference).values():
+            if inspect.isfunction(fn) and fn.__module__ == price_reference.__name__ and fn.__defaults__ and old in fn.__defaults__:
+                mp.setattr(fn, "__defaults__", tuple(new if d == old else d for d in fn.__defaults__))
+        yield
 
 
 @pytest.fixture(autouse=True)
