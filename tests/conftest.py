@@ -74,36 +74,6 @@ def _isolate_price_reference_cache():
         yield
 
 
-@pytest.fixture(scope="session", autouse=True)
-def _isolate_predictions_ledger():
-    """data/predictions.json is untracked and written through module constants and default arguments.
-
-    Each module binds its own copy, so the constant is patched on every one, and the default
-    arguments that captured it at import are rebound. predictions.json starts absent in the scratch dir.
-    """
-    import internal.calibration.pipeline as pipeline
-    import internal.council.price_reference as price_reference
-    import internal.council.replay as replay
-    import internal.council.resolver as resolver
-    import internal.learning.loop_health as loop_health
-    import internal.learning.predictions_store as predictions_store
-    import internal.learning.pump_lead_recover as pump_lead_recover
-    import internal.learning.pump_lead_train as pump_lead_train
-
-    old = predictions_store.PREDICTIONS_PATH
-    new = os.path.join(_SCRATCH_DIR, "predictions.json")
-    modules = (
-        pipeline, price_reference, replay, resolver, loop_health, predictions_store, pump_lead_recover, pump_lead_train,
-    )
-    with pytest.MonkeyPatch.context() as mp:
-        for module in modules:
-            if hasattr(module, "PREDICTIONS_PATH"):
-                mp.setattr(module, "PREDICTIONS_PATH", new)
-            _redirect_path_defaults(mp, module, old, new)
-        mp.setattr(predictions_store, "PREDICTIONS_LOCK_PATH", new + ".lock")
-        yield
-
-
 @pytest.fixture(scope="session")
 def drain_simivision_refresh():
     """Wait for the SimiVision background refresh thread to finish; False if it outlives the timeout."""

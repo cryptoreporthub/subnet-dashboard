@@ -9,7 +9,8 @@ from server import app
 client = TestClient(app)
 
 
-def test_cockpit_picks_stream_once():
+def test_cockpit_picks_stream_once(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # runtime writers use the relative data/ dir, so keep it out of the repo
     resp = client.get("/api/cockpit/stream?once=1")
     assert resp.status_code == 200
     body = resp.text
@@ -25,7 +26,8 @@ def test_index_has_hour_watch_mount():
     assert 'id="hour-watch-now"' in html
 
 
-def test_hour_pick_has_generated_at():
+def test_hour_pick_has_generated_at(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     resp = client.get("/api/top-pick/hour")
     assert resp.status_code == 200
     picks = resp.json().get("picks") or []
