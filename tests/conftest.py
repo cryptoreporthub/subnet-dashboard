@@ -45,6 +45,13 @@ for _env, _name in _SCRATCH_SEEDS.items():
 import internal.simivision.caution_cells as caution_cells
 
 
+def _redirect_path_defaults(mp, module, old, new):
+    """Rebind a path that module functions capture as a default argument at import."""
+    for fn in vars(module).values():
+        if inspect.isfunction(fn) and fn.__module__ == module.__name__ and fn.__defaults__ and old in fn.__defaults__:
+            mp.setattr(fn, "__defaults__", tuple(new if d == old else d for d in fn.__defaults__))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_price_reference_cache():
     """price_reference hardcodes data/price_cache.json and binds it as a default argument."""
@@ -57,9 +64,37 @@ def _isolate_price_reference_cache():
         mp.setattr(price_reference, "PRICE_CACHE_PATH", new)
         # The resolver keeps its own copy and passes it to price_reference as an explicit cache_path.
         mp.setattr(resolver, "PRICE_CACHE_PATH", new)
-        for fn in vars(price_reference).values():
-            if inspect.isfunction(fn) and fn.__module__ == price_reference.__name__ and fn.__defaults__ and old in fn.__defaults__:
-                mp.setattr(fn, "__defaults__", tuple(new if d == old else d for d in fn.__defaults__))
+        _redirect_path_defaults(mp, price_reference, old, new)
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_predictions_ledger():
+    """data/predictions.json is untracked and written through module constants and default arguments.
+
+    Each module binds its own copy, so the constant is patched on every one, and the default
+    arguments that captured it at import are rebound. predictions.json starts absent in the scratch dir.
+    """
+    import internal.calibration.pipeline as pipeline
+    import internal.council.price_reference as price_reference
+    import internal.council.replay as replay
+    import internal.council.resolver as resolver
+    import internal.learning.loop_health as loop_health
+    import internal.learning.predictions_store as predictions_store
+    import internal.learning.pump_lead_recover as pump_lead_recover
+    import internal.learning.pump_lead_train as pump_lead_train
+
+    old = predictions_store.PREDICTIONS_PATH
+    new = os.path.join(_SCRATCH_DIR, "predictions.json")
+    modules = (
+        pipeline, price_reference, replay, resolver, loop_health, predictions_store, pump_lead_recover, pump_lead_train,
+    )
+    with pytest.MonkeyPatch.context() as mp:
+        for module in modules:
+            if hasattr(module, "PREDICTIONS_PATH"):
+                mp.setattr(module, "PREDICTIONS_PATH", new)
+            _redirect_path_defaults(mp, module, old, new)
+        mp.setattr(predictions_store, "PREDICTIONS_LOCK_PATH", new + ".lock")
         yield
 
 
@@ -78,16 +113,21 @@ def drain_simivision_refresh():
 
 
 @pytest.fixture
-def _private_simivision_cache(monkeypatch, drain_simivision_refresh):
-    """Give a test its own SimiVision cache so stubs never leak into other modules."""
+def _private_simivision_cache(drain_simivision_refresh):
+    """Give a test its own SimiVision cache so stubs never leak into other modules.
+
+    Owns its MonkeyPatch so the real cache comes back when this fixture tears down, after the
+    fixtures it was requested before (such as _reset_daily_pick_flight) have drained.
+    """
     import server as srv
 
     if not drain_simivision_refresh(10):
         pytest.fail("simivision refresh still running before test setup")
-    monkeypatch.setattr(srv, "_SIMIVISION_CACHE", {"at": 0.0, "payload": None})
-    monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
-    yield
-    assert drain_simivision_refresh(5), "simivision refresh still running at teardown"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(srv, "_SIMIVISION_CACHE", {"at": 0.0, "payload": None})
+        mp.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
+        yield
+        assert drain_simivision_refresh(5), "simivision refresh still running at teardown"
 
 
 @pytest.fixture

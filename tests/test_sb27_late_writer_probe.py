@@ -24,10 +24,14 @@ def _probe_after_teardown(drain_simivision_refresh):
     real_cache_before = dict(real_cache)
     seen = {}
     yield seen
-    # Runs after _reset_daily_pick_flight and _private_simivision_cache have torn down. The shared
-    # monkeypatch fixture is undone after this, so check the real cache object by value.
+    # Runs after _reset_daily_pick_flight and _private_simivision_cache have torn down, so the real
+    # cache is back in place.
     assert seen["flight"].done(), "teardown left the hydrate flight running"
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and any(t.name == "simivision-cache-refresh" for t in threading.enumerate()):
+        time.sleep(0.02)
     assert [t.name for t in threading.enumerate() if t.name == "simivision-cache-refresh"] == []
+    assert srv._SIMIVISION_CACHE is real_cache, "the real SimiVision cache was not reinstalled"
     assert real_cache == real_cache_before, "a late writer reached the real SimiVision cache"
 
 
