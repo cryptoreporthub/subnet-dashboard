@@ -46,6 +46,9 @@ def _simivision_seed(tmp_path_factory):
             "_safe_macro_overlay",
             lambda: {"mood": "unavailable", "tailwind": 0.0, "sources": [], "signal_count": 0},
         )
+        # The board prepends a primary-call row (no "recommendation") when a pick exists. The pick
+        # comes from today's daily-pick file or the in-process worker cache, both shared with earlier modules.
+        mp.setattr(srv, "_today_daily_pick_for_board", lambda: None)
         payload = srv._simivision_build_inner()
     assert payload["data"]["top"], "seed must have at least one top row, or canonical_names passes vacuously"
     return payload
