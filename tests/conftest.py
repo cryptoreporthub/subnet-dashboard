@@ -26,6 +26,7 @@ import pytest
 # so the scratch copies must exist before any internal module loads.
 _SCRATCH_SEEDS = {
     "ALERTS_PATH": "alerts.json",
+    "ANALYTICS_TRAIL_CURSOR_PATH": "analytics_trail_cursor.json",
     "CAUTION_CELLS_SEEN_PATH": "caution_cells_seen.json",
     "CONVICTION_INDEX_PATH": "conviction_index.json",
     "PICK_HISTORY_PATH": "pick_history.json",
