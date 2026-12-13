@@ -24,6 +24,7 @@ except ImportError:
 def _simivision_seed(tmp_path_factory):
     """One real build per module from local registry rows, network stubbed, caution-cells state off tracked files."""
     import internal.simivision.caution_cells as caution_cells
+    import internal.simivision.engine as sv_engine
     import internal.subnet_names as subnet_names
     import server as srv
     from internal.subnets.tradable import tradable_subnets
@@ -32,6 +33,13 @@ def _simivision_seed(tmp_path_factory):
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("CAUTION_CELLS_SEEN_PATH", path)
         mp.setattr(caution_cells, "SEEN_PATH", path)
+        # The board persists convictions to the soul map. The engine functions bind their path as a
+        # default argument at import, so the module attribute alone does not redirect them.
+        soul_path = str(tmp_path_factory.mktemp("simivision_soul") / "soul_map.json")
+        mp.setenv("SOUL_MAP_PATH", soul_path)
+        mp.setattr(sv_engine, "SOUL_MAP_PATH", soul_path)
+        for fn in (sv_engine._load_last_convictions, sv_engine._persist_convictions, sv_engine._load_council_decisions):
+            mp.setattr(fn, "__defaults__", (soul_path,))
         mp.setattr(subnet_names, "_remote_registry", lambda: {})
         mp.setattr(subnet_names, "_tmc_display_names", lambda: {})
         # get_registry() falls back to a live feed when config/registry.json is absent.
@@ -51,6 +59,7 @@ def _simivision_seed(tmp_path_factory):
         mp.setattr(srv, "_today_daily_pick_for_board", lambda: None)
         payload = srv._simivision_build_inner()
     assert payload["data"]["top"], "seed must have at least one top row, or canonical_names passes vacuously"
+    assert all("recommendation" in row for row in payload["data"]["top"]), "a primary-call row without recommendation leaked into the seed"
     return payload
 
 
