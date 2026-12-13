@@ -9,8 +9,7 @@ from server import app
 client = TestClient(app)
 
 
-def test_cockpit_picks_stream_once(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)  # runtime writers use the relative data/ dir, so keep it out of the repo
+def test_cockpit_picks_stream_once():
     resp = client.get("/api/cockpit/stream?once=1")
     assert resp.status_code == 200
     body = resp.text
@@ -27,7 +26,10 @@ def test_index_has_hour_watch_mount():
 
 
 def test_hour_pick_has_generated_at(tmp_path, monkeypatch):
-    monkeypatch.chdir(tmp_path)
+    import internal.learning.predictions_store as store
+
+    monkeypatch.setattr(store, "PREDICTIONS_PATH", str(tmp_path / "predictions.json"))
+    monkeypatch.setattr(store, "PREDICTIONS_LOCK_PATH", str(tmp_path / "predictions.json.lock"))
     resp = client.get("/api/top-pick/hour")
     assert resp.status_code == 200
     picks = resp.json().get("picks") or []
