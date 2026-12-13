@@ -1,6 +1,8 @@
 """Tests for the live SimiVision engine and server endpoints."""
 
 import copy
+import inspect
+import os
 import time
 
 import pytest
@@ -20,9 +22,25 @@ except ImportError:
     SimiVisionEngine = None  # type: ignore[misc,assignment]
 
 
+def _redirect_path_defaults(mp, module, old, new):
+    """Rebind a path that module functions capture as a default argument at import."""
+    for fn in vars(module).values():
+        if inspect.isfunction(fn) and fn.__module__ == module.__name__ and fn.__defaults__ and old in fn.__defaults__:
+            mp.setattr(fn, "__defaults__", tuple(new if d == old else d for d in fn.__defaults__))
+
+
 @pytest.fixture(scope="module")
 def _simivision_seed(tmp_path_factory):
-    """One real build per module from local registry rows, network stubbed, caution-cells state off tracked files."""
+    """One real build per module from local registry rows, network stubbed, every runtime file redirected to a temp path."""
+    import internal.council.resolver as resolver
+    import internal.council.scenario_memory as scenario_memory
+    import internal.council.score_snapshots as score_snapshots
+    import internal.council.state_vector as state_vector
+    import internal.council.weights as weights
+    import internal.judges.council_routes as council_routes
+    import internal.judges.weights as judge_weights
+    import internal.learning.predictions_store as predictions_store
+    import internal.pump.constants as pump_constants
     import internal.simivision.caution_cells as caution_cells
     import internal.simivision.engine as sv_engine
     import internal.subnet_names as subnet_names
@@ -40,6 +58,27 @@ def _simivision_seed(tmp_path_factory):
         mp.setattr(sv_engine, "SOUL_MAP_PATH", soul_path)
         for fn in (sv_engine._load_last_convictions, sv_engine._persist_convictions, sv_engine._load_council_decisions):
             mp.setattr(fn, "__defaults__", (soul_path,))
+        # Council scoring also reads the soul map for weights and several runtime files (the price cache is
+        # tracked but rewritten by earlier modules). Each is bound differently (module attribute, default
+        # argument, env var, literal path). They point at paths that never exist, so every reader takes its
+        # empty or tracked-seed default.
+        mp.setattr(weights, "SOUL_MAP_PATH", soul_path)
+        _redirect_path_defaults(mp, weights, os.path.join("data", "soul_map.json"), soul_path)
+        mp.setattr(judge_weights, "SOUL_MAP_PATH", soul_path)
+        absent = tmp_path_factory.mktemp("simivision_absent")
+        predictions_path = str(absent / "predictions.json")
+        mp.setattr(predictions_store, "PREDICTIONS_PATH", predictions_path)
+        mp.setattr(predictions_store, "PREDICTIONS_LOCK_PATH", predictions_path + ".lock")
+        mp.setattr(resolver, "PREDICTIONS_PATH", predictions_path)
+        mp.setattr(state_vector, "_PRICE_CACHE_PATH", str(absent / "price_cache.json"))
+        mp.setattr(score_snapshots, "SCORE_SNAPSHOTS_PATH", str(absent / "score_snapshots.json"))
+        mp.setattr(council_routes, "_JUDGES_CACHE_PATH", str(absent / "judges_cache.json"))
+        mp.setattr(scenario_memory, "SCENARIO_MEMORY_PATH", str(absent / "scenario_memory.json"))
+        mp.setattr(pump_constants, "STATE_PATH", str(absent / "pump_ladder.json"))
+        mp.setattr(subnet_names, "REGISTRY_PATH", str(absent / "registry.json"))
+        mp.setenv("MESSAGE_INTEL_DB", str(absent / "message_intel.db"))
+        # get_registry() and _consensus_map() read config/registry.json and data/soul_map.json by literal path.
+        mp.setattr(srv, "load_data", lambda filename: {})
         mp.setattr(subnet_names, "_remote_registry", lambda: {})
         mp.setattr(subnet_names, "_tmc_display_names", lambda: {})
         # get_registry() falls back to a live feed when config/registry.json is absent.
