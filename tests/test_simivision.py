@@ -39,7 +39,7 @@ def _simivision_seed(tmp_path_factory, drain_simivision_refresh, redirect_path_d
     import server as srv
     from internal.subnets.tradable import tradable_subnets
 
-    drain_simivision_refresh(10)
+    assert drain_simivision_refresh(10), "simivision refresh still running before _simivision_seed"
     path = str(tmp_path_factory.mktemp("simivision_seed") / "caution_cells_seen.json")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("CAUTION_CELLS_SEEN_PATH", path)
