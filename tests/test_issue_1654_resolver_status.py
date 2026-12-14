@@ -40,11 +40,13 @@ def _worker_env(monkeypatch):
         learning_routes, "get_prediction_resolver_scheduler_state", lambda: {"running": True}
     )
     lim = get_limiter()
-    if lim is not None:
-        monkeypatch.setattr(server.app.state, "limiter", lim, raising=False)
+    if lim is not None and hasattr(server.app, "state"):
+        server.app.state.limiter = lim
         lim.reset()
     yield
-    if lim is not None:
+    lim = get_limiter()
+    if lim is not None and hasattr(server.app, "state"):
+        server.app.state.limiter = lim
         lim.reset()
 
 
