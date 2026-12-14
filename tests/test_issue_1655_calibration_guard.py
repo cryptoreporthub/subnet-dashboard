@@ -58,6 +58,8 @@ def _isolated(monkeypatch):
     monkeypatch.setattr(
         learning_routes, "get_prediction_resolver_scheduler_state", lambda: {"running": True}
     )
+    had_limiter = hasattr(server.app.state, "limiter")
+    prior_limiter = server.app.state.limiter if had_limiter else None
     lim = get_limiter()
     if lim is not None:
         server.app.state.limiter = lim
@@ -65,6 +67,10 @@ def _isolated(monkeypatch):
     yield
     if lim is not None:
         lim.reset()
+    if had_limiter:
+        server.app.state.limiter = prior_limiter
+    elif hasattr(server.app.state, "limiter"):
+        del server.app.state.limiter
 
 
 @pytest.fixture
