@@ -16,6 +16,8 @@ import internal.learning.ledger_heal as ledger_heal
 from internal.council import weights
 
 EXPECTED_QUANT_FULL_LEDGER = 1.084
+REQ_1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+REQ_2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
 
 def _row(i, ok):
@@ -49,12 +51,12 @@ def ledger(tmp_path, monkeypatch):
     staged = json.dumps({"predictions": [], "resolved": [_row(100 + i, True) for i in range(15)]}).encode()
     name1, name2 = "pre-epoch-2026-01-01T000000Z-aaaaaaaa.json", "pre-epoch-2026-01-02T000000Z-bbbbbbbb.json"
     (archive / name1).write_bytes(published)
-    (archive / ".staging-req-2.json").write_bytes(staged)
+    (archive / f".staging-{REQ_2}.json").write_bytes(staged)
     (tmp_path / "data" / "predictions.json").write_text(json.dumps({
         "predictions": [], "resolved": [],
         "epoch_history": [
-            {"reset_request_id": "req-1", "archive_name": name1, "archive_sha256": _sha(published)},
-            {"reset_request_id": "req-2", "archive_name": name2, "archive_sha256": _sha(staged)},
+            {"reset_request_id": REQ_1, "archive_name": name1, "archive_sha256": _sha(published)},
+            {"reset_request_id": REQ_2, "archive_name": name2, "archive_sha256": _sha(staged)},
         ],
     }))
     return archive
@@ -178,7 +180,7 @@ def _non_dict_receipt(archive, tmp_path):
 
 
 def _non_list_epoch_history(archive, tmp_path):
-    _edit_ledger(tmp_path, lambda d: d.update(epoch_history={"reset_request_id": "req-2"}))
+    _edit_ledger(tmp_path, lambda d: d.update(epoch_history={"reset_request_id": REQ_2}))
 
 
 def _epoch_history_is(value):
@@ -191,7 +193,7 @@ def _epoch_history_is(value):
 def _symlinked_final(archive, tmp_path):
     decoy = tmp_path / "outside" / "decoy.json"
     decoy.parent.mkdir()
-    decoy.write_bytes((archive / ".staging-req-2.json").read_bytes())
+    decoy.write_bytes((archive / f".staging-{REQ_2}.json").read_bytes())
     (archive / EPOCH_2_NAME).symlink_to(decoy)
 
 
@@ -225,7 +227,7 @@ def test_boot_keeps_weights_when_published_archive_is_unverified(
 
 @pytest.mark.parametrize("run_boot", [_worker_boot, _web_boot])
 def test_boot_rebalances_when_published_archive_matches_its_digest(ledger, tmp_path, monkeypatch, run_boot):
-    (ledger / ".staging-req-2.json").rename(ledger / EPOCH_2_NAME)
+    (ledger / f".staging-{REQ_2}.json").rename(ledger / EPOCH_2_NAME)
     run_boot(monkeypatch)
     assert round(weights.load_weights()["quant"], 3) == EXPECTED_QUANT_FULL_LEDGER
 
@@ -233,7 +235,7 @@ def test_boot_rebalances_when_published_archive_matches_its_digest(ledger, tmp_p
 def test_symlinked_archive_is_reported_unpublished_even_when_target_digest_matches(ledger, tmp_path):
     _symlinked_final(ledger, tmp_path)
     assert ledger_heal.rebalance_blocked_by_unpublished_epochs() is True
-    assert ledger_heal.unpublished_epoch_receipts() == ["req-2"]
+    assert ledger_heal.unpublished_epoch_receipts() == [REQ_2]
 
 
 @pytest.mark.parametrize("value", [None, "", 0, False], ids=["null", "empty-string", "zero", "false"])
@@ -241,6 +243,31 @@ def test_present_but_non_list_epoch_history_is_unpublished(ledger, tmp_path, val
     _epoch_history_is(value)(ledger, tmp_path)
     assert ledger_heal.rebalance_blocked_by_unpublished_epochs() is True
     assert ledger_heal.unpublished_epoch_receipts() == ["<epoch_history is not a list>"]
+
+
+@pytest.mark.parametrize("run_boot", [_worker_boot, _web_boot])
+@pytest.mark.parametrize(
+    "bad_id",
+    ["req-2", REQ_2.upper(), REQ_2.replace("-", "")],
+    ids=["not-a-uuid", "uppercase-uuid", "undashed-uuid"],
+)
+def test_boot_keeps_weights_when_writer_refuses_a_non_canonical_request_id(
+    ledger, tmp_path, monkeypatch, caplog, bad_id, run_boot
+):
+    (ledger / f".staging-{REQ_2}.json").rename(ledger / f".staging-{bad_id}.json")
+    _edit_ledger(tmp_path, lambda d: d["epoch_history"][1].update(reset_request_id=bad_id))
+
+    result = _real_reconcile()
+    assert result["ok"] is False
+    assert [f["error"] for f in result["failures"]] == ["invalid_reset_request_id"]
+    assert not (ledger / EPOCH_2_NAME).exists()
+    assert ledger_heal.unpublished_epoch_receipts() == [bad_id]
+
+    with caplog.at_level(logging.WARNING):
+        run_boot(monkeypatch)
+    assert weights.load_weights()["quant"] == 1.0
+    assert not (tmp_path / "data" / "soul_map.json").exists()
+    assert "rebalance skipped" in caplog.text
 
 
 @pytest.mark.parametrize("run_boot", [_worker_boot, _web_boot])

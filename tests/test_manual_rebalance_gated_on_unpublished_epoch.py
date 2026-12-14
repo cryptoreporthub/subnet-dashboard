@@ -13,6 +13,7 @@ from internal.council import weights
 
 from tests.test_boot_rebalance_gated_on_unpublished_epoch import (  # noqa: F401  (ledger is a fixture)
     EXPECTED_QUANT_FULL_LEDGER,
+    REQ_2,
     ledger,
 )
 
@@ -41,7 +42,7 @@ def test_manual_rebalance_dry_run_still_answers_while_epoch_unpublished(ledger, 
 
 
 def test_manual_rebalance_saves_when_every_receipt_is_published(ledger, client):
-    (ledger / ".staging-req-2.json").rename(ledger / "pre-epoch-2026-01-02T000000Z-bbbbbbbb.json")
+    (ledger / f".staging-{REQ_2}.json").rename(ledger / "pre-epoch-2026-01-02T000000Z-bbbbbbbb.json")
     resp = client.post(URL)
     assert resp.status_code == 200
     assert round(weights.load_weights()["quant"], 3) == EXPECTED_QUANT_FULL_LEDGER
