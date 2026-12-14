@@ -86,8 +86,11 @@ def test_error_dict_returns_500_without_leak(monkeypatch, caplog, path, code, ra
 def test_missing_scheduler_returns_503(monkeypatch, path, code):
     resp = _post(monkeypatch, path, None)
     assert resp.status_code == 503
-    assert resp.json()["status"] == "error"
-    assert resp.json()["error"] == "resolver_scheduler_unavailable"
+    assert resp.json() == {
+        "status": "error",
+        "error": "resolver_scheduler_unavailable",
+        "message": "prediction resolver scheduler is not initialized",
+    }
 
 
 @pytest.mark.parametrize("path,code", _ROUTES, ids=_ROUTE_IDS)
@@ -104,8 +107,9 @@ def test_benign_skip_returns_200(monkeypatch, caplog, path, code, skipped):
 
 
 @pytest.mark.parametrize("path,code", _ROUTES, ids=_ROUTE_IDS)
-def test_unfinished_cycle_skip_returns_500(monkeypatch, path, code):
-    resp = _post(monkeypatch, path, _Scheduler({"ok": False, "skipped": "cycle_abandoned"}))
+@pytest.mark.parametrize("skipped", ["cycle_abandoned", "abandoned_cycle_persist"])
+def test_unfinished_cycle_skip_returns_500(monkeypatch, path, code, skipped):
+    resp = _post(monkeypatch, path, _Scheduler({"ok": False, "skipped": skipped}))
     assert resp.status_code == 500
     assert resp.json() == {"status": "error", "error": code}
 
