@@ -1584,9 +1584,9 @@ _BENIGN_RESOLVER_SKIPS = frozenset(
 
 
 def _cycle_failed(cycle: Any) -> bool:
-    """True when run_once() reports a failure; another run owning the cycle is not one."""
+    """True when run_once() reports a failure or a non-dict; another run owning the cycle is not one."""
     if not isinstance(cycle, dict):
-        return False
+        return True
     if cycle.get("error"):
         return True
     return cycle.get("ok") is False and cycle.get("skipped") not in _BENIGN_RESOLVER_SKIPS
@@ -1617,10 +1617,11 @@ async def api_learning_trigger(request: Request):
         logger.exception("Manual learning trigger resolver cycle failed")
         return JSONResponse(status_code=500, content=public_error("resolver_cycle_failed"))
     if _cycle_failed(cycle):
+        fields = cycle if isinstance(cycle, dict) else {}
         logger.error(
             "Manual learning trigger resolver cycle failed: error=%s skipped=%s",
-            cycle.get("error"),
-            cycle.get("skipped"),
+            fields.get("error"),
+            fields.get("skipped"),
         )
         return JSONResponse(status_code=500, content=public_error("resolver_cycle_failed"))
 
@@ -1648,10 +1649,11 @@ async def api_predictions_resolver_run(request: Request):
         logger.exception("Manual prediction resolver run failed")
         return JSONResponse(status_code=500, content=public_error("resolver_run_failed"))
     if _cycle_failed(result):
+        fields = result if isinstance(result, dict) else {}
         logger.error(
             "Manual prediction resolver run failed: error=%s skipped=%s",
-            result.get("error"),
-            result.get("skipped"),
+            fields.get("error"),
+            fields.get("skipped"),
         )
         return JSONResponse(status_code=500, content=public_error("resolver_run_failed"))
     return {"status": "success", "data": result}

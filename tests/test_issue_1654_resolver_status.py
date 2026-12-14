@@ -55,6 +55,10 @@ def _worker_env(monkeypatch):
             server.app.state.limiter = prior_limiter
         elif hasattr(server.app.state, "limiter"):
             del server.app.state.limiter
+    if had_limiter:
+        assert server.app.state.limiter is prior_limiter
+    else:
+        assert not hasattr(server.app.state, "limiter")
 
 
 def _post(monkeypatch, path, scheduler):
@@ -128,6 +132,15 @@ def test_failed_cycle_without_skip_reason_returns_500(monkeypatch, path, code):
     resp = _post(monkeypatch, path, _Scheduler({"ok": False, "outcome": "refused"}))
     assert resp.status_code == 500
     assert resp.json() == {"status": "error", "error": code}
+
+
+@pytest.mark.parametrize("path,code", _ROUTES, ids=_ROUTE_IDS)
+def test_non_dict_cycle_returns_500(monkeypatch, caplog, path, code):
+    caplog.set_level(logging.ERROR)
+    resp = _post(monkeypatch, path, _Scheduler(None))
+    assert resp.status_code == 500
+    assert resp.json() == {"status": "error", "error": code}
+    assert len(_error_records(caplog)) >= 1
 
 
 @pytest.mark.parametrize("path,code", _ROUTES, ids=_ROUTE_IDS)

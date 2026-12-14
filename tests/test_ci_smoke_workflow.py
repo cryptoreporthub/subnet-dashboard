@@ -15,7 +15,16 @@ def test_ci_smoke_pytest_includes_named_file():
     assert "tests/test_scenario_memory_get_readonly.py" in text
     assert "tests/test_scenario_backfill_tick_and_precedence.py" in text
     assert "tests/test_scenario_ownership_invariants.py" in text
-    assert "tests/test_issue_1654_resolver_status.py" in text
+    smoke_runs = [step.get("run", "") for step in _load()["jobs"]["smoke"]["steps"]]
+    live_words = {
+        word
+        for run in smoke_runs
+        if "pytest" in run
+        for line in run.splitlines()
+        if not line.lstrip().startswith("#")
+        for word in line.split()
+    }
+    assert "tests/test_issue_1654_resolver_status.py" in live_words
 
 
 def _load():
