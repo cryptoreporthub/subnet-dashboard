@@ -39,15 +39,22 @@ def _worker_env(monkeypatch):
     monkeypatch.setattr(
         learning_routes, "get_prediction_resolver_scheduler_state", lambda: {"running": True}
     )
+    has_state = hasattr(server.app, "state")
+    had_limiter = has_state and hasattr(server.app.state, "limiter")
+    prior_limiter = server.app.state.limiter if had_limiter else None
     lim = get_limiter()
-    if lim is not None and hasattr(server.app, "state"):
+    if lim is not None and has_state:
         server.app.state.limiter = lim
         lim.reset()
     yield
     lim = get_limiter()
-    if lim is not None and hasattr(server.app, "state"):
-        server.app.state.limiter = lim
+    if lim is not None and has_state:
         lim.reset()
+    if has_state:
+        if had_limiter:
+            server.app.state.limiter = prior_limiter
+        elif hasattr(server.app.state, "limiter"):
+            del server.app.state.limiter
 
 
 def _post(monkeypatch, path, scheduler):
