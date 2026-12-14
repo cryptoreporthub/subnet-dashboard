@@ -55,7 +55,7 @@
   function renderSellersTable(payload, out) {
     if (!out) return;
     if (payload.error || payload.status === 'error') {
-      out.innerHTML = '<p class="inv-banner">' + esc(payload.error || payload.message || 'Investigation API unavailable.') + '</p>';
+      out.innerHTML = '<p class="inv-banner">Investigation API unavailable.</p>';
       return;
     }
     var rows = payload.sellers || payload.rows || payload.data || [];
@@ -83,7 +83,7 @@
   function renderWalletTable(payload, out) {
     if (!out) return;
     if (payload.error || payload.status === 'error') {
-      out.innerHTML = '<p class="inv-banner">' + esc(payload.error || payload.message || 'Wallet trace unavailable.') + '</p>';
+      out.innerHTML = '<p class="inv-banner">Wallet trace unavailable.</p>';
       return;
     }
     var rows = payload.flow || payload.transfers || payload.rows || [];
@@ -142,7 +142,7 @@
   function renderAskResult(payload, out) {
     if (!out) return;
     if (payload.error || payload.status === 'error') {
-      out.innerHTML = '<p class="inv-banner">' + esc(payload.error || payload.message || 'Ask API unavailable.') + '</p>';
+      out.innerHTML = '<p class="inv-banner">Ask API unavailable.</p>';
       return;
     }
     var answer = payload.answer || payload.summary || payload.report || payload.markdown;
@@ -161,7 +161,7 @@
       .then(function (d) {
         if (!out) return;
         if (d.error || d.status === 'error' || d.status === 'unavailable') {
-          out.innerHTML = '<p class="inv-banner">' + esc(d.message || d.error || 'Owner check unavailable.') + '</p>';
+          out.innerHTML = '<p class="inv-banner">Owner check unavailable.</p>';
           return;
         }
         var matches = d.owner_matches || [];

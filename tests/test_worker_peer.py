@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import httpx
+import pytest
+
 
 def test_worker_peer_split_v2_web_http_alive(monkeypatch):
     monkeypatch.setenv("RUN_MODE", "web")
@@ -69,6 +72,43 @@ def _mock_async_client_factory(calls, handler):
             return handler(calls, url)
 
     return _Client
+
+
+def test_fetch_worker_json_sync_raises_on_4xx_not_success_payload(monkeypatch):
+    import internal.worker_proxy as wp
+
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: ["http://worker.internal:8081"])
+    calls: list[str] = []
+
+    async def _handler(method, url, **kwargs):
+        calls.append(url)
+        return httpx.Response(
+            401,
+            content=b'{"status":"error","error":"unauthorized"}',
+            headers={"content-type": "application/json"},
+            request=httpx.Request("GET", url),
+        )
+
+    def _factory(**_kwargs):
+        class _Client:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_a):
+                return False
+
+            async def get(self, url, headers=None):
+                return await _handler("GET", url)
+
+        return _Client()
+
+    monkeypatch.setattr(wp.httpx, "AsyncClient", _factory)
+    from internal.worker_proxy import fetch_worker_json_sync
+
+    with pytest.raises(httpx.HTTPStatusError) as exc_info:
+        fetch_worker_json_sync("/api/message-intel/status", timeout=2)
+    assert exc_info.value.response.status_code == 401
+    assert len(calls) == 1
 
 
 def test_fetch_worker_json_sync_retries_second_base(monkeypatch):

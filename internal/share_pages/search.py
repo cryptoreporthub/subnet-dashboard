@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import re
 import time
 from typing import Any, Dict, List, Tuple
 
-_SS58_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{40,}$")
+from internal.ss58 import is_valid_ss58
+
 _PREDICTIONS_MEMO: Dict[str, Any] = {"at": 0.0, "data": None}
 _PREDICTIONS_TTL = 60.0
 _SEARCH_MEMO: Dict[Tuple[str, int], Tuple[float, List[Dict[str, Any]]]] = {}
@@ -51,7 +51,7 @@ def global_search(query: str, limit: int = 8) -> List[Dict[str, Any]]:
         n = int(q)
         add({"type": "subnet", "label": f"Subnet SN{n}", "url": f"/subnet/{n}", "hint": "netuid"})
 
-    if _SS58_RE.match(q):
+    if is_valid_ss58(q):
         short = q[:10] + "…" + q[-4:] if len(q) > 16 else q
         add({"type": "wallet", "label": short, "url": f"/wallet/{q}", "hint": "coldkey"})
 

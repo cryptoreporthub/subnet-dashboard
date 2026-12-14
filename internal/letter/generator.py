@@ -7,6 +7,8 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from internal.file_utils import daily_picks_path
+
 DAILY_PICKS_PATH = os.environ.get("DAILY_PICKS_PATH", os.path.join("data", "daily_picks.json"))
 ALERTS_PATH = os.environ.get("ALERTS_PATH", os.path.join("data", "alerts.json"))
 _SKIP_OUTCOMES = frozenset({"duplicate", "expired", "ungradeable"})
@@ -30,7 +32,7 @@ def _utcnow() -> str:
 
 
 def _load_daily_picks(path: Optional[str] = None) -> List[Dict[str, Any]]:
-    path = path or DAILY_PICKS_PATH
+    path = daily_picks_path(path, DAILY_PICKS_PATH)
     try:
         with open(path, "r", encoding="utf-8") as handle:
             data = json.load(handle)

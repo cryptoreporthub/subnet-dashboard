@@ -228,6 +228,7 @@ def test_revoked_cycle_skips_pump_calibration_write(harness, monkeypatch, tmp_pa
 
     monkeypatch.setattr(pump_calibration, "maybe_adapt_after_resolve", _adapt_spy)
     monkeypatch.setattr(resolver, "_skip_council_learning", lambda *_a, **_k: True)
+    monkeypatch.setattr(resolver, "is_pump_desk_claim", lambda *_a, **_k: True)
     monkeypatch.setattr(
         resolver,
         "_finalize_effects",

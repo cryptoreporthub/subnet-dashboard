@@ -5,9 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query
 
-from internal.trace.engine import record_lineage
 from internal.trace.store import get_record, list_records
 from internal.trace.summary import summarize_trace
 
@@ -54,32 +53,3 @@ async def api_trace_detail(trace_id: str):
         logger.warning("trace detail failed: %s", exc)
         return {"status": "error", "record": None, "error": str(exc)}
 
-
-@trace_router.post("/api/trace/record")
-async def api_trace_record(request: Request):
-    """Record a new signal→decision lineage chain."""
-    try:
-        payload = await request.json()
-    except Exception as exc:
-        return {"status": "error", "error": f"Invalid JSON body: {exc}"}
-
-    decision_type = payload.get("decision_type")
-    decision = payload.get("decision")
-    signals = payload.get("signals")
-    if not decision_type or not isinstance(decision, dict):
-        return {"status": "error", "error": "Missing decision_type or decision object"}
-    if not isinstance(signals, list) or not signals:
-        return {"status": "error", "error": "Missing signals array"}
-
-    try:
-        record = record_lineage(
-            decision_type=str(decision_type),
-            decision=decision,
-            signals=signals,
-            subnet=payload.get("subnet"),
-            netuid=payload.get("netuid"),
-        )
-        return {"status": "success", "record": record}
-    except Exception as exc:
-        logger.warning("trace record failed: %s", exc)
-        return {"status": "error", "error": str(exc)}

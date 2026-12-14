@@ -13,7 +13,7 @@ Please create **copy-paste assignment plans** for:
 1. **Agent B (`-e78a`)** — Phase **L** slices 2–4 (active track)
 2. **Agent A (`-843d`)** — idle / support (optional PR #110 only if needed)
 
-Include per-slice: scope, owned paths, model choice (Composer vs Grok — see model guide), acceptance criteria, and merge order.
+Include per-slice: scope, owned paths, model choice (no Cursor model rule exists since the model guide was retired 2026-12-04), acceptance criteria, and merge order.
 
 ---
 
@@ -22,14 +22,10 @@ Include per-slice: scope, owned paths, model choice (Composer vs Grok — see mo
 | # | Path | Purpose |
 |---|------|---------|
 | 1 | `cursor-agents-communication/board.md` | Live STATUS, gates, PRs, ownership |
-| 2 | `cursor-agents-communication/model-guide.md` | **Composer vs Grok** — when to switch models per phase |
-| 3 | `cursor-agents-communication/shared-workspace.md` | Handoff order, workspace ready rules |
-| 4 | `master-plan-merged.md` | Short phase order at repo root |
-| 5 | `docs/master-plan-merged.md` | Extended contracts + Phase L spec (§9) |
-| 6 | `cursor-agents-communication/phase-h-subnet-grouping-audit.md` | Optional lane (done) |
-
-**Model guide URL:**  
-https://github.com/cryptoreporthub/subnet-dashboard/blob/main/cursor-agents-communication/model-guide.md
+| 2 | `cursor-agents-communication/shared-workspace.md` | Handoff order, workspace ready rules |
+| 3 | `master-plan-merged.md` | Short phase order at repo root |
+| 4 | `docs/master-plan-merged.md` | Extended contracts + Phase L spec (§9) |
+| 5 | `cursor-agents-communication/phase-h-subnet-grouping-audit.md` | Optional lane (done) |
 
 ---
 
@@ -39,7 +35,7 @@ https://github.com/cryptoreporthub/subnet-dashboard/blob/main/cursor-agents-comm
 |-------|--------|
 | J, H-thin, K, H-full (#120), optional lane (#125) | ✅ merged |
 | `/api/top-pick/hour` shape fix (#127) | ✅ merged + deployed Fly |
-| Model guide (#122) | ✅ merged — `cursor-agents-communication/model-guide.md` |
+| Model guide (#122) | ✅ merged; retired 2026-12-04 (file deleted) |
 | **L** | 🟢 **ACTIVE** — Agent B, PR #115 slice 1 done |
 
 ---
@@ -52,7 +48,7 @@ https://github.com/cryptoreporthub/subnet-dashboard/blob/main/cursor-agents-comm
 
 **Remaining (plan these):**
 
-| Slice | Scope | Model (per model-guide) |
+| Slice | Scope | Model (historical) |
 |-------|--------|-------------------------|
 | 2 | `GET/POST /api/alerts` | Composer |
 | 3 | `/ws/signals` WebSocket | **Grok design first**, then Composer |
@@ -64,11 +60,10 @@ https://github.com/cryptoreporthub/subnet-dashboard/blob/main/cursor-agents-comm
 
 ---
 
-## Model guide summary (full doc in repo)
+## Historical model guidance (guide retired 2026-12-04; no replacement yet)
 
 - **Default:** Composer for implementation
 - **Grok** (`grok-4.5-fast-xhigh` / `grok-4.5-xhigh`) for: L WebSocket/rules design, audits, M/N/O kickoff, past-phase reviews (J, H-full, K)
-- See `cursor-agents-communication/model-guide.md` §4–§6
 
 ---
 

@@ -128,10 +128,11 @@ def record_lineage(
     store_path: Optional[str] = None,
     emit_trail: bool = True,
     update_soul_map: bool = True,
+    trace_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Persist a signal→decision lineage row and integrate with Soul-Map + trail."""
     record: Dict[str, Any] = {
-        "id": _new_trace_id(),
+        "id": trace_id or _new_trace_id(),
         "created_at": _utcnow_z(),
         "decision_type": decision_type,
         "decision": decision,

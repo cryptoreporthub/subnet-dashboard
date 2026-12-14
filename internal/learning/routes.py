@@ -11,18 +11,24 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from internal.api_errors import public_error
 from internal.rate_limit import limit_or_noop, strict_limit
+from internal.run_mode import require_worker_or_bg_web
 from internal.request_executor import to_thread_timeout as _to_thread_timeout
 
 from datastore.learning_engine import LearningEngine, create_feedback_router
 from internal.council import pick_history, resolver, rotation_tracker, scenario_memory
 from internal.council.watchdog import check_resolver_watchdog
-from internal.council.weights import load_impact_strength, load_weights, load_weights_for_ui
+from internal.council.weights import (
+    ConcurrentWeightUpdate,
+    load_impact_strength,
+    load_weights,
+    load_weights_for_ui,
+)
 from internal.council.resolver_scheduler import (
     get_prediction_resolver_scheduler,
     get_prediction_resolver_scheduler_state,
@@ -37,6 +43,7 @@ from internal.learning.predictions_store import (
 logger = logging.getLogger(__name__)
 
 learning_router = APIRouter(tags=["learning"])
+_WORKER_ONLY = [Depends(require_worker_or_bg_web)]
 learning_router.include_router(create_feedback_router())
 
 LEARNING_HEALTH_TIMEOUT = float(os.environ.get("LEARNING_HEALTH_TIMEOUT_SECONDS", "15"))
@@ -320,7 +327,10 @@ def _learning_snapshot() -> Dict[str, Any]:
         resolved = data.get("resolved") or []
         pending_rows = data.get("predictions") or []
         resolver_stats = resolver._compute_stats(data)
-        weights = load_weights()
+        try:
+            weights = load_weights()
+        except ConcurrentWeightUpdate:
+            weights = None
         engine_stats = {
             "expert_weights": weights,
             "accuracy": resolver_stats.get("accuracy", 0.0),
@@ -656,11 +666,14 @@ def _rotation_summary() -> Dict[str, Any]:
 def _compute_learning_metrics(snap: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     if snap is None:
         snap = _learning_snapshot()
-    stats = snap["engine_stats"]
-    resolver_stats = snap["resolver_stats"]
-    watchdog = snap["watchdog"]
-    trust_banner = snap["trust_banner"]
-    recent = snap["recent"]
+    for key in ("engine_stats", "resolver_stats", "watchdog", "trust_banner", "recent"):
+        if key not in snap:
+            logger.warning("learning metrics snapshot missing key %s", key)
+    stats = snap.get("engine_stats") or {}
+    resolver_stats = snap.get("resolver_stats") or {}
+    watchdog = snap.get("watchdog") or {}
+    trust_banner = snap.get("trust_banner") or {}
+    recent = snap.get("recent") or []
     return {
         "expert_weights": stats.get("expert_weights", {}),
         "judge_weights": snap.get("judge_weights", {}),
@@ -1168,7 +1181,7 @@ async def api_learning_stats():
         return _learning_stats_degraded(source="error")
 
 
-@learning_router.post("/api/learning/rebalance-weights")
+@learning_router.post("/api/learning/rebalance-weights", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_learning_rebalance_weights(
     request: Request,
@@ -1187,11 +1200,11 @@ async def api_learning_rebalance_weights(
         _learning_snapshot_cache["at"] = 0.0
         return {"status": "success", "data": result}
     except Exception as exc:
-        logger.error("rebalance-weights failed: %s", exc)
-        raise HTTPException(status_code=500, detail=public_error(exc, code="rebalance_failed")["error"]) from exc
+        logger.exception("rebalance-weights failed")
+        raise HTTPException(status_code=500, detail=public_error("rebalance_failed")["error"]) from exc
 
 
-@learning_router.post("/api/learning/backfill-expert-attribution")
+@learning_router.post("/api/learning/backfill-expert-attribution", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_backfill_expert_attribution(
     request: Request,
@@ -1208,10 +1221,10 @@ async def api_backfill_expert_attribution(
             _learning_snapshot_cache["at"] = 0.0
         return {"status": "success", "data": result}
     except Exception as exc:
-        logger.error("backfill-expert-attribution failed: %s", exc)
+        logger.exception("backfill-expert-attribution failed")
         raise HTTPException(
             status_code=500,
-            detail=public_error(exc, code="expert_backfill_failed")["error"],
+            detail=public_error("expert_backfill_failed")["error"],
         ) from exc
 
 
@@ -1221,7 +1234,10 @@ async def api_learning_metrics():
         snap = await _to_thread_timeout(
             _learning_snapshot, LEARNING_STATS_TIMEOUT, label="learning-metrics"
         )
-        return _compute_learning_metrics(snap)
+        payload = _compute_learning_metrics(snap)
+        if isinstance(snap, dict) and snap.get("_cold"):
+            return JSONResponse(payload, headers={"Cache-Control": "no-store"})
+        return payload
     except asyncio.TimeoutError:
         degraded = _learning_stats_degraded(source="timeout")
         return {
@@ -1251,22 +1267,28 @@ async def api_predictions():
         return {"predictions": [], "resolved": [], "stats": {}, "error": str(exc)}
 
 
-@learning_router.get("/api/predictions/resolved")
-async def api_predictions_resolved(resolve: bool = Query(default=False)):
-    """Return resolved predictions. Read-only unless ``resolve=true``."""
-    try:
-        if resolve:
-            from internal.subnets.feed import load_pick_subnets
+_RESOLVED_READ_ONLY_FALSE = frozenset({"false", "0", "no", "off", "f", "n", ""})
 
-            subnets = load_pick_subnets()
-            result = resolver.resolve_due_predictions(subnets)
-        else:
-            result = resolver.get_resolved_predictions()
+
+@learning_router.get("/api/predictions/resolved")
+async def api_predictions_resolved(request: Request):
+    """Return resolved predictions (read-only). Use POST /api/predictions/resolver/run to resolve."""
+    for raw in request.query_params.getlist("resolve"):
+        if str(raw).strip().lower() not in _RESOLVED_READ_ONLY_FALSE:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "GET /api/predictions/resolved is read-only; "
+                    "use POST /api/predictions/resolver/run to trigger resolution."
+                ),
+            )
+    try:
+        result = resolver.get_resolved_predictions()
         return {
             "status": "ok",
             "resolved": result.get("resolved", []),
             "stats": result.get("stats", {}),
-            "triggered_resolution": resolve,
+            "triggered_resolution": False,
         }
     except Exception as exc:
         logger.error("Error resolving predictions: %s", exc)
@@ -1547,26 +1569,58 @@ def _ensure_resolver_scheduler():
         if not get_selector_scheduler_state().get("running"):
             start_selector_scheduler(immediate=False)
     except Exception:
-        pass
+        logger.exception("Failed to ensure selector scheduler")
     return scheduler
 
 
-@learning_router.post("/api/learning/trigger")
+# Skips where another run owns the cycle or the ledger: not a failure. Keep in step with the
+# skip reasons run_once() emits. persist_skipped is set by _apply_persist_honesty when
+# another owner holds the ledger (skipped_not_owner).
+_BENIGN_RESOLVER_SKIPS = frozenset(
+    {"cycle_in_flight", "previous_cycle_inflight", "heavy_job_busy", "persist_skipped"}
+)
+
+
+def _cycle_failed(cycle: Any) -> bool:
+    """True when run_once() reports a failure or a non-dict; another run owning the cycle is not one."""
+    if not isinstance(cycle, dict):
+        return True
+    if cycle.get("error"):
+        return True
+    return cycle.get("ok") is False and cycle.get("skipped") not in _BENIGN_RESOLVER_SKIPS
+
+
+def _resolver_unavailable() -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "status": "error",
+            "error": "resolver_scheduler_unavailable",
+            "message": "prediction resolver scheduler is not initialized",
+        },
+    )
+
+
+@learning_router.post("/api/learning/trigger", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_learning_trigger(request: Request):
     """Manually run a prediction-resolution cycle and return scheduler state."""
-    if not _resolver_allowed_on_this_process():
-        raise HTTPException(
-            status_code=503,
-            detail="prediction resolver runs on background worker only (BACKGROUND_ON_WEB=off)",
-        )
     scheduler = _ensure_resolver_scheduler()
-    cycle: Dict[str, Any] = {}
-    if scheduler is not None:
-        try:
-            cycle = scheduler.run_once()
-        except Exception as exc:
-            cycle = {"ok": False, **public_error(exc, code="resolver_cycle_failed")}
+    if scheduler is None:
+        return _resolver_unavailable()
+    try:
+        cycle = scheduler.run_once()
+    except Exception:
+        logger.exception("Manual learning trigger resolver cycle failed")
+        return JSONResponse(status_code=500, content=public_error("resolver_cycle_failed"))
+    if _cycle_failed(cycle):
+        fields = cycle if isinstance(cycle, dict) else {}
+        logger.error(
+            "Manual learning trigger resolver cycle failed: error=%s skipped=%s",
+            fields.get("error"),
+            fields.get("skipped"),
+        )
+        return JSONResponse(status_code=500, content=public_error("resolver_cycle_failed"))
 
     return {
         "status": "success",
@@ -1578,30 +1632,30 @@ async def api_learning_trigger(request: Request):
     }
 
 
-@learning_router.post("/api/predictions/resolver/run")
+@learning_router.post("/api/predictions/resolver/run", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_predictions_resolver_run(request: Request):
     """Trigger a single prediction-resolution cycle on demand."""
-    if not _resolver_allowed_on_this_process():
-        raise HTTPException(
-            status_code=503,
-            detail="prediction resolver runs on background worker only (BACKGROUND_ON_WEB=off)",
-        )
     scheduler = _ensure_resolver_scheduler()
     if scheduler is None:
-        return {
-            "status": "error",
-            "message": "prediction resolver scheduler is not initialized",
-        }
+        return _resolver_unavailable()
     try:
         result = scheduler.run_once()
-        return {"status": "success", "data": result}
-    except Exception as exc:
-        logger.warning("Manual prediction resolver run failed: %s", exc)
-        return {"status": "error", **public_error(exc, code="resolver_run_failed")}
+    except Exception:
+        logger.exception("Manual prediction resolver run failed")
+        return JSONResponse(status_code=500, content=public_error("resolver_run_failed"))
+    if _cycle_failed(result):
+        fields = result if isinstance(result, dict) else {}
+        logger.error(
+            "Manual prediction resolver run failed: error=%s skipped=%s",
+            fields.get("error"),
+            fields.get("skipped"),
+        )
+        return JSONResponse(status_code=500, content=public_error("resolver_run_failed"))
+    return {"status": "success", "data": result}
 
 
-@learning_router.post("/api/learning/pump-lead/recover")
+@learning_router.post("/api/learning/pump-lead/recover", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_pump_lead_recover(request: Request, dry_run: bool = False, hydrate: bool = True):
     """Candle-grade overdue pump_lead backlog (quality filter; no late live prices).
@@ -1616,9 +1670,9 @@ async def api_pump_lead_recover(request: Request, dry_run: bool = False, hydrate
             dry_run=bool(dry_run), hydrate=bool(hydrate)
         )
         return {"status": "success" if summary.get("ok") is True else "degraded", "data": summary}
-    except Exception as exc:
-        logger.warning("pump_lead recover failed: %s", exc)
-        return {"status": "error", **public_error(exc, code="pump_lead_recover_failed")}
+    except Exception:
+        logger.exception("pump_lead recover failed")
+        return public_error("pump_lead_recover_failed")
 
 
 @learning_router.get("/api/learning/pump-lead/train-status")
@@ -1639,7 +1693,7 @@ async def api_pump_lead_train_status():
         return {"status": "error", "message": str(exc)}
 
 
-@learning_router.post("/api/learning/pump-lead/train")
+@learning_router.post("/api/learning/pump-lead/train", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_pump_lead_train(request: Request, dry_run: bool = True):
     """Export train matrix; fit XGBoost stub only when n>=50 and package present.
@@ -1651,18 +1705,15 @@ async def api_pump_lead_train(request: Request, dry_run: bool = True):
 
         summary = train_offline(dry_run=bool(dry_run))
         return {"status": "success", "data": summary}
-    except Exception as exc:
-        logger.warning("pump_lead train failed: %s", exc)
-        return {"status": "error", **public_error(exc, code="pump_lead_train_failed")}
+    except Exception:
+        logger.exception("pump_lead train failed")
+        return public_error("pump_lead_train_failed")
 
 
 @learning_router.get("/api/scenario-memory")
 async def api_scenario_memory():
     """Return the full regime-aware scenario memory snapshot."""
     try:
-        from internal.learning.scenario_outcomes import backfill_scenario_outcomes_from_predictions
-
-        backfill_scenario_outcomes_from_predictions()
         return {"status": "ok", **scenario_memory.get_memory_snapshot()}
     except Exception as exc:
         logger.error("Error fetching scenario memory: %s", exc)
@@ -1676,7 +1727,7 @@ async def api_scenario_memory():
         }
 
 
-@learning_router.post("/api/scenario-memory")
+@learning_router.post("/api/scenario-memory", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_scenario_memory_add(request: Request):
     """Record a new regime-aware scenario into persistent memory."""
@@ -1824,28 +1875,6 @@ async def api_weights():
     except Exception as exc:
         logger.warning("api_weights failed: %s", exc)
         return {"status": "error", "error": str(exc)}
-
-
-@learning_router.get("/api/resolve-predictions")
-async def api_resolve_predictions():
-    """Trigger prediction resolution for any due predictions."""
-    try:
-        weights_before = load_weights()
-        subnets = _subnets_for_tracker()
-        result = resolver.resolve_due_predictions(subnets)
-        return {
-            "status": "success",
-            "data": result,
-            "expert_weights_before": weights_before,
-            "expert_weights": load_weights(),
-        }
-    except Exception as exc:
-        logger.warning("resolve_due_predictions failed: %s", exc)
-        return {
-            "status": "stub",
-            "data": {"resolved_now": [], "resolved": [], "pending": [], "stats": {}},
-            "error": str(exc),
-        }
 
 
 @learning_router.get("/api/rotation-tokens")

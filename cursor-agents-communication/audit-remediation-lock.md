@@ -17,7 +17,7 @@
 | Item | Status |
 |------|--------|
 | `WRITE_API_TOKEN` bearer guard on critical mutating routes | **DONE** (#555) |
-| `GET /api/predictions/resolved?resolve=true` gated when token set | **DONE** (#555) |
+| GET resolution triggers removed; use `POST /api/predictions/resolver/run` (#1634) | **DONE** |
 | HTTPS-only webhook subscribe + private IP block | **DONE** (#555) |
 | `.gitignore` `.env` + `*.session` | **DONE** (#555) |
 | CSP report-only + HSTS + nosniff | **DONE** (#556) |

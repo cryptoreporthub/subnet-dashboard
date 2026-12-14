@@ -3,7 +3,7 @@
 **Status:** APPROVED 2026-07-15 · Agents: A (`-843d`), B (`-e78a`)
 **Models:** Composer **2.5** (default build) · Cursor Grok **slow + medium** default (escalate to **high** only if medium fails or is unsatisfactory)
 **Repo:** cryptoreporthub/subnet-dashboard — single FastAPI foundation (`server.py`)
-**Read first (git):** `board.md`, `STATUS.md`, `model-guide.md`, `master-plan-merged.md`, `docs/sciweave-answers-phase-j.md`, `concurrent-protocol.md`
+**Read first (git):** `board.md`, `STATUS.md`, `master-plan-merged.md`, `docs/sciweave-answers-phase-j.md`, `concurrent-protocol.md`
 
 ## 0. Why these phases
 From the 07-11 audit and the user's "what's next" list: council signals (Oracle/Echo/Pulse) sit at ~45.5% win rate (barely above random); scenario-memory outcomes are blank; alerts, backtests, and exportable reports don't exist; the app still runs on `fly.dev`. **N** fixes signal quality + closes the feedback loop. **O** ships alerts, reports, a backtest view, and launch-readiness.
@@ -125,7 +125,7 @@ Both agents run **one** shared design pass to lock N + O architecture and emit a
 ### Agent A
 ```
 You are Agent A (`-843d`) on cryptoreporthub/subnet-dashboard (single FastAPI foundation: server.py).
-Read first (git): cursor-agents-communication/gameplan-N-O.md, board.md, STATUS.md, model-guide.md, master-plan-merged.md, docs/sciweave-answers-phase-j.md.
+Read first (git): cursor-agents-communication/gameplan-N-O.md, board.md, STATUS.md, master-plan-merged.md, docs/sciweave-answers-phase-j.md.
 
 MODELS: Default build = Composer 2.5. GROK: every Grok call = slow + medium first. Escalate to high ONLY when medium fails or is unsatisfactory (N3 hot-path is a usual escalate candidate). Prefer Task subagent over switching the whole run.
 STEP 0: DONE — read `cursor-agents-communication/phase-n-o-step0-spec.md` (binding). Start building now.
@@ -146,7 +146,7 @@ VERIFY: pytest (your phase + contract); mypy --strict best-effort. Update board.
 ### Agent B
 ```
 You are Agent B (`-e78a`) on cryptoreporthub/subnet-dashboard (single FastAPI foundation: server.py).
-Read first (git): cursor-agents-communication/gameplan-N-O.md, board.md, STATUS.md, model-guide.md, master-plan-merged.md, docs/sciweave-answers-phase-j.md.
+Read first (git): cursor-agents-communication/gameplan-N-O.md, board.md, STATUS.md, master-plan-merged.md, docs/sciweave-answers-phase-j.md.
 
 MODELS: Default build = Composer 2.5. GROK: every Grok call = slow + medium first. Escalate to high ONLY when medium fails or is unsatisfactory (N1 grader root-cause is a usual escalate candidate). Prefer Task subagent over switching the whole run.
 STEP 0: DONE — read `cursor-agents-communication/phase-n-o-step0-spec.md` (binding). Start building now. Order: N4 → N1 → O2 → O3.

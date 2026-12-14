@@ -15,6 +15,7 @@ uvicorn imports server:app, and by the dedicated worker lifespan.
 
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import threading
@@ -29,6 +30,7 @@ _LAST_GOOD = {"at": 0.0, "data": None, "cold": True}
 _TTL = 30.0  # matches _LEARNING_SNAPSHOT_TTL in routes.py
 
 _COLD_FALLBACK = {
+    "_cold": True,
     "engine_stats": {
         "expert_weights": {},
         "accuracy": 0.0,
@@ -52,6 +54,10 @@ _COLD_FALLBACK = {
     "expert_graded_counts": {},
     "trust_banner": {},
     "watchdog": {},
+    "recent": [],
+    "scenario": None,
+    "resolver_state": None,
+    "loop_learned": None,
 }
 
 
@@ -63,16 +69,16 @@ def _patched():
     if _BUILDING.is_set():
         if not _LAST_GOOD.get("cold") and isinstance(lg, dict):
             return lg
-        return _COLD_FALLBACK
+        return copy.deepcopy(_COLD_FALLBACK)
     if not _LOCK.acquire(blocking=False):
         if not _LAST_GOOD.get("cold") and isinstance(lg, dict):
             return lg
-        return _COLD_FALLBACK
+        return copy.deepcopy(_COLD_FALLBACK)
     try:
         if _BUILDING.is_set():
             if not _LAST_GOOD.get("cold") and isinstance(lg, dict):
                 return lg
-            return _COLD_FALLBACK
+            return copy.deepcopy(_COLD_FALLBACK)
         _BUILDING.set()
         try:
             data = _ORIG()

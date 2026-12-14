@@ -32,3 +32,27 @@ def test_api_cache_policy_unchanged():
         response = client.get("/api/registry")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "public, max-age=30"
+
+
+def test_cors_middleware_does_not_public_cache_non_2xx():
+    import asyncio
+
+    from fastapi import Request
+    from starlette.responses import JSONResponse
+
+    from server import add_cors_headers
+
+    async def _call_next(_request):
+        return JSONResponse({}, status_code=429)
+
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/registry",
+        "headers": [],
+        "query_string": b"",
+        "client": ("127.0.0.1", 12345),
+    }
+    response = asyncio.run(add_cors_headers(Request(scope), _call_next))
+    assert response.status_code == 429
+    assert response.headers.get("cache-control") is None

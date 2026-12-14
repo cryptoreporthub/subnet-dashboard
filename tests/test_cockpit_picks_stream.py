@@ -25,7 +25,13 @@ def test_index_has_hour_watch_mount():
     assert 'id="hour-watch-now"' in html
 
 
-def test_hour_pick_has_generated_at():
+def test_hour_pick_has_generated_at(tmp_path, monkeypatch):
+    import internal.learning.predictions_store as store
+
+    monkeypatch.setattr(store, "PREDICTIONS_PATH", str(tmp_path / "predictions.json"))
+    monkeypatch.setattr(store, "PREDICTIONS_LOCK_PATH", str(tmp_path / "predictions.json.lock"))
+    # A build that outlives the handler timeout would write after the patches are undone.
+    monkeypatch.setattr("server.PICK_HANDLER_TIMEOUT", 120.0)
     resp = client.get("/api/top-pick/hour")
     assert resp.status_code == 200
     picks = resp.json().get("picks") or []

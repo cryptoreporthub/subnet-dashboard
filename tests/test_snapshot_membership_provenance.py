@@ -251,6 +251,8 @@ def test_complete_build_carries_exactly_the_six_provenance_fields(tmp_path, monk
         "membership_resolved_at",
         "weights_digest",
         "input_digest",
+        "scoring_weights_canon",
+        "tradable_rows_canon",
     }
     assert prov["membership_generation"] == generation
     assert prov["membership_block_hash"] == "0x" + "cd" * 32

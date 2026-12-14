@@ -4,7 +4,16 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from internal.council.hourly_pick import clear_hourly_pick_cache, select_hourly_pick
+
+
+@pytest.fixture(autouse=True)
+def _clear_pick_cache_around_test():
+    clear_hourly_pick_cache()
+    yield
+    clear_hourly_pick_cache()
 
 
 def _subnet(netuid: int, name: str = "Test") -> dict:
@@ -18,7 +27,6 @@ def _subnet(netuid: int, name: str = "Test") -> dict:
 
 
 def test_select_hourly_pick_caches_within_ttl(monkeypatch):
-    clear_hourly_pick_cache()
     calls = {"n": 0}
 
     def hour(sn, ctx):
@@ -41,7 +49,7 @@ def test_select_hourly_pick_caches_within_ttl(monkeypatch):
     )
     monkeypatch.setattr(
         "internal.council.hourly_pick.attach_council_prediction",
-        lambda *args, **kwargs: None,
+        lambda *args, **kwargs: {},
     )
     monkeypatch.setattr(
         "internal.council.hourly_pick.unpack_score_learning_fields",
@@ -64,7 +72,6 @@ def test_select_hourly_pick_caches_within_ttl(monkeypatch):
 
 
 def test_select_hourly_pick_cache_invalidates_on_universe_change(monkeypatch):
-    clear_hourly_pick_cache()
     hour = MagicMock(
         side_effect=lambda sn, ctx: {
             "total_score": float(sn["netuid"]),
@@ -84,7 +91,7 @@ def test_select_hourly_pick_cache_invalidates_on_universe_change(monkeypatch):
     )
     monkeypatch.setattr(
         "internal.council.hourly_pick.attach_council_prediction",
-        lambda *args, **kwargs: None,
+        lambda *args, **kwargs: {},
     )
     monkeypatch.setattr(
         "internal.council.hourly_pick.unpack_score_learning_fields",

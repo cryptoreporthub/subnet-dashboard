@@ -62,7 +62,8 @@ def load_calibration(path: Optional[str] = None) -> Dict[str, Any]:
         {
             k: v
             for k, v in data.items()
-            if k in out or k in ("adapted_at", "adapted_from_n", "version")
+            if k in out
+            or k in ("adapted_at", "adapted_from_n", "version", "online_updates", "last_online_update_at")
         }
     )
     if isinstance(data.get("phase_entry"), dict):
@@ -153,13 +154,22 @@ def maybe_adapt_after_resolve(
     n = int(early.get("n") or 0)
     rate = early.get("hit_rate")
     cal = load_calibration()
+    online_updated = False
     if prediction is not None:
         cal = _online_update_blend_weights(cal, prediction)
-        save_calibration(cal)
+        online_updated = True
         if n < int(min_sample):
+            save_calibration(cal)
             return cal
-    if n < int(min_sample) or rate is None:
+
+    def _hold() -> None:
+        # Save the online update only once nothing after it can raise, so a retry never re-applies it.
+        if online_updated:
+            save_calibration(cal)
         return None
+
+    if n < int(min_sample) or rate is None:
+        return _hold()
     evaluation = pump_lead_train.build_pump_evaluation()
     try:
         pump_lead_train.persist_pump_evaluation(evaluation)
@@ -170,7 +180,7 @@ def maybe_adapt_after_resolve(
             "pump calibration held: evaluation status=%s",
             evaluation.get("status"),
         )
-        return None
+        return _hold()
     same_population = (
         cal.get("adapted_from_ledger") == evidence.get("ledger")
         and cal.get("adapted_from_population") == evidence.get("population")
@@ -179,7 +189,7 @@ def maybe_adapt_after_resolve(
     if same_population and int(cal.get("adapted_from_n") or 0) >= n and cal.get("adapted_at"):
         # Already adapted for this exact sample population — wait for more grades.
         if n - int(cal.get("adapted_from_n") or 0) < 5:
-            return None
+            return _hold()
 
     buy = float(cal.get("lead_buy_ratio_min") or 0.55)
     vol = float(cal.get("lead_volume_intensity_min") or 0.22)
@@ -198,7 +208,7 @@ def maybe_adapt_after_resolve(
         stir = max(0.15, stir - 0.01)
         accum = max(0.35, accum - 0.01)
     else:
-        return None  # mid band — leave knobs alone
+        return _hold()  # mid band — leave knobs alone
 
     old_version = int(cal.get("version") or 1)
     history = cal.get("calibration_history")

@@ -25,6 +25,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
+from internal.council.grading import is_pump_desk_claim
 from internal.file_utils import safe_write_json
 
 logger = logging.getLogger(__name__)
@@ -105,6 +106,35 @@ def _ledger_effect_state(key, effect) -> str:
                 return "pending"
             return "absent"
     return "absent"
+
+
+def _ledger_effects(key) -> Optional[Dict[str, Any]]:
+    """The marker the ledger holds for a row, or None when the ledger has no such row or marker."""
+    from internal.learning.predictions_store import load_predictions, _row_key
+
+    data = load_predictions(fail_closed=True)
+    for row in _both_buckets(data):
+        if isinstance(row, dict) and _row_key(row) == key:
+            effects = row.get("learning_effects")
+            return deepcopy(effects) if isinstance(effects, dict) else None
+    return None
+
+
+def adopt_ledger_effects(row: Dict[str, Any], fresh: Optional[Dict[str, Any]]) -> None:
+    """Replace the row's in-memory marker with the ledger's, under the apply lock.
+
+    A sweep or flush may have marked a sub-effect indeterminate since this row was loaded. An
+    in-memory mark whose ledger write failed is memory-only, so it is kept. A row the ledger
+    does not hold (an inline row, not persisted yet) keeps its own marker.
+    """
+    if not fresh:
+        return
+    memory = row.get("learning_effects")
+    settled = fresh.get("done") or []
+    kept = [n for n in (memory.get("indeterminate") or []) if n not in settled] if isinstance(memory, dict) else []
+    merged = deepcopy(fresh)
+    merged["indeterminate"] = list(dict.fromkeys(list(fresh.get("indeterminate") or []) + kept))
+    row["learning_effects"] = merged
 
 
 class LearningEffectReceiptsUnreadable(Exception):
@@ -229,7 +259,8 @@ def _pending_list(row: Dict[str, Any]) -> List[str]:
     from internal.council import resolver
 
     if resolver._skip_council_learning(row):
-        return list(_SKIP_EFFECTS)
+        # Only a pump desk claim calibrates the pump. A HOLD shadow only finalizes.
+        return list(_SKIP_EFFECTS) if is_pump_desk_claim(row) else ["finalize"]
     return list(_NORMAL_EFFECTS)
 
 
@@ -239,20 +270,27 @@ def _stamp_learning_effects_pending(
     extras: Optional[Dict[str, Any]] = None,
 ) -> None:
     existing = row.get("learning_effects")
-    if isinstance(existing, dict) and existing.get("pending"):
-        return
+    # Every call is a new grade cycle: a prior cycle's pending, indeterminate and flags do not carry.
+    # A same-cycle caller that must keep an indeterminate sub-effect passes it in ``extras``.
+    raw_pending = list(names) if names is not None else _pending_list(row)
+    # done is monotonic: it never shrinks, and a name already in it is never re-pended.
     done = list((existing or {}).get("done") or []) if isinstance(existing, dict) else []
-    # New grade cycle: do not carry a prior outcome's indeterminate list.
-    pending = list(names) if names is not None else _pending_list(row)
+    pending = [name for name in raw_pending if name not in done]
     row["learning_effects"] = {"pending": pending, "done": done, "indeterminate": [], **(extras or {})}
 
 
 stamp_learning_effects_pending = _stamp_learning_effects_pending
 
 
+def _both_buckets(data: Dict[str, Any]) -> List[Any]:
+    """Rows of the pending and resolved buckets. A marker can sit in either."""
+    return list(data.get("predictions") or []) + list(data.get("resolved") or [])
+
+
 def move_effects_on_ledger(
     pairs: List[Tuple[Tuple[Any, ...], str]],
     warnings: Optional[Dict[Tuple[Any, ...], List[str]]] = None,
+    caller: str = "resolver",
 ) -> None:
     """Mark (row_key, effect) pairs done in one ledger write. Their receipts already exist.
 
@@ -273,21 +311,37 @@ def move_effects_on_ledger(
         wanted.setdefault(key, []).append(effect)
     before = load_predictions(fail_closed=True)
     after = deepcopy(before)
-    for candidate in after.get("resolved") or []:
-        if not isinstance(candidate, dict):
-            continue
-        key = _row_key(candidate)
-        if warnings and warnings.get(key):
-            candidate["side_effect_warnings"] = list(warnings[key])
-        effects = candidate.get("learning_effects")
-        names = wanted.get(key)
-        if not names or not isinstance(effects, dict):
-            continue
-        effects["pending"] = [n for n in (effects.get("pending") or []) if n not in names]
-        effects["indeterminate"] = [n for n in (effects.get("indeterminate") or []) if n not in names]
-        done = list(effects.get("done") or [])
-        effects["done"] = done + [n for n in names if n not in done]
-    result = merge_ledger_changes(before, after, caller="resolver", trigger="learning_effect_receipt")
+    wanted_keys = set(wanted) | set(warnings or {})
+    matched: set = set()
+    for bucket in ("predictions", "resolved"):
+        for candidate in after.get(bucket) or []:
+            if not isinstance(candidate, dict):
+                continue
+            key = _row_key(candidate)
+            effects = candidate.get("learning_effects")
+            names = wanted.get(key)
+            # A row that must take an effect stamp counts as found only if it can hold one.
+            if key in wanted_keys and (not names or isinstance(effects, dict)):
+                matched.add(key)
+            if warnings and key in warnings:
+                if warnings[key]:
+                    candidate["side_effect_warnings"] = list(warnings[key])
+                else:
+                    candidate.pop("side_effect_warnings", None)
+            if not names or not isinstance(effects, dict):
+                continue
+            effects["pending"] = [n for n in (effects.get("pending") or []) if n not in names]
+            effects["indeterminate"] = [n for n in (effects.get("indeterminate") or []) if n not in names]
+            done = list(effects.get("done") or [])
+            effects["done"] = done + [n for n in names if n not in done]
+    if wanted_keys - matched:
+        # Fail closed: a key the ledger no longer holds would otherwise stay pending silently.
+        raise RuntimeError(f"learning effect ledger stamp found no row for {sorted(map(str, wanted_keys - matched))}")
+    from internal.council.resolver import _compute_stats
+
+    result = merge_ledger_changes(
+        before, after, caller=caller, trigger="learning_effect_receipt", stats_fn=_compute_stats,
+    )
     if result.outcome is not PersistOutcome.APPLIED:
         reason = result.reason.value if result.reason is not None else str(result.outcome)
         raise RuntimeError(f"learning effect ledger stamp not applied: {reason}")
@@ -318,7 +372,9 @@ def _move_effect_on_ledger(
         if target is not None:
             break
     if target is None:
-        return
+        # Fail closed: the receipt is written, so a silent return would leave the marker pending.
+        # Unlike _mark_effect_indeterminate, every caller here holds a row loaded from the ledger.
+        raise RuntimeError(f"learning effect ledger stamp found no row for {key}")
     if warnings is not None:
         # A replayed finalize reports its own warnings. Replace what an earlier run stamped.
         if warnings:
@@ -334,24 +390,24 @@ def _move_effect_on_ledger(
     effects["pending"] = pending
     effects["done"] = done
     effects["indeterminate"] = indeterminate
+    from internal.council.resolver import _compute_stats
     from internal.learning.predictions_store import PersistOutcome
 
-    result = merge_ledger_changes(before, after, caller="expired_recovery", trigger="learning_effect_receipt")
+    result = merge_ledger_changes(
+        before, after, caller="expired_recovery", trigger="learning_effect_receipt", stats_fn=_compute_stats,
+    )
     if result.outcome is not PersistOutcome.APPLIED:
         reason = result.reason.value if result.reason is not None else str(result.outcome)
         raise RuntimeError(f"learning effect ledger stamp not applied: {reason}")
     committed = set(result.committed_keys or ())
     if committed and key not in committed:
         raise RuntimeError("learning effect ledger stamp did not include the row key")
-    row["learning_effects"] = {
-        "pending": list(pending),
-        "done": list(done),
-        "indeterminate": list(indeterminate),
-    }
+    adopt_ledger_effects(row, effects)
 
 
-def _mark_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
+def _mark_effect_indeterminate(row: Dict[str, Any], effect: str, *, allow_missing: bool = False) -> None:
     from internal.learning.predictions_store import load_predictions, merge_ledger_changes, _row_key, PersistOutcome
+    from internal.council.resolver import _compute_stats
 
     key = _row_key(row)
     before = load_predictions(fail_closed=True)
@@ -367,7 +423,10 @@ def _mark_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
         if target is not None:
             break
     if target is None:
-        return
+        if allow_missing:
+            # An unpersisted inline row: the caller keeps the mark in memory.
+            return
+        raise RuntimeError(f"learning effect indeterminate stamp found no row for {key}")
     effects = target.setdefault("learning_effects", {"pending": [], "done": [], "indeterminate": []})
     pending = [name for name in (effects.get("pending") or []) if name != effect]
     indeterminate = list(effects.get("indeterminate") or [])
@@ -375,18 +434,47 @@ def _mark_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
         indeterminate.append(effect)
     effects["pending"] = pending
     effects["indeterminate"] = indeterminate
-    result = merge_ledger_changes(before, after, caller="expired_recovery", trigger="learning_effect_receipt")
+    result = merge_ledger_changes(
+        before, after, caller="expired_recovery", trigger="learning_effect_receipt", stats_fn=_compute_stats,
+    )
     if result.outcome is not PersistOutcome.APPLIED:
         reason = result.reason.value if result.reason is not None else str(result.outcome)
         raise RuntimeError(f"learning effect indeterminate stamp not applied: {reason}")
     committed = set(result.committed_keys or ())
     if committed and key not in committed:
         raise RuntimeError("learning effect indeterminate stamp did not include the row key")
-    row["learning_effects"] = {
-        "pending": list(pending),
-        "done": list(effects.get("done") or []),
-        "indeterminate": list(indeterminate),
-    }
+    adopt_ledger_effects(row, effects)
+
+
+def effect_is_indeterminate(row: Dict[str, Any], effect: str) -> bool:
+    """True when the row's marker says ``effect`` ran but its receipt is not settled yet."""
+    effects = row.get("learning_effects")
+    return isinstance(effects, dict) and effect in (effects.get("indeterminate") or [])
+
+
+def mark_applied_effect_indeterminate(row: Dict[str, Any], effect: str) -> None:
+    """Record that ``effect`` ran and its receipt write failed. Never raises.
+
+    Call it while the apply lock is still held, so no replay sees the effect without the mark.
+    The ledger write is tried twice. The row also carries the mark in memory, which is the only
+    record on an inline row that is not persisted yet, and the only one left if both writes fail.
+    In that last case a later sweep that reloads the row from the ledger can apply the effect again.
+    """
+    for attempt in (1, 2):
+        try:
+            _mark_effect_indeterminate(row, effect, allow_missing=True)
+            break
+        except Exception:
+            logger.exception("indeterminate mark failed attempt=%s effect=%s id=%s", attempt, effect, row.get("id"))
+    else:
+        logger.error("effect applied but neither its receipt nor its indeterminate mark landed effect=%s id=%s", effect, row.get("id"))
+    effects = row.get("learning_effects")
+    if not isinstance(effects, dict):
+        effects = row["learning_effects"] = {"pending": [], "done": [], "indeterminate": []}
+    marked = list(effects.get("indeterminate") or [])
+    if effect not in marked:
+        marked.append(effect)
+    effects["indeterminate"] = marked
 
 
 def recover_expired_predictions(
@@ -401,7 +489,6 @@ def recover_expired_predictions(
         _row_key,
         load_predictions,
         merge_ledger_changes,
-        update_stats,
     )
     from internal.council.price_reference import price_at_resolve_at
     from internal.council import resolver
@@ -440,7 +527,7 @@ def recover_expired_predictions(
     observation = observe_portfolios()
     retryable_pending: List[Dict[str, Any]] = []
     retryable_indeterminate: List[Dict[str, Any]] = []
-    for row in data.get("resolved") or []:
+    for row in _both_buckets(data):
         if not isinstance(row, dict):
             continue
         effects = row.get("learning_effects") if isinstance(row.get("learning_effects"), dict) else {}
@@ -559,6 +646,20 @@ def recover_expired_predictions(
     apply_lock_gave_up = False
     receipts_lock_gave_up = False
 
+    def _settled_warnings(row: Dict[str, Any], effect: str) -> Optional[List[str]]:
+        # A finalize receipt is written only after a clean finalize, so a retryable stamp
+        # (judge_nudge_failed, portfolios_unobservable) left on the row is stale once finalize
+        # settles without a replay. Best-effort sink warnings are real and stay.
+        stamped = row.get("side_effect_warnings")
+        if effect != "finalize" or not stamped:
+            return None
+        from internal.council.resolver import _JUDGE_NUDGE_FAILED, _RETRYABLE_FINALIZE_WARNINGS
+
+        return [
+            w for w in stamped
+            if not (w in _RETRYABLE_FINALIZE_WARNINGS or str(w).startswith(_JUDGE_NUDGE_FAILED))
+        ]
+
     def _note_lock_timeout(row, *, apply_timeout: bool = False, receipts_timeout: bool = False) -> None:
         nonlocal apply_lock_gave_up, receipts_lock_gave_up
         effect_incomplete.append(row.get("id"))
@@ -587,10 +688,14 @@ def recover_expired_predictions(
             # from expired keeps the old replay: no judge nudge, no prediction for pump.
             live_marker = isinstance(effects_row, dict) and bool(effects_row.get("live"))
             replay_judge_nudge = live_marker and bool(effects_row.get("judge_nudge"))
-            # Dedup: an effect is processed once. Indeterminate names take the
-            # receipt-only branch even if they also appear in pending.
-            work = pending + [name for name in indeterminate if name not in pending]
+            scenario_signals = (
+                (effects_row.get("scenario_signals") or {}) if isinstance(effects_row, dict) else {}
+            )
+            # Dedup: an effect is processed once. Indeterminate names take the receipt-only
+            # branch even if they also appear in pending, and they go first, so a judge or signal
+            # sub-effect is settled before finalize or signal replays and sees its receipt.
             indeterminate_set = set(indeterminate)
+            work = indeterminate + [name for name in pending if name not in indeterminate_set]
             for effect in list(work):
                 replay_warnings = None
                 # Fail-closed: a None key collides in has_effect_receipt and
@@ -631,7 +736,7 @@ def recover_expired_predictions(
                             receipts_write_failed.append(row.get("id"))
                             continue
                     try:
-                        _move_effect_on_ledger(row, effect)
+                        _move_effect_on_ledger(row, effect, warnings=_settled_warnings(row, effect))
                     except Exception:
                         logger.exception("expired recovery receipt stamp failed")
                         effect_incomplete.append(row.get("id"))
@@ -645,6 +750,8 @@ def recover_expired_predictions(
                                 state = "receipted"
                             else:
                                 state = _ledger_effect_state(key, effect)
+                                if state == "pending":
+                                    adopt_ledger_effects(row, _ledger_effects(key))
                         except LearningEffectReceiptsLockTimeout:
                             logger.exception("expired recovery under-lock recheck lock timeout")
                             _note_lock_timeout(row, receipts_timeout=True)
@@ -673,7 +780,7 @@ def recover_expired_predictions(
                                     receipts_write_failed.append(row.get("id"))
                                     continue
                             try:
-                                _move_effect_on_ledger(row, effect)
+                                _move_effect_on_ledger(row, effect, warnings=_settled_warnings(row, effect))
                             except Exception:
                                 effect_incomplete.append(row.get("id"))
                                 incomplete.append(row.get("id"))
@@ -683,17 +790,22 @@ def recover_expired_predictions(
                             effect_incomplete.append(row.get("id"))
                             incomplete.append(row.get("id"))
                             continue
+                        result = resolver.EffectResult.APPLIED
                         if effect == "expert":
                             if not resolver._skip_council_learning(row):
-                                resolver._nudge_attributed_expert(
-                                    row,
-                                    correct=item.get("correct"),
-                                    capture=item.get("capture"),
-                                    stamped_expert=item.get("expert"),
+                                result = resolver._effect_result(
+                                    resolver._nudge_attributed_expert(
+                                        row,
+                                        correct=item.get("correct"),
+                                        capture=item.get("capture"),
+                                        stamped_expert=item.get("expert"),
+                                    )
                                 )
                         elif effect == "impact":
                             if not resolver._skip_council_learning(row):
-                                resolver._nudge_impact_strength(row, item.get("correct"))
+                                result = resolver._effect_result(
+                                    resolver._apply_impact_guarded(row, bool(item.get("correct")))
+                                )
                         elif effect == "finalize":
                             from internal.council.capture import stamp_capture_fields as _stamp
                             from internal.judges.portfolios import observe_portfolios
@@ -706,7 +818,8 @@ def recover_expired_predictions(
                                 resolved_at = str(resolve_at or row.get("resolved_at") or _utcnow_iso())
                             # The flush may have stamped warnings from its own run. Judge this replay
                             # only by what it reports, then record exactly that on the row.
-                            row.pop("side_effect_warnings", None)
+                            # atomic_finalize_resolution clears the old stamp itself, after reading
+                            # which judges still owe a nudge from it.
                             resolver.atomic_finalize_resolution(
                                 row,
                                 actual_pct=float(item.get("actual_pct") if item.get("actual_pct") is not None else row.get("actual_pct") or 0),
@@ -716,6 +829,7 @@ def recover_expired_predictions(
                                 resolved_at=resolved_at,
                                 price_meta=item.get("meta"),
                                 apply_judge_nudge=replay_judge_nudge,
+                                allow_no_stamp_fallback=replay_judge_nudge,
                             )
                             warnings_after = list(row.get("side_effect_warnings") or [])
                             # A replay under a revoke ran no finalize sink, so it has no evidence to
@@ -723,42 +837,63 @@ def recover_expired_predictions(
                             # A revoke skips the finalize sinks that come after it, and it is one-way, so
                             # one seen after the replay may have cut it short. Silence is then not
                             # evidence, and the earlier stamp stays.
+                            result = resolver._finalize_result(warnings_after)
                             replay_warnings = None if resolver._cycle_writes_revoked_safe() else warnings_after
-                            fresh_close_warning = any(
-                                name in warnings_after
-                                for name in ("on_prediction_resolved", "portfolios_unobservable")
-                            )
+                            if result is not resolver.EffectResult.APPLIED:
+                                # Revoked or a judge nudge failed: no sink evidence, so no receipt.
+                                logger.warning("expired recovery finalize %s, left pending id=%s", result.value, row.get("id"))
+                                if replay_warnings:
+                                    # The next sweep reads this stamp to learn which judges still owe a nudge.
+                                    try:
+                                        move_effects_on_ledger([], warnings={key: replay_warnings}, caller="expired_recovery")
+                                    except Exception:
+                                        logger.exception("expired recovery could not stamp finalize warnings id=%s", row.get("id"))
+                                close_incomplete.append(row.get("id"))
+                                incomplete.append(row.get("id"))
+                                continue
                             obs = observe_portfolios()
                             still_open = False
                             if obs.get("kind") == "unreadable":
                                 still_open = True
                             elif obs.get("kind") != "missing":
                                 still_open = _prediction_still_open(row.get("id"), row=row, observation=obs)
-                            if still_open or fresh_close_warning:
+                            if still_open:
                                 close_incomplete.append(row.get("id"))
                                 incomplete.append(row.get("id"))
                                 continue
                         elif effect == "scenario":
                             if not resolver._skip_council_learning(row):
-                                resolver._record_scenario_outcome(
-                                    row,
-                                    item.get("actual_pct", row.get("actual_pct")),
-                                    item.get("new_outcome", row.get("outcome")),
-                                    item.get("correct", row.get("correct")),
-                                    item.get("expert", row.get("expert")),
+                                result = resolver._effect_result(
+                                    resolver._record_scenario_outcome(
+                                        row,
+                                        item.get("actual_pct", row.get("actual_pct")),
+                                        item.get("new_outcome", row.get("outcome")),
+                                        item.get("correct", row.get("correct")),
+                                        item.get("expert", row.get("expert")),
+                                        rsi_signal=scenario_signals.get("rsi"),
+                                        volume_signal=scenario_signals.get("volume"),
+                                    )
                                 )
                         elif effect == "signal":
                             if not resolver._skip_council_learning(row):
-                                resolver._nudge_signal_weights(
-                                    row, item.get("correct", row.get("correct")), capture=item.get("capture")
+                                result = resolver._effect_result(
+                                    resolver._nudge_signal_weights(
+                                        row, item.get("correct", row.get("correct")), capture=item.get("capture")
+                                    )
                                 )
                         elif effect == "pump":
-                            from internal.learning.pump_calibration import maybe_adapt_after_resolve
-
-                            if live_marker:
-                                maybe_adapt_after_resolve(prediction=row)
-                            else:
-                                maybe_adapt_after_resolve()
+                            try:
+                                result = resolver._effect_result(
+                                    resolver._adapt_pump_calibration(row if live_marker else None)
+                                )
+                            except Exception:
+                                logger.exception("expired recovery pump calibration raised id=%s", row.get("id"))
+                                result = resolver.EffectResult.FAILED
+                        if result is not resolver.EffectResult.APPLIED:
+                            logger.warning("expired recovery effect %s %s, left pending id=%s", effect, result.value, row.get("id"))
+                            effect_incomplete.append(row.get("id"))
+                            incomplete.append(row.get("id"))
+                            continue
                         # Crash window: if we die after the effect applies and before this
                         # receipt or indeterminate marker lands, retry can double-apply.
                         # If the receipt write fails, retry the indeterminate merge once
@@ -807,9 +942,9 @@ def recover_expired_predictions(
 
     if not dry_run and recovered:
         try:
-            update_stats(data)
             result = merge_ledger_changes(
-                before, data, caller="expired_recovery", trigger="expired_recovery"
+                before, data, caller="expired_recovery", trigger="expired_recovery",
+                stats_fn=resolver._compute_stats,
             )
         except Exception as exc:
             return _fail(
@@ -857,7 +992,7 @@ def recover_expired_predictions(
         # Rows recovered above already had their effects tried in this sweep.
         tried_this_sweep = {_row_key(item["row"]) for item in applied_rows}
         pending_items = []
-        for row in fresh.get("resolved") or []:
+        for row in _both_buckets(fresh):
             if not isinstance(row, dict) or _row_key(row) in tried_this_sweep:
                 continue
             effects = row.get("learning_effects") if isinstance(row.get("learning_effects"), dict) else {}

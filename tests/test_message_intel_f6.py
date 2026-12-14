@@ -2,10 +2,56 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from internal.message_intel import listener_service
 from server import app
+
+
+def _heartbeat_isolation_body(monkeypatch, tmp_path):
+    monkeypatch.setenv("MESSAGE_INTEL_LISTENER_HEARTBEAT", str(tmp_path / ".message_intel_listener"))
+    listener_service._stop_listener_watchdog(join_timeout=5.0)
+    listener_service._stop_heartbeat_loop(join_timeout=5.0)
+    yield
+    watchdog_stopped = listener_service._stop_listener_watchdog(join_timeout=5.0)
+    heartbeat_stopped = listener_service._stop_heartbeat_loop(join_timeout=5.0)
+    assert watchdog_stopped and heartbeat_stopped, "listener service threads outlived teardown"
+
+
+@pytest.fixture(autouse=True)
+def _heartbeat_isolation(monkeypatch, tmp_path):
+    yield from _heartbeat_isolation_body(monkeypatch, tmp_path)
+
+
+def test_heartbeat_isolation_setup_survives_a_stop_survivor(tmp_path):
+    stop_calls = []
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(listener_service, "_stop_listener_watchdog", lambda join_timeout: stop_calls.append("watchdog") or False)
+        mp.setattr(listener_service, "_stop_heartbeat_loop", lambda join_timeout: stop_calls.append("heartbeat") or False)
+        isolation = _heartbeat_isolation_body(mp, tmp_path)
+        next(isolation)
+        assert stop_calls == ["watchdog", "heartbeat"], "setup did not stop both threads"
+        with pytest.raises(AssertionError, match="outlived teardown"):
+            next(isolation)
+
+
+def test_heartbeat_isolation_teardown_stops_heartbeat_when_watchdog_survives(tmp_path):
+    heartbeat_calls = []
+    watchdog_results = iter([True, False])
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(listener_service, "_stop_listener_watchdog", lambda join_timeout: next(watchdog_results))
+        mp.setattr(
+            listener_service,
+            "_stop_heartbeat_loop",
+            lambda join_timeout: heartbeat_calls.append(join_timeout) or True,
+        )
+        isolation = _heartbeat_isolation_body(mp, tmp_path)
+        next(isolation)
+        assert len(heartbeat_calls) == 1, "setup did not make exactly one heartbeat stop"
+        with pytest.raises(AssertionError):
+            next(isolation)
+    assert len(heartbeat_calls) == 2, "teardown skipped the heartbeat stop after the watchdog survived"
 
 
 def test_listener_status_honest_without_creds(monkeypatch):

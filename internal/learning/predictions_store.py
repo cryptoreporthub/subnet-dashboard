@@ -247,6 +247,8 @@ def load_predictions(
             lambda fresh, _raw: (fresh, ["migrations"], []),
             path=path, caller="load_predictions", trigger="migration",
         )
+        if result.reason is PersistReason.LOCK_TIMEOUT:
+            raise FileLockTimeout("Timed out waiting for predictions ledger")
         if result.outcome is not PersistOutcome.APPLIED:
             raise PredictionsLedgerUnreadable("persist_refused", error=str(result.reason))
     return data

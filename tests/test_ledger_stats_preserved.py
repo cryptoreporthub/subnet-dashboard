@@ -55,3 +55,33 @@ def test_backfill_relabel_keeps_row_order(tmp_path, monkeypatch):
     assert [r["id"] for r in rows] == ["r1", "r2", "r3", "r4", "r5"]
     assert [r["expert"] for r in rows[:2]] == ["quant", "quant"]
 
+
+
+def test_backfill_reports_rows_skipped_by_a_concurrent_edit(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    resolved = [
+        {"id": f"r{i}", "netuid": i, "status": "correct", "outcome": "correct",
+         "horizon_type": "hour", "created_at": "2026-01-01T00:00:00Z", "expert": ""}
+        for i in (1, 2)
+    ]
+    path = tmp_path / "predictions.json"
+    path.write_text(json.dumps({"predictions": [], "resolved": resolved, "stats": {}}))
+    monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(path))
+
+    def resolve(row):
+        if row["id"] == "r2":
+            edited = json.loads(path.read_text())
+            edited["resolved"][1]["note"] = "edited by another writer"
+            path.write_text(json.dumps(edited))
+        return "quant", "existing"
+
+    monkeypatch.setattr(expert_backfill, "resolve_expert_attribution", resolve)
+
+    out = expert_backfill.backfill_expert_attribution(dry_run=False)
+
+    assert out.get("ok") is not False, out
+    assert out["updated"] == 1, out
+    assert out["skipped_conflicts"] > 0, out
+    rows = {r["id"]: r for r in json.loads(path.read_text())["resolved"]}
+    assert rows["r1"]["expert"] == "quant"
+    assert rows["r2"]["expert"] == ""

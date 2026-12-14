@@ -156,10 +156,12 @@ def append_record(record: Dict[str, Any], path: Optional[str] = None) -> Dict[st
     if not isinstance(records, list):
         records = []
         data["records"] = records
-    records.append(record)
-    if len(records) > MAX_RECORDS:
-        data["records"] = records[-MAX_RECORDS:]
-    save_store(data, path=store_path)
+    rec_id = record.get("id")
+    if not (rec_id is not None and any(isinstance(r, dict) and r.get("id") == rec_id for r in records)):
+        records.append(record)
+        if len(records) > MAX_RECORDS:
+            data["records"] = records[-MAX_RECORDS:]
+        save_store(data, path=store_path)
 
     if _sqlite_enabled(path):
         try:

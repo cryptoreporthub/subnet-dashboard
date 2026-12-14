@@ -24,6 +24,16 @@ from tests.score_snapshot_testutil import complete_snapshot_payload
 REPO_SEED = str(Path(__file__).resolve().parents[1] / "data_seeds" / "score_snapshots.json")
 
 
+class _GuardTime:
+    """Stand-in for the guard module's ``time``: fake sleep, everything else real."""
+
+    def __init__(self, sleep):
+        self.sleep = sleep
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
 class _Exit(Exception):
     def __init__(self, code):
         self.code = code
@@ -79,7 +89,7 @@ def _run_guard(
 
     state = {"n": 0, "t": 1000.0}
 
-    def _sleep(_s):
+    def _sleep(s):
         state["n"] += 1
         state["t"] += g.INTERVAL_SECONDS
         if state["n"] > ticks:
@@ -100,7 +110,7 @@ def _run_guard(
     if not real_revive:
         monkeypatch.setattr(g, "_try_revive", _revive)
     monkeypatch.setattr(g, "_resolver_tick_age_seconds", lambda: None)
-    monkeypatch.setattr(g.time, "sleep", _sleep)
+    monkeypatch.setattr(g, "time", _GuardTime(_sleep))
     monkeypatch.setattr(g.os, "_exit", _exit)
     try:
         g._guard_loop()

@@ -65,7 +65,8 @@ def test_repeated_reset_after_successful_heal_keeps_long(tmp_path, monkeypatch):
     second = archive_predictions_epoch(
         reset_request_id=RESET_ID, predictions_path=str(custom), archive_dir=archive_dir, re_heal_daily=True,
     )
-    print("SECOND HEAL RESULT:", calls[-1])
-    print("SECOND DOWNGRADE FLAG:", second["heal"].get("downgraded_daily_pick"))
-
+    assert len(calls) == 2, "the second reset must run the heal again"
+    assert calls[-1]["ok"] is True and calls[-1]["healed"] is False, calls[-1]
+    assert calls[-1]["reason"] == "ledger_present", calls[-1]
+    assert not second["heal"].get("downgraded_daily_pick"), second["heal"]
     assert _today_action(daily) == "LONG"

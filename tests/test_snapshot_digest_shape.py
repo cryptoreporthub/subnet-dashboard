@@ -37,8 +37,13 @@ def test_a_non_digest_value_is_not_a_complete_snapshot(key, bad):
 
 @pytest.mark.parametrize("key", ["weights_digest", "input_digest"])
 def test_a_well_formed_digest_of_any_value_still_passes_the_reader_check(key):
-    # Readers (and the committed seed) cannot know the live weights; only the producer gate compares them.
-    assert snaps.is_complete_snapshot(_snapshot(**{key: "0" * 64})) is True
+    # Readers cannot know the live weights; input_digest is only recomputed when canon is present (#1645 F1).
+    snap = _snapshot(**{key: "0" * 64})
+    if key == "input_digest":
+        prov = snap["provenance"]
+        prov.pop("tradable_rows_canon", None)
+        prov.pop("scoring_weights_canon", None)
+    assert snaps.is_complete_snapshot(snap) is True
 
 
 def test_producer_gate_rejects_a_well_formed_digest_that_is_not_the_live_weights(tmp_path):

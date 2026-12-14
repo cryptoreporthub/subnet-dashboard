@@ -64,3 +64,17 @@ def test_snapshot_guard_cold_fallback_has_resolver_stats():
 
     assert "resolver_stats" in guard._COLD_FALLBACK
     assert guard._COLD_FALLBACK["resolver_stats"]["pending"] == 0
+
+
+def test_snapshot_guard_cold_fallback_returns_a_copy(monkeypatch):
+    import internal.snapshot_guard as guard
+
+    _reset_guard(monkeypatch, guard, lambda: {"engine_stats": {}})
+    guard._BUILDING.set()
+    first = guard._patched()
+    second = guard._patched()
+    assert first == guard._COLD_FALLBACK
+    assert first is not guard._COLD_FALLBACK
+    assert first is not second
+    first["recent"].append({"poison": True})
+    assert guard._COLD_FALLBACK["recent"] == []

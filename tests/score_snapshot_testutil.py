@@ -11,6 +11,7 @@ from internal.council.scorer_identity import (
     current_weights_digest,
     stamp_scorer_fields,
 )
+from internal.council.seed_digest_verify import canonical_tradable_rows
 from internal.council.snapshot_coverage import membership_generation
 
 PINNED_HASH = "0x" + "ef" * 32
@@ -74,13 +75,17 @@ def snapshot_provenance(
     chain = chain_read(netuids)
     generation = membership_generation(chain.netuids)
     scored_rows = rows if rows is not None else [{"netuid": int(n)} for n in chain.netuids]
+    weights: Dict[str, Any] = {}
+    rows_canon = canonical_tradable_rows(scored_rows)
     return {
         "membership_generation": generation,
         "membership_block_hash": chain.block_hash,
         "membership_rpc": chain.rpc,
         "membership_resolved_at": resolved_at,
         "weights_digest": fixture_weights_digest(),
-        "input_digest": compute_input_digest(generation, current_scorer_digest(), scored_rows, {}),
+        "tradable_rows_canon": rows_canon,
+        "scoring_weights_canon": weights,
+        "input_digest": compute_input_digest(generation, current_scorer_digest(), rows_canon, weights),
     }
 
 

@@ -153,9 +153,13 @@ build pass; seed the Fly volume or configure the external feed/secret instead.
 | `GET /api/subnet-integrations` | 200, four primary rows + `connected_count` |
 | `GET /api/data-freshness` | 200, `stale` + `effective_source` fields |
 | `GET /api/ops/readiness` | 200, `ready`, `issues`, resolver + feed probes |
-| `GET /api/calibration/status` | 200, weights + thresholds |
+| `GET /api/calibration/status` | 200, weights + thresholds (`weights` may be `null` on a concurrent load conflict) |
 | `GET /api/conviction-alerts/status` | 200, `enabled: true` (after Phase P) |
 | `GET /api/signal-hub/status` | 200 |
+
+**Skipped postmortems:** a corrupt judge file is never overwritten, renamed, quarantined, or repaired in-process. Spot it via `ERROR ... postmortem skipped`, a `postmortem_skipped` learning-trail event, or the top-level `unavailable` key on `/api/postmortems*`. Repair `data/postmortems/<judge>.json` by hand on the volume. A `PostmortemLockTimeout` drops that judge's postmortem, logs ERROR, and emits `postmortem_skipped`. It is not retried once `predictions.json` is saved (`resolve_due_predictions` only processes pending rows). Only a crash before that save is recovered.
+
+Id-less open judge positions are warned about at resolver start (`resolver._warn_idless_open_positions`) and deliberately left open under the Option I design; cleanup of those positions is a tracked follow-up.
 
 ### Persistent data
 
@@ -310,6 +314,52 @@ Human steps — the agent cannot access your registrar or Fly account without cr
 **Quick checklist:** `./scripts/f7-custom-domain.sh`
 
 ### CDN for static assets (recommended)
+
+**Rate limits (before enabling Cloudflare proxy):** `ENABLE_RATE_LIMIT` keys on
+`Fly-Client-IP` (`internal/rate_limit.client_ip`). Fly docs say Fly Proxy **adds** this
+header on traffic through Fly
+([request-headers](https://fly.io/docs/networking/request-headers/)) — treat client
+forgery of ``Fly-Client-IP`` as an **assumption** until the pre-enable probe below passes.
+With **Cloudflare orange-cloud (proxy) ON**, Fly still sets `Fly-Client-IP`, but to the
+**proxy's** edge address — not the browser — so per-user buckets collapse unless you add
+a trusted client-IP source (e.g. `CF-Connecting-IP`; follow-up only, not in #1633) or keep
+an orange-cloud-off path to Fly. The app does **not** parse `X-Forwarded-For` for rate
+limits (client-spoofable).
+
+**Uvicorn launch:** production web boots via `scripts/fly_web_entrypoint.sh` →
+`scripts/run_web_with_guard.py` → ``uvicorn.run(..., **UVICORN_WEB_KWARGS)`` with
+``proxy_headers=False`` and ``forwarded_allow_ips=127.0.0.1`` from `internal/web_uvicorn.py`.
+``proxy_headers`` must stay **off** so client ``X-Forwarded-For`` cannot rewrite the TCP
+peer used by ``socket_peer_host`` (Replit #1636 P2). Do **not** set Fly env
+``FORWARDED_ALLOW_IPS=*`` — the launcher pops it, but a manual override plus re-enabling
+``proxy_headers`` would reopen XFF bucket splits.
+
+**#1633 deliberate departure:** when ``Fly-Client-IP`` is missing on Fly, we do **not**
+fall back to the last ``X-Forwarded-For`` hop (issue body suggestion). That hop is
+client-spoofable on 6PN; we use the TCP socket peer instead (fail-closed bucket).
+
+**Fly private network (6PN / `.internal`):** traffic between Fly apps can skip the public
+edge proxy, so ``Fly-Client-IP`` may be absent and limits key on the TCP peer (see
+``internal/rate_limit.client_ip``). Callers may also send a forged ``Fly-Client-IP`` on 6PN
+until you run the post-deploy probe below — treat bucket integrity as **unverified** on
+private callers until then. Revisit before opening 6PN access.
+
+**Shield / limits off Fly:** when ``FLY_APP_NAME`` is unset, Shield and the rate limiter key
+on the ASGI TCP peer (`socket_peer_host` / logged socket ``event["ip"]``) and **never** parse
+``X-Forwarded-For``. A reverse proxy in front of the process therefore collapses clients to
+that proxy's single peer address unless you set ``FLY_APP_NAME`` and terminate at Fly.
+
+**Pre-enable probe (Fly-Client-IP overwrite):** After deploy, from **one** client host
+send ~150 ``GET`` requests to a rate-limited read-only route (e.g. ``/api/registry``;
+**not** exempt paths like ``/health`` or ``/version``) in a short window, each with a
+**distinct forged** ``Fly-Client-IP`` header
+and a fixed real identity otherwise. With default ``120/minute``, responses on the real
+client key may stay **200** until the quota is exhausted; **at least one** response **after**
+the configured limit (e.g. request 121+) **must** be **429** if the edge overwrites forged
+``Fly-Client-IP`` to the real client. If **all** ~150 responses stay **200**, forged headers
+are splitting the bucket — treat Fly header overwrite as **not** verified — roll back or
+gate per [#1633](https://github.com/cryptoreporthub/subnet-dashboard/issues/1633).
+Forged headers are out of scope in unit tests; this probe is production-only evidence.
 
 Put **Cloudflare** (or similar) in front of the custom domain:
 

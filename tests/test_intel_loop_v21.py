@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -30,7 +31,7 @@ def test_split_v2_degraded_pump_alerts_stamp_freshness(monkeypatch):
 
     import internal.worker_proxy as wp
 
-    monkeypatch.setattr(wp, "_LAST_GOOD_PAYLOADS", {})
+    monkeypatch.setattr(wp, "_LAST_GOOD_PAYLOADS", OrderedDict())
     response = wp._proxy_degraded_response("/api/pump-alerts")
     body = json.loads(response.body)
     assert body["status"] == "degraded"

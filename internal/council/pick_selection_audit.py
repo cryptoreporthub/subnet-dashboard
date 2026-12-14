@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from internal.council.daily_pick import select_daily_pick
+from internal.file_utils import daily_picks_path
 from internal.council.publish_gate import publish_gate_fraction, publish_gate_percent
 from internal.subnets.tradable import tradable_subnets, subnet_netuid
 
@@ -282,7 +283,7 @@ def _find_row_for_date(records: List[Dict[str, Any]], date: str) -> Optional[Dic
 
 
 def load_daily_picks(path: Optional[str] = None) -> List[Dict[str, Any]]:
-    path = path or DAILY_PICKS_PATH
+    path = daily_picks_path(path, DAILY_PICKS_PATH)
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)

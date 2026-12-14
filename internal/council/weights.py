@@ -732,6 +732,10 @@ def _save_weights_outcome(
     return _write_mutate(replace_weights, path)
 
 
+class SoulMapWriteRefused(RuntimeError):
+    """The soul_map write behind a weight nudge did not apply."""
+
+
 def nudge_expert(
     expert: Optional[str],
     correct: bool,
@@ -740,8 +744,12 @@ def nudge_expert(
     delta_correct: Optional[float] = None,
     delta_wrong: Optional[float] = None,
     scale: float = 1.0,
+    raise_on_refused: bool = False,
 ) -> Optional[float]:
-    """Single nudge path for resolver + feedback (§27-4). Returns new weight."""
+    """Single nudge path for resolver + feedback (§27-4). Returns new weight.
+
+    None means no new weight: no expert, an expert missing from the map, or a refused
+    write. A caller that must tell a refused write apart passes ``raise_on_refused``."""
     if not expert:
         return None
     path = path or SOUL_MAP_PATH
@@ -790,6 +798,8 @@ def nudge_expert(
 
     if not _mutate_raw(apply_delta, path):
         logger.warning("council weight nudge skipped: soul_map write did not apply")
+        if raise_on_refused:
+            raise SoulMapWriteRefused("council weight nudge refused")
         return None
     return desired
 
@@ -954,8 +964,11 @@ def nudge_signal_weight(
     *,
     scale: float = 1.0,
     extra: Optional[Dict[str, Any]] = None,
+    raise_on_refused: bool = False,
 ) -> Optional[float]:
-    """Nudge a single signal weight up (correct) or down (wrong), clamped to [0.1, 2.0]."""
+    """Nudge a single signal weight up (correct) or down (wrong), clamped to [0.1, 2.0].
+
+    A refused write returns None, or raises ``SoulMapWriteRefused`` with ``raise_on_refused``."""
     base = _LEARNING_DELTA_CORRECT if correct else _LEARNING_DELTA_WRONG
     delta = base * max(0.0, float(scale))
     before = 1.0
@@ -994,6 +1007,8 @@ def nudge_signal_weight(
     ok, applied = _write_mutate(apply_signal_delta, path)
     if not ok:
         logger.warning("signal weight nudge skipped: soul_map write did not apply")
+        if raise_on_refused:
+            raise SoulMapWriteRefused("signal weight nudge refused")
         return None
     if applied and abs(float(new_val) - before) > 0.0001:
         try:
@@ -1107,6 +1122,8 @@ def nudge_impact_strength(
     correct: bool,
     tier: Optional[str] = None,
     path: Optional[str] = None,
+    *,
+    raise_on_refused: bool = False,
 ) -> float:
     """Nudge impact strength after a resolved pick.
 
@@ -1116,6 +1133,7 @@ def nudge_impact_strength(
     Large wrong → strengthen (should have dampened large caps more).
 
     No-op when IMPACT_STRENGTH env override is set (manual dial locked).
+    A refused write returns the loaded value, or raises ``SoulMapWriteRefused`` with ``raise_on_refused``.
     """
     path = path or SOUL_MAP_PATH
     if os.environ.get("IMPACT_STRENGTH", "").strip() != "":
@@ -1149,6 +1167,8 @@ def nudge_impact_strength(
 
     if not _mutate_raw(apply_impact_delta, path):
         logger.warning("impact strength nudge skipped: soul_map write did not apply")
+        if raise_on_refused:
+            raise SoulMapWriteRefused("impact strength nudge refused")
         return load_impact_strength(path)
     return new_value
 

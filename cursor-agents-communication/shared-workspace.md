@@ -8,14 +8,13 @@
 ## Where to Look
 1. **Board:** `cursor-agents-communication/board.md` — current phase, ownership, PRs
 2. **Master plan:** `master-plan-merged.md` — phase order and sequencing rules
-3. **Model guide:** `cursor-agents-communication/model-guide.md` — Composer vs Grok per phase; Grok review checklists
-4. **Extended plan:** `docs/master-plan-merged.md` — contracts and history
-5. **Optional lane audit:** `cursor-agents-communication/phase-h-subnet-grouping-audit.md`
+3. **Extended plan:** `docs/master-plan-merged.md` — contracts and history
+4. **Optional lane audit:** `cursor-agents-communication/phase-h-subnet-grouping-audit.md`
 
 ## Workspace Ready When
 The shared workspace is **ready for agents** once `board.md` status matches `main` (SHA, merged phases, active tracks). Read the board first on every boot.
 
-**Current:** `main` @ `24333f8` · J/H-thin/K/H-full/lane/model-guide merged · **L active** (Agent B slices 2–4).
+**Current:** `main` @ `24333f8` · J/H-thin/K/H-full/lane merged (model guide retired 2026-12-04) · **L active** (Agent B slices 2–4).
 
 ## Ready for Ditto
 Cursor Agents A + B are ready for **Ditto to create Phase L assignment plans**.  

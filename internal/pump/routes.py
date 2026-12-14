@@ -54,9 +54,9 @@ async def api_pump_ladder_scan(request: Request):
     ensure_pump_ladder_scheduler(immediate=False)
     try:
         return scan_all_subnets()
-    except Exception as exc:
-        logger.warning("pump ladder manual scan failed: %s", exc)
-        return {"ok": False, **public_error(exc, code="pump_scan_failed")}
+    except Exception:
+        logger.exception("pump ladder manual scan failed")
+        return {"ok": False, **public_error("pump_scan_failed")}
 
 
 @pump_ladder_router.get("/api/pump-patterns/active")

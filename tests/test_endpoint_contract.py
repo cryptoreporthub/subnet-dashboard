@@ -135,9 +135,7 @@ CONTRACT = [
     ),
     ("POST", "/api/ruggers/scan", {"netuids": [1], "top_n": 1}),
     # Technical indicators (slice 7)
-    ("GET", "/api/indicators", None),
     ("GET", "/api/indicators-convergence", None),
-    ("GET", "/api/indicators/scheduler", None),
     # Learning loop write APIs (slice 6)
     (
         "POST",
@@ -195,7 +193,6 @@ CONTRACT = [
     # SimiVision chat (slice 13)
     ("POST", "/api/simivision/chat", {"message": "contract-test ping"}),
     # Resolve + rotation tokens (slice 14a)
-    ("GET", "/api/resolve-predictions", None),
     ("GET", "/api/rotation-tokens", None),
     # Signal pipeline (Phase L slice 1)
     ("GET", "/api/signals", None),
@@ -290,6 +287,9 @@ def test_contract_route_ok(client, method, path, body):
     allowed = {200}
     if method == "POST" and path == "/api/alerts":
         allowed.add(201)
+    if method == "POST" and path == "/api/calibration/retrain":
+        # Fail closed: CALIBRATION_ADMIN_TOKEN is unset here, so retrain must refuse.
+        allowed = {403}
     assert resp.status_code in allowed, (
         f"{method} {path} returned {resp.status_code}, expected one of {sorted(allowed)}"
     )

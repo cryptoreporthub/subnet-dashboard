@@ -134,6 +134,19 @@ class InstantBailoutASGI:
             await _send_response(send, status=200, body=body, content_type="application/json; charset=utf-8")
             return
 
+        if method == "GET" and path in ("/health", "/api/health"):
+            from internal.worker_proxy_middleware import worker_peer_loop_block_response
+
+            blocked = worker_peer_loop_block_response(scope.get("headers") or [])
+            if blocked is not None:
+                await _send_response(
+                    send,
+                    status=blocked.status_code,
+                    body=blocked.body,
+                    content_type="application/json; charset=utf-8",
+                )
+                return
+
         if method == "GET" and path == "/health":
             await _send_response(send, status=200, body=b"OK", content_type="text/plain; charset=utf-8")
             return
