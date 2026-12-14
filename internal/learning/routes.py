@@ -1571,8 +1571,33 @@ def _ensure_resolver_scheduler():
         if not get_selector_scheduler_state().get("running"):
             start_selector_scheduler(immediate=False)
     except Exception:
-        pass
+        logger.exception("Failed to ensure selector scheduler")
     return scheduler
+
+
+_BENIGN_RESOLVER_SKIPS = frozenset(
+    {"cycle_in_flight", "previous_cycle_inflight", "heavy_job_busy"}
+)
+
+
+def _cycle_failed(cycle: Any) -> bool:
+    """True when run_once() reports a failure; another run owning the cycle is not one."""
+    if not isinstance(cycle, dict):
+        return False
+    if cycle.get("error"):
+        return True
+    return cycle.get("ok") is False and cycle.get("skipped") not in _BENIGN_RESOLVER_SKIPS
+
+
+def _resolver_unavailable() -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "status": "error",
+            "error": "resolver_scheduler_unavailable",
+            "message": "prediction resolver scheduler is not initialized",
+        },
+    )
 
 
 @learning_router.post("/api/learning/trigger")
@@ -1581,13 +1606,20 @@ async def api_learning_trigger(request: Request):
     """Manually run a prediction-resolution cycle and return scheduler state."""
     _require_resolver_on_this_process()
     scheduler = _ensure_resolver_scheduler()
-    cycle: Dict[str, Any] = {}
-    if scheduler is not None:
-        try:
-            cycle = scheduler.run_once()
-        except Exception:
-            logger.exception("Manual learning trigger resolver cycle failed")
-            cycle = {"ok": False, **public_error("resolver_cycle_failed")}
+    if scheduler is None:
+        return _resolver_unavailable()
+    try:
+        cycle = scheduler.run_once()
+    except Exception:
+        logger.exception("Manual learning trigger resolver cycle failed")
+        return JSONResponse(status_code=500, content=public_error("resolver_cycle_failed"))
+    if _cycle_failed(cycle):
+        logger.error(
+            "Manual learning trigger resolver cycle failed: error=%s skipped=%s",
+            cycle.get("error"),
+            cycle.get("skipped"),
+        )
+        return JSONResponse(status_code=500, content=public_error("resolver_cycle_failed"))
 
     return {
         "status": "success",
@@ -1606,16 +1638,20 @@ async def api_predictions_resolver_run(request: Request):
     _require_resolver_on_this_process()
     scheduler = _ensure_resolver_scheduler()
     if scheduler is None:
-        return {
-            "status": "error",
-            "message": "prediction resolver scheduler is not initialized",
-        }
+        return _resolver_unavailable()
     try:
         result = scheduler.run_once()
-        return {"status": "success", "data": result}
     except Exception:
         logger.exception("Manual prediction resolver run failed")
-        return public_error("resolver_run_failed")
+        return JSONResponse(status_code=500, content=public_error("resolver_run_failed"))
+    if _cycle_failed(result):
+        logger.error(
+            "Manual prediction resolver run failed: error=%s skipped=%s",
+            result.get("error"),
+            result.get("skipped"),
+        )
+        return JSONResponse(status_code=500, content=public_error("resolver_run_failed"))
+    return {"status": "success", "data": result}
 
 
 @learning_router.post("/api/learning/pump-lead/recover")
