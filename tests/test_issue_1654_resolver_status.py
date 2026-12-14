@@ -41,7 +41,7 @@ def _worker_env(monkeypatch):
     )
     lim = get_limiter()
     if lim is not None:
-        server.app.state.limiter = lim
+        monkeypatch.setattr(server.app.state, "limiter", lim, raising=False)
         lim.reset()
     yield
     if lim is not None:
@@ -87,11 +87,13 @@ def test_missing_scheduler_returns_503(monkeypatch, path, code):
     resp = _post(monkeypatch, path, None)
     assert resp.status_code == 503
     assert resp.json()["status"] == "error"
+    assert resp.json()["error"] == "resolver_scheduler_unavailable"
 
 
 @pytest.mark.parametrize("path,code", _ROUTES, ids=_ROUTE_IDS)
 @pytest.mark.parametrize(
-    "skipped", ["cycle_in_flight", "previous_cycle_inflight", "heavy_job_busy"]
+    "skipped",
+    ["cycle_in_flight", "previous_cycle_inflight", "heavy_job_busy", "persist_skipped"],
 )
 def test_benign_skip_returns_200(monkeypatch, caplog, path, code, skipped):
     caplog.set_level(logging.ERROR)

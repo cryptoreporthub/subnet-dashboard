@@ -1575,8 +1575,11 @@ def _ensure_resolver_scheduler():
     return scheduler
 
 
+# Skips where another run owns the cycle or the ledger: not a failure. Keep in step with the
+# skip reasons run_once() emits. persist_skipped is set by _apply_persist_honesty when
+# another owner holds the ledger (skipped_not_owner).
 _BENIGN_RESOLVER_SKIPS = frozenset(
-    {"cycle_in_flight", "previous_cycle_inflight", "heavy_job_busy"}
+    {"cycle_in_flight", "previous_cycle_inflight", "heavy_job_busy", "persist_skipped"}
 )
 
 
