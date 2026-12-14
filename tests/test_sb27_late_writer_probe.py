@@ -1,11 +1,16 @@
 """SB-27: a shed daily-pick read must not leave a late SimiVision writer behind the test that caused it.
 
-The probe uses the real teardown fixtures from conftest. ``_probe_after_teardown`` is requested first, so it
-tears down last and sees the state the real fixtures leave behind.
+The pick read is held open by an Event the probe owns, so the hydrate flight outlives the request
+no matter how fast the machine is. Only the teardown drain in conftest ``_reset_daily_pick_flight``
+can let that flight finish while the real teardown fixtures run. The drain waits with
+``Future.result``, so the probe's Future releases the Event when something waits on it, and never
+otherwise. ``_late_writer_probe`` is requested first, so it tears down last and sees what the real
+fixtures leave behind.
 """
 
 from __future__ import annotations
 
+import concurrent.futures
 import threading
 import time
 
@@ -14,56 +19,109 @@ from fastapi.testclient import TestClient
 
 from server import app
 
+REFRESH_THREAD = "simivision-cache-refresh"
+
+
+def _refresh_threads() -> list[str]:
+    return [t.name for t in threading.enumerate() if t.name == REFRESH_THREAD]
+
+
+def _wait_refresh_idle(srv, timeout: float) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline and (srv._SIMIVISION_BG_REFRESHING or _refresh_threads()):
+        time.sleep(0.02)
+    return not (srv._SIMIVISION_BG_REFRESHING or _refresh_threads())
+
 
 @pytest.fixture
-def _probe_after_teardown(drain_simivision_refresh):
+def _late_writer_probe():
     import server as srv
+    from internal.council.daily_pick_engine import _today_str
 
-    assert drain_simivision_refresh(10), "an earlier test left a refresh running"
+    assert _wait_refresh_idle(srv, 10), "an earlier test left a refresh running"
     real_cache = srv._SIMIVISION_CACHE
     real_cache_before = dict(real_cache)
-    seen = {}
-    yield seen
-    # Runs after _reset_daily_pick_flight and _private_simivision_cache have torn down, so the real
-    # cache is back in place.
-    assert seen["flight"].done(), "teardown left the hydrate flight running"
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and any(t.name == "simivision-cache-refresh" for t in threading.enumerate()):
-        time.sleep(0.02)
-    assert [t.name for t in threading.enumerate() if t.name == "simivision-cache-refresh"] == []
-    assert srv._SIMIVISION_CACHE is real_cache, "the real SimiVision cache was not reinstalled"
-    assert real_cache == real_cache_before, "a late writer reached the real SimiVision cache"
+    release = threading.Event()
+
+    class _ReleasedOnWait(concurrent.futures.Future):
+        """Finishes only once something waits for it, which is what the teardown drain does."""
+
+        def result(self, timeout=None):
+            release.set()
+            return super().result(timeout)
+
+        def exception(self, timeout=None):
+            release.set()
+            return super().exception(timeout)
+
+    class _ProbeExecutor:
+        def submit(self, fn, *args):
+            fut = _ReleasedOnWait()
+
+            def _run():
+                try:
+                    fut.set_result(fn(*args))
+                except BaseException as exc:
+                    fut.set_exception(exc)
+
+            threading.Thread(target=_run, name="probe-pick-read", daemon=True).start()
+            return fut
+
+    def _blocked_names(payload):
+        # 30s only bounds a broken run. The probe or the drain releases this long before.
+        release.wait(30)
+        srv._kick_simivision_background_refresh()
+        return payload
+
+    state = {}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(srv, "PICK_READ_TIMEOUT", 0.05)
+        mp.setattr(srv, "_PICK_READ_EXECUTOR", _ProbeExecutor())
+        mp.setattr(
+            "internal.council.daily_pick_engine._load",
+            lambda _path=None: [{"date": _today_str(), "action": "HOLD", "pick": None}],
+        )
+        mp.setattr("internal.subnet_names.refresh_daily_pick_names", _blocked_names)
+        mp.setattr(srv, "_simivision_build_inner", lambda: {"data": {"top": [], "marker": "late"}})
+
+        yield state
+
+        # The real teardown fixtures have run. Record what they left, then clean up so a failure
+        # here cannot leak a blocked worker or a stub payload into later tests.
+        flight = state.get("flight") or srv._DAILY_PICK_FLIGHT
+        if flight is None:
+            return
+        flight_done = flight.done()
+        threads_at_teardown = _refresh_threads()
+        cache_is_real = srv._SIMIVISION_CACHE is real_cache
+        release.set()
+        try:
+            flight.result(timeout=10)
+        except Exception:
+            pass
+        idle = _wait_refresh_idle(srv, 10)
+        late_write = dict(real_cache) != real_cache_before
+        real_cache.clear()
+        real_cache.update(real_cache_before)
+
+    assert flight_done, "teardown returned while the hydrate flight was still running"
+    assert threads_at_teardown == [], "a refresh thread was alive after teardown"
+    assert cache_is_real, "the real SimiVision cache was not reinstalled"
+    assert idle, "the refresh thread outlived the test"
+    assert not late_write, "a late writer reached the real SimiVision cache"
 
 
 def test_shed_pick_read_leaves_no_late_writer_after_teardown(
-    _probe_after_teardown, _private_simivision_cache, _reset_daily_pick_flight, monkeypatch
+    _late_writer_probe, _private_simivision_cache, _reset_daily_pick_flight
 ):
     import server as srv
     from internal.council.daily_pick_engine import _today_str
 
-    monkeypatch.setattr(srv, "PICK_READ_TIMEOUT", 0.05)
-    monkeypatch.setattr(
-        "internal.council.daily_pick_engine._load",
-        lambda _path=None: [{"date": _today_str(), "action": "HOLD", "pick": None}],
-    )
-
-    def _slow_names(payload):
-        time.sleep(0.5)
-        srv._kick_simivision_background_refresh()
-        return payload
-
-    monkeypatch.setattr("internal.subnet_names.refresh_daily_pick_names", _slow_names)
-    monkeypatch.setattr(srv, "_simivision_build_inner", lambda: {"data": {"top": [], "marker": "late"}})
-
-    started = time.monotonic()
     resp = TestClient(app).get("/api/daily-pick")
-    elapsed = time.monotonic() - started
 
-    # The reader gets today's stored pick right away instead of waiting on the slow hydrate.
     assert resp.status_code == 200
     assert resp.json()["date"] == _today_str()
-    assert elapsed < 0.4
-
-    assert srv._DAILY_PICK_FLIGHT is not None, "the read must have started a hydrate flight"
-    # Hand the flight to the probe and return while it is still sleeping, so only teardown can drain it.
-    _probe_after_teardown["flight"] = srv._DAILY_PICK_FLIGHT
+    flight = srv._DAILY_PICK_FLIGHT
+    assert flight is not None, "the read must have started a hydrate flight"
+    assert not flight.done(), "the reader was served only after the hydrate finished, so nothing was shed"
+    _late_writer_probe["flight"] = flight
