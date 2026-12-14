@@ -50,7 +50,7 @@ Status as of 2026-12-11, from the saved status artifact (version 1796963772-1fcf
 | PARKED | Parked local branches | todo | later |
 | F1693 | #1693 review-complete lows | todo | later |
 | REPLITPM | Replit post-merge reviews (#1601, #1603, #1604) | todo | later |
-| WATCHLIST | Watchlist saves from the browser | todo | later |
+| WATCHLIST | Watchlist saves from the browser. Probe 2026-12-14: anonymous `PUT /api/watchlist` with `{"netuids": 5}` returned 401 `write_api_token_required`, nothing written. Browser writers send no token (`static/js/watchlist_alerts.js`, `static/js/message_intel_feed.js`); live browser save path not yet checked | todo | later |
 | EMITALERTS | Emission shift alerts | todo | later |
 
 INTAKE is no longer a separate row. It is folded into SIMIBUGS above; the old INTAKE horizon (later) is replaced by SIMIBUGS next.
