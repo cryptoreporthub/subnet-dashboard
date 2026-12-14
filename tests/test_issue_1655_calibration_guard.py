@@ -155,6 +155,19 @@ def test_retrain_malformed_body_is_400_and_launches_nothing(client, monkeypatch,
     assert retrain_calls == []
 
 
+def test_retrain_malformed_body_without_token_is_403_and_launches_nothing(
+    client, monkeypatch, retrain_calls
+):
+    _admin(monkeypatch)
+    resp = client.post(
+        _RETRAIN,
+        content=b'{"dry_run": true',
+        headers={"Content-Type": "application/json"},
+    )
+    assert resp.status_code == 403
+    assert retrain_calls == []
+
+
 @pytest.mark.parametrize("flag", ["dry_run", "force", "async"])
 def test_retrain_string_flag_is_400_and_launches_nothing(client, monkeypatch, retrain_calls, flag):
     _admin(monkeypatch)

@@ -16,6 +16,7 @@ def test_ci_smoke_pytest_includes_named_file():
     assert "tests/test_scenario_backfill_tick_and_precedence.py" in text
     assert "tests/test_scenario_ownership_invariants.py" in text
     assert "tests/test_issue_1654_resolver_status.py" in text
+    assert "tests/test_issue_1655_calibration_guard.py" in text
 
 
 def _load():
