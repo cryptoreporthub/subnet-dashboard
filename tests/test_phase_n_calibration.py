@@ -212,12 +212,17 @@ def test_status_endpoint_shape():
     assert "thresholds" in body
 
 
-def test_retrain_dry_run_endpoint():
+def test_retrain_dry_run_endpoint(monkeypatch):
     from fastapi.testclient import TestClient
     from server import app
 
+    monkeypatch.setenv("CALIBRATION_ADMIN_TOKEN", "phase-n-admin")
     client = TestClient(app)
-    resp = client.post("/api/calibration/retrain", json={"dry_run": True, "async": False})
+    resp = client.post(
+        "/api/calibration/retrain",
+        json={"dry_run": True, "async": False},
+        headers={"X-Calibration-Token": "phase-n-admin"},
+    )
     assert resp.status_code == 200
     assert resp.json()["status"] in {"dry_run", "cert_failed"}
 

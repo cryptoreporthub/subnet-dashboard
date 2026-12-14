@@ -287,6 +287,9 @@ def test_contract_route_ok(client, method, path, body):
     allowed = {200}
     if method == "POST" and path == "/api/alerts":
         allowed.add(201)
+    if method == "POST" and path == "/api/calibration/retrain":
+        # Fail closed: CALIBRATION_ADMIN_TOKEN is unset here, so retrain must refuse.
+        allowed = {403}
     assert resp.status_code in allowed, (
         f"{method} {path} returned {resp.status_code}, expected one of {sorted(allowed)}"
     )
