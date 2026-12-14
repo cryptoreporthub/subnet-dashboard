@@ -1,7 +1,6 @@
 """Tests for the live SimiVision engine and server endpoints."""
 
 import copy
-import inspect
 import os
 import time
 
@@ -22,15 +21,8 @@ except ImportError:
     SimiVisionEngine = None  # type: ignore[misc,assignment]
 
 
-def _redirect_path_defaults(mp, module, old, new):
-    """Rebind a path that module functions capture as a default argument at import."""
-    for fn in vars(module).values():
-        if inspect.isfunction(fn) and fn.__module__ == module.__name__ and fn.__defaults__ and old in fn.__defaults__:
-            mp.setattr(fn, "__defaults__", tuple(new if d == old else d for d in fn.__defaults__))
-
-
 @pytest.fixture(scope="module")
-def _simivision_seed(tmp_path_factory):
+def _simivision_seed(tmp_path_factory, drain_simivision_refresh, redirect_path_defaults):
     """One real build per module from local registry rows, network stubbed, every runtime file redirected to a temp path."""
     import internal.council.resolver as resolver
     import internal.council.scenario_memory as scenario_memory
@@ -47,6 +39,7 @@ def _simivision_seed(tmp_path_factory):
     import server as srv
     from internal.subnets.tradable import tradable_subnets
 
+    drain_simivision_refresh(10)
     path = str(tmp_path_factory.mktemp("simivision_seed") / "caution_cells_seen.json")
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("CAUTION_CELLS_SEEN_PATH", path)
@@ -63,7 +56,7 @@ def _simivision_seed(tmp_path_factory):
         # argument, env var, literal path). They point at paths that never exist, so every reader takes its
         # empty or tracked-seed default.
         mp.setattr(weights, "SOUL_MAP_PATH", soul_path)
-        _redirect_path_defaults(mp, weights, os.path.join("data", "soul_map.json"), soul_path)
+        redirect_path_defaults(mp, weights, os.path.join("data", "soul_map.json"), soul_path)
         mp.setattr(judge_weights, "SOUL_MAP_PATH", soul_path)
         absent = tmp_path_factory.mktemp("simivision_absent")
         predictions_path = str(absent / "predictions.json")
@@ -103,17 +96,11 @@ def _simivision_seed(tmp_path_factory):
 
 
 @pytest.fixture
-def client(_simivision_seed, monkeypatch):
-    """Warm a private SimiVision cache so /api/simivision does not depend on earlier modules."""
+def client(_simivision_seed, _private_simivision_cache, _reset_daily_pick_flight):
+    """Warm the private SimiVision cache so /api/simivision does not depend on earlier modules."""
     import server as srv
 
-    deadline = time.time() + 10
-    while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
-        time.sleep(0.02)
-    if srv._SIMIVISION_BG_REFRESHING:
-        pytest.fail("simivision refresh still running before test setup")
-    monkeypatch.setattr(srv, "_SIMIVISION_CACHE", {"at": time.time(), "payload": copy.deepcopy(_simivision_seed)})
-    monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
+    srv._SIMIVISION_CACHE.update(at=time.time(), payload=copy.deepcopy(_simivision_seed))
     return TestClient(app)
 
 

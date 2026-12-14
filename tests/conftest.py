@@ -13,9 +13,134 @@ fixture runs — that's fine, because the lru_cache has already been cleared.
 
 from __future__ import annotations
 
+import atexit
+import inspect
+import os
+import shutil
+import tempfile
+import time
+
 import pytest
 
+# Late background writers (SimiVision refresh, price-cache normalise) resolve these paths at import,
+# so the scratch copies must exist before any internal module loads. Assigned, not setdefault, so a
+# shell or CI value can never point a late writer back at the real data/ files.
+_SCRATCH_SEEDS = {
+    "ALERTS_PATH": "alerts.json",
+    "ANALYTICS_TRAIL_CURSOR_PATH": "analytics_trail_cursor.json",
+    "CAUTION_CELLS_SEEN_PATH": "caution_cells_seen.json",
+    "CONVICTION_INDEX_PATH": "conviction_index.json",
+    "PICK_HISTORY_PATH": "pick_history.json",
+    "PRICE_CACHE_PATH": "price_cache.json",
+    "SIGNALS_PATH": "signals.json",
+}
+_SCRATCH_DIR = tempfile.mkdtemp(prefix="pytest_runtime_data_")
+atexit.register(shutil.rmtree, _SCRATCH_DIR, ignore_errors=True)
+_REPO_DATA = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data")
+for _env, _name in _SCRATCH_SEEDS.items():
+    _seed = os.path.join(_REPO_DATA, _name)
+    if os.path.exists(_seed):
+        shutil.copyfile(_seed, os.path.join(_SCRATCH_DIR, _name))
+    os.environ[_env] = os.path.join(_SCRATCH_DIR, _name)
+
 import internal.simivision.caution_cells as caution_cells
+
+
+def _redirect_path_defaults(mp, module, old, new):
+    """Rebind a path that module functions capture as a default argument at import."""
+    for fn in vars(module).values():
+        if inspect.isfunction(fn) and fn.__module__ == module.__name__ and fn.__defaults__ and old in fn.__defaults__:
+            mp.setattr(fn, "__defaults__", tuple(new if d == old else d for d in fn.__defaults__))
+
+
+@pytest.fixture(scope="session")
+def redirect_path_defaults():
+    """Hand the helper to test modules, which must not import conftest."""
+    return _redirect_path_defaults
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_price_reference_cache():
+    """price_reference hardcodes data/price_cache.json and binds it as a default argument."""
+    import internal.council.price_reference as price_reference
+    import internal.council.resolver as resolver
+
+    old = price_reference.PRICE_CACHE_PATH
+    new = os.environ["PRICE_CACHE_PATH"]
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(price_reference, "PRICE_CACHE_PATH", new)
+        # The resolver keeps its own copy and passes it to price_reference as an explicit cache_path.
+        mp.setattr(resolver, "PRICE_CACHE_PATH", new)
+        _redirect_path_defaults(mp, price_reference, old, new)
+        yield
+
+
+@pytest.fixture(scope="session")
+def drain_simivision_refresh():
+    """Wait for the SimiVision background refresh to finish; False if it outlives the timeout."""
+    import threading
+
+    import server as srv
+
+    def _busy() -> bool:
+        return srv._SIMIVISION_BG_REFRESHING or any(
+            t.name == "simivision-cache-refresh" and t.is_alive() for t in threading.enumerate()
+        )
+
+    def _drain(timeout: float = 10.0) -> bool:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and _busy():
+            time.sleep(0.02)
+        return not _busy()
+
+    return _drain
+
+
+@pytest.fixture
+def _private_simivision_cache(drain_simivision_refresh):
+    """Give a test its own SimiVision cache so stubs never leak into other modules.
+
+    Owns its MonkeyPatch so the real cache comes back when this fixture tears down, after the
+    fixtures that depend on it (such as _reset_daily_pick_flight) have drained.
+    """
+    import server as srv
+
+    if not drain_simivision_refresh(10):
+        pytest.fail("simivision refresh still running before test setup")
+    assert srv._SIMIVISION_BG_REFRESHING is False
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(srv, "_SIMIVISION_CACHE", {"at": 0.0, "payload": None})
+        yield
+        assert drain_simivision_refresh(5), "simivision refresh still running at teardown"
+
+
+@pytest.fixture
+def _reset_daily_pick_flight(_private_simivision_cache):
+    """Rank-1 coalesce reuses a process-global Future; don't leak hangs across tests.
+
+    The _private_simivision_cache parameter orders teardown. The flight drains before the real cache returns.
+    """
+    import server as srv
+
+    def _reset() -> None:
+        with srv._DAILY_PICK_FLIGHT_LOCK:
+            srv._DAILY_PICK_FLIGHT = None
+            srv._DAILY_PICK_STASH = {}
+
+    _reset()
+    yield
+    with srv._DAILY_PICK_FLIGHT_LOCK:
+        flight = srv._DAILY_PICK_FLIGHT
+    try:
+        if flight is not None:
+            try:
+                flight.result(timeout=5.0)
+            except Exception:
+                # A flight that finished with its own error (even a TimeoutError) is not a drain failure.
+                if not flight.done():
+                    pytest.fail("daily-pick hydrate flight still running at teardown")
+    finally:
+        _reset()
 
 
 @pytest.fixture(autouse=True)
@@ -87,6 +212,32 @@ def _isolate_mindmap_state_cache():
         yield
     finally:
         reset_mindmap_state_cache()
+
+
+def _clear_pump_overlay_memo() -> None:
+    import sys
+
+    overlay = sys.modules.get("internal.council.pump_overlay")
+    # A thread may still be importing the module. It is in sys.modules before its top level has run.
+    lock = getattr(overlay, "_ladder_memo_lock", None)
+    memo = getattr(overlay, "_ladder_memo", None)
+    if lock is not None and memo is not None:
+        with lock:
+            memo["key"] = None
+            memo["data"] = None
+
+
+@pytest.fixture(autouse=True)
+def _reset_pump_overlay_memo():
+    """Start and end each test with an empty pump-ladder memo.
+
+    A memo filled by an earlier test would bypass a test's load_state patch. Look the module up
+    without importing it: importing it runs internal.council's package __init__, and a module nobody
+    loaded has no memo to reset.
+    """
+    _clear_pump_overlay_memo()
+    yield
+    _clear_pump_overlay_memo()
 
 
 @pytest.fixture(autouse=True)

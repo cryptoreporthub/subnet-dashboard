@@ -3082,6 +3082,7 @@ def _kick_simivision_background_refresh() -> None:
         if _SIMIVISION_BG_REFRESHING:
             return
         _SIMIVISION_BG_REFRESHING = True
+    target = _SIMIVISION_CACHE
 
     def _run() -> None:
         global _SIMIVISION_BG_REFRESHING
@@ -3092,8 +3093,8 @@ def _kick_simivision_background_refresh() -> None:
             # finishes in seconds instead of hanging on deepcopy storms.
             payload = _simivision_build_inner()
             with _SIMIVISION_LOCK:
-                _SIMIVISION_CACHE["payload"] = payload
-                _SIMIVISION_CACHE["at"] = time.time()
+                target["payload"] = payload
+                target["at"] = time.time()
         except Exception as exc:
             logger.warning("simivision background refresh failed: %s", exc)
         finally:
