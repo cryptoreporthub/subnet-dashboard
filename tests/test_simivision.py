@@ -96,14 +96,11 @@ def _simivision_seed(tmp_path_factory, drain_simivision_refresh, redirect_path_d
 
 
 @pytest.fixture
-def client(_simivision_seed, monkeypatch, drain_simivision_refresh, _reset_daily_pick_flight):
-    """Warm a private SimiVision cache so /api/simivision does not depend on earlier modules."""
+def client(_simivision_seed, _private_simivision_cache, _reset_daily_pick_flight):
+    """Warm the private SimiVision cache so /api/simivision does not depend on earlier modules."""
     import server as srv
 
-    if not drain_simivision_refresh(10):
-        pytest.fail("simivision refresh still running before test setup")
-    monkeypatch.setattr(srv, "_SIMIVISION_CACHE", {"at": time.time(), "payload": copy.deepcopy(_simivision_seed)})
-    monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
+    srv._SIMIVISION_CACHE.update(at=time.time(), payload=copy.deepcopy(_simivision_seed))
     return TestClient(app)
 
 

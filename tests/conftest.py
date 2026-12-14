@@ -77,14 +77,21 @@ def _isolate_price_reference_cache():
 
 @pytest.fixture(scope="session")
 def drain_simivision_refresh():
-    """Wait for the SimiVision background refresh thread to finish; False if it outlives the timeout."""
+    """Wait for the SimiVision background refresh to finish; False if it outlives the timeout."""
+    import threading
+
     import server as srv
 
+    def _busy() -> bool:
+        return srv._SIMIVISION_BG_REFRESHING or any(
+            t.name == "simivision-cache-refresh" and t.is_alive() for t in threading.enumerate()
+        )
+
     def _drain(timeout: float = 10.0) -> bool:
-        deadline = time.time() + timeout
-        while time.time() < deadline and srv._SIMIVISION_BG_REFRESHING:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and _busy():
             time.sleep(0.02)
-        return not srv._SIMIVISION_BG_REFRESHING
+        return not _busy()
 
     return _drain
 
@@ -94,35 +101,46 @@ def _private_simivision_cache(drain_simivision_refresh):
     """Give a test its own SimiVision cache so stubs never leak into other modules.
 
     Owns its MonkeyPatch so the real cache comes back when this fixture tears down, after the
-    fixtures it was requested before (such as _reset_daily_pick_flight) have drained.
+    fixtures that depend on it (such as _reset_daily_pick_flight) have drained.
     """
     import server as srv
 
     if not drain_simivision_refresh(10):
         pytest.fail("simivision refresh still running before test setup")
+    assert srv._SIMIVISION_BG_REFRESHING is False
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(srv, "_SIMIVISION_CACHE", {"at": 0.0, "payload": None})
-        mp.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
         yield
         assert drain_simivision_refresh(5), "simivision refresh still running at teardown"
 
 
 @pytest.fixture
-def _reset_daily_pick_flight():
-    """Rank-1 coalesce reuses a process-global Future; don't leak hangs across tests."""
+def _reset_daily_pick_flight(_private_simivision_cache):
+    """Rank-1 coalesce reuses a process-global Future; don't leak hangs across tests.
+
+    The _private_simivision_cache parameter orders teardown. The flight drains before the real cache returns.
+    """
     import server as srv
 
-    srv._DAILY_PICK_FLIGHT = None
-    srv._DAILY_PICK_STASH = {}
+    def _reset() -> None:
+        with srv._DAILY_PICK_FLIGHT_LOCK:
+            srv._DAILY_PICK_FLIGHT = None
+            srv._DAILY_PICK_STASH = {}
+
+    _reset()
     yield
-    flight = srv._DAILY_PICK_FLIGHT
-    if flight is not None:
-        try:
-            flight.result(timeout=5.0)
-        except Exception:
-            pass
-    srv._DAILY_PICK_FLIGHT = None
-    srv._DAILY_PICK_STASH = {}
+    with srv._DAILY_PICK_FLIGHT_LOCK:
+        flight = srv._DAILY_PICK_FLIGHT
+    try:
+        if flight is not None:
+            try:
+                flight.result(timeout=5.0)
+            except Exception:
+                # A flight that finished with its own error (even a TimeoutError) is not a drain failure.
+                if not flight.done():
+                    pytest.fail("daily-pick hydrate flight still running at teardown")
+    finally:
+        _reset()
 
 
 @pytest.fixture(autouse=True)
@@ -196,21 +214,30 @@ def _isolate_mindmap_state_cache():
         reset_mindmap_state_cache()
 
 
-@pytest.fixture(autouse=True)
-def _reset_pump_overlay_memo(monkeypatch):
-    """Start each test with an empty pump-ladder memo.
-
-    A memo filled by an earlier test would bypass a test's load_state patch.
-    Look the module up without importing it: importing it runs internal.council's
-    package __init__, and a module nobody loaded has no memo to reset.
-    """
+def _clear_pump_overlay_memo() -> None:
     import sys
 
     overlay = sys.modules.get("internal.council.pump_overlay")
-    if overlay is not None:
-        monkeypatch.setitem(overlay._ladder_memo, "key", None)
-        monkeypatch.setitem(overlay._ladder_memo, "data", None)
+    # A thread may still be importing the module. It is in sys.modules before its top level has run.
+    lock = getattr(overlay, "_ladder_memo_lock", None)
+    memo = getattr(overlay, "_ladder_memo", None)
+    if lock is not None and memo is not None:
+        with lock:
+            memo["key"] = None
+            memo["data"] = None
+
+
+@pytest.fixture(autouse=True)
+def _reset_pump_overlay_memo():
+    """Start and end each test with an empty pump-ladder memo.
+
+    A memo filled by an earlier test would bypass a test's load_state patch. Look the module up
+    without importing it: importing it runs internal.council's package __init__, and a module nobody
+    loaded has no memo to reset.
+    """
+    _clear_pump_overlay_memo()
     yield
+    _clear_pump_overlay_memo()
 
 
 @pytest.fixture(autouse=True)
