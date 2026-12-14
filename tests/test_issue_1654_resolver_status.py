@@ -117,6 +117,13 @@ def test_unfinished_cycle_skip_returns_500(monkeypatch, path, code, skipped):
 
 
 @pytest.mark.parametrize("path,code", _ROUTES, ids=_ROUTE_IDS)
+def test_failed_cycle_without_skip_reason_returns_500(monkeypatch, path, code):
+    resp = _post(monkeypatch, path, _Scheduler({"ok": False, "outcome": "refused"}))
+    assert resp.status_code == 500
+    assert resp.json() == {"status": "error", "error": code}
+
+
+@pytest.mark.parametrize("path,code", _ROUTES, ids=_ROUTE_IDS)
 def test_normal_run_returns_200(monkeypatch, path, code):
     resp = _post(
         monkeypatch,

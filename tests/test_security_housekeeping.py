@@ -20,7 +20,7 @@ def test_learning_trigger_error_sanitized(monkeypatch):
     monkeypatch.setenv("DISABLE_BACKGROUND_SCANS", "1")
     client = TestClient(server.app)
     resp = client.post("/api/learning/trigger")
-    assert resp.status_code in (200, 503)
+    assert resp.status_code in (200, 500, 503)
     body = resp.text
     assert "Traceback" not in body
 
