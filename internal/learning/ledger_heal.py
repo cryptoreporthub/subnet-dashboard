@@ -15,7 +15,7 @@ import os
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from internal.file_utils import daily_picks_path as _resolve_picks_path
 from internal.learning.loop_health import _daily_pick_today, _day_ledger_present
@@ -287,6 +287,24 @@ def rebalance_blocked_by_unpublished_epochs() -> bool:
     if unpublished:
         logger.warning("council weight rebalance skipped: epoch archives unpublished for %s", unpublished)
     return bool(unpublished)
+
+
+def run_rebalance_unless_blocked(rebalance: Callable[[], Any]) -> Tuple[bool, Any]:
+    """Run ``rebalance`` only if no epoch archive is unpublished, as one step under the predictions lock.
+
+    ``archive_predictions_epoch`` commits its receipt under this same lock, so while we hold it no reset can
+    land between the gate read and the replay/save inside ``rebalance``. A receipt committed earlier whose
+    archive is not yet published is visible to the gate and blocks. Returns ``(ran, result)``. A lock
+    timeout fails closed (``ran`` False). ``rebalance`` must not take the predictions lock itself.
+    """
+    try:
+        with predictions_store.locked_predictions_file():
+            if rebalance_blocked_by_unpublished_epochs():
+                return False, None
+            return True, rebalance()
+    except predictions_store.FileLockTimeout as exc:
+        logger.warning("council weight rebalance skipped: predictions lock unavailable: %s", exc)
+        return False, None
 
 
 def reconcile_epoch_archives(*, predictions_path: Optional[str] = None, archive_dir: Optional[str] = None) -> Dict[str, Any]:

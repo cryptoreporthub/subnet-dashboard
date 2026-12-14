@@ -1190,15 +1190,22 @@ async def api_learning_rebalance_weights(
 ):
     """Slice R — replay council weights from ledger with re-attribution + soft reset."""
     from internal.council.weights import rebalance_council_weights
-    from internal.learning.ledger_heal import rebalance_blocked_by_unpublished_epochs
-
-    if not dry_run and rebalance_blocked_by_unpublished_epochs():
-        raise HTTPException(status_code=409, detail="epoch_archive_unpublished")
+    from internal.learning.ledger_heal import run_rebalance_unless_blocked
 
     try:
-        result = rebalance_council_weights(replay_share=replay_share, save=not dry_run)
+        if dry_run:
+            result = await run_in_threadpool(rebalance_council_weights, replay_share=replay_share, save=False)
+        else:
+            ran, result = await run_in_threadpool(
+                run_rebalance_unless_blocked,
+                lambda: rebalance_council_weights(replay_share=replay_share, save=True),
+            )
+            if not ran:
+                raise HTTPException(status_code=409, detail="epoch_archive_unpublished")
         _learning_snapshot_cache["at"] = 0.0
         return {"status": "success", "data": result}
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("rebalance-weights failed")
         raise HTTPException(status_code=500, detail=public_error("rebalance_failed")["error"]) from exc

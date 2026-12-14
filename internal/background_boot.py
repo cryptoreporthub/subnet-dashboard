@@ -172,13 +172,10 @@ def _start_resolver() -> None:
                 logger.warning("pump_lead recover boot failed: %s", exc)
 
             try:
-                from internal.learning.ledger_heal import rebalance_blocked_by_unpublished_epochs
-
-                if rebalance_blocked_by_unpublished_epochs():
-                    return
+                from internal.learning.ledger_heal import run_rebalance_unless_blocked
                 from internal.council.weights import maybe_rebalance_council_weights_on_boot
 
-                summary = maybe_rebalance_council_weights_on_boot()
+                _ran, summary = run_rebalance_unless_blocked(maybe_rebalance_council_weights_on_boot)
                 if summary:
                     logger.info(
                         "council weight rebalance on worker boot: archive_used=%s rows=%s after=%s",

@@ -203,13 +203,10 @@ def _council_weight_rebalance_boot() -> None:
 
     time.sleep(18)
     try:
-        from internal.learning.ledger_heal import rebalance_blocked_by_unpublished_epochs
-
-        if rebalance_blocked_by_unpublished_epochs():
-            return
+        from internal.learning.ledger_heal import run_rebalance_unless_blocked
         from internal.council.weights import maybe_rebalance_council_weights_on_boot
 
-        maybe_rebalance_council_weights_on_boot()
+        run_rebalance_unless_blocked(maybe_rebalance_council_weights_on_boot)
     except Exception as exc:
         logger.debug("council weight rebalance boot skipped: %s", exc)
 
