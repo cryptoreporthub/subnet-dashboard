@@ -25,6 +25,7 @@ def test_ci_smoke_pytest_includes_named_file():
         for word in line.split()
     }
     assert "tests/test_issue_1654_resolver_status.py" in live_words
+    assert "tests/test_issue_1655_calibration_guard.py" in live_words
 
 
 def _load():

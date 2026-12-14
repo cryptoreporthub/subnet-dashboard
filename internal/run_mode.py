@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 
+from fastapi import HTTPException
+
 
 def get_run_mode() -> str:
     return os.environ.get("RUN_MODE", "web").strip().lower()
@@ -22,6 +24,15 @@ def _background_flag() -> str:
 def background_on_web() -> bool:
     """True when web should run any background schedulers (essential or full)."""
     return _background_flag() not in ("0", "false", "no", "off")
+
+
+def require_worker_or_bg_web() -> None:
+    """FastAPI dependency: worker-volume routes run only where the resolver runs."""
+    if not (is_worker_mode() or background_on_web()):
+        raise HTTPException(
+            status_code=503,
+            detail="prediction resolver runs on background worker only (BACKGROUND_ON_WEB=off)",
+        )
 
 
 def background_heavy_on_web() -> bool:

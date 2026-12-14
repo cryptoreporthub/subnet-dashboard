@@ -11,12 +11,13 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from internal.api_errors import public_error
 from internal.rate_limit import limit_or_noop, strict_limit
+from internal.run_mode import require_worker_or_bg_web
 from internal.request_executor import to_thread_timeout as _to_thread_timeout
 
 from datastore.learning_engine import LearningEngine, create_feedback_router
@@ -42,6 +43,7 @@ from internal.learning.predictions_store import (
 logger = logging.getLogger(__name__)
 
 learning_router = APIRouter(tags=["learning"])
+_WORKER_ONLY = [Depends(require_worker_or_bg_web)]
 learning_router.include_router(create_feedback_router())
 
 LEARNING_HEALTH_TIMEOUT = float(os.environ.get("LEARNING_HEALTH_TIMEOUT_SECONDS", "15"))
@@ -1179,7 +1181,7 @@ async def api_learning_stats():
         return _learning_stats_degraded(source="error")
 
 
-@learning_router.post("/api/learning/rebalance-weights")
+@learning_router.post("/api/learning/rebalance-weights", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_learning_rebalance_weights(
     request: Request,
@@ -1198,7 +1200,7 @@ async def api_learning_rebalance_weights(
         raise HTTPException(status_code=500, detail=public_error("rebalance_failed")["error"]) from exc
 
 
-@learning_router.post("/api/learning/backfill-expert-attribution")
+@learning_router.post("/api/learning/backfill-expert-attribution", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_backfill_expert_attribution(
     request: Request,
@@ -1549,14 +1551,6 @@ def _resolver_allowed_on_this_process() -> bool:
     return is_worker_mode() or background_on_web()
 
 
-def _require_resolver_on_this_process() -> None:
-    if not _resolver_allowed_on_this_process():
-        raise HTTPException(
-            status_code=503,
-            detail="prediction resolver runs on background worker only (BACKGROUND_ON_WEB=off)",
-        )
-
-
 def _ensure_resolver_scheduler():
     """Start the resolver scheduler singleton if headless (tests / first trigger)."""
     if not _resolver_allowed_on_this_process():
@@ -1603,11 +1597,10 @@ def _resolver_unavailable() -> JSONResponse:
     )
 
 
-@learning_router.post("/api/learning/trigger")
+@learning_router.post("/api/learning/trigger", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_learning_trigger(request: Request):
     """Manually run a prediction-resolution cycle and return scheduler state."""
-    _require_resolver_on_this_process()
     scheduler = _ensure_resolver_scheduler()
     if scheduler is None:
         return _resolver_unavailable()
@@ -1635,11 +1628,10 @@ async def api_learning_trigger(request: Request):
     }
 
 
-@learning_router.post("/api/predictions/resolver/run")
+@learning_router.post("/api/predictions/resolver/run", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_predictions_resolver_run(request: Request):
     """Trigger a single prediction-resolution cycle on demand."""
-    _require_resolver_on_this_process()
     scheduler = _ensure_resolver_scheduler()
     if scheduler is None:
         return _resolver_unavailable()
@@ -1659,7 +1651,7 @@ async def api_predictions_resolver_run(request: Request):
     return {"status": "success", "data": result}
 
 
-@learning_router.post("/api/learning/pump-lead/recover")
+@learning_router.post("/api/learning/pump-lead/recover", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_pump_lead_recover(request: Request, dry_run: bool = False, hydrate: bool = True):
     """Candle-grade overdue pump_lead backlog (quality filter; no late live prices).
@@ -1697,7 +1689,7 @@ async def api_pump_lead_train_status():
         return {"status": "error", "message": str(exc)}
 
 
-@learning_router.post("/api/learning/pump-lead/train")
+@learning_router.post("/api/learning/pump-lead/train", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_pump_lead_train(request: Request, dry_run: bool = True):
     """Export train matrix; fit XGBoost stub only when n>=50 and package present.
@@ -1731,7 +1723,7 @@ async def api_scenario_memory():
         }
 
 
-@learning_router.post("/api/scenario-memory")
+@learning_router.post("/api/scenario-memory", dependencies=_WORKER_ONLY)
 @limit_or_noop(strict_limit(), override_defaults=True)
 async def api_scenario_memory_add(request: Request):
     """Record a new regime-aware scenario into persistent memory."""

@@ -478,8 +478,7 @@ def run_calibration_pipeline(
         cert = certify_weights(proposed, rows, current=backup)
         cert["training_size"] = len(training_rows)
         cert["holdout_is_future"] = bool(holdout_n)
-        admin_token = os.environ.get("CALIBRATION_ADMIN_TOKEN")
-        allow_force = force and not admin_token
+        allow_force = bool(force)
 
         if dry_run:
             return {
