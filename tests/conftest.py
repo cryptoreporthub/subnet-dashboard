@@ -23,7 +23,8 @@ import time
 import pytest
 
 # Late background writers (SimiVision refresh, price-cache normalise) resolve these paths at import,
-# so the scratch copies must exist before any internal module loads.
+# so the scratch copies must exist before any internal module loads. Assigned, not setdefault, so a
+# shell or CI value can never point a late writer back at the real data/ files.
 _SCRATCH_SEEDS = {
     "ALERTS_PATH": "alerts.json",
     "ANALYTICS_TRAIL_CURSOR_PATH": "analytics_trail_cursor.json",
@@ -40,7 +41,7 @@ for _env, _name in _SCRATCH_SEEDS.items():
     _seed = os.path.join(_REPO_DATA, _name)
     if os.path.exists(_seed):
         shutil.copyfile(_seed, os.path.join(_SCRATCH_DIR, _name))
-    os.environ.setdefault(_env, os.path.join(_SCRATCH_DIR, _name))
+    os.environ[_env] = os.path.join(_SCRATCH_DIR, _name)
 
 import internal.simivision.caution_cells as caution_cells
 
@@ -193,6 +194,23 @@ def _isolate_mindmap_state_cache():
         yield
     finally:
         reset_mindmap_state_cache()
+
+
+@pytest.fixture(autouse=True)
+def _reset_pump_overlay_memo(monkeypatch):
+    """Start each test with an empty pump-ladder memo.
+
+    A memo filled by an earlier test would bypass a test's load_state patch.
+    Look the module up without importing it: importing it runs internal.council's
+    package __init__, and a module nobody loaded has no memo to reset.
+    """
+    import sys
+
+    overlay = sys.modules.get("internal.council.pump_overlay")
+    if overlay is not None:
+        monkeypatch.setitem(overlay._ladder_memo, "key", None)
+        monkeypatch.setitem(overlay._ladder_memo, "data", None)
+    yield
 
 
 @pytest.fixture(autouse=True)
