@@ -125,3 +125,35 @@ def test_shed_pick_read_leaves_no_late_writer_after_teardown(
     assert flight is not None, "the read must have started a hydrate flight"
     assert not flight.done(), "the reader was served only after the hydrate finished, so nothing was shed"
     _late_writer_probe["flight"] = flight
+
+
+def test_refresh_writes_the_cache_it_was_kicked_for(monkeypatch):
+    """Requests no drain fixture, so it also runs on main, where it fails."""
+    import server as srv
+
+    release = threading.Event()
+    marker = {"data": {"top": [], "marker": "kicked_for_a"}}
+
+    def _build():
+        release.wait(30)
+        return marker
+
+    cache_a = {"at": 0.0, "payload": None}
+    cache_b = {"at": 0.0, "payload": None}
+    monkeypatch.setattr(srv, "_simivision_build_inner", _build)
+    monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
+    monkeypatch.setattr(srv, "_SIMIVISION_CACHE", cache_a)
+
+    before = set(threading.enumerate())
+    try:
+        srv._kick_simivision_background_refresh()
+        started = [t for t in threading.enumerate() if t not in before and t.name == REFRESH_THREAD]
+        assert len(started) == 1, "the kick must start exactly one refresh thread"
+        monkeypatch.setattr(srv, "_SIMIVISION_CACHE", cache_b)
+    finally:
+        release.set()
+    started[0].join(10)
+
+    assert not started[0].is_alive(), "the refresh thread did not finish"
+    assert cache_b == {"at": 0.0, "payload": None}, "the refresh wrote the cache installed when it finished"
+    assert cache_a["payload"] == marker, "the refresh did not write the cache it was kicked for"
