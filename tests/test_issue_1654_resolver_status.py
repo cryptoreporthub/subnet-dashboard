@@ -41,7 +41,7 @@ def _worker_env(monkeypatch):
     )
     lim = get_limiter()
     if lim is not None:
-        server.app.state.limiter = lim
+        monkeypatch.setattr(server.app.state, "limiter", lim, raising=False)
         lim.reset()
     yield
     if lim is not None:
@@ -86,12 +86,17 @@ def test_error_dict_returns_500_without_leak(monkeypatch, caplog, path, code, ra
 def test_missing_scheduler_returns_503(monkeypatch, path, code):
     resp = _post(monkeypatch, path, None)
     assert resp.status_code == 503
-    assert resp.json()["status"] == "error"
+    assert resp.json() == {
+        "status": "error",
+        "error": "resolver_scheduler_unavailable",
+        "message": "prediction resolver scheduler is not initialized",
+    }
 
 
 @pytest.mark.parametrize("path,code", _ROUTES, ids=_ROUTE_IDS)
 @pytest.mark.parametrize(
-    "skipped", ["cycle_in_flight", "previous_cycle_inflight", "heavy_job_busy"]
+    "skipped",
+    ["cycle_in_flight", "previous_cycle_inflight", "heavy_job_busy", "persist_skipped"],
 )
 def test_benign_skip_returns_200(monkeypatch, caplog, path, code, skipped):
     caplog.set_level(logging.ERROR)
@@ -102,8 +107,9 @@ def test_benign_skip_returns_200(monkeypatch, caplog, path, code, skipped):
 
 
 @pytest.mark.parametrize("path,code", _ROUTES, ids=_ROUTE_IDS)
-def test_unfinished_cycle_skip_returns_500(monkeypatch, path, code):
-    resp = _post(monkeypatch, path, _Scheduler({"ok": False, "skipped": "cycle_abandoned"}))
+@pytest.mark.parametrize("skipped", ["cycle_abandoned", "abandoned_cycle_persist"])
+def test_unfinished_cycle_skip_returns_500(monkeypatch, path, code, skipped):
+    resp = _post(monkeypatch, path, _Scheduler({"ok": False, "skipped": skipped}))
     assert resp.status_code == 500
     assert resp.json() == {"status": "error", "error": code}
 
