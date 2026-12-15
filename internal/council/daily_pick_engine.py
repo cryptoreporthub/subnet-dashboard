@@ -118,6 +118,7 @@ def _save(
     ``target_date`` is the UTC day the caller built the row for. Only that row
     is merged into the on-disk history, and the save is refused once the UTC
     day has moved on, so a build that straddles midnight cannot touch Day 2.
+    Records with no row for that day are refused and nothing is written.
     """
     path = daily_picks_path(path, DAILY_PICKS_PATH)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -156,14 +157,10 @@ def _save(
         if target_date is not None and target_date != _today_str():
             logger.info("daily pick save refused: built for %s but the UTC day is now %s", target_date, _today_str())
             return False
-        if incoming_today is not None:
-            merged = _upsert_today(disk, incoming_today)
-        else:
-            on_disk = {r.get("date") for r in disk if isinstance(r, dict)}
-            merged = list(disk) + [
-                r for r in records if isinstance(r, dict) and r.get("date") not in on_disk
-            ]
-        safe_write_json(path, merged, indent=2)
+        if incoming_today is None:
+            logger.info("daily pick save refused: no row for %s in the incoming records", target_date or _today_str())
+            return False
+        safe_write_json(path, _upsert_today(disk, incoming_today), indent=2)
     return True
 
 

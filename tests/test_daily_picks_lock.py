@@ -29,7 +29,7 @@ def test_older_build_does_not_clobber_newer_today(tmp_path, monkeypatch):
         "build_started_at": _iso(now),
         "timestamp_utc": _iso(now),
     }
-    engine._save([{"date": yesterday, "action": "HOLD"}])
+    path.write_text(json.dumps([{"date": yesterday, "action": "HOLD"}]), encoding="utf-8")
     engine._save([newer])
     wrote = engine._save(
         [

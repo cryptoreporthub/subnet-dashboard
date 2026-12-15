@@ -83,8 +83,9 @@ def test_save_of_day1_row_after_midnight_keeps_day2_on_disk(clock):
     clock["path"].write_text(json.dumps([_day1_old(), _day2_live()]), encoding="utf-8")
     clock["day"] = DAY2
 
-    engine._save([_day1_late()])
+    wrote = engine._save([_day1_late()])
 
+    assert wrote is False
     rows = _disk(clock)
     assert _day2_live() in rows
     _assert_no_duplicate_dates(rows)
