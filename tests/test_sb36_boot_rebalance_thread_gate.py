@@ -23,6 +23,8 @@ def blocked_boot(monkeypatch):
     """Replace the boot body with one that parks until released, so a leaked thread stays visible and harmless."""
     import server
 
+    # CI runs with DISABLE_BACKGROUND_SCANS=1; clear it so these tests prove the PYTEST_CURRENT_TEST half of the gate.
+    monkeypatch.delenv("DISABLE_BACKGROUND_SCANS", raising=False)
     release = threading.Event()
     monkeypatch.setattr(server, "_council_weight_rebalance_boot", lambda: release.wait(30))
     before = _rebalance_threads()
