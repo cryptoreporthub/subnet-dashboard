@@ -262,6 +262,34 @@ def _unreadable_hold(kind: str, error: Optional[str]) -> Dict[str, Any]:
     }
 
 
+def _save_refused_hold() -> Dict[str, Any]:
+    """Non-persisted HOLD for a refused save that left no row for today on disk."""
+    logger.error("daily pick save refused and no row for today is on disk")
+    return {
+        "status": "ok",
+        "date": _today_str(),
+        "timestamp_utc": _now_stamp(),
+        "action": "HOLD",
+        "reason": "save_refused",
+        "pick": None,
+        "candidate": None,
+        "persisted": False,
+        "daily_picks_unreadable": False,
+    }
+
+
+def _after_refused_save() -> Dict[str, Any]:
+    """What to return once ``_save`` refused: what is on disk, never the unsaved row."""
+    kind, records, error = _load_checked()
+    if kind in _UNREADABLE_KINDS:
+        return _unreadable_hold(kind, error)
+    try:
+        row = _find_today(records)
+    except Exception as exc:
+        return _unreadable_hold("unreadable", str(exc))
+    return row if row is not None else _save_refused_hold()
+
+
 def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     """Persist an honest HOLD when the background tick cannot finish scoring."""
     reason = (reason or "daily pick scheduler failed").strip() or "daily pick scheduler failed"
@@ -288,7 +316,7 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
         return existing
     records = _upsert_today(records, payload)
     if not _save(records):
-        return _find_today(_load()) or existing or payload
+        return _after_refused_save()
     return payload
 
 
@@ -355,7 +383,7 @@ def get_or_create_today_pick(
         }
         records = _upsert_today(records, payload)
         if not _save(records):
-            return _find_today(_load()) or payload
+            return _after_refused_save()
         try:
             from internal.learning.prediction_loop import record_hold_decision
 
@@ -404,7 +432,7 @@ def get_or_create_today_pick(
     with stage("save"):
         saved = _save(records)
     if not saved:
-        return _find_today(_load()) or payload
+        return _after_refused_save()
 
     if stored_pick is not None:
         try:
