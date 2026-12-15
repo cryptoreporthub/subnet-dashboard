@@ -104,16 +104,24 @@ def _now_stamp() -> str:
 _locked_daily_picks = file_lock
 
 
-def _save(records: List[Dict[str, Any]], path: Optional[str] = None) -> bool:
+def _save(
+    records: List[Dict[str, Any]],
+    path: Optional[str] = None,
+    target_date: Optional[str] = None,
+) -> bool:
     """Persist daily picks. Return False when today's incoming row is older.
 
     Reloads under the file lock so an abandoned worker cannot replace a row
     whose build_started_at is later, and cannot drop history loaded by the
     winner. Same check-then-write as score snapshot publish.
+
+    ``target_date`` is the UTC day the caller built the row for. Only that row
+    is merged into the on-disk history, and the save is refused once the UTC
+    day has moved on, so a build that straddles midnight cannot touch Day 2.
     """
     path = daily_picks_path(path, DAILY_PICKS_PATH)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    incoming_today = _find_today(records)
+    incoming_today = _find_today(records, target_date)
     with _locked_daily_picks(path):
         kind, disk, error = _load_checked(path)
         if kind in _UNREADABLE_KINDS:
@@ -121,7 +129,7 @@ def _save(records: List[Dict[str, Any]], path: Optional[str] = None) -> bool:
                 "daily pick save refused: %s is %s (%s); leaving it untouched", path, kind, error
             )
             return False
-        disk_today = _find_today(disk)
+        disk_today = _find_today(disk, target_date)
         if (
             isinstance(incoming_today, dict)
             and incoming_today.get("scheduler_hold")
@@ -145,7 +153,16 @@ def _save(records: List[Dict[str, Any]], path: Optional[str] = None) -> bool:
                 (disk_today or {}).get("build_started_at") or (disk_today or {}).get("timestamp_utc"),
             )
             return False
-        merged = _upsert_today(disk, incoming_today) if incoming_today is not None else list(records)
+        if target_date is not None and target_date != _today_str():
+            logger.info("daily pick save refused: built for %s but the UTC day is now %s", target_date, _today_str())
+            return False
+        if incoming_today is not None:
+            merged = _upsert_today(disk, incoming_today)
+        else:
+            on_disk = {r.get("date") for r in disk if isinstance(r, dict)}
+            merged = list(disk) + [
+                r for r in records if isinstance(r, dict) and r.get("date") not in on_disk
+            ]
         safe_write_json(path, merged, indent=2)
     return True
 
@@ -154,8 +171,10 @@ def _today_str() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
-def _find_today(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    today = _today_str()
+def _find_today(
+    records: List[Dict[str, Any]], target_date: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
+    today = target_date or _today_str()
     for rec in reversed(records):
         if rec.get("date") == today:
             return rec
@@ -163,9 +182,9 @@ def _find_today(records: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
 
 
 def _upsert_today(records: List[Dict[str, Any]], payload: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Replace any same-day row so scheduler regen does not duplicate dates."""
-    today = _today_str()
-    kept = [r for r in records if r.get("date") != today]
+    """Replace the row for the payload's own date so regen does not duplicate dates."""
+    day = payload.get("date") or _today_str()
+    kept = [r for r in records if r.get("date") != day]
     kept.append(payload)
     return kept
 
@@ -296,9 +315,11 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     kind, records, error = _load_checked()
     if kind in _UNREADABLE_KINDS:
         return _unreadable_hold(kind, error)
+    started = _now_stamp()
+    op_date = started[:10]
     payload: Dict[str, Any] = {
         "status": "ok",
-        "date": _today_str(),
+        "date": op_date,
         "timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "action": "HOLD",
         "reason": reason,
@@ -308,14 +329,14 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
         "regime": "unknown",
         "rotation_summary": {},
         "market_context": {},
-        "build_started_at": _now_stamp(),
+        "build_started_at": started,
     }
-    existing = _find_today(records)
+    existing = _find_today(records, op_date)
     if isinstance(existing, dict) and not existing.get("scheduler_hold") and existing.get("pick"):
         # Never clobber a real published pick.
         return existing
     records = _upsert_today(records, payload)
-    if not _save(records):
+    if not _save(records, target_date=op_date):
         return _after_refused_save()
     return payload
 
@@ -335,13 +356,15 @@ def get_or_create_today_pick(
     low, and persisted.
     """
     market_context = market_context or {}
+    started = _now_stamp()
+    op_date = started[:10]
     subnets = tradable_subnets(subnets)
     kind, records, error = _load_checked()
     if kind in _UNREADABLE_KINDS:
         return _unreadable_hold(kind, error)
 
     if not force:
-        existing = _find_today(records)
+        existing = _find_today(records, op_date)
         if existing is not None and not _payload_uses_root(existing):
             # Scheduler timeout/failure HOLD — keep retrying a real score this UTC day.
             if existing.get("scheduler_hold"):
@@ -366,11 +389,10 @@ def get_or_create_today_pick(
                 return existing
         # Stale Root-era cache: fall through and regenerate.
 
-    started = _now_stamp()
     if not subnets:
         payload: Dict[str, Any] = {
             "status": "ok",
-            "date": _today_str(),
+            "date": op_date,
             "timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
             "action": "HOLD",
             "reason": "No subnets available",
@@ -382,7 +404,7 @@ def get_or_create_today_pick(
             "build_started_at": started,
         }
         records = _upsert_today(records, payload)
-        if not _save(records):
+        if not _save(records, target_date=op_date):
             return _after_refused_save()
         try:
             from internal.learning.prediction_loop import record_hold_decision
@@ -413,7 +435,7 @@ def get_or_create_today_pick(
 
     payload = {
         "status": "ok",
-        "date": _today_str(),
+        "date": op_date,
         "timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "regime": classify_regime(market_context),
         "rotation_summary": get_rotation_summary(subnets),
@@ -430,7 +452,7 @@ def get_or_create_today_pick(
         logger.warning("daily pick aborted before save: worker was cancelled or timed out")
         return None
     with stage("save"):
-        saved = _save(records)
+        saved = _save(records, target_date=op_date)
     if not saved:
         return _after_refused_save()
 
