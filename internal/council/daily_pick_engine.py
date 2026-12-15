@@ -11,15 +11,12 @@ import json
 import logging
 import os
 import time
-from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, Iterator, List, Optional
-
-import fcntl
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from internal.council.daily_pick import select_daily_pick
 from internal.council.stage_trace import stage
-from internal.file_utils import daily_picks_path
+from internal.file_utils import daily_picks_path, file_lock, safe_write_json
 from internal.council.scenario_memory import classify_regime
 from internal.council.rotation_tracker import get_rotation_summary
 from internal.council.publish_gate import (
@@ -34,16 +31,51 @@ logger = logging.getLogger(__name__)
 DAILY_PICKS_PATH = os.path.join("data", "daily_picks.json")
 
 
-def _load(path: Optional[str] = None) -> List[Dict[str, Any]]:
+_UNREADABLE_KINDS = ("unreadable", "transient")
+_UNREADABLE_WARN_EVERY_SECONDS = 60.0
+_unreadable_last_warned: Dict[str, float] = {}
+
+
+def _load_checked(path: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]], Optional[str]]:
+    """Classify the on-disk picks list once at the file boundary.
+
+    Returns ``(kind, records, error)``. ``missing`` means a legitimately fresh
+    start. ``unreadable`` (bad bytes, empty, not a list) and ``transient`` (OS
+    read error) both mean the history exists but cannot be trusted right now,
+    so no write or decision may be built on ``records``.
+    """
     path = daily_picks_path(path, DAILY_PICKS_PATH)
     try:
-        with open(path, "r") as f:
-            data = json.load(f)
-        if isinstance(data, list):
-            return data
-    except Exception:
-        pass
-    return []
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = handle.read()
+    except FileNotFoundError:
+        return "missing", [], None
+    except UnicodeDecodeError:
+        return "unreadable", [], "encoding"
+    except Exception as exc:
+        return "transient", [], str(exc)
+    if not raw.strip():
+        return "unreadable", [], "empty"
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return "unreadable", [], "parse"
+    if not isinstance(data, list):
+        return "unreadable", [], "not_list"
+    return "loaded", data, None
+
+
+def _load(path: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Read-only display paths: unreadable history shows as empty, never raises."""
+    kind, records, error = _load_checked(path)
+    if kind in _UNREADABLE_KINDS:
+        key = f"{path}:{kind}"
+        now = time.monotonic()
+        last = _unreadable_last_warned.get(key)
+        if last is None or now - last >= _UNREADABLE_WARN_EVERY_SECONDS:
+            _unreadable_last_warned[key] = now
+            logger.warning("daily_picks.json %s (%s); read paths see no history", kind, error)
+    return records
 
 
 def _parse_iso(raw: Any) -> Optional[datetime]:
@@ -69,29 +101,7 @@ def _now_stamp() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-@contextmanager
-def _locked_daily_picks(path: str, timeout_seconds: float = 5.0) -> Iterator[None]:
-    """Cross-process lock for the daily-picks read-merge-replace."""
-    lock_path = path + ".lock"
-    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
-    with open(lock_path, "a+", encoding="utf-8") as lock_file:
-        deadline = time.monotonic() + timeout_seconds
-        acquired = False
-        while time.monotonic() < deadline:
-            try:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                acquired = True
-                break
-            except (BlockingIOError, OSError):
-                time.sleep(0.01)
-        if not acquired:
-            raise TimeoutError(
-                f"Timed out after {timeout_seconds}s waiting for {lock_path}"
-            )
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+_locked_daily_picks = file_lock
 
 
 def _save(records: List[Dict[str, Any]], path: Optional[str] = None) -> bool:
@@ -105,7 +115,12 @@ def _save(records: List[Dict[str, Any]], path: Optional[str] = None) -> bool:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     incoming_today = _find_today(records)
     with _locked_daily_picks(path):
-        disk = _load(path)
+        kind, disk, error = _load_checked(path)
+        if kind in _UNREADABLE_KINDS:
+            logger.error(
+                "daily pick save refused: %s is %s (%s); leaving it untouched", path, kind, error
+            )
+            return False
         disk_today = _find_today(disk)
         if (
             isinstance(incoming_today, dict)
@@ -131,10 +146,7 @@ def _save(records: List[Dict[str, Any]], path: Optional[str] = None) -> bool:
             )
             return False
         merged = _upsert_today(disk, incoming_today) if incoming_today is not None else list(records)
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(merged, handle, indent=2)
-        os.replace(tmp, path)
+        safe_write_json(path, merged, indent=2)
     return True
 
 
@@ -234,10 +246,28 @@ def _payload_uses_root(payload: Dict[str, Any]) -> bool:
     return False
 
 
+def _unreadable_hold(kind: str, error: Optional[str]) -> Dict[str, Any]:
+    """Honest, non-persisted HOLD returned when the on-disk history cannot be trusted."""
+    logger.error("daily pick decision refused: daily_picks.json is %s (%s)", kind, error)
+    return {
+        "status": "ok",
+        "date": _today_str(),
+        "timestamp_utc": _now_stamp(),
+        "action": "HOLD",
+        "reason": f"daily picks history is {kind}; no pick decided until it is readable",
+        "pick": None,
+        "candidate": None,
+        "persisted": False,
+        "daily_picks_unreadable": True,
+    }
+
+
 def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     """Persist an honest HOLD when the background tick cannot finish scoring."""
     reason = (reason or "daily pick scheduler failed").strip() or "daily pick scheduler failed"
-    records = _load()
+    kind, records, error = _load_checked()
+    if kind in _UNREADABLE_KINDS:
+        return _unreadable_hold(kind, error)
     payload: Dict[str, Any] = {
         "status": "ok",
         "date": _today_str(),
@@ -278,7 +308,9 @@ def get_or_create_today_pick(
     """
     market_context = market_context or {}
     subnets = tradable_subnets(subnets)
-    records = _load()
+    kind, records, error = _load_checked()
+    if kind in _UNREADABLE_KINDS:
+        return _unreadable_hold(kind, error)
 
     if not force:
         existing = _find_today(records)

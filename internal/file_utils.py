@@ -103,7 +103,7 @@ def _fsync_dir(dir_name: str) -> None:
 
 def safe_write_json(
     path: str,
-    data: Dict[str, Any],
+    data: Any,
     *,
     indent: Optional[int] = 2,
     separators: Optional[Tuple[str, str]] = None,
