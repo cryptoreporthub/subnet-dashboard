@@ -108,6 +108,8 @@ def _save(
     records: List[Dict[str, Any]],
     path: Optional[str] = None,
     target_date: Optional[str] = None,
+    *,
+    source: str = "unknown",
 ) -> bool:
     """Persist daily picks. Return False when today's incoming row is older.
 
@@ -119,6 +121,7 @@ def _save(
     is merged into the on-disk history, and the save is refused once the UTC
     day has moved on, so a build that straddles midnight cannot touch Day 2.
     Records with no row for that day are refused and nothing is written.
+    ``source`` names the caller and is only used to label the stale-day warning.
     """
     path = daily_picks_path(path, DAILY_PICKS_PATH)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -154,8 +157,14 @@ def _save(
                 (disk_today or {}).get("build_started_at") or (disk_today or {}).get("timestamp_utc"),
             )
             return False
-        if target_date is not None and target_date != _today_str():
-            logger.info("daily pick save refused: built for %s but the UTC day is now %s", target_date, _today_str())
+        now_day = _today_str()
+        if target_date is not None and target_date != now_day:
+            logger.warning(
+                "daily pick save refused: built for %s but the UTC day is now %s (source=%s)",
+                target_date,
+                now_day,
+                source,
+            )
             return False
         if incoming_today is None:
             logger.info("daily pick save refused: no row for %s in the incoming records", target_date or _today_str())
@@ -333,7 +342,7 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
         # Never clobber a real published pick.
         return existing
     records = _upsert_today(records, payload)
-    if not _save(records, target_date=op_date):
+    if not _save(records, target_date=op_date, source="scheduler_hold"):
         return _after_refused_save()
     return payload
 
@@ -401,7 +410,7 @@ def get_or_create_today_pick(
             "build_started_at": started,
         }
         records = _upsert_today(records, payload)
-        if not _save(records, target_date=op_date):
+        if not _save(records, target_date=op_date, source="no_subnets_hold"):
             return _after_refused_save()
         try:
             from internal.learning.prediction_loop import record_hold_decision
@@ -449,7 +458,7 @@ def get_or_create_today_pick(
         logger.warning("daily pick aborted before save: worker was cancelled or timed out")
         return None
     with stage("save"):
-        saved = _save(records, target_date=op_date)
+        saved = _save(records, target_date=op_date, source="scored")
     if not saved:
         return _after_refused_save()
 

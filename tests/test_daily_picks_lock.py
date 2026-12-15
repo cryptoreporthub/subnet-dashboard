@@ -115,9 +115,9 @@ def test_cancelled_worker_skips_save_and_prediction(tmp_path, monkeypatch):
     save_calls = {"n": 0}
     real_save = engine._save
 
-    def counting_save(records, save_path=None):
+    def counting_save(records, save_path=None, **kwargs):
         save_calls["n"] += 1
-        return real_save(records, save_path)
+        return real_save(records, save_path, **kwargs)
 
     monkeypatch.setattr(engine, "_save", counting_save)
     recorded = {"n": 0}

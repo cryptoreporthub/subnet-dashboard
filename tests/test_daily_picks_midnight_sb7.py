@@ -146,3 +146,32 @@ def test_no_subnets_hold_straddling_midnight_records_no_day1_prediction(clock, m
     assert _day2_live() in rows
     _assert_no_duplicate_dates(rows)
     assert out["date"] == DAY2
+
+
+def _refusal_warnings(caplog) -> list:
+    return [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+
+
+def test_refused_scheduler_hold_warns_with_both_dates_and_source(clock, monkeypatch, caplog):
+    clock["path"].write_text(json.dumps([_day1_old()]), encoding="utf-8")
+    _flip_to_day2_on_first_save(monkeypatch, clock)
+
+    with caplog.at_level("WARNING", logger=engine.logger.name):
+        engine.write_scheduler_hold("tick timed out")
+
+    [msg] = [m for m in _refusal_warnings(caplog) if DAY1 in m]
+    assert DAY2 in msg
+    assert "scheduler_hold" in msg
+
+
+def test_refused_no_subnets_hold_warns_with_both_dates_and_source(clock, monkeypatch, caplog):
+    clock["path"].write_text(json.dumps([_day1_old()]), encoding="utf-8")
+    _record_holds(monkeypatch)
+    _flip_to_day2_on_first_save(monkeypatch, clock)
+
+    with caplog.at_level("WARNING", logger=engine.logger.name):
+        engine.get_or_create_today_pick([], {}, force=True)
+
+    [msg] = [m for m in _refusal_warnings(caplog) if DAY1 in m]
+    assert DAY2 in msg
+    assert "no_subnets_hold" in msg
