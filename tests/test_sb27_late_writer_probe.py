@@ -111,9 +111,7 @@ def _late_writer_probe():
     assert not late_write, "a late writer reached the real SimiVision cache"
 
 
-def test_shed_pick_read_leaves_no_late_writer_after_teardown(
-    _late_writer_probe, _private_simivision_cache, _reset_daily_pick_flight
-):
+def _shed_pick_read(probe):
     import server as srv
     from internal.council.daily_pick_engine import _today_str
 
@@ -124,13 +122,26 @@ def test_shed_pick_read_leaves_no_late_writer_after_teardown(
     flight = srv._DAILY_PICK_FLIGHT
     assert flight is not None, "the read must have started a hydrate flight"
     assert not flight.done(), "the reader was served only after the hydrate finished, so nothing was shed"
-    _late_writer_probe["flight"] = flight
+    probe["flight"] = flight
+
+
+def test_shed_pick_read_leaves_no_late_writer_after_teardown(
+    _late_writer_probe, _private_simivision_cache, _reset_daily_pick_flight
+):
+    _shed_pick_read(_late_writer_probe)
+
+
+def test_shed_pick_read_leaves_no_late_writer_when_flight_fixture_is_requested_first(
+    _late_writer_probe, _reset_daily_pick_flight, _private_simivision_cache
+):
+    _shed_pick_read(_late_writer_probe)
 
 
 def test_refresh_writes_the_cache_it_was_kicked_for(monkeypatch):
     """Requests no drain fixture, so it also runs on main, where it fails."""
     import server as srv
 
+    assert _wait_refresh_idle(srv, 10), "an earlier test left a refresh running"
     release = threading.Event()
     marker = {"data": {"top": [], "marker": "kicked_for_a"}}
 
@@ -141,7 +152,6 @@ def test_refresh_writes_the_cache_it_was_kicked_for(monkeypatch):
     cache_a = {"at": 0.0, "payload": None}
     cache_b = {"at": 0.0, "payload": None}
     monkeypatch.setattr(srv, "_simivision_build_inner", _build)
-    monkeypatch.setattr(srv, "_SIMIVISION_BG_REFRESHING", False)
     monkeypatch.setattr(srv, "_SIMIVISION_CACHE", cache_a)
 
     before = set(threading.enumerate())
