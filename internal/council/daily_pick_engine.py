@@ -176,7 +176,7 @@ def _find_today(
 ) -> Optional[Dict[str, Any]]:
     today = target_date or _today_str()
     for rec in reversed(records):
-        if rec.get("date") == today:
+        if isinstance(rec, dict) and rec.get("date") == today:
             return rec
     return None
 
@@ -184,7 +184,7 @@ def _find_today(
 def _upsert_today(records: List[Dict[str, Any]], payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Replace the row for the payload's own date so regen does not duplicate dates."""
     day = payload.get("date") or _today_str()
-    kept = [r for r in records if r.get("date") != day]
+    kept = [r for r in records if isinstance(r, dict) and r.get("date") != day]
     kept.append(payload)
     return kept
 
