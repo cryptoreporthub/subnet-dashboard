@@ -211,6 +211,21 @@ def _council_weight_rebalance_boot() -> None:
         logger.debug("council weight rebalance boot skipped: %s", exc)
 
 
+def _start_council_weight_rebalance_thread() -> threading.Thread | None:
+    """Start the boot rebalance thread unless background boot is gated (pytest, DISABLE_BACKGROUND_SCANS)."""
+    from internal.run_mode import background_boot_allowed
+
+    if not background_boot_allowed():
+        return None
+    thread = threading.Thread(
+        target=_rss_scoped("web_boot:council-weight-rebalance", _council_weight_rebalance_boot),
+        daemon=True,
+        name="council-weight-rebalance",
+    )
+    thread.start()
+    return thread
+
+
 def _registry_name_boot_sync() -> None:
     """ponytail: one-shot ladder→registry name sync on web boot (no cron required)."""
     import time
@@ -371,11 +386,7 @@ async def _lifespan(app: FastAPI):
             daemon=True,
             name="registry-name-sync",
         ).start()
-        threading.Thread(
-            target=_rss_scoped("web_boot:council-weight-rebalance", _council_weight_rebalance_boot),
-            daemon=True,
-            name="council-weight-rebalance",
-        ).start()
+        _start_council_weight_rebalance_thread()
 
         if not is_worker_mode():
 
