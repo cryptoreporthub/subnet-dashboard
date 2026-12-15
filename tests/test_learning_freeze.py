@@ -332,7 +332,7 @@ def resolver_world(soul, monkeypatch):
             "expert": "quant",
             "pick_source": "council",
             "reference_price": 10.0,
-            "predicted_pct": 5.0,
+            "predicted_pct": 5.0 if horizon == "day" else 4.0,
             "market_impact": {"tier": "small"},
             "signal_contributions": {signal: {"score": 0.9}},
             "active_signals": [signal],
