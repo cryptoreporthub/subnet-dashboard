@@ -120,6 +120,8 @@ Or: [Actions → Fly Deploy → Run workflow](https://github.com/cryptoreporthub
 Deploys are manual (`workflow_dispatch`) or owner-gated via the `fly-deploy`
 label; a `main` push does not deploy automatically.
 
+**Council weight check after deploy.** Right after deploy, run `POST /api/learning/rebalance-weights?dry_run=true` on prod. The route runs only where the resolver runs (worker mode, or web with `BACKGROUND_ON_WEB` on); a 503 means you called the wrong host. If `WRITE_API_TOKEN` is set on the host, send it as `Authorization: Bearer <token>` (or `X-Write-Api-Token`); never paste the value into a ticket. Run the same POST without `dry_run` only if `data.archive_used` is `true`. A 409 `epoch_archive_unpublished` means an epoch receipt is still unpublished: stop and do not force the save.
+
 ### Image context and fresh volumes
 
 The Docker build context intentionally excludes local-only inputs: `.env` and
