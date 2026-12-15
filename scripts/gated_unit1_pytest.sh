@@ -99,5 +99,6 @@ exec python -m pytest --rootdir=. -c /dev/null -o pythonpath="$ROOT" -q \
   tests/test_dev_radar.py \
   tests/test_boot_rebalance_gated_on_unpublished_epoch.py \
   tests/test_manual_rebalance_gated_on_unpublished_epoch.py \
+  tests/test_sb36_boot_rebalance_thread_gate.py \
   tests/test_manual_rebalance_corrects_saved_weights.py \
   tests/test_graded_chat.py
