@@ -14,8 +14,9 @@ import logging
 import os
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from internal.file_utils import daily_picks_path as _resolve_picks_path
 from internal.learning.loop_health import _daily_pick_today, _day_ledger_present
@@ -289,22 +290,31 @@ def rebalance_blocked_by_unpublished_epochs() -> bool:
     return bool(unpublished)
 
 
-def run_rebalance_unless_blocked(rebalance: Callable[[], Any]) -> Tuple[bool, Any]:
+@dataclass(frozen=True)
+class RebalanceOutcome:
+    """``ran`` carries the rebalance result; ``unpublished`` is the archive gate; ``lock_busy`` is transient contention."""
+
+    status: Literal["ran", "unpublished", "lock_busy"]
+    result: Any = None
+
+
+def run_rebalance_unless_blocked(rebalance: Callable[[], Any]) -> RebalanceOutcome:
     """Run ``rebalance`` only if no epoch archive is unpublished, as one step under the predictions lock.
 
     ``archive_predictions_epoch`` commits its receipt under this same lock, so while we hold it no reset can
     land between the gate read and the replay/save inside ``rebalance``. A receipt committed earlier whose
-    archive is not yet published is visible to the gate and blocks. Returns ``(ran, result)``. A lock
-    timeout fails closed (``ran`` False). ``rebalance`` must not take the predictions lock itself.
+    archive is not yet published is visible to the gate and blocks (``unpublished``). A lock timeout fails
+    closed as ``lock_busy``, which callers must not treat as an unpublished archive.
+    ``rebalance`` must not take the predictions lock itself.
     """
     try:
         with predictions_store.locked_predictions_file():
             if rebalance_blocked_by_unpublished_epochs():
-                return False, None
-            return True, rebalance()
+                return RebalanceOutcome("unpublished")
+            return RebalanceOutcome("ran", rebalance())
     except predictions_store.FileLockTimeout as exc:
         logger.warning("council weight rebalance skipped: predictions lock unavailable: %s", exc)
-        return False, None
+        return RebalanceOutcome("lock_busy")
 
 
 def reconcile_epoch_archives(*, predictions_path: Optional[str] = None, archive_dir: Optional[str] = None) -> Dict[str, Any]:

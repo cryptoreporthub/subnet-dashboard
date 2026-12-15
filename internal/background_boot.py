@@ -175,7 +175,7 @@ def _start_resolver() -> None:
                 from internal.learning.ledger_heal import run_rebalance_unless_blocked
                 from internal.council.weights import maybe_rebalance_council_weights_on_boot
 
-                _ran, summary = run_rebalance_unless_blocked(maybe_rebalance_council_weights_on_boot)
+                summary = run_rebalance_unless_blocked(maybe_rebalance_council_weights_on_boot).result
                 if summary:
                     logger.info(
                         "council weight rebalance on worker boot: archive_used=%s rows=%s after=%s",

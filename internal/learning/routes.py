@@ -1196,12 +1196,15 @@ async def api_learning_rebalance_weights(
         if dry_run:
             result = await run_in_threadpool(rebalance_council_weights, replay_share=replay_share, save=False)
         else:
-            ran, result = await run_in_threadpool(
+            outcome = await run_in_threadpool(
                 run_rebalance_unless_blocked,
                 lambda: rebalance_council_weights(replay_share=replay_share, save=True),
             )
-            if not ran:
+            if outcome.status == "lock_busy":
+                raise HTTPException(status_code=503, detail="predictions_lock_busy", headers={"Retry-After": "5"})
+            if outcome.status == "unpublished":
                 raise HTTPException(status_code=409, detail="epoch_archive_unpublished")
+            result = outcome.result
         _learning_snapshot_cache["at"] = 0.0
         return {"status": "success", "data": result}
     except HTTPException:

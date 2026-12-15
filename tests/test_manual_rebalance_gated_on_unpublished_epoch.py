@@ -60,8 +60,8 @@ def test_gate_and_rebalance_share_one_predictions_lock(ledger):
     """A reset commits its receipt under this lock, so none can land between the gate read and the replay."""
     (ledger / f".staging-{REQ_2}.json").rename(ledger / "pre-epoch-2026-01-02T000000Z-bbbbbbbb.json")
     seen = []
-    ran, result = ledger_heal.run_rebalance_unless_blocked(lambda: seen.append(_assert_ledger_lock_held()) or "done")
-    assert (ran, result, seen) == (True, "done", [None])
+    outcome = ledger_heal.run_rebalance_unless_blocked(lambda: seen.append(_assert_ledger_lock_held()) or "done")
+    assert (outcome, seen) == (ledger_heal.RebalanceOutcome("ran", "done"), [None])
 
 
 def test_manual_route_holds_the_lock_across_the_rebalance(ledger, client, monkeypatch):
@@ -80,7 +80,7 @@ def test_manual_route_holds_the_lock_across_the_rebalance(ledger, client, monkey
 
 def test_blocked_gate_never_calls_rebalance(ledger):
     called = []
-    assert ledger_heal.run_rebalance_unless_blocked(lambda: called.append(1)) == (False, None)
+    assert ledger_heal.run_rebalance_unless_blocked(lambda: called.append(1)) == ledger_heal.RebalanceOutcome("unpublished")
     assert called == []
 
 
@@ -94,8 +94,39 @@ def test_lock_timeout_fails_closed(ledger, monkeypatch):
         lambda *a, **k: (_ for _ in ()).throw(predictions_store.FileLockTimeout("busy")),
     )
     called = []
-    assert ledger_heal.run_rebalance_unless_blocked(lambda: called.append(1)) == (False, None)
+    assert ledger_heal.run_rebalance_unless_blocked(lambda: called.append(1)) == ledger_heal.RebalanceOutcome("lock_busy")
     assert called == []
+
+
+def test_route_returns_503_with_retry_after_while_real_lock_is_held(ledger, client, monkeypatch):
+    import threading
+
+    from internal.learning import predictions_store
+    from internal.rate_limit import get_limiter
+
+    get_limiter().reset()
+    (ledger / f".staging-{REQ_2}.json").rename(ledger / "pre-epoch-2026-01-02T000000Z-bbbbbbbb.json")
+    real_lock = predictions_store.locked_predictions_file
+    monkeypatch.setattr(predictions_store, "locked_predictions_file", lambda: real_lock(timeout_seconds=0.3))
+    held, release = threading.Event(), threading.Event()
+
+    def hold():
+        with real_lock():
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert held.wait(5)
+        resp = client.post(URL)
+    finally:
+        release.set()
+        holder.join(10)
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "predictions_lock_busy"
+    assert resp.headers["Retry-After"] == "5"
+    assert weights.load_weights()["quant"] == 1.0
 
 
 @pytest.mark.parametrize("bad_name",["not-an-archive.json", "../outside.json"])
