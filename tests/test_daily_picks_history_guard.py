@@ -231,3 +231,106 @@ def test_read_endpoints_never_500_when_daily_picks_corrupt(picks, monkeypatch):
 
     assert resp.status_code == 200
     assert resp.json()["picks"][0]["subnet"]["netuid"] == 5
+
+
+_RACE_BYTES = b'[{"date": "2026-01-01", "action": "LONG", "pi'
+_RACE_SUBNETS = [{"netuid": 54, "price": 1.0}]
+
+
+def _arm_corrupting_select(monkeypatch, picks):
+    """History is valid at entry; select_daily_pick corrupts it, then returns a LONG pick."""
+    predictions = []
+    monkeypatch.setattr(engine, "publish_gate_fraction", lambda: 0.0)
+    monkeypatch.setattr(
+        engine, "directional_publish_guard", lambda _pick: {"approved": True, "reason": ""}
+    )
+    monkeypatch.setattr(engine, "classify_regime", lambda _ctx: "test")
+    monkeypatch.setattr(engine, "get_rotation_summary", lambda _subnets: {})
+    monkeypatch.setattr(
+        "internal.learning.prediction_loop.record_pick_prediction",
+        lambda *_a, **_k: predictions.append("pick"),
+    )
+    monkeypatch.setattr(
+        "internal.learning.prediction_loop.record_hold_decision",
+        lambda *_a, **_k: predictions.append("hold"),
+    )
+
+    def select(_subnets, _ctx):
+        picks.write_bytes(_RACE_BYTES)
+        return {"action": "long", "final_confidence": 0.9, "subnet": {"netuid": 54, "price": 1.0}}
+
+    monkeypatch.setattr(engine, "select_daily_pick", select)
+    return predictions
+
+
+def test_get_or_create_refused_save_never_returns_unsaved_pick(picks, monkeypatch):
+    picks.write_text(json.dumps([_history_row()]), encoding="utf-8")
+    predictions = _arm_corrupting_select(monkeypatch, picks)
+
+    out = engine.get_or_create_today_pick(_RACE_SUBNETS, {})
+
+    assert out.get("persisted") is False
+    assert out["pick"] is None
+    assert picks.read_bytes() == _RACE_BYTES
+    assert predictions == []
+
+
+def test_scheduler_hold_refused_save_never_returns_pre_save_row(picks, monkeypatch):
+    previous = {
+        "date": _today(),
+        "action": "HOLD",
+        "reason": "previous tick hold",
+        "pick": None,
+        "candidate": None,
+        "scheduler_hold": True,
+        "build_started_at": _iso(datetime.now(timezone.utc) - timedelta(seconds=600)),
+    }
+    picks.write_text(json.dumps([_history_row(), previous]), encoding="utf-8")
+    real_upsert = engine._upsert_today
+
+    def corrupt_then_upsert(records, payload):
+        picks.write_bytes(_RACE_BYTES)
+        return real_upsert(records, payload)
+
+    monkeypatch.setattr(engine, "_upsert_today", corrupt_then_upsert)
+
+    out = engine.write_scheduler_hold("tick timed out")
+
+    assert out.get("persisted") is False
+    assert out.get("reason") != previous["reason"]
+    assert picks.read_bytes() == _RACE_BYTES
+
+
+def test_scheduler_hold_transient_then_readable_without_row_reports_save_refused(picks, monkeypatch):
+    picks.write_text(json.dumps([_history_row()]), encoding="utf-8")
+    real_load_checked = engine._load_checked
+    calls = {"n": 0}
+
+    def load_checked(path=None):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            return "transient", [], "EIO"
+        return real_load_checked(path)
+
+    monkeypatch.setattr(engine, "_load_checked", load_checked)
+
+    out = engine.write_scheduler_hold("tick timed out")
+
+    assert out["reason"] == "save_refused"
+    assert out["persisted"] is False
+    assert out["pick"] is None
+    assert json.loads(picks.read_text(encoding="utf-8")) == [_history_row()]
+
+
+def test_story_path_gets_no_long_pick_after_refused_save(picks, monkeypatch):
+    from internal.learning.story_path import build_story_path
+
+    picks.write_text(json.dumps([_history_row()]), encoding="utf-8")
+    _arm_corrupting_select(monkeypatch, picks)
+    monkeypatch.setattr("internal.subnets.feed.load_pick_subnets", lambda *_a, **_k: _RACE_SUBNETS)
+
+    result = build_story_path()
+
+    assert result["data_available"] is False
+    assert result["steps"] == []
+    assert picks.read_bytes() == _RACE_BYTES
