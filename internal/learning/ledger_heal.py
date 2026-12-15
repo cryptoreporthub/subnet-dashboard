@@ -14,8 +14,9 @@ import logging
 import os
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from internal.file_utils import daily_picks_path as _resolve_picks_path
 from internal.learning.loop_health import _daily_pick_today, _day_ledger_present
@@ -249,6 +250,71 @@ def _remove_old_uncommitted_stages(dest_dir: str, history: List[Dict[str, Any]])
         path = os.path.join(dest_dir, name)
         if stage_id not in recorded and time.time() - os.path.getmtime(path) > 600:
             os.unlink(path)
+
+
+def _archive_published(dest_dir: str, receipt: Any) -> bool:
+    """True only when the receipt's archive is a regular file in dest_dir whose digest matches the receipt."""
+    from internal.accuracy_lift.measure import ARCHIVE_NAME
+
+    try:
+        if not ARCHIVE_NAME.fullmatch(receipt["archive_name"]):
+            return False
+        final = os.path.join(dest_dir, receipt["archive_name"])
+        return os.path.isfile(final) and not os.path.islink(final) and _archive_digest(final) == receipt["archive_sha256"]
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
+def unpublished_epoch_receipts(*, predictions_path: Optional[str] = None, archive_dir: Optional[str] = None) -> List[str]:
+    """Request ids of epoch receipts whose published archive is missing or unverified. Read-only; raises if the ledger is unreadable."""
+    src, dest_dir = predictions_path or predictions_store.PREDICTIONS_PATH, archive_dir or ARCHIVE_DIR
+    history = predictions_store.load_predictions(path=src, fail_closed=True).get("epoch_history", [])
+    if not isinstance(history, list):
+        return ["<epoch_history is not a list>"]
+    return [
+        str(receipt.get("reset_request_id") or "<no reset_request_id>") if isinstance(receipt, dict) else "<malformed receipt>"
+        for receipt in history
+        if not _archive_published(dest_dir, receipt)
+    ]
+
+
+def rebalance_blocked_by_unpublished_epochs() -> bool:
+    """True, with a warning, when a boot must skip the council weight rebalance: an epoch archive is missing or unverified, or the ledger is unreadable."""
+    try:
+        unpublished = unpublished_epoch_receipts()
+    except predictions_store.PredictionsLedgerUnreadable as exc:
+        logger.warning("council weight rebalance skipped: predictions ledger unreadable: %s", exc)
+        return True
+    if unpublished:
+        logger.warning("council weight rebalance skipped: epoch archives unpublished for %s", unpublished)
+    return bool(unpublished)
+
+
+@dataclass(frozen=True)
+class RebalanceOutcome:
+    """``ran`` carries the rebalance result; ``unpublished`` is the archive gate; ``lock_busy`` is transient contention."""
+
+    status: Literal["ran", "unpublished", "lock_busy"]
+    result: Any = None
+
+
+def run_rebalance_unless_blocked(rebalance: Callable[[], Any]) -> RebalanceOutcome:
+    """Run ``rebalance`` only if no epoch archive is unpublished, as one step under the predictions lock.
+
+    ``archive_predictions_epoch`` commits its receipt under this same lock, so while we hold it no reset can
+    land between the gate read and the replay/save inside ``rebalance``. A receipt committed earlier whose
+    archive is not yet published is visible to the gate and blocks (``unpublished``). A lock timeout fails
+    closed as ``lock_busy``, which callers must not treat as an unpublished archive.
+    ``rebalance`` must not take the predictions lock itself.
+    """
+    try:
+        with predictions_store.locked_predictions_file():
+            if rebalance_blocked_by_unpublished_epochs():
+                return RebalanceOutcome("unpublished")
+            return RebalanceOutcome("ran", rebalance())
+    except predictions_store.FileLockTimeout as exc:
+        logger.warning("council weight rebalance skipped: predictions lock unavailable: %s", exc)
+        return RebalanceOutcome("lock_busy")
 
 
 def reconcile_epoch_archives(*, predictions_path: Optional[str] = None, archive_dir: Optional[str] = None) -> Dict[str, Any]:
