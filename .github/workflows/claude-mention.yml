@@ -38,10 +38,14 @@ jobs:
     env:
       # Best-effort scrub of Anthropic and GitHub secrets from Bash child processes.
       # Opt-in in the action; off unless set. Reduces, does not eliminate, exposure.
-      # This job does not restrict --allowedTools, so Claude can run Bash (and may
-      # push fixes). The scrub makes the CLI require its Bash sandbox, so the next
-      # step installs bubblewrap and socat, matching the review job.
+      # In tag mode the action allows only read/search tools plus its own git
+      # add/commit/push scripts; claude_args below adds read-only git commands
+      # and time-limited pytest.
+      # The scrub makes the CLI require its Bash sandbox, so the next step
+      # installs bubblewrap and socat, matching the review job.
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
+      # Tests expect background scans off.
+      DISABLE_BACKGROUND_SCANS: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -50,6 +54,8 @@ jobs:
           # still works. Leaving the checkout token in .git/config would let a
           # prompt-injected run read it.
           persist-credentials: false
+          # Full history so read-only git (diff/log/blame against main) works in reviews.
+          fetch-depth: 0
       - name: Install Bash sandbox dependencies
         # With CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1, the Claude CLI runs Bash only inside
         # its sandbox, which needs bubblewrap and socat. Without them every Bash call
@@ -68,6 +74,19 @@ jobs:
           fi
           bwrap --unshare-all --ro-bind / / true
           command -v socat
+      - name: Set up Python 3.12
+        # Pinned to the v5.6.0 commit. Deps are installed before Claude runs so its
+        # tests need no network in the sandbox. Requirements come from the checkout
+        # above: the default branch for issue comments, the PR merge commit for PR
+        # review comments.
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install pytest httpx
       - name: Run Claude
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1.0.290
         with:
@@ -77,4 +96,9 @@ jobs:
           # --setting-sources user ignores .claude settings and hooks a PR adds.
           # The action still writes its own settings to ~/.claude/settings.json (the
           # user source), and allowed/disallowed tools are passed as SDK options.
-          claude_args: "--model sonnet --setting-sources user --strict-mcp-config"
+          # Read-only git and time-limited pytest only, so @claude reviews can see diffs,
+          # history and run targeted tests (Joshua, Dec 15). No bare timeout or python.
+          claude_args: >-
+            --model sonnet --setting-sources user --strict-mcp-config
+            --allowedTools "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*),Bash(git status:*),Bash(git grep:*),Bash(timeout 600 python -m pytest:*),Bash(timeout 600 pytest:*)"
+            --append-system-prompt "When asked to review: run git diff origin/main...HEAD and read every changed file in full, tests included. Grep for callers of each changed function and read them. State what the PR claims to fix and whether the change fixes it. Check each PR description claim against the code with file:line. Look for edge cases, failure paths, races, misread return values, deploy-time behavior changes, and tests that would pass without the fix. Do your own review; other bot reviews are context only. Run only the tests relevant to the changed files, with timeout 600 python -m pytest <paths> -q. Never run the whole suite: it is known to hang after it finishes. Report the exact command and the pass and fail counts. If a run ends with exit 124 after its summary line, say so. List every claim or test you did not run under UNTESTED."
