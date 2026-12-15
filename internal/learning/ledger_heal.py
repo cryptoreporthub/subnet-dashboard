@@ -355,6 +355,7 @@ def archive_predictions_epoch(
     re_heal_daily: bool = True,
 ) -> Dict[str, Any]:
     """Archive predictions.json and start a fresh epoch; re-heal today's LONG if possible."""
+    target_date = _utcnow().date().isoformat()
     src = predictions_path or predictions_store.PREDICTIONS_PATH
     dest_dir = archive_dir or ARCHIVE_DIR
     os.makedirs(dest_dir, exist_ok=True)
@@ -438,6 +439,7 @@ def archive_predictions_epoch(
         # ponytail: never leave LONG without ledger — downgrade to honest HOLD.
         downgraded = _downgrade_today_to_hold(
             reason="Epoch reset — ledger backfill failed; no gradeable row",
+            target_date=target_date,
         )
         heal_summary["downgraded_daily_pick"] = downgraded
 
@@ -460,9 +462,11 @@ def heal_succeeded(summary: Dict[str, Any]) -> bool:
     )
 
 
-def _downgrade_today_to_hold(*, reason: str, daily_picks_path: Optional[str] = None) -> bool:
+def _downgrade_today_to_hold(
+    *, reason: str, daily_picks_path: Optional[str] = None, target_date: Optional[str] = None
+) -> bool:
     picks_path = _resolve_picks_path(daily_picks_path, DAILY_PICKS_PATH)
-    today = _utcnow().date().isoformat()
+    today = target_date or _utcnow().date().isoformat()
     from internal.council.daily_pick_engine import _locked_daily_picks
 
     with _locked_daily_picks(picks_path):
