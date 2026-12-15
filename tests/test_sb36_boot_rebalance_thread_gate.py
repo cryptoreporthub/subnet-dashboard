@@ -39,6 +39,16 @@ def test_lifespan_leaves_no_rebalance_thread_under_pytest(blocked_boot):
         assert not leaked, f"lifespan started boot threads under pytest: {sorted(t.name for t in leaked)}"
 
 
+def test_lifespan_starts_the_rebalance_thread_through_the_helper(monkeypatch):
+    import server
+
+    calls = []
+    monkeypatch.setattr(server, "_start_council_weight_rebalance_thread", lambda: calls.append(1))
+    with TestClient(server.app):
+        pass
+    assert calls == [1]
+
+
 def test_helper_returns_none_and_starts_nothing_under_pytest(blocked_boot):
     server, before = blocked_boot
     assert server._start_council_weight_rebalance_thread() is None
@@ -47,6 +57,7 @@ def test_helper_returns_none_and_starts_nothing_under_pytest(blocked_boot):
 
 def test_helper_is_gated_by_disable_background_scans(blocked_boot, monkeypatch):
     server, before = blocked_boot
+    # Remove PYTEST_CURRENT_TEST so that only the env flag closes the gate.
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setenv("DISABLE_BACKGROUND_SCANS", "1")
     assert server._start_council_weight_rebalance_thread() is None
@@ -64,6 +75,7 @@ def test_helper_starts_named_daemon_thread_when_gate_open(monkeypatch):
     thread = server._start_council_weight_rebalance_thread()
     assert thread is not None
     thread.join(timeout=5)
+    assert not thread.is_alive()
     assert ran.is_set()
     assert thread.daemon
     assert thread.name == THREAD_NAME
