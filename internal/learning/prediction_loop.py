@@ -667,6 +667,8 @@ def _link_scenario_memory(
             outcome=None,
             prediction_id=str(prediction_id) if prediction_id else None,
         )
+        if not isinstance(created, dict):
+            return None
         try:
             from internal.learning.trail_bus import emit_scenario_tagged
 
