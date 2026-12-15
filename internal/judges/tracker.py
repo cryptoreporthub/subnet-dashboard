@@ -288,8 +288,14 @@ def on_prediction_resolved(
                     judge_nudge_magnitude_scale,
                 )
                 from internal.judges.weights import nudge_judge
+                from internal.learning.freeze import learning_frozen, log_skip
 
                 if is_pump_desk_claim(prediction) or prediction.get("shadow") or prediction.get("counterfactual"):
+                    raise _SkipJudgeNudge()
+                if learning_frozen():
+                    from internal.judges.weights import SOUL_MAP_PATH
+
+                    log_skip("nudge_judge", judge.name, SOUL_MAP_PATH)
                     raise _SkipJudgeNudge()
                 from internal.council.capture import (
                     capture_from_row,

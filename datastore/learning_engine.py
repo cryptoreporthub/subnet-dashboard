@@ -12,6 +12,7 @@ from typing import Any, Dict, Optional
 
 from internal.council import resolver, scenario_memory, rotation_tracker
 from internal.council.weights import load_weights, save_weights
+from internal.learning.freeze import learning_frozen
 
 logger = logging.getLogger(__name__)
 
@@ -106,13 +107,16 @@ class LearningEngine:
         except Exception as exc:
             logger.warning(f"Could not log feedback scenario: {exc}")
 
-        return {
+        result = {
             "status": "feedback recorded",
             "success": True,
             "expert": expert,
             "correct": correct,
             "timestamp": _now_iso(),
         }
+        if learning_frozen():
+            result["frozen"] = True
+        return result
 
     @staticmethod
     def _normalize_recommendation(recommendation: Optional[str]) -> Optional[str]:

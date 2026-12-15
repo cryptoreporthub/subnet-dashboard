@@ -43,6 +43,12 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    from internal.learning.freeze import learning_frozen
+
+    if args.save and learning_frozen():
+        print("learning frozen (LEARNING_FREEZE)", file=sys.stderr)
+        return 2
+
     from internal.council.weights import (
         ConcurrentWeightUpdate,
         SOUL_MAP_PATH,

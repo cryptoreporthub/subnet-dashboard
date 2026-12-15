@@ -13,6 +13,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
+
+from internal.learning.freeze import learning_frozen
 from starlette.concurrency import run_in_threadpool
 
 from internal.api_errors import public_error
@@ -522,6 +524,7 @@ def _learning_stats_payload(
             "integrity": trust_banner.get("integrity_gate"),
             "brain_ui_ready": trust_banner.get("ready"),
             "alignment_diagnostic_events": snap.get("alignment_diagnostic_events", 0),
+            "learning_frozen": learning_frozen(),
         },
     }
     if meta:
@@ -554,6 +557,7 @@ def _learning_stats_degraded(*, source: str = "timeout") -> Dict[str, Any]:
         "status": "degraded",
         "meta": {"source": source},
         "data": {
+            "learning_frozen": learning_frozen(),
             "expert_weights": {},
             "judge_weights": _judge_weights_for_snapshot(),
             "judge_weight_deltas": {},
@@ -1196,6 +1200,8 @@ async def api_learning_rebalance_weights(
     from internal.council.weights import rebalance_council_weights
     from internal.learning.ledger_heal import run_rebalance_unless_blocked
 
+    if not dry_run and learning_frozen():
+        raise HTTPException(status_code=409, detail="learning_frozen")
     try:
         if dry_run:
             result = await run_in_threadpool(rebalance_council_weights, replay_share=replay_share, save=False)

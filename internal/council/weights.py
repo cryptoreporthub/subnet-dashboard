@@ -461,6 +461,10 @@ def rebalance_council_weights(
         path = PREDICTIONS_PATH
     soul = soul_map_path or SOUL_MAP_PATH
     before = load_weights(soul)
+    frozen_save = save and learning_frozen()
+    if frozen_save:
+        log_skip("rebalance_council_weights", "save", soul)
+        save = False
     merged_rows, merge_meta = merged_replay_rows(path)
     replayed = replay_weights_from_predictions(path)
     blended = soft_blend_weights(
@@ -518,8 +522,8 @@ def rebalance_council_weights(
                         logger.exception("rebalance_council_weights: emit_weight_change failed")
                         warnings.append("emit_weight_change")
 
-    return {
-        "ok": saved_ok and trail_emit_committed == trail_emit_planned,
+    result = {
+        "ok": saved_ok and trail_emit_committed == trail_emit_planned and not frozen_save,
         "saved": saved_ok if save else False,
         "trail_emitted": trail_emit_committed > 0,
         "trail_emit_planned": trail_emit_planned,
@@ -535,6 +539,9 @@ def rebalance_council_weights(
         "replayed": replayed,
         "after": blended,
     }
+    if frozen_save:
+        result["skipped"] = "learning_frozen"
+    return result
 
 
 def repair_stale_contrarian_weights(
@@ -635,6 +642,10 @@ def maybe_rebalance_council_weights_on_boot() -> Optional[Dict[str, Any]]:
     )
     if not owns_volume:
         return None
+
+    if learning_frozen():
+        log_skip("maybe_rebalance_council_weights_on_boot", "boot", SOUL_MAP_PATH)
+        return {"skipped": "learning_frozen"}
 
     flag = os.environ.get("COUNCIL_WEIGHT_REBALANCE_ON_BOOT", "off").strip().lower()
     force = flag in ("1", "true", "yes", "on")
