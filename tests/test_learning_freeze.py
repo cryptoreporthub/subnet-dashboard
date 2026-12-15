@@ -77,7 +77,10 @@ class Soul:
         soul_map_io._cache.clear()
 
     def digest(self) -> str:
-        return hashlib.sha256(self.path.read_bytes()).hexdigest()
+        """Hash of everything but soul_map_state. The freeze blocks weights, not the file (spec section 4):
+        the learning trail, pick mirrors and rotation tokens all live under soul_map_state and keep writing."""
+        blob = {k: v for k, v in self.blob().items() if k != "soul_map_state"}
+        return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
 
     def blob(self) -> dict:
         return json.loads(self.path.read_text())
@@ -138,7 +141,7 @@ class Freeze:
     def on(self, call, writers=()):
         before = self._start("on")
         result = call()
-        assert self.soul.digest() == before, "LEARNING_FREEZE=on: the soul_map bytes changed"
+        assert self.soul.digest() == before, "LEARNING_FREEZE=on: a soul_map key outside soul_map_state changed"
         assert self.emits == [], f"LEARNING_FREEZE=on: weight-change trail emitted {self.emits}"
         lines = self.skip_lines()
         for writer in [writers] if isinstance(writers, str) else writers:
