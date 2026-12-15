@@ -10,7 +10,6 @@ from typing import Any, Dict
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from internal.learning.freeze import learning_frozen
 
 from internal.api_errors import public_error
 from internal.calibration.pipeline import (
@@ -18,6 +17,7 @@ from internal.calibration.pipeline import (
     run_calibration_pipeline,
     start_retrain_async,
 )
+from internal.learning.freeze import learning_frozen
 from internal.rate_limit import limit_or_noop, strict_limit
 from internal.run_mode import require_worker_or_bg_web
 

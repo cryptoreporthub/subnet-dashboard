@@ -14,7 +14,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from internal.learning.freeze import learning_frozen
 from starlette.concurrency import run_in_threadpool
 
 from internal.api_errors import public_error
@@ -36,6 +35,7 @@ from internal.council.resolver_scheduler import (
     get_prediction_resolver_scheduler_state,
     start_prediction_resolver_scheduler,
 )
+from internal.learning.freeze import learning_frozen
 from internal.learning.predictions_store import (
     count_unclassified,
     load_predictions,

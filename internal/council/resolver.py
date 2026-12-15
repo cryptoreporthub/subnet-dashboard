@@ -46,7 +46,6 @@ from internal.council.price_reference import (
     resolver_hydration_budget,
 )
 from internal.council.watchdog import check_resolver_watchdog
-from internal.learning.freeze import learning_frozen, log_skip
 from internal.council.weights import (
     SOUL_MAP_PATH,
     SoulMapWriteRefused,
@@ -56,6 +55,7 @@ from internal.council.weights import (
     save_weights,
 )
 from internal.indicators.price_fetcher import gecko_cache_entry_usable
+from internal.learning.freeze import learning_frozen, log_skip
 
 try:
     from internal.judges.portfolios import all_portfolios
@@ -416,7 +416,7 @@ def _stage_or_run_impact(prediction: Dict[str, Any], correct: bool) -> None:
     if _in_replay_mode():
         return
     if learning_frozen():
-        log_skip("nudge_impact_strength", prediction.get("impact_tier") or "impact_strength", SOUL_MAP_PATH)
+        log_skip("nudge_impact_strength", _impact_tier(prediction) or "impact_strength", SOUL_MAP_PATH)
         return
     deferral = _learning_deferral.get()
     if deferral is None:
@@ -1955,7 +1955,7 @@ def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> EffectR
     if _in_replay_mode():
         return EffectResult.APPLIED
     if learning_frozen():
-        log_skip("nudge_impact_strength", prediction.get("impact_tier") or "impact_strength", SOUL_MAP_PATH)
+        log_skip("nudge_impact_strength", _impact_tier(prediction) or "impact_strength", SOUL_MAP_PATH)
         return EffectResult.APPLIED
     try:
         from internal.council.weights import load_impact_strength

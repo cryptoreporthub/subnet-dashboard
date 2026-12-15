@@ -16,13 +16,13 @@ from internal.council.grading import (
     hybrid_score_status,
 )
 from internal.council.resolver import PREDICTIONS_PATH, _normalize_expert
-from internal.learning.freeze import learning_frozen, log_skip
 from internal.council.weights import (
     ConcurrentWeightUpdate,
     DEFAULT_WEIGHTS,
     load_weights,
     save_weights,
 )
+from internal.learning.freeze import learning_frozen, log_skip
 
 MIN_RESOLVED_SAMPLE = 30
 CERT_BACKTEST_N = 50

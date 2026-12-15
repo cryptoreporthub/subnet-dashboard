@@ -77,10 +77,13 @@ class Soul:
         soul_map_io._cache.clear()
 
     def digest(self) -> str:
-        """Hash of everything but soul_map_state. The freeze blocks weights, not the file (spec section 4):
-        the learning trail, pick mirrors and rotation tokens all live under soul_map_state and keep writing."""
-        blob = {k: v for k, v in self.blob().items() if k != "soul_map_state"}
-        return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()
+        """Hash of everything but soul_map_state, plus soul_map_state.expert_weights (a legacy weight slot).
+        The freeze blocks weights, not the file (spec section 4): the learning trail, resolved-id ledger,
+        pick mirrors and rotation tokens all live under soul_map_state and keep writing."""
+        blob = self.blob()
+        digest = {k: v for k, v in blob.items() if k != "soul_map_state"}
+        digest["soul_map_state.expert_weights"] = (blob.get("soul_map_state") or {}).get("expert_weights")
+        return hashlib.sha256(json.dumps(digest, sort_keys=True).encode()).hexdigest()
 
     def blob(self) -> dict:
         return json.loads(self.path.read_text())
@@ -428,6 +431,35 @@ def test_rebalance_route_frozen(freeze, published, client):
     dry = freeze.on(lambda: client.post(url, params={"dry_run": "true"}))
     assert dry.status_code == 200
     assert set(dry.json()["data"]["after"]) >= set(EXPERTS)
+
+
+def test_rebalance_council_weights_frozen(freeze, published, monkeypatch):
+    from internal.council import weights as weights_mod
+    from internal.council.weights import rebalance_council_weights
+
+    writes: list[int] = []
+    real_save = weights_mod.save_weights
+
+    def spy_save(*args, **kwargs):
+        writes.append(1)
+        return real_save(*args, **kwargs)
+
+    monkeypatch.setattr(weights_mod, "save_weights", spy_save)
+
+    path = str(published.path)
+    call = lambda: rebalance_council_weights(soul_map_path=path, save=True)  # noqa: E731
+    assert freeze.off(call)["saved"] is True
+    assert writes, "control: an unfrozen rebalance reaches the weight writer"
+    writes.clear()
+
+    result = freeze.on(call, "rebalance_council_weights")
+    assert writes == [], "a frozen rebalance must not reach the weight writer"
+    assert result["ok"] is False
+    assert result["saved"] is False
+    assert result["skipped"] == "learning_frozen"
+
+    dry = freeze.on(lambda: rebalance_council_weights(soul_map_path=path, save=False))
+    assert dry["saved"] is False and "skipped" not in dry
 
 
 # ---------------------------------------------------------------- 6. calibration W9
