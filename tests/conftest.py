@@ -315,3 +315,9 @@ def usable_soul_map(tmp_path, monkeypatch):
     from tests.score_snapshot_testutil import install_soul_map
 
     return install_soul_map(tmp_path, monkeypatch)
+
+
+@pytest.fixture(autouse=True)
+def _learning_freeze_off_by_default(monkeypatch):
+    """Learning tests keep testing learning. Freeze tests set LEARNING_FREEZE=on themselves."""
+    monkeypatch.setenv("LEARNING_FREEZE", "off")

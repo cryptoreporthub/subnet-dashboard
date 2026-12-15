@@ -102,6 +102,8 @@ primary_region = "sjc"
   PUMP_LADDER_INLINE_SCHEDULER = "on"
   # Council publish + audit calibration (see confidence_calibration.py, red_team.py).
   DAILY_PICK_PUBLISH_GATE = "0.40"
+  # Weight learning frozen until grading is fixed (see issue 1725).
+  LEARNING_FREEZE = "on"
   RED_TEAM_MAX_HAIRCUT = "0.12"
   PICK_AUDIT_ENABLED = "on"
   PICK_AUDIT_SLOT_UTC_HOUR = "23"

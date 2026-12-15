@@ -19,6 +19,8 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
+from internal.learning.freeze import learning_frozen, log_skip
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_WEIGHTS = {"quant": 1.0, "hype": 1.0, "dark_horse": 1.0, "technical": 1.0}
@@ -459,6 +461,10 @@ def rebalance_council_weights(
         path = PREDICTIONS_PATH
     soul = soul_map_path or SOUL_MAP_PATH
     before = load_weights(soul)
+    frozen_save = save and learning_frozen()
+    if frozen_save:
+        log_skip("rebalance_council_weights", "save", soul)
+        save = False
     merged_rows, merge_meta = merged_replay_rows(path)
     replayed = replay_weights_from_predictions(path)
     blended = soft_blend_weights(
@@ -516,8 +522,8 @@ def rebalance_council_weights(
                         logger.exception("rebalance_council_weights: emit_weight_change failed")
                         warnings.append("emit_weight_change")
 
-    return {
-        "ok": saved_ok and trail_emit_committed == trail_emit_planned,
+    result = {
+        "ok": saved_ok and trail_emit_committed == trail_emit_planned and not frozen_save,
         "saved": saved_ok if save else False,
         "trail_emitted": trail_emit_committed > 0,
         "trail_emit_planned": trail_emit_planned,
@@ -533,6 +539,9 @@ def rebalance_council_weights(
         "replayed": replayed,
         "after": blended,
     }
+    if frozen_save:
+        result["skipped"] = "learning_frozen"
+    return result
 
 
 def repair_stale_contrarian_weights(
@@ -540,6 +549,8 @@ def repair_stale_contrarian_weights(
     predictions_path: Optional[str] = None,
 ) -> bool:
     """Drop legacy contrarian slot and replay learned weights from the ledger."""
+    if learning_frozen():
+        return False
     data = _load_raw(path)
     if not _raw_has_legacy_contrarian(data):
         return False
@@ -632,6 +643,10 @@ def maybe_rebalance_council_weights_on_boot() -> Optional[Dict[str, Any]]:
     if not owns_volume:
         return None
 
+    if learning_frozen():
+        log_skip("maybe_rebalance_council_weights_on_boot", "boot", SOUL_MAP_PATH)
+        return {"skipped": "learning_frozen"}
+
     flag = os.environ.get("COUNCIL_WEIGHT_REBALANCE_ON_BOOT", "off").strip().lower()
     force = flag in ("1", "true", "yes", "on")
 
@@ -690,6 +705,9 @@ def _save_weights_outcome(
 ) -> tuple[bool, bool]:
     """Like save_weights but returns (persist_ok, bytes_applied)."""
     path = path or SOUL_MAP_PATH
+    if learning_frozen():
+        log_skip("_save_weights_outcome", "council_weights", path)
+        return False, False
     canonical = normalize_council_weights(weights)
     expected = (
         normalize_council_weights(expected_weights)
@@ -753,6 +771,9 @@ def nudge_expert(
     if not expert:
         return None
     path = path or SOUL_MAP_PATH
+    if learning_frozen():
+        log_skip("nudge_expert", expert, path)
+        return None
     # Preserve the legacy contrarian-ledger repair that load_weights() used to
     # trigger before applying a nudge; the repair produces a fresh full map.
     try:
@@ -878,6 +899,8 @@ def _expert_hits_by_regime() -> Dict[str, Dict[str, List[bool]]]:
 def learned_regime_adjustment(regime: str) -> Dict[str, float]:
     """Blend static REGIME_ADJUSTMENTS with per-expert hit rates in this regime (§21 L7)."""
     static = dict(REGIME_ADJUSTMENTS.get(regime, {}))
+    if learning_frozen():
+        return static
     hits = _expert_hits_by_regime().get(regime, {})
     acc: Dict[str, float] = {}
     for name, rows in hits.items():
@@ -941,6 +964,9 @@ def save_signal_weights(
     path: str = SOUL_MAP_PATH,
 ) -> None:
     """Replace the full signal-weight map against the latest locked blob."""
+    if learning_frozen():
+        log_skip("save_signal_weights", "signal_weights", path)
+        return
 
     def replace_signal_weights(data: Dict[str, Any]) -> None:
         adv = data.setdefault("adversarial_state", {})
@@ -970,6 +996,9 @@ def nudge_signal_weight(
 
     A refused write returns None, or raises ``SoulMapWriteRefused`` with ``raise_on_refused``."""
     base = _LEARNING_DELTA_CORRECT if correct else _LEARNING_DELTA_WRONG
+    if learning_frozen():
+        log_skip("nudge_signal_weight", f"{horizon_type}:{signal_name}", path)
+        return None
     delta = base * max(0.0, float(scale))
     before = 1.0
     new_val = 1.0
@@ -1103,6 +1132,9 @@ def load_impact_strength(path: Optional[str] = None) -> float:
 def save_impact_strength(strength: float, path: Optional[str] = None) -> float:
     """Persist impact_strength under adversarial_state for SimiVision learning."""
     path = path or SOUL_MAP_PATH
+    if learning_frozen():
+        log_skip("save_impact_strength", "impact_strength", path)
+        return load_impact_strength(path)
     clamped = max(_IMPACT_STRENGTH_MIN, min(_IMPACT_STRENGTH_MAX, float(strength)))
 
     def replace_impact_strength(data: Dict[str, Any]) -> None:
@@ -1137,6 +1169,9 @@ def nudge_impact_strength(
     """
     path = path or SOUL_MAP_PATH
     if os.environ.get("IMPACT_STRENGTH", "").strip() != "":
+        return load_impact_strength(path)
+    if learning_frozen():
+        log_skip("nudge_impact_strength", tier or "impact_strength", path)
         return load_impact_strength(path)
     tier_l = str(tier or "").lower()
     if tier_l == "large":

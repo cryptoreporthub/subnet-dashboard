@@ -176,7 +176,9 @@ def _start_resolver() -> None:
                 from internal.council.weights import maybe_rebalance_council_weights_on_boot
 
                 summary = run_rebalance_unless_blocked(maybe_rebalance_council_weights_on_boot).result
-                if summary:
+                if summary and summary.get("skipped"):
+                    logger.info("council weight rebalance on worker boot skipped: %s", summary["skipped"])
+                elif summary:
                     logger.info(
                         "council weight rebalance on worker boot: archive_used=%s rows=%s after=%s",
                         summary.get("archive_used"),

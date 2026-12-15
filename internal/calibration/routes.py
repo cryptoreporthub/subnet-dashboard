@@ -10,12 +10,14 @@ from typing import Any, Dict
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 
+
 from internal.api_errors import public_error
 from internal.calibration.pipeline import (
     get_calibration_status,
     run_calibration_pipeline,
     start_retrain_async,
 )
+from internal.learning.freeze import learning_frozen
 from internal.rate_limit import limit_or_noop, strict_limit
 from internal.run_mode import require_worker_or_bg_web
 
@@ -63,6 +65,9 @@ async def api_calibration_retrain(request: Request) -> Dict[str, Any]:
     dry_run = body.get("dry_run", False)
     force = body.get("force", False)
     async_mode = body.get("async", True)
+
+    if not dry_run and learning_frozen():
+        raise HTTPException(status_code=409, detail="learning_frozen")
 
     if async_mode and not dry_run:
         result = start_retrain_async(dry_run=False, force=force)

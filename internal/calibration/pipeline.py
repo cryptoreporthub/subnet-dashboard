@@ -22,6 +22,7 @@ from internal.council.weights import (
     load_weights,
     save_weights,
 )
+from internal.learning.freeze import learning_frozen, log_skip
 
 MIN_RESOLVED_SAMPLE = 30
 CERT_BACKTEST_N = 50
@@ -457,6 +458,9 @@ def run_calibration_pipeline(
 ) -> Dict[str, Any]:
     """Run Retrain → Cert → Fire synchronously."""
     global _retrain_in_progress
+    if not dry_run and learning_frozen():
+        log_skip("run_calibration_pipeline", "retrain", soul_map_path)
+        return {"status": "learning_frozen"}
     if not _retrain_lock.acquire(blocking=False):
         return {"status": "in_progress", "message": "retrain already running"}
 
@@ -673,6 +677,9 @@ def start_retrain_async(
     predictions_path: str = PREDICTIONS_PATH,
 ) -> Dict[str, Any]:
     """Non-blocking retrain for hot-path safety."""
+    if not dry_run and learning_frozen():
+        log_skip("start_retrain_async", "retrain", soul_map_path)
+        return {"started": False, "reason": "learning_frozen"}
     if _retrain_in_progress:
         return {"started": False, "in_progress": True, "reason": "already_running"}
 
