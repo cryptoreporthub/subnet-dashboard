@@ -968,7 +968,11 @@ def _load_today_pick_payload_lite() -> Dict[str, Any]:
     """File-backed daily pick — no live subnet-universe scoring."""
     from internal.council.daily_pick_engine import _find_today, _load
 
-    daily = _find_today(_load())
+    try:
+        daily = _find_today(_load())
+    except Exception as exc:
+        logger.warning("daily pick lite load failed: %s", exc)
+        return {}
     return daily if isinstance(daily, dict) else {}
 
 

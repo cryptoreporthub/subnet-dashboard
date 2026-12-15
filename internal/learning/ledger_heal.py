@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
-from internal.file_utils import daily_picks_path as _resolve_picks_path
+from internal.file_utils import daily_picks_path as _resolve_picks_path, safe_write_json
 from internal.learning.loop_health import _daily_pick_today, _day_ledger_present
 from internal.learning import predictions_store
 
@@ -486,8 +486,5 @@ def _downgrade_today_to_hold(*, reason: str, daily_picks_path: Optional[str] = N
             out.append(rec)
         if not changed:
             return False
-        tmp = picks_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(out, handle, indent=2)
-        os.replace(tmp, picks_path)
+        safe_write_json(picks_path, out, indent=2)
         return True

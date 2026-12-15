@@ -3457,7 +3457,11 @@ async def api_top_pick_day():
     def _build():
         from internal.council.daily_pick_engine import _find_today, _load
 
-        existing = _find_today(_load())
+        try:
+            existing = _find_today(_load())
+        except Exception as exc:
+            logger.warning("top-pick/day: daily picks unreadable, using fallback: %s", exc)
+            existing = None
         if isinstance(existing, dict):
             day_pick = existing.get("pick")
             if not day_pick and existing.get("candidate"):
