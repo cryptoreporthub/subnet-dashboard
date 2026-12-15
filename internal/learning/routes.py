@@ -1201,7 +1201,7 @@ async def api_learning_rebalance_weights(
                 lambda: rebalance_council_weights(replay_share=replay_share, save=True),
             )
             if outcome.status == "lock_busy":
-                raise HTTPException(status_code=503, detail="predictions_lock_busy", headers={"Retry-After": "5"})
+                raise HTTPException(status_code=409, detail="predictions_lock_busy", headers={"Retry-After": "5"})
             if outcome.status == "unpublished":
                 raise HTTPException(status_code=409, detail="epoch_archive_unpublished")
             result = outcome.result

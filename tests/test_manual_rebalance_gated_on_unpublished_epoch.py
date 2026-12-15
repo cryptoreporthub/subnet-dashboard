@@ -98,7 +98,7 @@ def test_lock_timeout_fails_closed(ledger, monkeypatch):
     assert called == []
 
 
-def test_route_returns_503_with_retry_after_while_real_lock_is_held(ledger, client, monkeypatch):
+def test_route_returns_409_with_retry_after_while_real_lock_is_held(ledger, client, monkeypatch):
     import threading
 
     from internal.learning import predictions_store
@@ -123,7 +123,7 @@ def test_route_returns_503_with_retry_after_while_real_lock_is_held(ledger, clie
     finally:
         release.set()
         holder.join(10)
-    assert resp.status_code == 503
+    assert resp.status_code == 409
     assert resp.json()["detail"] == "predictions_lock_busy"
     assert resp.headers["Retry-After"] == "5"
     assert weights.load_weights()["quant"] == 1.0
