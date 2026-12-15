@@ -239,12 +239,38 @@ def test_checkout_is_pinned_and_does_not_persist_the_workflow_token():
     assert step["with"]["persist-credentials"] is False
 
 
+_APPROVED_TOOLS = {
+    "Bash(git diff:*)",
+    "Bash(git log:*)",
+    "Bash(git show:*)",
+    "Bash(git blame:*)",
+    "Bash(git status:*)",
+    "Bash(git grep:*)",
+    "Bash(timeout 600 python -m pytest:*)",
+    "Bash(timeout 600 pytest:*)",
+}
+
+
 def test_human_job_opts_into_subprocess_env_scrub():
-    # claude_args sets only the model and the setting-source and MCP flags, so Claude can run Bash. The scrub without
-    # the sandbox deps would stall those calls, as it did on the review job.
+    # Joshua (Dec 15) let @claude reviews run read-only git and time-limited pytest.
+    # claude_args may allow exactly that set and nothing else: no bare Bash, no
+    # Bash(*), no gh, no other command. The scrub without the sandbox deps would
+    # stall those calls, as it did on the review job.
+    import shlex
+
     assert _human()["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
-    args = _step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"]
-    assert "--allowedTools" not in args
+    args = shlex.split(_step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"])
+    assert args.count("--allowedTools") == 1, "expected exactly one --allowedTools"
+    i = args.index("--allowedTools")
+    assert i + 1 < len(args), "--allowedTools has no value"
+    allowed = args[i + 1].split(",")
+    assert len(allowed) == len(set(allowed)), f"duplicate entries: {allowed}"
+    assert set(allowed) == _APPROVED_TOOLS, (
+        f"extra: {sorted(set(allowed) - _APPROVED_TOOLS)}, "
+        f"missing: {sorted(_APPROVED_TOOLS - set(allowed))}"
+    )
+    for flag in ("--allowed-tools", "--allowedtools", "--dangerously-skip-permissions", "--permission-mode"):
+        assert flag not in args, f"{flag} must not be set"
 
 
 def test_sandbox_dependencies_are_installed_before_claude():
