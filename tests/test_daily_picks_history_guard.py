@@ -269,6 +269,11 @@ def test_get_or_create_refused_save_never_returns_unsaved_pick(picks, monkeypatc
 
     out = engine.get_or_create_today_pick(_RACE_SUBNETS, {})
 
+    exposed = [out.get("action")]
+    for block in (out.get("pick"), out.get("candidate")):
+        if isinstance(block, dict):
+            exposed += [block.get("action"), block.get("direction")]
+    assert not {str(v).upper() for v in exposed} & {"LONG", "SHORT"}, exposed
     assert out.get("persisted") is False
     assert out["pick"] is None
     assert picks.read_bytes() == _RACE_BYTES
@@ -331,6 +336,9 @@ def test_story_path_gets_no_long_pick_after_refused_save(picks, monkeypatch):
 
     result = build_story_path()
 
+    assert str(result.get("action")).upper() not in {"LONG", "SHORT", "BUY"}
+    assert result.get("netuid") is None
+    assert result.get("pick") is None
     assert result["data_available"] is False
     assert result["steps"] == []
     assert picks.read_bytes() == _RACE_BYTES
