@@ -26,9 +26,11 @@ def test_index_has_hour_watch_mount():
 
 
 def test_hour_pick_has_generated_at(tmp_path, monkeypatch):
+    import internal.council.resolver as resolver
     import internal.learning.predictions_store as store
 
     monkeypatch.setattr(store, "PREDICTIONS_PATH", str(tmp_path / "predictions.json"))
+    monkeypatch.setattr(resolver, "PREDICTIONS_PATH", str(tmp_path / "predictions.json"))
     monkeypatch.setattr(store, "PREDICTIONS_LOCK_PATH", str(tmp_path / "predictions.json.lock"))
     # A build that outlives the handler timeout would write after the patches are undone.
     monkeypatch.setattr("server.PICK_HANDLER_TIMEOUT", 120.0)

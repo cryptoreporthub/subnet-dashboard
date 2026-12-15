@@ -122,25 +122,25 @@ def _reset_daily_pick_flight(_private_simivision_cache):
     """
     import server as srv
 
-    def _reset() -> None:
+    def _drain_then_reset(when: str) -> None:
         with srv._DAILY_PICK_FLIGHT_LOCK:
-            srv._DAILY_PICK_FLIGHT = None
-            srv._DAILY_PICK_STASH = {}
+            flight = srv._DAILY_PICK_FLIGHT
+        try:
+            if flight is not None:
+                try:
+                    flight.result(timeout=5.0)
+                except Exception:
+                    # A flight that finished with its own error (even a TimeoutError) is not a drain failure.
+                    if not flight.done():
+                        pytest.fail(f"daily-pick hydrate flight still running at {when}")
+        finally:
+            with srv._DAILY_PICK_FLIGHT_LOCK:
+                srv._DAILY_PICK_FLIGHT = None
+                srv._DAILY_PICK_STASH = {}
 
-    _reset()
+    _drain_then_reset("setup")
     yield
-    with srv._DAILY_PICK_FLIGHT_LOCK:
-        flight = srv._DAILY_PICK_FLIGHT
-    try:
-        if flight is not None:
-            try:
-                flight.result(timeout=5.0)
-            except Exception:
-                # A flight that finished with its own error (even a TimeoutError) is not a drain failure.
-                if not flight.done():
-                    pytest.fail("daily-pick hydrate flight still running at teardown")
-    finally:
-        _reset()
+    _drain_then_reset("teardown")
 
 
 @pytest.fixture(autouse=True)
@@ -232,8 +232,7 @@ def _reset_pump_overlay_memo():
     """Start and end each test with an empty pump-ladder memo.
 
     A memo filled by an earlier test would bypass a test's load_state patch. Look the module up
-    without importing it: importing it runs internal.council's package __init__, and a module nobody
-    loaded has no memo to reset.
+    without importing it, since a module nobody loaded has no memo to reset.
     """
     _clear_pump_overlay_memo()
     yield
