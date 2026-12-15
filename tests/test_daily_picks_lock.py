@@ -29,7 +29,7 @@ def test_older_build_does_not_clobber_newer_today(tmp_path, monkeypatch):
         "build_started_at": _iso(now),
         "timestamp_utc": _iso(now),
     }
-    engine._save([{"date": yesterday, "action": "HOLD"}])
+    path.write_text(json.dumps([{"date": yesterday, "action": "HOLD"}]), encoding="utf-8")
     engine._save([newer])
     wrote = engine._save(
         [
@@ -115,9 +115,9 @@ def test_cancelled_worker_skips_save_and_prediction(tmp_path, monkeypatch):
     save_calls = {"n": 0}
     real_save = engine._save
 
-    def counting_save(records, save_path=None):
+    def counting_save(records, save_path=None, **kwargs):
         save_calls["n"] += 1
-        return real_save(records, save_path)
+        return real_save(records, save_path, **kwargs)
 
     monkeypatch.setattr(engine, "_save", counting_save)
     recorded = {"n": 0}
