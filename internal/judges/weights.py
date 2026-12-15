@@ -9,6 +9,8 @@ import logging
 import os
 from typing import Any, Dict, Optional
 
+from internal.learning.freeze import learning_frozen, log_skip
+
 logger = logging.getLogger(__name__)
 
 SOUL_MAP_PATH = os.path.join("data", "soul_map.json")
@@ -50,6 +52,9 @@ def load_judge_weights(path: Optional[str] = None) -> Dict[str, float]:
 
 
 def save_judge_weights(weights: Dict[str, float], path: Optional[str] = None) -> bool:
+    if learning_frozen():
+        log_skip("save_judge_weights", "judge_weights", path or SOUL_MAP_PATH)
+        return False
     from internal.store.soul_map_io import WriteOutcome, write_soul_map
 
     canonical = normalize_judge_weights(weights)
@@ -80,9 +85,12 @@ def nudge_judge(
     returns None, or raises ``SoulMapWriteRefused`` with ``raise_on_refused``."""
     if not judge_name or judge_name not in DEFAULT_JUDGE_WEIGHTS:
         return None
+    resolved_path = path or SOUL_MAP_PATH
+    if learning_frozen():
+        log_skip("nudge_judge", judge_name, resolved_path)
+        return None
     from internal.store.soul_map_io import WriteOutcome, write_soul_map
 
-    resolved_path = path or SOUL_MAP_PATH
     move_scale = max(0.0, float(scale))
     base = (
         (delta_correct if delta_correct is not None else _LEARNING_DELTA_CORRECT)
