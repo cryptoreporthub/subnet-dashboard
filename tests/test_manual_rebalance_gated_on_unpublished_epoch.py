@@ -87,6 +87,8 @@ def test_blocked_gate_never_calls_rebalance(ledger):
 def test_lock_timeout_fails_closed(ledger, monkeypatch):
     from internal.learning import predictions_store
 
+    # Publish epoch 2 first, so the gate passes and only the lock timeout can stop the rebalance.
+    (ledger / f".staging-{REQ_2}.json").rename(ledger / "pre-epoch-2026-01-02T000000Z-bbbbbbbb.json")
     monkeypatch.setattr(
         predictions_store, "locked_predictions_file",
         lambda *a, **k: (_ for _ in ()).throw(predictions_store.FileLockTimeout("busy")),
