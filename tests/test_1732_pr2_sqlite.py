@@ -197,3 +197,40 @@ def test_12_write_conn_baseexception_does_not_persist_and_next_write_works(tmp_p
     with db_conn(path) as conn:
         rows = [r[0] for r in conn.execute("SELECT id FROM t").fetchall()]
     assert rows == [2]
+
+
+def test_13_ensure_schema_apply_raise_does_not_land_on_next_write_conn(tmp_path):
+    from fetchers._sqlite import db_conn, ensure_schema, write_conn
+
+    path = str(tmp_path / "schema.db")
+
+    def apply(conn):
+        conn.execute("CREATE TABLE t (id INTEGER)")
+        conn.execute("INSERT INTO t VALUES (1)")
+        raise RuntimeError("apply boom")
+
+    with pytest.raises(RuntimeError, match="apply boom"):
+        ensure_schema(path, apply)
+    with write_conn(path) as conn:
+        conn.execute("CREATE TABLE IF NOT EXISTS t (id INTEGER)")
+        conn.execute("INSERT INTO t VALUES (2)")
+    with db_conn(path) as conn:
+        rows = [r[0] for r in conn.execute("SELECT id FROM t").fetchall()]
+    assert rows == [2]
+
+
+def test_14_db_conn_baseexception_does_not_persist_and_later_commit_does_not_resurrect(tmp_path):
+    from fetchers._sqlite import db_conn
+
+    path = str(tmp_path / "be_db.db")
+    with db_conn(path) as conn:
+        conn.execute("CREATE TABLE t (id INTEGER)")
+        conn.commit()
+    with pytest.raises(Boom):
+        with db_conn(path) as conn:
+            conn.execute("INSERT INTO t VALUES (1)")
+            raise Boom()
+    with db_conn(path) as conn:
+        conn.commit()
+        n = conn.execute("SELECT COUNT(*) FROM t").fetchone()[0]
+    assert n == 0

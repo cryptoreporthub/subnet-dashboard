@@ -14,6 +14,7 @@ _schema_ready: set[str] = set()
 
 
 def _lock_for(path: str) -> threading.Lock:
+    # ponytail: non-reentrant per-path lock; nested same-path write_conn/db_conn deadlocks; upgrade to RLock only if a nested caller appears
     with _meta_lock:
         lock = _locks.get(path)
         if lock is None:
@@ -44,9 +45,14 @@ def ensure_schema(path: str, apply: Callable[[sqlite3.Connection], None]) -> Non
             if path in _schema_ready:
                 return
         conn = get_connection(path)
-        apply(conn)
-        if conn.in_transaction:
-            conn.commit()
+        try:
+            apply(conn)
+            if conn.in_transaction:
+                conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
         with _meta_lock:
             _schema_ready.add(path)
 
