@@ -19,7 +19,7 @@ SYMBOL = {
     "IM1601": "PortfolioLockTimeout", "IM1678": "test_investigate_input_validation",
     "IM1671": "_offload", "IM1672": "_unhandled_exception_handler", "IM1660": "WORKER_AGENT",
     "IM1659": "test_worker_volume_proxy", "CTRL1603": "pick_history", "SEEDF": "os.fsync",
-    "SEEDL": "_mirror_rotation_snapshot_to_soul_map", "SEEDS": "_warn_idless_open_positions",
+    "SEEDL": "_mirror_rotation_snapshot_to_soul_map", "SEEDS": "retry_pending_postmortems",
     "SEEDA": "_flush_deferred_learning", "SEEDN": "_scenario_awaiting_prediction",
     "SEEDD": "_record_locked",
 }

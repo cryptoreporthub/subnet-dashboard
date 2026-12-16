@@ -20,8 +20,13 @@ ex=$("$HERE/export.sh") || fail=1
 
 n=$(awk -F'\t' 'NR>1 && $6!="excluded"' "$GATE/cases.tsv" | wc -l)
 step "exports (want $n)" "$([ "$(grep -c $'\tok$' <<<"$ex")" = "$n" ] && echo ok || echo FAIL)"
-"$HERE/export.sh" RM1630 >/dev/null 2>&1
-step "excluded row refused" "$([ $? -ne 0 ] && echo ok || echo FAIL)"
+x=ok
+for c in $(awk -F'\t' 'NR>1 && $6=="excluded"{print $1}' "$GATE/cases.tsv"); do
+  "$HERE/export.sh" "$c" >/dev/null 2>&1 && x="FAIL $c exported"
+done
+step "excluded rows refused" "$x"
+ov=$(cd "$HERE" && python3 overlap.py --check | tail -1)
+step "seed/positive file overlap" "$(cd "$HERE" && python3 overlap.py --check >/dev/null && echo ok || echo "FAIL $ov")"
 (cd "$HERE" && sha256sum -c --quiet RUBRIC.sha256 2>&1) && step "rubric sha256" ok || step "rubric sha256" FAIL
 step "scanner selftest" "$(python3 "$HERE/scan_transcripts.py" --selftest | awk '{print $2}')"
 
@@ -85,6 +90,8 @@ for r in load_cases():
     words = re.findall(r"[A-Za-z]{3,}", loc.sub(" ", r["expected_findings"]))
     if len(words) < 5:
         bad.append(r["case"])
+    if "resolver.py" in r["expected_findings"] and r["case"] != "RM1602":
+        bad.append(r["case"] + " cites resolver.py")
 print("positives carry defect text".ljust(28), "ok" if not bad else "FAIL " + ",".join(bad))
 sys.exit(1 if bad else 0)
 PY
