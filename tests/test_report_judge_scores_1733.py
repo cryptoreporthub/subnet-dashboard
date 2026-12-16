@@ -42,6 +42,17 @@ def test_report_includes_numeric_judge_scores(monkeypatch):
     assert "**Consensus**" not in report["markdown"]
 
 
+def test_public_report_json_omits_consensus_verdict(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    _stub_registry(monkeypatch)
+    body = TestClient(server.app).get("/api/report/1").json()
+
+    judges = body["sections"]["judges"]
+    assert "consensus" not in judges
+    assert isinstance(judges.get("oracle"), dict)
+
+
 def test_score_failure_logs_one_warning_and_report_survives(monkeypatch, caplog):
     _stub_registry(monkeypatch, [{**SUBNET, "netuid": 77}])
 

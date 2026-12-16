@@ -110,6 +110,8 @@ def build_subnet_report(netuid: int) -> Dict[str, Any]:
     except Exception as exc:
         logger.warning("score_subnet failed for SN%s: %s", netuid, exc)
         judges = {}
+    # The consensus verdict is un-gated; keep it off every public report surface.
+    judges = {lane: block for lane, block in judges.items() if lane != "consensus"}
 
     history = _subnet_history(netuid)
     drivers = build_subnet_driver_card(subnet)
