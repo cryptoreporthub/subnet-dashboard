@@ -48,6 +48,8 @@ def render_to_export(case_id, export_dir):
         raise SystemExit(f"export path is not absolute: {export_dir}")
     gdir = grader_dir(export_dir)
     os.makedirs(gdir, exist_ok=True)
+    if os.path.lexists(os.path.join(gdir, "GRADE.json")):
+        raise SystemExit("grader dir already holds GRADE.json: a rerun must use a fresh run name")
     out_path = os.path.join(gdir, "GRADER.md")
     if os.path.lexists(out_path):
         os.unlink(out_path)

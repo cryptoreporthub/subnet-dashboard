@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Usage: export.sh [--rep N] [case ...]   (default: every non-excluded case)
+# Usage: export.sh [--run NAME] [--rep N] [case ...]   (default: every non-excluded case)
 # Writes one sealed export per case under ${HILLCLIMB_ROOT:-$TMPDIR/hillclimb-cases}/<opaque>/
 # and prints one TSV line per case: case, dir, pin(full), base, status (ok | FAIL:reason).
-# The directory name is opaque (hash of case+rep) so the runner's cwd does not leak the case id.
+# The directory name is opaque (hash of [run+]case+rep) so the runner's cwd does not leak the case id.
 # The mapping is appended to <root>/index.tsv, outside every export.
 set -uo pipefail
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
@@ -10,7 +10,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 GATE=$(dirname "$HERE")
 MAIN=$(git -C "$HERE" rev-parse --show-toplevel)
 ROOT=${HILLCLIMB_ROOT:-${TMPDIR:-/tmp}/hillclimb-cases}
-REP=0
+REP=0; RUN=""
+if [ "${1:-}" = "--run" ]; then RUN=$2; shift 2; fi
 if [ "${1:-}" = "--rep" ]; then REP=$2; shift 2; fi
 mkdir -p "$ROOT"
 
@@ -28,7 +29,8 @@ fix_tests() { # pin keepfile ; tests/ files the pin commit touched, minus keepfi
   git -C "$MAIN" -c core.quotepath=off diff-tree --no-commit-id --name-only -r "$1" -- tests | grep -vxFf "$2"
 }
 
-opaque() { printf 'c-%s' "$(printf '%s:%s' "$1" "$REP" | sha256sum | cut -c1-12)"; }
+# With --run the name is keyed by run, case and rep, so one run never reuses another run's export or grader dir.
+opaque() { printf 'c-%s' "$(printf '%s%s:%s' "${RUN:+$RUN:}" "$1" "$REP" | sha256sum | cut -c1-12)"; }
 
 gx() { git -C "$1" -c core.hooksPath=/dev/null -c user.name=export \
   -c user.email=export@example.invalid -c commit.gpgsign=false \

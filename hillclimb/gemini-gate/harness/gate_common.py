@@ -33,10 +33,10 @@ def base_is_commit(row):
     return bool(HEX40.match(row["base"]))
 
 
-def export_path(case, rep, root=None):
+def export_path(case, rep, root=None, run=None):
     """Absolute export dir for a case and rep: the same opaque name export.sh builds."""
     root = root or os.environ.get("HILLCLIMB_ROOT") or os.path.join(os.environ.get("TMPDIR", "/tmp"), "hillclimb-cases")
-    return os.path.join(root, "c-" + hashlib.sha256(f"{case}:{rep}".encode()).hexdigest()[:12])
+    return os.path.join(root, "c-" + hashlib.sha256(f"{run + ':' if run else ''}{case}:{rep}".encode()).hexdigest()[:12])
 
 
 def grader_dir(export_dir):

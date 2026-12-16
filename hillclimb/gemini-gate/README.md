@@ -27,7 +27,7 @@ recall, false alarms by category and fix-size bloat. 30 scored rows: 60 calls pe
 `harness/REVIEWER_PROMPT.sha256` pins the reviewer prompt files, which this revision does not change.
 
 Revision 6 (file protocol): reviews and grades of test rows never enter the orchestrator's context.
-Every (case, rep) gets a fresh export (`export.sh --rep K ID`, path <export>); never reuse one between reps.
+Every (run, case, rep) gets a fresh export (`export.sh --run NAME --rep K ID`; run_case.py keys by the run directory name); never reuse one. render_grader.py refuses a grader dir that already holds GRADE.json.
 `render_brief.py ID <export>` renders the brief, which tells the runner to write its review to
 <export>/REVIEW.md with Bash and reply exactly `done`. The runner is a general Haiku Agent (model "haiku",
 foreground) given only that brief. `render_grader.py ID <export>` reads REVIEW.md, writes

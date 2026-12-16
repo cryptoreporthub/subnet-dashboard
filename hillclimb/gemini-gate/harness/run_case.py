@@ -64,9 +64,9 @@ def transcript_models(text):
     return found
 
 
-def build_export(case, rep, root):
+def build_export(case, rep, root, run=None):
     env = {**os.environ, "HILLCLIMB_ROOT": root}
-    p = subprocess.run([os.path.join(HERE, "export.sh"), "--rep", str(rep), case],
+    p = subprocess.run([os.path.join(HERE, "export.sh"), *(["--run", run] if run else []), "--rep", str(rep), case],
                        capture_output=True, text=True, env=env)
     lines = [l for l in p.stdout.splitlines() if l.strip()]
     if not lines:
@@ -347,12 +347,13 @@ def main():
         os.makedirs(run_dir, exist_ok=True)
     else:
         ap.error("--run, --case, --rep and --transcript are required (or --dry CASE REP, or --selftest)")
+    run_key = None if a.dry else os.path.basename(run_dir.rstrip("/"))  # keys export and grader dirs by run
     row = next((r for r in load_cases(include_excluded=True) if r["case"] == a.case), None)
     if row is None:
         print("unknown case")
         sys.exit(1)
     if a.dry:
-        export_dir, err = build_export(a.case, a.rep, a.root)
+        export_dir, err = build_export(a.case, a.rep, a.root, run_key)
         if err:
             print(err)
             sys.exit(1)
@@ -363,7 +364,7 @@ def main():
             sys.exit(1)
         a.transcript, a.grader_transcript = fake_inputs(export_dir, resolve(row["pin"]), scratch)
     else:
-        export_dir = export_path(a.case, a.rep, a.root)
+        export_dir = export_path(a.case, a.rep, a.root, run_key)
     rec = ingest(row, a.rep, export_dir, run_dir, a.transcript, a.ingest, a.grader_transcript)
     sys.exit(finish(rec, row["split"] if not a.dry else "train", run_dir))
 
