@@ -39,6 +39,7 @@ def test_report_includes_numeric_judge_scores(monkeypatch):
     for lane in ("oracle", "echo", "pulse"):
         assert isinstance(judges.get(lane), dict)
         assert re.search(rf"\*\*{lane.title()}\*\*: score -?\d", report["markdown"])
+    assert "**Consensus**" not in report["markdown"]
 
 
 def test_score_failure_logs_one_warning_and_report_survives(monkeypatch, caplog):

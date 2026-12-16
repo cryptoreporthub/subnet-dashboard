@@ -151,7 +151,7 @@ def build_subnet_report(netuid: int) -> Dict[str, Any]:
             "## Judge scores",
         ]
     )
-    for lane in ("oracle", "echo", "pulse", "consensus"):
+    for lane in ("oracle", "echo", "pulse"):
         block = judges.get(lane) if isinstance(judges, dict) else None
         if isinstance(block, dict):
             lines.append(
