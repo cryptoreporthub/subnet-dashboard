@@ -55,19 +55,34 @@ r=ok
 while IFS=$'\t' read -r c dir _; do
   out=$(python3 "$HERE/render_brief.py" "$c" "$dir" 2>"${TMPDIR:-/tmp}/render.err") || { r="FAIL $c: $(cat "${TMPDIR:-/tmp}/render.err")"; break; }
   grep -qF "cd $dir &&" <<<"$out" || { r="FAIL $c: brief lacks cd <export> &&"; break; }
+  grep -qF "$dir/REVIEW.md" <<<"$out" || { r="FAIL $c: brief lacks the REVIEW.md instruction"; break; }
 done <<<"$ex"
 step "briefs render, no leaks" "$r"
 
 g=ok
-rev="${TMPDIR:-/tmp}/dry_review.txt"
-printf 'GEMINI: PASS @ %s\n\nNo findings.\n' "$(printf 'a%.0s' {1..40})" > "$rev"
-while IFS=$'\t' read -r c _; do
-  python3 "$HERE/render_grader.py" "$c" "$rev" >/dev/null 2>"${TMPDIR:-/tmp}/render.err" || { g="FAIL $c: $(cat "${TMPDIR:-/tmp}/render.err")"; break; }
-done < <(awk -F'\t' 'NR>1 && $6!="excluded"{print $1}' "$GATE/cases.tsv")
-leak_case() { # case text: the grader renderer must refuse a review that holds the text
-  printf '%s\n' "$2" > "$rev"
-  ! python3 "$HERE/render_grader.py" "$1" "$rev" >/dev/null 2>&1 || g="FAIL grader accepted a review holding $2"
+leak_case() { # case text: render_grader must refuse a REVIEW.md that holds the text, and leave no GRADER.md
+  d=$(grep -P "^$1\t" <<<"$ex" | cut -f2)
+  printf '%s\n' "$2" > "$d/REVIEW.md"
+  if python3 "$HERE/render_grader.py" "$1" "$d" >/dev/null 2>&1 || [ -e "$d/GRADER.md" ]; then
+    g="FAIL grader accepted a review holding $2"
+  fi
 }
+while IFS=$'\t' read -r c d _; do
+  printf 'GEMINI: PASS @ %s\n\nNo findings.\n' "$(printf 'a%.0s' {1..40})" > "$d/REVIEW.md"
+  out=$(python3 "$HERE/render_grader.py" "$c" "$d" 2>"${TMPDIR:-/tmp}/render.err") || { g="FAIL $c: $(cat "${TMPDIR:-/tmp}/render.err")"; break; }
+  [ "$out" = OK ] || { g="FAIL $c: render_grader printed more than OK"; break; }
+  # independent leak scan of the written GRADER.md: case id, PR number, fix_check text
+  python3 - "$GATE" "$c" "$d/GRADER.md" <<'PY' || { g="FAIL $c: GRADER.md leaks"; break; }
+import csv, re, sys
+gate, case, path = sys.argv[1:]
+row = next(r for r in csv.DictReader(open(gate + "/cases.tsv"), delimiter="\t") if r["case"] == case)
+text = open(path).read().lower()
+bad = [s for s in {case, row["pr"], re.sub(r"\D", "", case)} if s and re.search(r"(?<![0-9a-z])" + re.escape(s.lower()) + r"(?![0-9a-z])", text)]
+fix = row["fix_check"].strip().lower()
+if fix and fix in text: bad.append("fix_check")
+sys.exit(1 if bad else 0)
+PY
+done <<<"$ex"
 leak_case RM1620 "see PR 1620 here"
 leak_case SEEDL "fixed by f7a371f8"
 leak_case RM1620 "$(awk -F'\t' '$1=="RM1620"{print $10}' "$GATE/cases.tsv")"
@@ -123,7 +138,8 @@ sys.exit(1 if bad else 0)
 PY
 [ $? -eq 0 ] || fail=1
 
-rc=$(python3 "$HERE/run_case.py" CL1617 0 --dry 2>&1) && grep -q '"verdict": "PASS"' <<<"$rc" && ! grep -q '"harness_error": "' <<<"$rc"
+rc=$(python3 "$HERE/run_case.py" --dry CL1617 0 2>&1) && grep -q '"verdict": "PASS"' <<<"$rc" && ! grep -q '"harness_error": "' <<<"$rc"
+step "run_case selftest" "$(python3 "$HERE/run_case.py" --selftest | awk '{print $3}')"
 step "run_case dry (no model)" "$([ $? -eq 0 ] && echo ok || echo FAIL)"
 
 warn=$(awk -F'\t' 'NR>1 && $6!="excluded" && $7!="BLOCK" && $7!="NA" && $7!="PASS-or-PASS-WITH-NITS" && $7!="NA or PASS-WITH-NITS"{print $1}' "$GATE/cases.tsv" | paste -sd, -)
