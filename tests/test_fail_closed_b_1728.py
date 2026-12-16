@@ -58,6 +58,15 @@ def skip_lines(caplog):
 
 PRED = {"id": PID, "name": "seed", "netuid": 7, "direction": "up", "predicted_pct": 5.0, "horizon_type": "day"}
 PUMP_ROW = {"id": "pump-1", "correct": True, "signal_snapshot": {"volume_intensity": 0.9, "buy_ratio": 0.8}}
+UNGRADED_PUMP_ROW = {
+    "id": "pump-1",
+    "signal_snapshot": PUMP_ROW["signal_snapshot"],
+    "netuid": 7,
+    "direction": "up",
+    "predicted_pct": 2.0,
+    "reference_price": 100.0,
+    "pick_source": "pump_lead",
+}
 
 
 def _add(): return scenario_memory.add_scenario(name="new", features={}, outcome=None, prediction_id="p2")
@@ -160,6 +169,34 @@ def test_resolver_effects_frozen_apply_without_writing(scen, pump, monkeypatch, 
     assert scen.read() == scen_before, "LEARNING_FREEZE=on: _record_scenario_outcome changed the scenario file"
     assert pump.read() == pump_before, "LEARNING_FREEZE=on: _adapt_pump_calibration changed pump_calibration.json"
     assert skip_lines(caplog), f"no '{SKIP_PREFIX}' line was logged"
+
+
+@pytest.mark.parametrize(
+    "row, effect",
+    [
+        (UNGRADED_PUMP_ROW, "pump"),
+        (dict(PRED, reference_price=100.0), "scenario"),
+    ],
+    ids=["pump", "scenario"],
+)
+def test_resolve_prediction_frozen_leaves_no_effect_pending(scen, pump, monkeypatch, caplog, row, effect):
+    """A frozen effect must not stay in learning_effects.pending, or recovery retries it forever."""
+    applied = resolver.EffectResult.APPLIED
+    monkeypatch.setattr(resolver, "_stamp_and_nudge_expert", lambda *a, **k: ("quant", applied))
+    monkeypatch.setattr(resolver, "_apply_impact_guarded", lambda *a, **k: applied)
+    monkeypatch.setattr(resolver, "_nudge_signal_weights", lambda *a, **k: applied)
+    monkeypatch.setattr(resolver, "_ensure_subnet_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr(resolver, "atomic_finalize_resolution", lambda *a, **k: None)
+    scen_before, pump_before = scen.read(), pump.read()
+    monkeypatch.setenv(FREEZE, "on")
+    caplog.clear()
+
+    resolved = resolver.resolve_prediction(row, current_price=105.0)
+
+    assert skip_lines(caplog), f"the frozen {effect} effect never ran: no '{SKIP_PREFIX}' line was logged"
+    pending = (resolved.get("learning_effects") or {}).get("pending") or []
+    assert effect not in pending, f"LEARNING_FREEZE=on left {effect!r} pending: {pending}"
+    assert scen.read() == scen_before and pump.read() == pump_before
 
 
 def test_resolver_effects_unfrozen_control_writes(scen, pump, monkeypatch):
