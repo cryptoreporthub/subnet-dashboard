@@ -31,7 +31,8 @@ _SECTIONS_BG_LOCK = threading.Lock()
 _SECTIONS_BG_REFRESHING = False
 # Own pool: the default executor can be full of orphaned hour builds.
 _DAY_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cockpit-day")
-_PICKS_BUILD_LOCK = threading.Lock()
+# One hour-build thread at a time; overlapping callers queue and a timed-out queued call cancels itself.
+_HOUR_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cockpit-hour")
 
 
 def _kick_sections_background_refresh() -> None:
@@ -132,20 +133,12 @@ async def _format_sections_event(emitted_at: str) -> str:
     return f"event: cockpit.sections\nid: {emitted_at}\ndata: {body}\n\n"
 
 
-def _build_picks_single_flight() -> dict:
-    try:
-        return build_picks_snapshot()
-    finally:
-        _PICKS_BUILD_LOCK.release()
-
-
 async def _build_picks_payload() -> dict:
     try:
-        if not _PICKS_BUILD_LOCK.acquire(blocking=False):
-            raise asyncio.TimeoutError
-        # shield: cancelling a queued build would skip its finally and leak the lock.
-        build = asyncio.get_running_loop().run_in_executor(None, _build_picks_single_flight)
-        return await asyncio.wait_for(asyncio.shield(build), timeout=_PICKS_BUILD_TIMEOUT)
+        return await asyncio.wait_for(
+            asyncio.get_running_loop().run_in_executor(_HOUR_EXECUTOR, build_picks_snapshot),
+            timeout=_PICKS_BUILD_TIMEOUT,
+        )
     except asyncio.TimeoutError:
         logger.warning("cockpit.picks build timed out after %.1fs", _PICKS_BUILD_TIMEOUT)
         day = {"action": "HOLD", "published": False, "reason": "snapshot timeout"}
