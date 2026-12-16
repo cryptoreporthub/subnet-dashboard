@@ -808,9 +808,8 @@ def record_hold_decision(
     except Exception as exc:
         logger.warning("HOLD soul-map mirror failed: %s", exc)
 
-    # Phase 3 — counterfactual shadow (no RF-2 / no weight nudge). Data holds
-    # (#1729) pass record_shadow=False: a pick the data could not support has
-    # no honest counterfactual to grade.
+    # Phase 3 — counterfactual shadow (no RF-2 / no weight nudge). Data holds pass
+    # record_shadow=False: no honest counterfactual to grade.
     if cand and record_shadow:
         try:
             subnet_row = subnet if isinstance(subnet, dict) else None
