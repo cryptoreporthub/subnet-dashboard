@@ -14,8 +14,7 @@ ex=$("$HERE/export.sh") || fail=1
   printf 'case\tsplit\tpin\tbase\texport\n'
   while IFS=$'\t' read -r c dir pin base status; do
     split=$(awk -F'\t' -v c="$c" '$1==c{print $6}' "$GATE/cases.tsv")
-    b=${base:0:12}; [[ "$base" =~ ^[0-9a-f]{40}$ ]] || b="state-review"
-    printf '%s\t%s\t%s\t%s\t%s\n' "$c" "$split" "${pin:0:12}" "$b" "$status"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$c" "$split" "${pin:0:12}" "${base:0:12}" "$status"
   done <<<"$ex"
 } | awk -F"\t" '{printf "%-10s %-9s %-13s %-14s %s\n",$1,$2,$3,$4,$5}'
 
@@ -60,6 +59,9 @@ print("_state.json vs cases.tsv".ljust(28), "ok" if not problems else "FAIL " + 
 sys.exit(1 if problems else 0)
 PY
 [ $? -eq 0 ] || fail=1
+
+rc=$(python3 "$HERE/run_case.py" CL1617 0 --dry 2>&1) && grep -q '"verdict": "PASS"' <<<"$rc" && ! grep -q '"harness_error": "' <<<"$rc"
+step "run_case dry (no model)" "$([ $? -eq 0 ] && echo ok || echo FAIL)"
 
 warn=$(awk -F'\t' 'NR>1 && $6!="excluded" && $7!="BLOCK" && $7!="NA" && $7!="PASS-or-PASS-WITH-NITS"{print $1}' "$GATE/cases.tsv" | paste -sd, -)
 echo "rows with a malformed expected_verdict cell (not an error here, fix before grading): ${warn:-none}"

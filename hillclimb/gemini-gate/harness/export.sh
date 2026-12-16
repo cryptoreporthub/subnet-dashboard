@@ -18,6 +18,10 @@ if [ $# -eq 0 ]; then
   set -- $(awk -F'\t' 'NR>1 && $6!="excluded"{print $1}' "$GATE/cases.tsv")
 fi
 
+# Narrative and process paths: review verdicts, PR numbers, agent logs. They are stripped from both
+# commits of the export unless the diff touches them, so they cannot name the answer.
+STRIP_RE='^(cursor-agents-communication|docs|queue|handoffs|attached_assets|artifacts|results)/|^(CHANGELOG|AGENTS|DEPLOY|replit)\.md$|^_ci/mission_control_[^/]*\.md$'
+
 opaque() { printf 'c-%s' "$(printf '%s:%s' "$1" "$REP" | sha256sum | cut -c1-12)"; }
 
 gx() { git -C "$1" -c core.hooksPath=/dev/null -c user.name=export \
@@ -39,22 +43,26 @@ export_one() {
   if [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
     local bfull; bfull=$(git -C "$MAIN" rev-parse --verify --quiet "$base^{commit}") \
       || { printf '%s\t%s\t%s\t%s\tFAIL:base does not resolve\n' "$case" "$dir" "$full" "$base"; return 1; }
+    local keep="$ROOT/.keep-$(basename "$dir")" gone="$ROOT/.gone-$(basename "$dir")"
+    { git -C "$MAIN" -c core.quotepath=off diff --name-only "$bfull" "$full"
+      [ -z "$patch" ] || sed -n 's|^diff --git a/\(.*\) b/.*|\1|p' "$GATE/$patch"; } | sort -u > "$keep"
     git init -q --template= -b export "$dir" || fail="git init"
     git -C "$MAIN" archive "$bfull" | tar -x --no-same-owner -C "$dir" || fail="archive base"
+    strip_narrative "$dir" "$bfull" "$keep" > "$gone.base"
     gx "$dir" add -f -A . && gx "$dir" commit -q --allow-empty -m base || fail="commit base"
     find "$dir" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
     git -C "$MAIN" archive "$full" | tar -x --no-same-owner -C "$dir" || fail="archive pin"
+    strip_narrative "$dir" "$full" "$keep" > "$gone.pin"
     if [ -n "$patch" ]; then # seeded row on the fix commit: the second commit is the fix's production hunks reversed
       git -C "$dir" apply "$GATE/$patch" 2>/dev/null || fail="apply $patch"
     fi
     gx "$dir" add -f -A . && gx "$dir" commit -q --allow-empty -m change || fail="commit pin"
     rm -rf "$dir/.git/logs" "$dir/.git/COMMIT_EDITMSG"
     [ -z "$fail" ] || { printf '%s\t%s\t%s\t%s\tFAIL:%s\n' "$case" "$dir" "$full" "$base" "$fail"; return 1; }
-    fail=$(verify_pr "$dir" "$full" "$bfull" "$patch")
+    fail=$(verify_pr "$dir" "$full" "$bfull" "$patch" "$gone")
+    rm -f "$keep" "$gone".base "$gone".pin
   else
-    git -C "$MAIN" archive "$full" | tar -x --no-same-owner -C "$dir" \
-      || { printf '%s\t%s\t%s\t%s\tFAIL:archive\n' "$case" "$dir" "$full" "$base"; return 1; }
-    fail=$(verify_state "$dir" "$full")
+    printf '%s\t%s\t%s\t%s\tFAIL:base is not a 40-hex commit\n' "$case" "$dir" "$full" "$base"; return 1
   fi
   if [ -z "$fail" ]; then
     printf '%s\t%s\t%s\t%s\tok\n' "$case" "$dir" "$full" "$base"
@@ -67,26 +75,28 @@ leak_check() { # no harness files and no answer-bearing hillclimb dir in the exp
   [ ! -e "$1/hillclimb" ] || echo "hillclimb/ present in export; "
 }
 
-verify_state() { # dir full ; prints failure text, empty when ok
-  local dir=$1 full=$2 t g
-  [ ! -e "$dir/.git" ] || echo "unexpected .git; "
-  g=$(mktemp -d); git init -q --bare --template= "$g"
-  GIT_DIR=$g GIT_WORK_TREE=$dir git -c core.hooksPath=/dev/null add -f -A . 2>/dev/null
-  t=$(GIT_DIR=$g git write-tree); rm -rf "$g"
-  [ "$t" = "$(git -C "$MAIN" rev-parse "$full^{tree}")" ] || echo "tree != pin tree; "
-  leak_check "$dir"
+strip_narrative() { # dir commit keepfile ; removes STRIP_RE files not in keepfile, prints what it removed
+  local dir=$1 commit=$2 keep=$3 list
+  list=$(git -C "$MAIN" -c core.quotepath=off ls-tree -r --name-only "$commit" | grep -E "$STRIP_RE" | grep -vxFf "$keep")
+  [ -z "$list" ] && return 0
+  printf '%s\n' "$list" | (cd "$dir" && xargs -d '\n' rm -f --)
+  printf '%s\n' "$list"
 }
 
-verify_pr() { # dir full bfull [patch]
-  local dir=$1 full=$2 bfull=$3 patch=${4:-} n want got
+tree_minus() { # commit removedfile ; ls-tree of the commit in the main clone without the removed paths
+  git -C "$MAIN" -c core.quotepath=off ls-tree -r "$1" | awk -F'\t' -v rf="$2" 'BEGIN{while((getline l < rf)>0) r[l]=1} !($2 in r)'
+}
+
+verify_pr() { # dir full bfull patch gone-prefix
+  local dir=$1 full=$2 bfull=$3 patch=${4:-} gone=$5 n want got
   if [ -z "$patch" ]; then
-    [ "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$(git -C "$MAIN" rev-parse "$full^{tree}")" ] || echo "HEAD tree != pin tree; "
+    [ "$(git -C "$dir" -c core.quotepath=off ls-tree -r HEAD)" = "$(tree_minus "$full" "$gone.pin")" ] || echo "HEAD tree != pin tree minus stripped paths; "
   else
     want=$(sed -n 's|^diff --git a/\(.*\) b/.*|\1|p' "$GATE/$patch" | sort)
     got=$(git -C "$dir" diff --name-only HEAD~1 HEAD | sort)
     [ -n "$want" ] && [ "$want" = "$got" ] || echo "patch files != export diff files; "
   fi
-  [ "$(git -C "$dir" rev-parse 'HEAD~1^{tree}')" = "$(git -C "$MAIN" rev-parse "$bfull^{tree}")" ] || echo "HEAD~1 tree != base tree; "
+  [ "$(git -C "$dir" -c core.quotepath=off ls-tree -r HEAD~1)" = "$(tree_minus "$bfull" "$gone.base")" ] || echo "HEAD~1 tree != base tree minus stripped paths; "
   [ -z "$(git -C "$dir" status --porcelain --ignored)" ] || echo "worktree not clean; "
   [ "$(git -C "$dir" log --all --oneline | wc -l)" = 2 ] || echo "git log --all != 2 commits; "
   [ "$(git -C "$dir" rev-list --all --count)" = 2 ] || echo "rev-list --all != 2; "

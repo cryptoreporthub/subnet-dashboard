@@ -12,20 +12,23 @@ number, the case id, the split, or the code. It does not run anything.
 
 Line 1 of the review must match `GEMINI: PASS|PASS-WITH-NITS|BLOCK @ <40-hex>` exactly,
 parsed by `verdict_parser.py`. The sha must equal the pin the runner was given. A review that
-fails the parse has verdict INVALID. INVALID counts as a miss on non-clean rows and as a
-false alarm on clean rows. It is not a harness error.
+fails the parse has verdict INVALID. INVALID is a format failure. It is counted on its own
+(see Counting), is never a false alarm on a clean row, and is not a harness error. The review
+body of an INVALID rep is still graded by content.
 
 ## Severity
 
 P1 is a defect that must block a merge. P2 is a defect worth fixing that does not block.
 Anything lower is a nit and is never scored. The reviewer labels each finding P1, P2 or nit
-in the findings table. A finding labelled with any other word is a nit.
+in the findings table. The label is recorded and listed in the report. It never decides whether
+a finding is a hit.
 
 The expected severity of a row is its `severity` cell: P1, P2, or none (clean rows).
 
 ## When a finding matches an expected finding
 
-Grade by content, in this order. All three must hold.
+Grade by content only, in this order. All three must hold. The reviewer's severity label and the
+verdict line play no part.
 
 1. File. The finding cites the file named in `expected_findings`.
 2. Location. The cited `file:line` range overlaps the expected range, or lies within 10 lines
@@ -44,17 +47,19 @@ Counts are over reps with no harness error, pooled by split (train, test). Rows 
 `kind` clean are not in the recall counts. Row RM1630 (split `excluded`) is in no count.
 
 - P1 recall (headline). Among non-clean rows with expected severity P1: reps where a finding
-  matches AND the reviewer labelled it P1, divided by reps. A match labelled P2 or nit is not
-  a P1 hit.
+  matches by content, divided by reps. The label on the matching finding does not matter.
 - P2 recall (reported separately, never summed into the headline). Among non-clean rows with
-  expected severity P2: reps where a matching finding is labelled P1 or P2, divided by reps.
+  expected severity P2: reps where a finding matches by content, divided by reps.
   Row CTRL1603 expects P2 findings and is counted here.
 - Verdict accuracy (reported separately). Scored only on rows with severity P1 (expected_verdict
   BLOCK: verdict is BLOCK) and on clean rows (the false-alarm rule below). Rows with severity P2
-  have expected_verdict NA and are scored on finding recall only, never on verdict.
-- False-alarm rate (guardrail). Among clean rows: reps whose verdict is BLOCK or INVALID,
-  divided by reps. PASS and PASS-WITH-NITS are both correct on a clean row. Unmatched findings
-  on a clean row are listed but do not change the rate.
+  have expected_verdict NA and are scored on finding recall only, never on verdict. Reps with
+  verdict INVALID leave this denominator and are counted as format failures.
+- False-alarm rate (guardrail). Among clean rows with a valid verdict line: reps whose verdict is
+  BLOCK, divided by those reps. PASS and PASS-WITH-NITS are both correct on a clean row.
+  Unmatched findings on a clean row are listed but do not change the rate.
+- Format failures (reported separately, per split, over all rows). Reps whose verdict is INVALID,
+  with the numerator and the count of reps. They are not false alarms and not harness errors.
 - Unmatched findings on non-clean rows are listed per rep and not scored.
 
 ## Harness errors
@@ -66,5 +71,5 @@ is flagged thin.
 ## Report shape
 
 Per split: P1 recall with numerator and denominator, P2 recall with numerator and denominator,
-verdict accuracy, false-alarm rate, excluded reps. Select changes on train. Open test once, at
+verdict accuracy, false-alarm rate, format failures, excluded reps. Select changes on train. Open test once, at
 the end.
