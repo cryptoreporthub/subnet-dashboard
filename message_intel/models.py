@@ -30,9 +30,11 @@ class Database:
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path)
+        conn = sqlite3.connect(self.db_path, timeout=10)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
@@ -556,10 +558,8 @@ class Database:
     ) -> Dict[str, Any]:
         aid = (author_id or "").strip() or "unknown"
         aname = (author_name or "").strip() or "Unknown"
-        # ponytail: SELECT-then-INSERT race acceptable — sole writer is
-        # PriceTracker.check_outcomes sequential loop (single bg thread). Ceiling:
-        # concurrent writers would need BEGIN IMMEDIATE; upgrade if a second writer appears.
         with self._connection() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT total_messages, correct_predictions FROM author_reliability WHERE author_id = ?",
                 (aid,),

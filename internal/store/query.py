@@ -7,7 +7,7 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
-from internal.store.db import STORE_DB_PATH, create_tables, db_conn
+from internal.store.db import STORE_DB_PATH, db_conn, ensure_store_schema, write_conn
 
 MAX_TRAIL_ROWS = 500
 
@@ -43,8 +43,8 @@ def _row_to_record(row: sqlite3.Row) -> Dict[str, Any]:
 
 def record_trace_row(record: Dict[str, Any], *, db_path: Optional[str] = None) -> Dict[str, Any]:
     """Insert one trace row into SQLite (idempotent on duplicate id; never overwrites)."""
+    ensure_store_schema(db_path)
     with db_conn(db_path) as conn:
-        create_tables(conn)
         conn.execute(
             """
             INSERT OR IGNORE INTO trail_rows
@@ -66,8 +66,8 @@ def record_trace_row(record: Dict[str, Any], *, db_path: Optional[str] = None) -
 
 
 def get_trail_row(trace_id: str, *, db_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    ensure_store_schema(db_path)
     with db_conn(db_path) as conn:
-        create_tables(conn)
         row = conn.execute(
             """
             SELECT id, created_at, decision_type, decision_json, signals_json, subnet, netuid
@@ -87,8 +87,8 @@ def get_trail_rows(
     db_path: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Return newest trail rows first; optional signal type filter."""
+    ensure_store_schema(db_path)
     with db_conn(db_path) as conn:
-        create_tables(conn)
         params: List[Any] = []
         where = ""
         if signal:
@@ -109,8 +109,8 @@ def get_trail_rows(
 
 
 def get_dispositions(*, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
+    ensure_store_schema(db_path)
     with db_conn(db_path) as conn:
-        create_tables(conn)
         rows = conn.execute(
             "SELECT netuid, action, score, updated_at FROM dispositions ORDER BY netuid"
         ).fetchall()
@@ -130,8 +130,8 @@ def get_decision_lineage(
     *,
     db_path: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
+    ensure_store_schema(db_path)
     with db_conn(db_path) as conn:
-        create_tables(conn)
         rows = conn.execute(
             """
             SELECT id, created_at, total_records, top_signal_types_json, last_record_json
@@ -156,22 +156,22 @@ def get_decision_lineage(
 
 
 def count_trail(*, db_path: Optional[str] = None) -> int:
+    ensure_store_schema(db_path)
     with db_conn(db_path) as conn:
-        create_tables(conn)
         row = conn.execute("SELECT COUNT(*) AS c FROM trail_rows").fetchone()
         return int(row["c"] if row else 0)
 
 
 def count_dispositions(*, db_path: Optional[str] = None) -> int:
+    ensure_store_schema(db_path)
     with db_conn(db_path) as conn:
-        create_tables(conn)
         row = conn.execute("SELECT COUNT(*) AS c FROM dispositions").fetchone()
         return int(row["c"] if row else 0)
 
 
 def count_decision_lineage(*, db_path: Optional[str] = None) -> int:
+    ensure_store_schema(db_path)
     with db_conn(db_path) as conn:
-        create_tables(conn)
         row = conn.execute("SELECT COUNT(*) AS c FROM decision_lineage").fetchone()
         return int(row["c"] if row else 0)
 
@@ -187,8 +187,8 @@ def get_store_stats(*, db_path: Optional[str] = None) -> Dict[str, Any]:
 
 def upsert_trail_row(record: Dict[str, Any], *, db_path: Optional[str] = None) -> None:
     """Idempotent insert — skip if id already present."""
-    with db_conn(db_path) as conn:
-        create_tables(conn)
+    ensure_store_schema(db_path)
+    with write_conn(db_path) as conn:
         row_id = str(record.get("id") or "")
         if not row_id:
             return
@@ -211,7 +211,6 @@ def upsert_trail_row(record: Dict[str, Any], *, db_path: Optional[str] = None) -
                 record.get("netuid"),
             ),
         )
-        conn.commit()
 
 
 def upsert_disposition(
@@ -222,8 +221,8 @@ def upsert_disposition(
     *,
     db_path: Optional[str] = None,
 ) -> None:
+    ensure_store_schema(db_path)
     with db_conn(db_path) as conn:
-        create_tables(conn)
         conn.execute(
             """
             INSERT INTO dispositions (netuid, action, score, updated_at)
@@ -247,8 +246,8 @@ def upsert_decision_lineage_row(
     *,
     db_path: Optional[str] = None,
 ) -> None:
-    with db_conn(db_path) as conn:
-        create_tables(conn)
+    ensure_store_schema(db_path)
+    with write_conn(db_path) as conn:
         existing = conn.execute("SELECT 1 FROM decision_lineage WHERE id = ?", (row_id,)).fetchone()
         if existing:
             return
@@ -266,4 +265,3 @@ def upsert_decision_lineage_row(
                 _json_dumps(last_record),
             ),
         )
-        conn.commit()

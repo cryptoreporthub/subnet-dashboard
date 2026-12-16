@@ -9,6 +9,8 @@ import sqlite3
 import time
 from typing import Any, Callable, Dict, List, Optional
 
+from fetchers._sqlite import db_conn, ensure_schema, write_conn
+
 logger = logging.getLogger(__name__)
 
 CACHE_DB = os.environ.get("INVESTIGATION_CACHE_DB", "data/investigation_cache.db")
@@ -75,10 +77,7 @@ def _normalize_event(row: Dict[str, Any], netuid: Optional[int] = None) -> Dict[
     }
 
 
-def _open_cache() -> sqlite3.Connection:
-    os.makedirs(os.path.dirname(CACHE_DB) or ".", exist_ok=True)
-    conn = sqlite3.connect(CACHE_DB)
-    conn.execute("PRAGMA journal_mode=WAL")
+def _apply_cache_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS investigation_cache (
             cache_key TEXT PRIMARY KEY,
@@ -86,18 +85,20 @@ def _open_cache() -> sqlite3.Connection:
             cached_at REAL NOT NULL
         )"""
     )
-    return conn
+
+
+def _ensure_cache() -> None:
+    os.makedirs(os.path.dirname(CACHE_DB) or ".", exist_ok=True)
+    ensure_schema(CACHE_DB, _apply_cache_schema)
 
 
 def _cache_get(key: str) -> Optional[Dict[str, Any]]:
     try:
-        conn = sqlite3.connect(CACHE_DB)
-        try:
+        _ensure_cache()
+        with db_conn(CACHE_DB) as conn:
             row = conn.execute(
                 "SELECT payload, cached_at FROM investigation_cache WHERE cache_key = ?", (key,)
             ).fetchone()
-        finally:
-            conn.close()
         if not row:
             return None
         payload, cached_at = row
@@ -110,17 +111,14 @@ def _cache_get(key: str) -> Optional[Dict[str, Any]]:
 
 def _cache_set(key: str, data: Dict[str, Any]) -> None:
     try:
-        conn = _open_cache()
-        try:
-            now = time.time()
+        _ensure_cache()
+        now = time.time()
+        with write_conn(CACHE_DB) as conn:
             conn.execute("DELETE FROM investigation_cache WHERE cached_at < ?", (now - CACHE_TTL_SECONDS,))
             conn.execute(
                 "INSERT OR REPLACE INTO investigation_cache (cache_key, payload, cached_at) VALUES (?, ?, ?)",
                 (key, json.dumps(data), now),
             )
-            conn.commit()
-        finally:
-            conn.close()
     except Exception as exc:
         logger.debug("investigation cache write failed: %s", exc)
 

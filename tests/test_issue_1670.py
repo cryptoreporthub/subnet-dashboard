@@ -11,6 +11,8 @@ from fastapi import Request
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse, StreamingResponse
 
+from fetchers._sqlite import get_connection
+
 from internal.council.daily_pick_engine import _today_str
 from internal.investigation import routes as investigation_routes
 from internal.investigation import service as investigation_service
@@ -167,14 +169,23 @@ def test_investigation_cache_query_closes_connection_on_raise(tmp_path, monkeypa
             self._inner = inner
 
         def execute(self, *args, **kwargs):
-            raise RuntimeError("forced query failure")
+            sql = args[0] if args else ""
+            if isinstance(sql, str) and "SELECT payload, cached_at FROM investigation_cache" in sql:
+                raise RuntimeError("forced query failure")
+            return self._inner.execute(*args, **kwargs)
 
         def commit(self):
             return self._inner.commit()
 
+        def rollback(self):
+            return self._inner.rollback()
+
         def close(self):
             closed["n"] += 1
             return self._inner.close()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
 
         def __enter__(self):
             return self
@@ -190,7 +201,8 @@ def test_investigation_cache_query_closes_connection_on_raise(tmp_path, monkeypa
 
     with patch("sqlite3.connect", side_effect=_connect):
         assert investigation_service._cache_get("missing") is None
-    assert closed["n"] >= 1
+    assert get_connection(db_path).in_transaction is False
+    assert closed["n"] == 0
 
 
 def _get_through_cache_middleware(path, payload, extra_headers=()):
