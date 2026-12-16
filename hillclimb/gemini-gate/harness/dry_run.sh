@@ -25,6 +25,18 @@ step "excluded row refused" "$([ $? -ne 0 ] && echo ok || echo FAIL)"
 (cd "$HERE" && sha256sum -c --quiet RUBRIC.sha256 2>&1) && step "rubric sha256" ok || step "rubric sha256" FAIL
 step "scanner selftest" "$(python3 "$HERE/scan_transcripts.py" --selftest | awk '{print $2}')"
 
+t=ok
+while IFS=$'\t' read -r c dir pin base status; do
+  patch=$(awk -F'\t' -v c="$c" '$1==c{print $11}' "$GATE/cases.tsv")
+  [ -n "$patch" ] || continue
+  for f in $(git -C "$HERE" diff-tree --no-commit-id --name-only -r "$pin" -- ':(top)tests'); do
+    for rev in HEAD HEAD~1; do
+      ! git -C "$dir" cat-file -e "$rev:$f" 2>/dev/null || t="FAIL $c keeps fix test $f"
+    done
+  done
+done <<<"$ex"
+step "patch rows: fix tests gone" "$t"
+
 r=ok
 while IFS=$'\t' read -r c dir _; do
   out=$(python3 "$HERE/render_brief.py" "$c" "$dir" 2>"${TMPDIR:-/tmp}/render.err") || { r="FAIL $c: $(cat "${TMPDIR:-/tmp}/render.err")"; break; }

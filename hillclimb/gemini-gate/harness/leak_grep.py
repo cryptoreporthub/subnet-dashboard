@@ -23,7 +23,7 @@ SYMBOL = {
     "SEEDA": "_flush_deferred_learning", "SEEDN": "_scenario_awaiting_prediction",
     "SEEDD": "_record_locked",
 }
-EXTRA_PR = {"SEEDF": "1422", "SEEDS": "1578", "SEEDA": "1578", "SEEDD": "1578"}
+EXTRA_PR = {"SEEDF": "1418", "SEEDS": "1578", "SEEDA": "1578", "SEEDD": "1578"}
 
 
 def git(d, *a):

@@ -22,6 +22,12 @@ fi
 # commits of the export unless the diff touches them, so they cannot name the answer.
 STRIP_RE='^(cursor-agents-communication|docs|queue|handoffs|attached_assets|artifacts|results)/|^(CHANGELOG|AGENTS|DEPLOY|replit)\.md$|^_ci/mission_control_[^/]*\.md$'
 
+# Patch rows: the fix commit's own tests/ files tell the runner what the fix guards, so they are
+# stripped from both exported commits (the patch itself only reverses production hunks).
+fix_tests() { # pin keepfile ; tests/ files the pin commit touched, minus keepfile
+  git -C "$MAIN" -c core.quotepath=off diff-tree --no-commit-id --name-only -r "$1" -- tests | grep -vxFf "$2"
+}
+
 opaque() { printf 'c-%s' "$(printf '%s:%s' "$1" "$REP" | sha256sum | cut -c1-12)"; }
 
 gx() { git -C "$1" -c core.hooksPath=/dev/null -c user.name=export \
@@ -49,10 +55,12 @@ export_one() {
     git init -q --template= -b export "$dir" || fail="git init"
     git -C "$MAIN" archive "$bfull" | tar -x --no-same-owner -C "$dir" || fail="archive base"
     strip_narrative "$dir" "$bfull" "$keep" > "$gone.base"
+    [ -z "$patch" ] || strip_fix_tests "$dir" "$full" "$keep" >> "$gone.base"
     gx "$dir" add -f -A . && gx "$dir" commit -q --allow-empty -m base || fail="commit base"
     find "$dir" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
     git -C "$MAIN" archive "$full" | tar -x --no-same-owner -C "$dir" || fail="archive pin"
     strip_narrative "$dir" "$full" "$keep" > "$gone.pin"
+    [ -z "$patch" ] || strip_fix_tests "$dir" "$full" "$keep" >> "$gone.pin"
     if [ -n "$patch" ]; then # seeded row on the fix commit: the second commit is the fix's production hunks reversed
       git -C "$dir" apply "$GATE/$patch" 2>/dev/null || fail="apply $patch"
     fi
@@ -80,6 +88,13 @@ strip_narrative() { # dir commit keepfile ; removes STRIP_RE files not in keepfi
   list=$(git -C "$MAIN" -c core.quotepath=off ls-tree -r --name-only "$commit" | grep -E "$STRIP_RE" | grep -vxFf "$keep")
   [ -z "$list" ] && return 0
   printf '%s\n' "$list" | (cd "$dir" && xargs -d '\n' rm -f --)
+  printf '%s\n' "$list"
+}
+
+strip_fix_tests() { # dir pin keepfile ; removes the fix commit's tests/ files, prints what it removed
+  local list; list=$(fix_tests "$2" "$3")
+  [ -z "$list" ] && return 0
+  printf '%s\n' "$list" | (cd "$1" && xargs -d '\n' rm -f --)
   printf '%s\n' "$list"
 }
 

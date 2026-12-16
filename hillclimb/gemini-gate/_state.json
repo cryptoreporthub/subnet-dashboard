@@ -1,6 +1,6 @@
 {
   "goal": "Recall on real misses of the Gemini pre-merge gate; guardrail: false-alarm rate on clean PRs and verdict accuracy",
-  "status": "step 0 data revised: SEEDL replaced by a diff-based lost-update row; rubric v2 grades by content; leak strip in export.sh; run_case.py and grader_prompt.md written; no eval run",
+  "status": "SEEDF diff row; fix tests stripped for patch rows; SEEDD train, SEEDL test; no eval run",
   "reviewer_under_test": "Gemini merge gate (Haiku stand-in for every run)",
   "train_ids": [
     "RM1680",
@@ -17,9 +17,9 @@
     "CL1656",
     "CL1628",
     "CL1694",
-    "SEEDL",
     "SEEDS",
-    "SEEDA"
+    "SEEDA",
+    "SEEDD"
   ],
   "test_ids": [
     "RM1602",
@@ -31,7 +31,7 @@
     "CL1712",
     "SEEDF",
     "SEEDN",
-    "SEEDD"
+    "SEEDL"
   ],
   "split_unit": "PR (all rows of one PR stay in one half)",
   "reps_per_case": 3,
