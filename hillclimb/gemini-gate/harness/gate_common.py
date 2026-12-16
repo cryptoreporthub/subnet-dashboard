@@ -10,7 +10,7 @@ MAIN = subprocess.check_output(
     ["git", "-C", HERE, "rev-parse", "--show-toplevel"], text=True).strip()
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 FIELDS = ["case", "pr", "kind", "pin", "base", "split",
-          "expected_verdict", "expected_findings", "fix_check"]
+          "expected_verdict", "severity", "expected_findings", "fix_check", "patch"]
 
 
 def load_cases(include_excluded=False):

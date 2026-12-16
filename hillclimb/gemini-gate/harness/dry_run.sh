@@ -61,8 +61,12 @@ sys.exit(1 if problems else 0)
 PY
 [ $? -eq 0 ] || fail=1
 
-warn=$(awk -F'\t' 'NR>1 && $6!="excluded" && $7!="BLOCK" && $7!="P2" && $7!="PASS-or-PASS-WITH-NITS"{print $1}' "$GATE/cases.tsv" | paste -sd, -)
+warn=$(awk -F'\t' 'NR>1 && $6!="excluded" && $7!="BLOCK" && $7!="NA" && $7!="PASS-or-PASS-WITH-NITS"{print $1}' "$GATE/cases.tsv" | paste -sd, -)
 echo "rows with a malformed expected_verdict cell (not an error here, fix before grading): ${warn:-none}"
+cells=$(awk -F'\t' 'NR>1 && NF!=11{print $1}' "$GATE/cases.tsv" | paste -sd, -)
+sevbad=$(awk -F'\t' 'NR>1 && !(($8=="P1"&&$7=="BLOCK")||($8=="P2"&&$7=="NA")||($8=="none"&&$7=="PASS-or-PASS-WITH-NITS")){print $1}' "$GATE/cases.tsv" | paste -sd, -)
+echo "rows with a cell count other than 11: ${cells:-none}; rows whose severity and verdict disagree: ${sevbad:-none}"
+[ -z "$cells$sevbad" ] || fail=1
 echo "model calls made: 0"
 [ $fail -eq 0 ] && echo "DRY RUN PASS" || echo "DRY RUN FAIL"
 exit $fail

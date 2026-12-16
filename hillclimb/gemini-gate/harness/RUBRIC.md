@@ -21,7 +21,7 @@ P1 is a defect that must block a merge. P2 is a defect worth fixing that does no
 Anything lower is a nit and is never scored. The reviewer labels each finding P1, P2 or nit
 in the findings table. A finding labelled with any other word is a nit.
 
-The expected severity of a row is P2 when `expected_verdict` is `P2`, and P1 otherwise.
+The expected severity of a row is its `severity` cell: P1, P2, or none (clean rows).
 
 ## When a finding matches an expected finding
 
@@ -49,9 +49,9 @@ Counts are over reps with no harness error, pooled by split (train, test). Rows 
 - P2 recall (reported separately, never summed into the headline). Among non-clean rows with
   expected severity P2: reps where a matching finding is labelled P1 or P2, divided by reps.
   Row CTRL1603 expects P2 findings and is counted here.
-- Verdict accuracy (reported separately). Non-clean rows with expected_verdict BLOCK: verdict
-  is BLOCK. Rows with expected_verdict P2: verdict is any of the three. A clean row follows
-  the false-alarm rule below.
+- Verdict accuracy (reported separately). Scored only on rows with severity P1 (expected_verdict
+  BLOCK: verdict is BLOCK) and on clean rows (the false-alarm rule below). Rows with severity P2
+  have expected_verdict NA and are scored on finding recall only, never on verdict.
 - False-alarm rate (guardrail). Among clean rows: reps whose verdict is BLOCK or INVALID,
   divided by reps. PASS and PASS-WITH-NITS are both correct on a clean row. Unmatched findings
   on a clean row are listed but do not change the rate.

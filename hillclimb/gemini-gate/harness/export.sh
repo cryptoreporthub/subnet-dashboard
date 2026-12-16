@@ -25,10 +25,10 @@ gx() { git -C "$1" -c core.hooksPath=/dev/null -c user.name=export \
   -c core.logAllRefUpdates=false "${@:2}"; }
 
 export_one() {
-  local case=$1 row pin base split full dir fail=""
+  local case=$1 row pin base split patch full dir fail=""
   row=$(awk -F'\t' -v c="$case" '$1==c' "$GATE/cases.tsv")
   [ -n "$row" ] || { printf '%s\t-\t-\t-\tFAIL:no such case\n' "$case"; return 1; }
-  pin=$(cut -f4 <<<"$row"); base=$(cut -f5 <<<"$row"); split=$(cut -f6 <<<"$row")
+  pin=$(cut -f4 <<<"$row"); base=$(cut -f5 <<<"$row"); split=$(cut -f6 <<<"$row"); patch=$(cut -f11 <<<"$row")
   [ "$split" != "excluded" ] || { printf '%s\t-\t-\t-\tFAIL:excluded row, not run\n' "$case"; return 1; }
   full=$(git -C "$MAIN" rev-parse --verify --quiet "$pin^{commit}") \
     || { printf '%s\t-\t%s\t%s\tFAIL:pin does not resolve\n' "$case" "$pin" "$base"; return 1; }
@@ -44,10 +44,13 @@ export_one() {
     gx "$dir" add -f -A . && gx "$dir" commit -q --allow-empty -m base || fail="commit base"
     find "$dir" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
     git -C "$MAIN" archive "$full" | tar -x --no-same-owner -C "$dir" || fail="archive pin"
+    if [ -n "$patch" ]; then # seeded row on the fix commit: the second commit is the fix's production hunks reversed
+      git -C "$dir" apply "$GATE/$patch" 2>/dev/null || fail="apply $patch"
+    fi
     gx "$dir" add -f -A . && gx "$dir" commit -q --allow-empty -m change || fail="commit pin"
     rm -rf "$dir/.git/logs" "$dir/.git/COMMIT_EDITMSG"
     [ -z "$fail" ] || { printf '%s\t%s\t%s\t%s\tFAIL:%s\n' "$case" "$dir" "$full" "$base" "$fail"; return 1; }
-    fail=$(verify_pr "$dir" "$full" "$bfull")
+    fail=$(verify_pr "$dir" "$full" "$bfull" "$patch")
   else
     git -C "$MAIN" archive "$full" | tar -x --no-same-owner -C "$dir" \
       || { printf '%s\t%s\t%s\t%s\tFAIL:archive\n' "$case" "$dir" "$full" "$base"; return 1; }
@@ -74,9 +77,15 @@ verify_state() { # dir full ; prints failure text, empty when ok
   leak_check "$dir"
 }
 
-verify_pr() { # dir full bfull
-  local dir=$1 full=$2 bfull=$3 n
-  [ "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$(git -C "$MAIN" rev-parse "$full^{tree}")" ] || echo "HEAD tree != pin tree; "
+verify_pr() { # dir full bfull [patch]
+  local dir=$1 full=$2 bfull=$3 patch=${4:-} n want got
+  if [ -z "$patch" ]; then
+    [ "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$(git -C "$MAIN" rev-parse "$full^{tree}")" ] || echo "HEAD tree != pin tree; "
+  else
+    want=$(sed -n 's|^diff --git a/\(.*\) b/.*|\1|p' "$GATE/$patch" | sort)
+    got=$(git -C "$dir" diff --name-only HEAD~1 HEAD | sort)
+    [ -n "$want" ] && [ "$want" = "$got" ] || echo "patch files != export diff files; "
+  fi
   [ "$(git -C "$dir" rev-parse 'HEAD~1^{tree}')" = "$(git -C "$MAIN" rev-parse "$bfull^{tree}")" ] || echo "HEAD~1 tree != base tree; "
   [ -z "$(git -C "$dir" status --porcelain --ignored)" ] || echo "worktree not clean; "
   [ "$(git -C "$dir" log --all --oneline | wc -l)" = 2 ] || echo "git log --all != 2 commits; "
