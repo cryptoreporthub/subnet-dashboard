@@ -68,7 +68,7 @@ def test_api_report_does_not_block_event_loop(monkeypatch):
 
     def _slow_fetch(*_args, **_kwargs):
         entered.append(time.monotonic())
-        time.sleep(0.6)
+        time.sleep(1.5)
         return [SUBNET], "registry"
 
     monkeypatch.setattr(server, "_get_subnets_with_source", _slow_fetch)
@@ -94,6 +94,6 @@ def test_api_report_does_not_block_event_loop(monkeypatch):
 
     assert entered, "report never reached the slow registry fetch"
     assert result["health"][0] == 200 and result["report"][0] == 200
-    # A blocked loop cannot serve /health until the 0.6s fetch ends; a free loop answers fast.
-    assert result["health"][1] - result["planned"] < 0.3
+    # A blocked loop cannot serve /health until the 1.5s fetch ends; a free loop answers fast.
+    assert result["health"][1] - result["planned"] < 0.8
     assert result["health"][1] < result["report"][1]
