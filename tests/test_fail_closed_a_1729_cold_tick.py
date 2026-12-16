@@ -1,9 +1,11 @@
-"""#1729: a cockpit.picks tick that times out must still show a valid published daily LONG."""
+"""#1729: a cockpit.picks tick that times out must still show a valid published daily LONG,
+and cold ticks must not stack hourly build threads."""
 
 from __future__ import annotations
 
 import asyncio
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -17,10 +19,19 @@ def valid_daily_long(tmp_path, monkeypatch):
     monkeypatch.setattr(routes, "_PICKS_BUILD_TIMEOUT", 0.05)
 
 
-def _blocking_builder(release: threading.Event):
+def _blocking_builder(release: threading.Event, counter: dict | None = None):
     def build():
-        release.wait(5)
-        return {"type": "cockpit.picks", "status": "late"}
+        if counter is not None:
+            with counter["lock"]:
+                counter["now"] += 1
+                counter["peak"] = max(counter["peak"], counter["now"])
+        try:
+            release.wait(5)
+            return {"type": "cockpit.picks", "status": "late"}
+        finally:
+            if counter is not None:
+                with counter["lock"]:
+                    counter["now"] -= 1
 
     return build
 
@@ -40,3 +51,45 @@ def test_cold_timeout_keeps_valid_daily_long(valid_daily_long, monkeypatch):
     assert payload["hour"]["picks"] == []
     assert payload["day"]["action"] == "LONG"
     assert payload["day"]["published"] is True
+
+
+def test_day_long_survives_a_saturated_default_executor(valid_daily_long, monkeypatch):
+    release = threading.Event()
+    monkeypatch.setattr(routes, "build_picks_snapshot", _blocking_builder(release))
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=6))
+        blockers = [loop.run_in_executor(None, release.wait, 5) for _ in range(6)]
+        try:
+            return await routes._build_picks_payload()
+        finally:
+            release.set()
+            await asyncio.gather(*blockers)
+
+    payload = asyncio.run(run())
+    assert payload["status"] == "timeout"
+    assert payload["hour"]["picks"] == []
+    assert payload["day"]["action"] == "LONG"
+    assert payload["day"]["published"] is True
+
+
+def test_cold_ticks_do_not_stack_build_threads(valid_daily_long, monkeypatch):
+    release = threading.Event()
+    counter = {"lock": threading.Lock(), "now": 0, "peak": 0}
+    monkeypatch.setattr(routes, "build_picks_snapshot", _blocking_builder(release, counter))
+
+    async def run():
+        asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=16))
+        try:
+            return await asyncio.gather(*(routes._build_picks_payload() for _ in range(8)))
+        finally:
+            release.set()
+
+    payloads = asyncio.run(run())
+    assert counter["peak"] <= 1
+    for payload in payloads:
+        assert payload["status"] == "timeout"
+        assert payload["hour"]["picks"] == []
+        assert payload["day"]["action"] == "LONG"
+        assert payload["day"]["published"] is True
