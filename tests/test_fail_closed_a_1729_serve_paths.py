@@ -319,3 +319,39 @@ def test_conviction_alert_skips_hold_day_candidate(conviction):
 def test_conviction_alert_still_fires_for_published_pick(conviction):
     result = conviction([published_row(valid_pick(final_confidence=0.95, confidence=0.95))])
     assert result["created_count"] == 1
+
+
+# ---- 17: stored today LONG with no feed_source is not live --------------------------
+
+def _no_feed_long_row():
+    return published_row(feed_source=None)
+
+
+def test_today_long_without_feed_source_reads_as_hold(tmp_path, monkeypatch):
+    from internal.council.daily_pick_engine import get_today_pick_readonly, is_servable_today_pick
+
+    path = install_daily_picks(tmp_path, monkeypatch, [_no_feed_long_row()])
+    before = path.read_bytes()
+    out = get_today_pick_readonly()
+    assert not is_long(out)
+    assert str(out["action"]).upper() == "HOLD"
+    assert is_servable_today_pick(_no_feed_long_row()) is False
+    assert path.read_bytes() == before
+
+
+def test_conviction_alert_skips_today_long_without_feed_source(conviction):
+    result = conviction(
+        [published_row(valid_pick(final_confidence=0.95, confidence=0.95), feed_source=None)]
+    )
+    assert result["created_count"] == 0
+    assert result["candidates"] == 0
+
+
+def test_letter_does_not_present_today_long_without_feed_source(tmp_path):
+    from internal.letter.generator import build_weekly_letter
+
+    path = tmp_path / "daily_picks.json"
+    path.write_text(json.dumps([_no_feed_long_row()]), encoding="utf-8")
+    top = build_weekly_letter(daily_picks_path=str(path))["top_pick"]
+    assert top["available"] is False
+    assert top["summary"] is None

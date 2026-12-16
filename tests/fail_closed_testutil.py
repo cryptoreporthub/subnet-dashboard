@@ -60,7 +60,7 @@ def valid_pick(**overrides: Any) -> Dict[str, Any]:
 
 
 def published_row(pick: Dict[str, Any] | None = None, **extra: Any) -> Dict[str, Any]:
-    """A persisted LONG row for today. No ``feed_source`` unless ``extra`` adds one (legacy row)."""
+    """A persisted LONG row for today, stamped with a live ``feed_source``. Pass ``feed_source=None`` for a legacy row."""
     row: Dict[str, Any] = {
         "status": "ok",
         "date": today(),
@@ -69,6 +69,7 @@ def published_row(pick: Dict[str, Any] | None = None, **extra: Any) -> Dict[str,
         "pick": valid_pick() if pick is None else pick,
         "candidate": None,
         "reason": None,
+        "feed_source": LIVE_SOURCE,
         "build_started_at": "2099-01-01T00:00:00Z",
     }
     row.update(extra)

@@ -143,6 +143,15 @@ def test_hour_route_timeout_branch_does_not_serve_expired_cached_long(hour_route
     assert _longs(picks) == []
 
 
+def test_hour_route_fresh_cache_not_served_after_live_feed_dies(hour_route, monkeypatch):
+    client, _ = hour_route
+    first = client.get("/api/top-pick/hour")
+    assert _longs(first.json()["picks"]), "precondition: live build must cache a LONG"
+    monkeypatch.setattr(srv, "_get_subnets_with_source", lambda *a, **k: (_good_rows(), "registry"))
+    picks = client.get("/api/top-pick/hour").json()["picks"]
+    assert _longs(picks) == []
+
+
 # ---- 3: rank-fill under a rank-1 HOLD --------------------------------------------------
 
 def test_rank_fill_adds_no_long_when_rank_one_is_hold(hour_model, monkeypatch):

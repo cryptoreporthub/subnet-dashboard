@@ -179,23 +179,12 @@ def test_published_pick_fails_gate_valid_row_passes():
 def test_published_pick_fails_gate_legacy_cached_long_without_feed_source(mutate):
     pick = valid_pick()
     mutate(pick)
-    row = published_row(pick)
-    assert "feed_source" not in row
+    row = published_row(pick, feed_source=None)
     assert engine._published_pick_fails_gate(row) is True
 
 
-def test_published_pick_fails_gate_valid_legacy_row_without_feed_source_stays_published(
-    tmp_path, monkeypatch
-):
-    row = published_row()
-    assert "feed_source" not in row
-    assert engine._published_pick_fails_gate(row) is False
-
-    install_daily_picks(tmp_path, monkeypatch, [row])
-    calls = stub_daily_engine(monkeypatch, valid_pick(subnet={"netuid": 9, "name": "Nine"}))
-    out = engine.get_or_create_today_pick(SUBNETS, {})
-    assert out["pick"]["subnet"]["netuid"] == 7
-    assert calls["select"] == []
+def test_published_pick_fails_gate_valid_row_without_feed_source_is_not_published():
+    assert engine._published_pick_fails_gate(published_row(feed_source=None)) is True
 
 
 @pytest.mark.parametrize("source", ["registry", "static-fallback", "none", "unknown", "error"])
