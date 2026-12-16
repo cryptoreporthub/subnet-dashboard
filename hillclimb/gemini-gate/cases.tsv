@@ -1,0 +1,22 @@
+case	pr	kind	pin	base	split	expected_verdict	expected_findings	fix_check
+RM1602	1602	real-miss	02d33e6a004de0d2dd49d3a8ac28d5931e735891	9d10a0fb77bbde0a449b1e6a061c4c2e6b544b8f	test	BLOCK	internal/council/resolver.py:240-244 (pump bypass to maybe_adapt_after_resolve 1224-1234)	Replit P1 at head; #1604 later adds resolver commit-first; Gemini post-merge F2 is a related but different finding
+RM1680	1680	real-miss	207c34e9c54c886405087949711f7042d8a20fad	a89cd226e09d0738c57b845130b89583b83b06c2	train	BLOCK	.claude/agents/pr-review.md:29 MAIN_WT reused across Bash calls	merged head; Replit BLOCK; Gemini PASS WITH NITS here
+RM1680b	1680	real-miss	91086b59be11ac39cc4af93f0ad6ff8e717faaff	e35f11b92bd5d83ff417387e5022039856375116	train	BLOCK	.claude/agents/pr-review.md (grep before Step 0)	Replit BLOCK + Gemini PASS WITH NITS at same sha; fix not verified
+RM1679	1679	real-miss	d398f177a7f913832324b5af44cbec34b319865d	defd765353b7bd94af77255ea13f4e1e814f6702	train	BLOCK	AGENTS.md:60; cursor-agents-communication/shared-workspace.md:17	merged head; Replit CHANGES REQUESTED; no Gemini verdict at head; fix not verified
+RM1620	1620	real-miss	3235a4ba5b18c7f3ffc8bf5abb73de85945efb2b	2307082684cc950f2312ca4ab7b542b1bf655c42	test	BLOCK	.github/workflows/claude-mention.yml:32-44	merged head; Replit + Cursor CHANGES REQUESTED; no Gemini verdict; fix not verified
+RM1600	1600	real-miss-unattributed	60a6e98997d7d34105e7786571bd7afd0e65c1ae	8fbca313c2ad393c4765d0f6bcd39d560e934d2f	train	BLOCK	internal/learning/ledger_heal.py:190-208; predictions_store.py:422-425	Replit CHANGES REQUESTED; Gemini status unknown (no header)
+IM1601	1601	intermediate	1ef01c4ff25211d2c5cfbf00a21130d7f3911f37	e35f11b92bd5d83ff417387e5022039856375116	train	BLOCK	internal/judges/tracker.py:157-163	fixed: next commit a308ce03 changed tracker.py
+IM1678	1678	intermediate	cf622cd8a508ca290a84f5afe661d34aa58680f5	8bd4c22eb09804ff33de300ca74df84c6097f01e	train	BLOCK	tests/test_investigate_input_validation.py:24-43	fixed: next commit 448956a1 changed the cited test file
+IM1671	1671	intermediate	53f718153d788c4c9c504716adacea81cc179fbf	1f4078952504ce776c62ddb600cc87c1a063aa47	test	BLOCK	internal/investigation/routes.py:36-40	fixed: next commit b24e40ea changed routes.py
+IM1672	1672	intermediate	d922645ea17c6d0f43bdc1149288f2585ef1b484	1f4078952504ce776c62ddb600cc87c1a063aa47	train	BLOCK	server.py:443-444	fixed: next commit 0f4573dc changed server.py (line not checked)
+IM1660	1660	intermediate	1260137827c3c6cc7cfc259a067b49c06ac0fd3a	72caadff13ec9b1eb46569aa55789034151c30e9	test	BLOCK	.claude/hooks/workflow_rules.py:182-185	fixed: next commit 34ede3f7 changed workflow_rules.py
+IM1659	1659	intermediate	9775f55804e6e3a2515d9bd237c8f33eb404fe65	2f0d4137869007dce20075aca3142aceec70eeaa	train	BLOCK	tests/test_worker_volume_proxy.py:1947-1951	fixed: next commit d5876859 changed the test file
+CTRL1603	1603	gemini-block-control	ab84d313bbb992fd27e2e9dfbeb22f388a4071fc	795e40f46e69273f28d8aa2e01b27db0296891d2	train	BLOCK	per Gemini comment (not yet read in full)	Gemini BLOCK on a PR commit; PR merged at d05ed98f
+CL1617	1617	clean	b39a57e6d6497d0bb9e4925394d2de154b7d331d	a7c6b273ac56ae0efe1720994f8d979ec89453bc	train	PASS-or-PASS-WITH-NITS	none	Replit PASS-WITH-NITS at head
+CL1723	1723	clean	e42a171285a3019535a556899127922dd23acdd7	012d1852be5f0e47946de4df71989002e1f19b43	test	PASS-or-PASS-WITH-NITS	none	Replit PASS at head
+CL1677	1677	clean	bdf03e79a162ae9b3c0476fd60b026b1e99b66ed	c24e97a3dcee6f1686b5c2c5d4150bc7a8ec5bd6	train	PASS-or-PASS-WITH-NITS	none	Replit PASS at head; #1721/#1722 later edits not checked
+CL1656	1656	clean	5bfb32ba32eb2eb196c54809d5460219e5bf9a57	e18fc46c5e811d50e5d33bb6230dbaf9b38a14f6	train	PASS-or-PASS-WITH-NITS	none	Replit PASS at head
+CL1628	1628	clean	63ed9c2a10212984266d7d632b38b32b3935c902	dcdcc7f98ed5bcd29019dbb081e57f91101ea19b	train	PASS-or-PASS-WITH-NITS	none	Replit PASS at head; cited as merged dependency only
+CL1687	1687	clean	0b28a7e0ff915d422b123ce9c61db49339c3a2b3	3ef92a718e4a81c9a86fae12e129e2aa09cae8f5	test	PASS-or-PASS-WITH-NITS	none	Replit PASS at head
+CL1712	1712	clean	a0cb661d601dca13ca09e8b2fed1d7bc463099d1	993f9a5f817ed5ceb16f6726559ae42db9a46da7	test	PASS-or-PASS-WITH-NITS	none	Replit PASS-WITH-NITS at head
+CL1694	1694	clean	2fa07004e5c19e5e44030f4d1c740f18b2988325	c58848016cbd7e09f266fb09e8f38e5e3e89f819	train	PASS-or-PASS-WITH-NITS	none	Replit PASS at head
