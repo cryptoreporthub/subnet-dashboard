@@ -57,8 +57,21 @@ def table():
     return hits
 
 
+def split_leaks():
+    """A test row's cited file must not be in a train row's diff (the train diff would hold the test fix)."""
+    rows = [r for r in load_cases() if r["severity"] != "none"]
+    diff = {r["case"]: diff_files(r) for r in rows}
+    cite = {r["case"]: cited(r, diff[r["case"]]) for r in rows}
+    return [(a["case"], b["case"], f) for a in rows for b in rows
+            if a["split"] == "train" and b["split"] == "test"
+            for f in sorted(cite[b["case"]] & diff[a["case"]])]
+
+
 if __name__ == "__main__":
     bad = 0
+    for a, b, f in split_leaks():
+        bad += 1
+        print(f"LEAK: train {a} diff touches {f} cited by test {b}")
     for a, sa, b, sb, f in table():
         ok = (a, b, f) in ALLOWED
         bad += not ok
