@@ -75,6 +75,19 @@ def publish_gate_label() -> str:
     return f"{publish_gate_percent()}% audit gate"
 
 
+def is_bearish_signal(pick: Any) -> bool:
+    """The one definition of a bearish signal: bearish direction or a negative predicted percent."""
+    impact = pick.get("signal_impact") if isinstance(pick, dict) else {}
+    impact = impact if isinstance(impact, dict) else {}
+    if str(impact.get("net_direction") or "").lower() == "bearish":
+        return True
+    try:
+        predicted_pct = float(impact.get("net_predicted_pct"))
+    except (TypeError, ValueError):
+        return False
+    return predicted_pct < 0
+
+
 def directional_publish_guard(pick: Dict[str, Any]) -> Dict[str, Any]:
     """Block a published LONG when its own signal direction is bearish."""
     impact = pick.get("signal_impact") if isinstance(pick, dict) else {}
@@ -84,7 +97,7 @@ def directional_publish_guard(pick: Dict[str, Any]) -> Dict[str, Any]:
         predicted_pct = float(impact.get("net_predicted_pct"))
     except (TypeError, ValueError):
         predicted_pct = None
-    if direction == "bearish" or (predicted_pct is not None and predicted_pct < 0):
+    if is_bearish_signal(pick):
         return {
             "approved": False,
             "reason": "Directional conflict: council signal is bearish; no LONG published.",
