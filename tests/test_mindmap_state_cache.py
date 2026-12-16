@@ -157,7 +157,7 @@ def test_picks_except_not_cached_and_preserves_last_good(monkeypatch):
     def _boom(*_a, **_k):
         raise RuntimeError("pick feed down")
 
-    monkeypatch.setattr("internal.subnets.feed.load_pick_subnets", _boom)
+    monkeypatch.setattr("internal.subnets.feed.get_council_subnet_feed", _boom)
     degraded = build_mindmap_state()
     degraded_picks = (degraded.get("summaries") or {}).get("picks", {}).get("text", "")
     assert "could not load live state" in degraded_picks

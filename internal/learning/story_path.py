@@ -192,11 +192,9 @@ def build_story_path(daily_pick_payload: Optional[Dict[str, Any]] = None) -> Dic
     payload = daily_pick_payload
     if payload is None:
         try:
-            from internal.council.daily_pick_engine import get_or_create_today_pick
-            from internal.subnets.feed import load_pick_subnets
+            from internal.council.daily_pick_engine import get_today_pick_readonly
 
-            subnets = load_pick_subnets()
-            payload = get_or_create_today_pick(subnets, {})
+            payload = get_today_pick_readonly()
         except Exception as exc:
             logger.warning("story path daily pick load failed: %s", exc)
             payload = {}

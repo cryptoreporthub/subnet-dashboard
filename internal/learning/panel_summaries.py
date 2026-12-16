@@ -186,15 +186,16 @@ def summarize_learning() -> Dict[str, Any]:
 def summarize_picks() -> Dict[str, Any]:
     parts: List[str] = []
     try:
-        from internal.subnets.feed import load_pick_subnets
-        from internal.council.daily_pick_engine import get_or_create_today_pick
+        from internal.subnets.feed import get_council_subnet_feed
+        from internal.council.daily_pick_engine import get_today_pick_readonly
         from internal.council.hourly_pick import select_hourly_pick
+        from internal.council.publish_gate import is_live_feed
         from internal.council.weights import load_weights
 
-        subnets = load_pick_subnets()
+        subnets, feed_source = get_council_subnet_feed()
         ctx = {"tao_change_24h": 0.0, "weights": load_weights()}
-        hour_pick = select_hourly_pick(subnets, ctx) if subnets else {}
-        daily = get_or_create_today_pick(subnets, ctx)
+        hour_pick = select_hourly_pick(subnets, ctx, feed_source=feed_source) if subnets else {}
+        daily = get_today_pick_readonly()
     except Exception:
         logger.exception("summarize_picks: pick engine load failed")
         return _sentences(
@@ -205,7 +206,10 @@ def summarize_picks() -> Dict[str, Any]:
             degraded=True,
         )
 
-    if hour_pick and hour_pick.get("subnet"):
+    if hour_pick and str(hour_pick.get("action") or "").lower() != "long":
+        reason = hour_pick.get("hold_reason") or "no long call passed the publish gate"
+        parts.append(f"Hour pick is on hold: {reason}.".replace("..", "."))
+    elif hour_pick and hour_pick.get("subnet"):
         sn = (hour_pick.get("subnet") or {}).get("name") or "unknown"
         conf = float(hour_pick.get("confidence", hour_pick.get("final_confidence", 0)) or 0)
         parts.append(
@@ -232,16 +236,21 @@ def summarize_picks() -> Dict[str, Any]:
     else:
         parts.append(f"Daily pick is on {action} today — confidence gate or audit blocked a live rotation pick.")
 
-    parts.append("Top/day pick lists refresh from TaoMarketCap subnets with learned expert weights applied.")
+    if is_live_feed(feed_source):
+        parts.append(
+            f"Top/day pick lists refresh from the {feed_source} subnet feed with learned expert weights applied."
+        )
+    else:
+        parts.append("Top/day pick lists are on the registry fallback, not a live feed.")
     return _sentences(parts)
 
 
 def summarize_picks_lite() -> Dict[str, Any]:
     """File-backed pick narrative for mindmap state — no hour/day scoring."""
     try:
-        from internal.council.daily_pick_engine import _find_today, _load
+        from internal.council.daily_pick_engine import get_today_pick_readonly
 
-        daily = _find_today(_load()) or {}
+        daily = get_today_pick_readonly()
     except Exception:
         logger.exception("summarize_picks_lite: pick snapshot load failed")
         return _sentences(

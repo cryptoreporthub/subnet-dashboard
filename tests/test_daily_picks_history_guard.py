@@ -326,7 +326,7 @@ def test_story_path_gets_no_long_pick_after_refused_save(picks, monkeypatch):
 
     picks.write_text(json.dumps([_history_row()]), encoding="utf-8")
     _arm_corrupting_select(monkeypatch, picks)
-    monkeypatch.setattr("internal.subnets.feed.load_pick_subnets", lambda *_a, **_k: _RACE_SUBNETS)
+    engine.get_or_create_today_pick(_RACE_SUBNETS, {})
 
     result = build_story_path()
 

@@ -47,8 +47,12 @@ def _hour_pick_row(pick: Dict[str, Any], rank: int) -> Dict[str, Any]:
         "score": pick.get("score"),
         "confidence": pick.get("confidence"),
         "final_confidence": fc,
-        "action": pick.get("action", "long"),
-        "audited": fc >= publish_gate_fraction(),
+        "action": pick.get("action", "HOLD"),
+        "audited": (
+            str(pick.get("action") or "").lower() == "long"
+            and (pick.get("audit") or {}).get("approved") is True
+            and fc >= publish_gate_fraction()
+        ),
         "horizon": "1h",
         "generated_at": pick.get("generated_at") or _generated_at_from_cache(),
         "reasons": pick.get("reasons") if isinstance(pick.get("reasons"), list) else [],
@@ -96,7 +100,7 @@ def _load_hour_picks() -> List[Dict[str, Any]]:
         if not subnets:
             return []
         ctx = {"tao_change_24h": 0.0, "weights": load_weights()}
-        top = select_hourly_pick(subnets, ctx)
+        top = select_hourly_pick(subnets, ctx, feed_source="registry")
         if not isinstance(top, dict) or not top.get("subnet"):
             return []
         row = dict(top)
@@ -108,10 +112,10 @@ def _load_hour_picks() -> List[Dict[str, Any]]:
 
 def _day_from_disk() -> Optional[Dict[str, Any]]:
     try:
-        from internal.council.daily_pick_engine import _find_today, _load
+        from internal.council.daily_pick_engine import get_today_pick_readonly
 
-        daily = _find_today(_load())
-        if isinstance(daily, dict):
+        daily = get_today_pick_readonly()
+        if not daily.get("pending"):
             return daily
     except Exception:
         pass

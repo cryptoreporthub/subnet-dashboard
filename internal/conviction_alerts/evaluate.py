@@ -66,8 +66,8 @@ def _collect_candidates() -> List[Dict[str, Any]]:
         for rec in reversed(picks):
             if rec.get("date") != _today_str():
                 continue
-            pick = rec.get("pick") or rec.get("candidate") or {}
-            if not isinstance(pick, dict):
+            pick = rec.get("pick")
+            if str(rec.get("action") or "").upper() == "HOLD" or not isinstance(pick, dict):
                 break
             conf = _normalize_confidence(
                 pick.get("final_confidence") or pick.get("confidence")

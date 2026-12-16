@@ -206,6 +206,7 @@ def _record_hour_pick(pick: Dict[str, Any], subnets: Any, market_context: Dict[s
                 horizon_type="hour",
                 subnet=subnet_row or None,
                 market_context=market_context,
+                record_shadow=pick.get("hold_kind") != "data",
             )
             return
 

@@ -525,7 +525,10 @@ def get_today_pick_readonly() -> Dict[str, Any]:
     as a non-persisted HOLD.
     """
     row = _find_today(_load())
-    if row is not None and not _published_pick_fails_gate(row):
+    serves_pick = row is not None and bool(row.get("pick"))
+    if row is not None and not _published_pick_fails_gate(row) and not (
+        serves_pick and _row_blockers(row)
+    ):
         return row
     blockers = _row_blockers(row) if row is not None else []
     return {
@@ -538,6 +541,7 @@ def get_today_pick_readonly() -> Dict[str, Any]:
         "pick": None,
         "candidate": None,
         "persisted": False,
+        "pending": row is None,
     }
 
 
