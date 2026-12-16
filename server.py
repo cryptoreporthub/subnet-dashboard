@@ -3345,6 +3345,8 @@ def _daily_pick_timeout_hold() -> Dict[str, Any]:
 
 
 def _daily_pick_pending_hold() -> Dict[str, Any]:
+    from internal.whales.enrichment_badge import empty_whale_flow_badge
+
     return _attach_daily_pick_meta(
         {
             "status": "pending",
@@ -3352,6 +3354,7 @@ def _daily_pick_pending_hold() -> Dict[str, Any]:
             "action": "HOLD",
             "reason": "today's pick forming",
             "pick": None,
+            "enrichment_badge": empty_whale_flow_badge("no_pick"),
         }
     )
 
@@ -3513,8 +3516,16 @@ async def api_top_pick_hour():
             return cached
         return None
 
-    def _build():
+    hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
+
+    def _live_cache_now():
         cached = _fresh_live_cache()
+        if cached and is_live_feed(_get_subnets_with_source(timeout=hydrate_timeout)[1]):
+            return cached
+        return None
+
+    def _build():
+        cached = _live_cache_now()
         if cached:
             return cached
         if not _HOUR_PICK_LOCK.acquire(blocking=False):
@@ -3522,10 +3533,9 @@ async def api_top_pick_hour():
             return {"picks": [_highest_emission_pick(subnets)], "status": "busy"}
         try:
             # Re-check cache after winning the lock (another thread may have filled it).
-            cached = _fresh_live_cache()
+            cached = _live_cache_now()
             if cached:
                 return cached
-            hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
             subnets, feed_source = _get_subnets_with_source(timeout=hydrate_timeout)
             if not subnets:
                 subnets, _ = _get_subnets_hydrate()
@@ -3549,9 +3559,8 @@ async def api_top_pick_hour():
     try:
         return await _to_thread_timeout(_build, PICK_HANDLER_TIMEOUT, label="top-pick-hour")
     except asyncio.TimeoutError:
-        cached = _fresh_live_cache()
-        if cached:
-            return cached
+        # No cache serve here: the current feed cannot be re-checked without a fetch
+        # on the event loop, so a timed-out request gets the HOLD fallback.
         try:
             subnets, _ = _get_subnets_hydrate()
             return {"picks": [_highest_emission_pick(subnets)], "status": "timeout"}

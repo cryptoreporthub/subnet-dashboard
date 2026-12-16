@@ -250,13 +250,9 @@ def _published_pick_fails_gate(payload: Dict[str, Any]) -> bool:
 
 
 def _row_blockers(payload: Dict[str, Any]) -> List[str]:
-    """Publish blockers of a stored LONG row. The feed is enforced only when the row has one."""
+    """Publish blockers of a stored LONG row. A row with no feed_source is not live."""
     pick = payload.get("pick")
-    row_source = payload.get("feed_source")
-    blockers = publish_blockers(pick if isinstance(pick, dict) else {}, feed_source=row_source)
-    if row_source is None:
-        blockers = [b for b in blockers if b != "feed_not_live"]
-    return blockers
+    return publish_blockers(pick if isinstance(pick, dict) else {}, feed_source=payload.get("feed_source"))
 
 
 def _row_is_servable(row: Dict[str, Any]) -> bool:
