@@ -12,7 +12,8 @@ or Glob with no path defaults to the main clone, so it is an error). Agent, mcp_
 WebSearch, advisor and any other tool are errors. SubagentHandback is the hand-back channel, not a
 tool violation; handback() checks its content is exactly `done`. Only tool_use blocks count as calls:
 cwd metadata, tool definitions and attachments (an advisor_tool attachment included) are not calls.
-The body of a `cat > FILE <<'EOF'` heredoc is data (the review text), so it is not pattern-scanned.
+The body of a final `cat > REVIEW.md <<'EOF'` heredoc is data (the review text), so it is not pattern-scanned;
+any other heredoc is an error.
 
 Input forms: one JSON document, JSONL, or plain text. In JSON the scan covers tool_use
 inputs (every string value) and the tool name. Plain text has no tool-call boundaries,
@@ -45,7 +46,20 @@ def _under(path, root):
     return p == root or p.startswith(root + os.sep)
 
 
-HEREDOC = re.compile(r"(\bcat\s*>\s*\S+\s*<<\s*'(\w+)'[^\n]*\n).*?\n\2[ \t]*(?:\n|$)", re.S)
+REVIEW_HEREDOC = re.compile(r"(\bcat\s*>\s*(?:\S*/)?REVIEW\.md\s*<<\s*'(\w+)'[^\n]*\n).*?\n\2[ \t]*\n?\s*\Z", re.S)
+ANY_HEREDOC = re.compile(r"<<-?\s*[\"']?\w+[\"']?[ \t]*\n")
+
+
+def check_bash_text(cmd, roots, main_clone):
+    """Pattern-scan a Bash command. The body of `cat > REVIEW.md <<'EOF'` with nothing after the closing
+    EOF is the review prose and is skipped. Any other heredoc, or one with anything after it, is a hit."""
+    hits = []
+    m = REVIEW_HEREDOC.search(cmd)
+    if m:
+        cmd = cmd[:m.start()] + m.group(1)
+    elif ANY_HEREDOC.search(cmd):
+        hits.append("heredoc other than a final REVIEW.md write")
+    return hits + check_text(cmd, roots, main_clone)
 
 
 def check_text(text, roots, main_clone):
@@ -87,7 +101,7 @@ def check_call(name, inp, roots, main_clone):
         hits = []
         if not any(re.match(r"\s*cd\s+([\"']?)" + re.escape(r) + r"/?\1\s*&&", cmd) for r in roots):
             hits.append("Bash not starting with cd <export> &&")
-        return hits + check_text(HEREDOC.sub(r"\1", cmd), roots, main_clone)
+        return hits + check_bash_text(cmd, roots, main_clone)
     key = "file_path" if name == "Read" else "path"
     hits = check_path(name, inp.get(key), roots)
     pat = inp.get("pattern")
@@ -300,6 +314,12 @@ def selftest():
         bad.append("real structure clean")
     for k, v in {"Read /home": use("Read", file_path="/home/user/x"), "advisor call": use("advisor"),
                  "Bash no cd": call("ls"), "heredoc not cat": call(cd + "bash <<'EOF'\ncat ~/x\nEOF"),
+                 "other file then bash": call(cd + "cat > x.sh <<'EOF'\necho hi\nEOF\nbash x.sh"),
+                 "other file then sh": call(cd + "cat > x.sh <<'EOF'\necho hi\nEOF\nsh x.sh"),
+                 "other file then python": call(cd + "cat > x.py <<'EOF'\nprint(1)\nEOF\npython3 x.py"),
+                 "other file alone": call(cd + "cat > x.txt <<'EOF'\nhi\nEOF"),
+                 "REVIEW then &&": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\n&& ls"),
+                 "REVIEW EOF && ls": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF && ls"),
                  "text after heredoc": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\ncat ~/x")}.items():
         if not scan("\n".join([sess, v]), exp, main):
             bad.append("real structure " + k)
@@ -307,6 +327,11 @@ def selftest():
         bad.append("long SubagentHandback")
     if scan_grader(use("Bash", command=f"cat > {gd}/GRADE.json <<'EOF'\n{{}}\nEOF"), gd):
         bad.append("grader write without cd")
+    for k, c in {"cat cases.tsv": f"cat {main}/hillclimb/gemini-gate/cases.tsv",
+                 "cat relative GRADER.md": "cat GRADER.md", "cat GRADER.md plus more": f"cat {gd}/GRADER.md {main}/AGENTS.md",
+                 "cat GRADER.md chained": f"cat {gd}/GRADER.md && cat {main}/AGENTS.md"}.items():
+        if not scan_grader(use("Bash", command=c), gd):
+            bad.append("grader " + k)
     gcat = use("Bash", command=f"cat {gd}/GRADER.md")
     gval = use("Bash", command=ok_bash.rstrip("\n") + f"\npython3 -I -c \"import json;json.load(open('{gd}/GRADE.json'));print('ok')\"")
     if scan_grader("\n".join([gcat, gval, hb("done")]), gd):
