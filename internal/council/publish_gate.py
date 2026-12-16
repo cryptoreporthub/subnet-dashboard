@@ -6,10 +6,14 @@ archive review — sub-45% bucket net-negative. Rollback: DAILY_PICK_PUBLISH_GAT
 
 from __future__ import annotations
 
+import math
 import os
-from typing import Any, Dict
+from typing import Any, Dict, List, Optional
+
+from internal.subnets.tradable import is_tradable_subnet
 
 _DEFAULT_GATE = 0.50
+LIVE_FEED_SOURCES = frozenset({"blockmachine", "taomarketcap", "taostats", "live"})
 
 
 def publish_gate_fraction() -> float:
@@ -52,3 +56,52 @@ def directional_publish_guard(pick: Dict[str, Any]) -> Dict[str, Any]:
         "direction": direction or None,
         "predicted_pct": predicted_pct,
     }
+
+
+def _finite(value: Any) -> Optional[float]:
+    """``value`` as a finite float, else None. Rejects bool, NaN, inf and non-numbers."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value) if math.isfinite(value) else None
+
+
+def publish_blockers(
+    pick: Dict[str, Any], *, feed_source: Any, price: Any = None
+) -> List[str]:
+    """Reasons ``pick`` must not publish or be served as a LONG (empty = publish).
+
+    Names are stable: ``audit_not_approved``, ``not_tradable``, ``feed_not_live``,
+    ``price_invalid`` (data blockers) and ``direction_not_bullish``,
+    ``confidence_below_gate`` (model blockers).
+    """
+    pick = pick if isinstance(pick, dict) else {}
+    blockers: List[str] = []
+
+    audit = pick.get("audit")
+    if not (isinstance(audit, dict) and audit.get("approved") is True):
+        blockers.append("audit_not_approved")
+    subnet = pick.get("subnet")
+    if not (isinstance(subnet, dict) and is_tradable_subnet(subnet)):
+        blockers.append("not_tradable")
+
+    if str(feed_source or "").strip().lower() not in LIVE_FEED_SOURCES:
+        blockers.append("feed_not_live")
+
+    if price is None:
+        prediction = pick.get("prediction")
+        price = prediction.get("reference_price") if isinstance(prediction, dict) else None
+    px = _finite(price)
+    if px is None or px <= 0:
+        blockers.append("price_invalid")
+
+    impact = pick.get("signal_impact")
+    impact = impact if isinstance(impact, dict) else {}
+    pct = _finite(impact.get("net_predicted_pct"))
+    if str(impact.get("net_direction") or "").lower() != "bullish" or pct is None or pct < 0:
+        blockers.append("direction_not_bullish")
+
+    confidence = _finite(pick.get("final_confidence"))
+    if confidence is None or confidence < publish_gate_fraction():
+        blockers.append("confidence_below_gate")
+
+    return blockers

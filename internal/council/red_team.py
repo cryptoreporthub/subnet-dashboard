@@ -28,8 +28,9 @@ def _max_haircut_fraction() -> float:
 
 
 def _apply_multiplier(multiplier: float, factor: float) -> float:
+    """Soft haircut limited by the floor; never lifts a multiplier already below it."""
     floor = 1.0 - _max_haircut_fraction()
-    return max(floor, multiplier * factor)
+    return min(multiplier, max(floor, multiplier * factor))
 
 
 def audit_daily_pick(
@@ -133,10 +134,14 @@ def audit_daily_pick(
             pass
 
     base_confidence = float(candidate.get("confidence", 0.5) or 0.5)
-    adjusted = round(min(1.0, max(0.0, base_confidence * confidence_multiplier)), 4)
     missing_critical = any(c.startswith("Missing critical") for c in concerns)
     not_tradable = any(c.startswith("Not a tradable") for c in concerns)
     approved = not missing_critical and not not_tradable
+    adjusted = (
+        round(min(1.0, max(0.0, base_confidence * confidence_multiplier)), 4)
+        if approved
+        else 0.0
+    )
 
     return {
         "approved": approved,
