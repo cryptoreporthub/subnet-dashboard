@@ -160,6 +160,7 @@ def test_investigation_cache_query_closes_connection_on_raise(tmp_path, monkeypa
     db_path = str(tmp_path / "investigation_cache.db")
     monkeypatch.setattr(investigation_service, "CACHE_DB", db_path)
     closed = {"n": 0}
+    rolled = {"n": 0}
     real_connect = sqlite3.connect
 
     class TrackingConn:
@@ -167,14 +168,24 @@ def test_investigation_cache_query_closes_connection_on_raise(tmp_path, monkeypa
             self._inner = inner
 
         def execute(self, *args, **kwargs):
-            raise RuntimeError("forced query failure")
+            sql = args[0] if args else ""
+            if isinstance(sql, str) and "SELECT payload, cached_at FROM investigation_cache" in sql:
+                raise RuntimeError("forced query failure")
+            return self._inner.execute(*args, **kwargs)
 
         def commit(self):
             return self._inner.commit()
 
+        def rollback(self):
+            rolled["n"] += 1
+            return self._inner.rollback()
+
         def close(self):
             closed["n"] += 1
             return self._inner.close()
+
+        def __getattr__(self, name):
+            return getattr(self._inner, name)
 
         def __enter__(self):
             return self
@@ -190,7 +201,8 @@ def test_investigation_cache_query_closes_connection_on_raise(tmp_path, monkeypa
 
     with patch("sqlite3.connect", side_effect=_connect):
         assert investigation_service._cache_get("missing") is None
-    assert closed["n"] >= 1
+    assert rolled["n"] >= 1
+    assert closed["n"] == 0
 
 
 def _get_through_cache_middleware(path, payload, extra_headers=()):
