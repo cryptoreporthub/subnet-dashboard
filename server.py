@@ -3557,13 +3557,12 @@ async def api_top_pick_hour():
     try:
         return await _to_thread_timeout(_build, PICK_HANDLER_TIMEOUT, label="top-pick-hour")
     except asyncio.TimeoutError:
-        # No cache serve here: the current feed cannot be re-checked without a fetch
-        # on the event loop, so a timed-out request gets the HOLD fallback.
-        try:
-            subnets, _ = _get_subnets_hydrate()
-            return {"picks": [_highest_emission_pick(subnets)], "status": "timeout"}
-        except Exception:
-            return {"picks": [], "status": "timeout"}
+        # No cache serve and no feed read here: both would run on the event loop, so a
+        # timed-out request gets the HOLD fallback built from the in-memory static rows.
+        from internal.subnets.tradable import tradable_subnets
+
+        static_rows = tradable_subnets([dict(s) for s in _STATIC_SUBNETS])
+        return {"picks": [_highest_emission_pick(static_rows)], "status": "timeout"}
     except Exception as exc:
         logger.error("top-pick/hour failed: %s", exc)
         return {"picks": [], "error": str(exc)}
