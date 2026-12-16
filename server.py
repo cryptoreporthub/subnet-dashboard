@@ -3506,26 +3506,29 @@ async def api_top_pick_hour():
     Cap + single-flight cache so cold scoring cannot wedge Fly (~9s thread pile-up).
     """
 
-    def _fresh_live_cache():
+    hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
+
+    def _cached_for(fingerprint):
         cached = _HOUR_PICK_CACHE.get("payload")
         if (
             isinstance(cached, dict)
             and time.time() - float(_HOUR_PICK_CACHE.get("at") or 0) < _HOUR_PICK_TTL
-            and is_live_feed(_HOUR_PICK_CACHE.get("feed_source"))
+            and is_live_feed(fingerprint[1])
+            and _HOUR_PICK_CACHE.get("fingerprint") == fingerprint
         ):
             return cached
         return None
 
-    hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
-
-    def _live_cache_now():
-        cached = _fresh_live_cache()
-        if cached and is_live_feed(_get_subnets_with_source(timeout=hydrate_timeout)[1]):
-            return cached
-        return None
-
     def _build():
-        cached = _live_cache_now()
+        from internal.council.score_cache import universe_cache_key
+
+        subnets, feed_source = _get_subnets_with_source(timeout=hydrate_timeout)
+        if not subnets:
+            subnets, _ = _get_subnets_hydrate()
+            feed_source = "registry"
+        market_context = _market_context_with_weights(subnets)
+        fingerprint = (universe_cache_key(subnets, market_context), feed_source)
+        cached = _cached_for(fingerprint)
         if cached:
             return cached
         if not _HOUR_PICK_LOCK.acquire(blocking=False):
@@ -3533,14 +3536,9 @@ async def api_top_pick_hour():
             return {"picks": [_highest_emission_pick(subnets)], "status": "busy"}
         try:
             # Re-check cache after winning the lock (another thread may have filled it).
-            cached = _live_cache_now()
+            cached = _cached_for(fingerprint)
             if cached:
                 return cached
-            subnets, feed_source = _get_subnets_with_source(timeout=hydrate_timeout)
-            if not subnets:
-                subnets, _ = _get_subnets_hydrate()
-                feed_source = "registry"
-            market_context = _market_context_with_weights(subnets)
             picks: List[Dict[str, Any]] = []
             try:
                 picks = _ordered_hour_picks(subnets, market_context, limit=3, feed_source=feed_source)
@@ -3550,7 +3548,7 @@ async def api_top_pick_hour():
                 picks = [_highest_emission_pick(subnets)]
             payload = {"picks": picks}
             _HOUR_PICK_CACHE["payload"] = payload
-            _HOUR_PICK_CACHE["feed_source"] = feed_source
+            _HOUR_PICK_CACHE["fingerprint"] = fingerprint
             _HOUR_PICK_CACHE["at"] = time.time()
             return payload
         finally:
