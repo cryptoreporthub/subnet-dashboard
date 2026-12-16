@@ -8,7 +8,7 @@ Usage: run_case.py --run NAME --case ID --rep K --transcript PATH [--ingest --gr
 File protocol. Every (case, rep) gets a fresh export (export.sh --rep K ID), found here by name and
 never rebuilt or reused. The runner wrote <export>/REVIEW.md; render_grader.py wrote
 <grader dir>/GRADER.md and the grader wrote <grader dir>/GRADE.json, where the grader dir is
-<root>/graders/<export name>, outside every export. This script reads REVIEW.md (line 1 is the
+<grader root>/<export name>, outside every export. This script reads REVIEW.md (line 1 is the
 verdict) and then moves it out of the export into the grader dir, scans the runner transcript with
 scan_transcripts, copies it with cp to NAME/traces/<case>_rep<K>.jsonl, and with --ingest also scans
 the grader transcript (--grader-transcript: only a Read of GRADER.md and a Bash write of GRADE.json
@@ -242,6 +242,7 @@ def selftest():
     asst = lambda c: json.dumps({"type": "assistant", "message": {"model": "synthetic", "content": c}}) + "\n"
     with tempfile.TemporaryDirectory() as tmp:
         exp = os.path.join(tmp, "c-synthetic")
+        os.environ["HILLCLIMB_GRADERS"] = os.path.join(tmp, "graders")
         gd = grader_dir(exp)
         os.makedirs(exp)
         os.makedirs(gd)
@@ -342,6 +343,7 @@ def main():
     if a.dry:
         a.case, a.rep, scratch = a.dry[0], int(a.dry[1]), tempfile.mkdtemp(prefix="run_case_")
         a.root, a.ingest, run_dir = os.path.join(scratch, "hillclimb-cases"), True, scratch
+        os.environ["HILLCLIMB_GRADERS"] = os.path.join(scratch, "hillclimb-graders")
     elif a.run and a.case and a.rep is not None and a.transcript:
         run_dir = a.run if os.path.isabs(a.run) else os.path.join(GATE, a.run)
         os.makedirs(run_dir, exist_ok=True)

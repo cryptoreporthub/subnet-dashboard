@@ -2,7 +2,7 @@
 """Render grader_prompt.md for one case into <grader dir>/GRADER.md. Prints only the word OK.
 
 Reads <export>/REVIEW.md (the runner's review) and the case's expected findings; only
-{expected_findings} and {review} are filled. The grader dir is <root>/graders/<export name>, outside
+{expected_findings} and {review} are filled. The grader dir is <grader root>/<export name>, outside
 every export, so the key never sits in a directory a runner can read. The text is written there and
 never printed, so a test row's review and key stay out of the orchestrator's context.
 Refuses (no GRADER.md left behind) if the case id, the PR number, a fix sha or the fix_check text

@@ -40,6 +40,7 @@ def export_path(case, rep, root=None, run=None):
 
 
 def grader_dir(export_dir):
-    """Grader dir for an export: <root>/graders/<export name>, outside every export."""
-    export_dir = os.path.normpath(export_dir)
-    return os.path.join(os.path.dirname(export_dir), "graders", os.path.basename(export_dir))
+    """Grader dir for an export: <grader root>/<export name>. The grader root is $HILLCLIMB_GRADERS or
+    $TMPDIR/hillclimb-graders, never inside or beside the exports."""
+    root = os.environ.get("HILLCLIMB_GRADERS") or os.path.join(os.environ.get("TMPDIR", "/tmp"), "hillclimb-graders")
+    return os.path.join(root, os.path.basename(os.path.normpath(export_dir)))

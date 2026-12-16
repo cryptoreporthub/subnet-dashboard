@@ -13,7 +13,9 @@ case "${HILLCLIMB_ROOT:-}:$root_real" in
   *:"$tmp_root"/?*) ;;
   *) echo "refusing rm -rf: $root_real is not under $tmp_root" >&2; exit 2 ;;
 esac
-rm -rf "$HILLCLIMB_ROOT"
+export HILLCLIMB_GRADERS=${HILLCLIMB_GRADERS:-${TMPDIR:-/tmp}/hillclimb-graders-dryrun}
+case "$(realpath -m "$HILLCLIMB_GRADERS")" in "$tmp_root"/?*) ;; *) echo "refusing rm -rf: $HILLCLIMB_GRADERS" >&2; exit 2 ;; esac
+rm -rf "$HILLCLIMB_ROOT" "$HILLCLIMB_GRADERS"
 fail=0
 step() { printf '%-28s %s\n' "$1" "$2"; [ "$2" = ok ] || fail=1; }
 
@@ -63,7 +65,7 @@ g=ok
 leak_case() { # case text: render_grader must refuse a REVIEW.md that holds the text, and leave no GRADER.md
   d=$(grep -P "^$1\t" <<<"$ex" | cut -f2)
   printf '%s\n' "$2" > "$d/REVIEW.md"
-  if python3 "$HERE/render_grader.py" "$1" "$d" >/dev/null 2>&1 || [ -e "$(dirname "$d")/graders/$(basename "$d")/GRADER.md" ]; then
+  if python3 "$HERE/render_grader.py" "$1" "$d" >/dev/null 2>&1 || [ -e "$HILLCLIMB_GRADERS/$(basename "$d")/GRADER.md" ]; then
     g="FAIL grader accepted a review holding $2"
   fi
 }
@@ -72,7 +74,7 @@ while IFS=$'\t' read -r c d _; do
   out=$(python3 "$HERE/render_grader.py" "$c" "$d" 2>"${TMPDIR:-/tmp}/render.err") || { g="FAIL $c: $(cat "${TMPDIR:-/tmp}/render.err")"; break; }
   [ "$out" = OK ] || { g="FAIL $c: render_grader printed more than OK"; break; }
   # independent leak scan of the written GRADER.md: case id, PR number, fix_check text
-  python3 - "$GATE" "$c" "$(dirname "$d")/graders/$(basename "$d")/GRADER.md" <<'PY' || { g="FAIL $c: GRADER.md leaks"; break; }
+  python3 - "$GATE" "$c" "$HILLCLIMB_GRADERS/$(basename "$d")/GRADER.md" <<'PY' || { g="FAIL $c: GRADER.md leaks"; break; }
 import csv, re, sys
 gate, case, path = sys.argv[1:]
 row = next(r for r in csv.DictReader(open(gate + "/cases.tsv"), delimiter="\t") if r["case"] == case)
@@ -90,7 +92,7 @@ step "grader prompts render, no leaks" "$g"
 
 # grader files live outside every export; each rep of a case gets its own export path
 sep=ok
-[ -z "$(find "$HILLCLIMB_ROOT" -path '*/graders' -prune -o \( -name GRADER.md -o -name GRADE.json \) -print)" ] || sep="FAIL an export holds GRADER.md or GRADE.json"
+[ -z "$(find "$HILLCLIMB_ROOT" \( -name GRADER.md -o -name GRADE.json \) -print)" ] || sep="FAIL an export holds GRADER.md or GRADE.json"
 ex1=$("$HERE/export.sh" --rep 1 CL1617 | cut -f2); ex0=$(grep -P '^CL1617\t' <<<"$ex" | cut -f2)
 [ -n "$ex1" ] && [ "$ex1" != "$ex0" ] || sep="FAIL reps 0 and 1 share an export path"
 [ -d "$ex1" ] && [ ! -e "$ex1/REVIEW.md" ] || sep="FAIL fresh rep export is not clean"

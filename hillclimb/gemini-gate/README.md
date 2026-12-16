@@ -31,7 +31,7 @@ Every (run, case, rep) gets a fresh export (`export.sh --run NAME --rep K ID`; r
 `render_brief.py ID <export>` renders the brief, which tells the runner to write its review to
 <export>/REVIEW.md with Bash and reply exactly `done`. The runner is a general Haiku Agent (model "haiku",
 foreground) given only that brief. `render_grader.py ID <export>` reads REVIEW.md, writes
-<root>/graders/<export name>/GRADER.md (outside every export) and prints only OK. The grader is a general Haiku
+$HILLCLIMB_GRADERS (default /tmp/hillclimb-graders)/<export name>/GRADER.md (outside every export) and prints only OK. The grader is a general Haiku
 Agent whose whole prompt is `Read <grader dir>/GRADER.md and write the JSON result to <grader dir>/GRADE.json
 using Bash, then reply exactly done.`
 `run_case.py --run NAME --case ID --rep K --transcript RUNNER_OUTPUT_FILE --ingest --grader-transcript
