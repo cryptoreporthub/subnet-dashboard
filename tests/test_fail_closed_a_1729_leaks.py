@@ -449,3 +449,57 @@ def test_hour_route_hydrate_timeout_does_not_serve_fresh_cached_long(hour_route,
     assert "action" in picks[0]
     assert _longs(picks) == []
     assert body.get("status") == "timeout", "the timeout branch must be the one that answered"
+
+
+# ---- 16: hour route cache must follow the live rows, not only the TTL ----------------
+
+def _direction_scorer(sn, ctx):
+    bullish = float(sn.get("price_change_24h") or 0) > 0
+    return {
+        "total_score": 100.0 - float(sn["netuid"]),
+        "confidence": 0.9,
+        "expert_contributions": {},
+        "scenario_tags": {},
+        "signal_impact": {
+            "net_direction": "bullish" if bullish else "bearish",
+            "net_predicted_pct": 2.0 if bullish else -2.0,
+        },
+    }
+
+
+@pytest.fixture
+def direction_hour_route(hour_model, monkeypatch):
+    monkeypatch.setattr(srv, "score_subnet_for_hour", _direction_scorer)
+    monkeypatch.setattr(srv, "score_subnet_for_day", _direction_scorer)
+    monkeypatch.setattr("internal.council.hourly_pick.score_subnet_for_hour", _direction_scorer)
+    live = {"change": 2.0}
+    monkeypatch.setattr(
+        srv,
+        "_get_subnets_with_source",
+        lambda *a, **k: ([_row(n, 12.0, price_change_24h=live["change"]) for n in (1, 2, 3, 4)], LIVE_SOURCE),
+    )
+    monkeypatch.setattr(
+        srv, "_market_context_with_weights", lambda rows: {"tao_change_24h": srv._market_mood_proxy(rows)}
+    )
+    monkeypatch.setattr(srv, "_HOUR_PICK_CACHE", {"at": 0.0, "payload": None})
+    return TestClient(srv.app), live
+
+
+def test_hour_route_cache_not_served_after_live_rows_flip_bearish(direction_hour_route):
+    client, live = direction_hour_route
+    first = client.get("/api/top-pick/hour").json()["picks"]
+    assert _longs(first), "precondition: bullish live rows publish a LONG"
+    live["change"] = -2.0
+    picks = client.get("/api/top-pick/hour").json()["picks"]
+    assert _longs(picks) == []
+
+
+def test_hour_route_cache_still_serves_when_live_rows_unchanged(direction_hour_route, monkeypatch):
+    client, _ = direction_hour_route
+    calls = []
+    real = srv._ordered_hour_picks
+    monkeypatch.setattr(srv, "_ordered_hour_picks", lambda *a, **k: calls.append(1) or real(*a, **k))
+    first = client.get("/api/top-pick/hour").json()["picks"]
+    second = client.get("/api/top-pick/hour").json()["picks"]
+    assert _longs(first) and _longs(second)
+    assert len(calls) == 1, "unchanged live rows must be served from the cache"
