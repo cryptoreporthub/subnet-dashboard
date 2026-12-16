@@ -75,6 +75,7 @@ def net_hits(cmd, depth=0):
     command substitutions. Quoted text is one token, so a grep pattern is data, not a command."""
     if depth > 4:
         return ["nesting too deep"]
+    cmd = cmd.replace("\n", " ; ")  # a newline ends a command, as a semicolon does
     lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     try:
@@ -99,7 +100,7 @@ def net_hits(cmd, depth=0):
             elif base == "eval":
                 hits += net_hits(" ".join(toks[i + 1:]), depth + 1)
                 break
-            elif base in CMD_PREFIX or t.startswith("-"):
+            elif base in CMD_PREFIX or t.startswith("-") or re.match(r"[A-Za-z_][A-Za-z0-9_]*=", t) or re.fullmatch(r"\d+(\.\d+)?", t):
                 pass  # the next word is still in command position
             else:
                 cmdpos = False
