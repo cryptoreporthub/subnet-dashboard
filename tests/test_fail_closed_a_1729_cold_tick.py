@@ -170,3 +170,26 @@ def test_queued_build_cancelled_before_start_does_not_block_later_call(valid_dai
     assert queued["status"] == "timeout"
     assert later["status"] != "timeout"
     assert later["hour"]["picks"]
+
+
+@pytest.mark.parametrize("feed_source", ["registry", None])
+def test_timeout_does_not_publish_a_gated_day_long(tmp_path, monkeypatch, feed_source):
+    from internal.cockpit import picks_snapshot
+
+    install_daily_picks(tmp_path, monkeypatch, [published_row(feed_source=feed_source)])
+    monkeypatch.setattr(routes, "_PICKS_BUILD_TIMEOUT", 0.05)
+    monkeypatch.setitem(picks_snapshot._SNAPSHOT_CACHE, "payload", _fast_hour_payload())
+    release = threading.Event()
+    monkeypatch.setattr(routes, "build_picks_snapshot", _blocking_builder(release))
+
+    async def run():
+        try:
+            return await routes._build_picks_payload()
+        finally:
+            release.set()
+
+    payload = asyncio.run(run())
+    assert payload["status"] == "timeout"
+    assert payload["hour"]["picks"] == []
+    assert payload["day"]["action"] == "HOLD"
+    assert payload["day"]["published"] is False
