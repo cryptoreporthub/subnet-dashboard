@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
 from internal.council.weights import detect_regime
+from internal.learning.freeze import learning_frozen, log_skip
 
 SCENARIO_MEMORY_PATH = os.path.join("data", "scenario_memory.json")
 
@@ -191,6 +192,9 @@ def _exclusive_writer(fn: _F) -> _F:
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
         path = SCENARIO_MEMORY_PATH
+        if learning_frozen():
+            log_skip(fn.__name__, "scenario_memory", path)
+            return None
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path + ".lock", "a+") as lock_file:
             deadline = time.monotonic() + _LOCK_TIMEOUT_SECONDS
@@ -436,7 +440,7 @@ def _merge_stamp_metadata(scenario: Dict[str, Any], metadata: Dict[str, Any]) ->
 def apply_stamps(stamps: List[Tuple[Any, ...]]) -> int:
     if not stamps:
         return 0
-    return _apply_stamps(stamps)
+    return _apply_stamps(stamps) or 0
 
 
 @_exclusive_writer

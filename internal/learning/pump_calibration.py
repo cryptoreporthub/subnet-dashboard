@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from internal.file_utils import safe_read_json, safe_write_json
+from internal.learning.freeze import learning_frozen, log_skip
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +146,9 @@ def maybe_adapt_after_resolve(
     Conservative: only tighten lead gates when hit rate is weak; loosen slightly
     when strong. Caps prevent runaway.
     """
+    if learning_frozen():
+        log_skip("maybe_adapt_after_resolve", "pump_calibration", CALIBRATION_PATH)
+        return None
     from internal.learning.pump_lead_stats import build_pump_desk_trust, pump_evidence_snapshot
     from internal.learning import pump_lead_train
 
