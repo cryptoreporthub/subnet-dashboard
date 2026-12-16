@@ -54,3 +54,39 @@ def test_subnet_share_page_partial_on_report_timeout(monkeypatch):
     resp = client.get("/subnet/9")
     assert resp.status_code == 200
     assert "partial" in resp.text.lower() or "still loading" in resp.text.lower()
+
+
+def test_subnet_share_page_shows_lane_scores_without_consensus(monkeypatch):
+    import internal.share_pages.routes as share_routes
+
+    report = {
+        "status": "success",
+        "netuid": 1,
+        "name": "Apex",
+        "markdown": "# Apex (SN1)",
+        "sections": {
+            "judges": {
+                "oracle": {"score": 71.5, "confidence": 0.6},
+                "echo": {"score": 42.25, "confidence": 0.5},
+                "pulse": {"score": 63.75, "confidence": 0.4},
+                "consensus": {"verdict": "long", "contested": False},
+            },
+            "market_drivers": {"headline": "Apex headline"},
+        },
+    }
+
+    async def _report(netuid):
+        return report, None
+
+    async def _fast_explain(_netuid):
+        return {"verdict": "not_today_pick", "blockers": []}, None
+
+    monkeypatch.setattr(share_routes, "_timed_subnet_report", _report)
+    monkeypatch.setattr(share_routes, "_timed_explain_subnet", _fast_explain)
+
+    resp = client.get("/subnet/1")
+
+    assert resp.status_code == 200
+    for score in ("71.5", "42.25", "63.75"):
+        assert score in resp.text
+    assert "Consensus:" not in resp.text
