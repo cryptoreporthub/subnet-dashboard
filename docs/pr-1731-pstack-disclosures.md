@@ -1,8 +1,14 @@
 # PR #1731 pstack disclosures
 
-Head this file was written against: the combined fix round on `dada747b`.
+## Combined fix round 2 (board on 579e7203)
 
-## Combined fix round (thorough Ditto comment 7786962662)
+Letter `available`/`held`/`published` keyed off row action LONG/BUY, not leftover pick presence. Hour cache stores one `entry` dict and swaps it once. `_today_daily_pick_for_board` still treats a local today row as authoritative (no revert of 1168); pin `test_board_keeps_local_unservable_today_long_over_worker_cache`. Rank-1 learning record runs before fill `score_universe`; fill scoring exceptions skip fill ranks and keep #1.
+
+RED then GREEN. OCR CLI still missing (`ocr review`, `OCR_LLM` unset). Comment Sicko: no new sermons. Inline `_row_is_servable` import in generator moved to module top.
+
+Skipped: Haiku nits, Ditto Medium 1 revert of 1168, unread-file carry-overs. No `@claude` from cursor[bot].
+
+## Combined fix round 1 (thorough Ditto comment 7786962662)
 
 HIGH asking answered as (a): keep fail-closed rewrite of a today LONG with no `feed_source`. Pin `test_legacy_long_without_feed_source_regens_to_data_hold_on_non_live_feed`. Do not restore the `f514c44` exemption.
 

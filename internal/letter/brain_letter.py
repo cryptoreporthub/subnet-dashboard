@@ -192,7 +192,7 @@ def _today_pick_block() -> Dict[str, Any]:
     row = {
         "date": enriched.get("date") or _today_utc(),
         "action": str(enriched.get("action") or "HOLD").upper(),
-        "published": pick is not None,
+        "published": str(enriched.get("action") or "").upper() in ("LONG", "BUY"),
         "netuid": netuid,
         "name": subnet.get("name"),
         "symbol": subnet.get("symbol"),

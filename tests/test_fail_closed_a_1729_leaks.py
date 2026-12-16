@@ -112,6 +112,21 @@ def hour_route(hour_model, monkeypatch):
     return client, build_live_then_age
 
 
+def test_hour_pick_cache_does_not_pair_split_payload_and_fingerprint():
+    srv._HOUR_PICK_CACHE.clear()
+    srv._HOUR_PICK_CACHE.update(
+        {
+            "payload": {"picks": [{"netuid": 1, "action": "LONG"}]},
+            "fingerprint": ("fp-new", LIVE_SOURCE),
+            "at": time.time(),
+        }
+    )
+    assert srv._hour_pick_cache_get(("fp-new", LIVE_SOURCE)) is None
+    fresh = {"picks": [{"netuid": 2, "action": "LONG"}]}
+    srv._hour_pick_cache_put(fresh, ("fp-new", LIVE_SOURCE))
+    assert srv._hour_pick_cache_get(("fp-new", LIVE_SOURCE)) is fresh
+
+
 def test_hour_route_busy_branch_does_not_serve_expired_cached_long(hour_route):
     client, build_live_then_age = hour_route
     build_live_then_age()
@@ -244,6 +259,17 @@ def test_board_fallback_does_not_resurrect_worker_long_over_local_hold(worker_ca
     assert not (board or {}).get("pick")
 
 
+def test_board_keeps_local_unservable_today_long_over_worker_cache(
+    worker_cache, tmp_path, monkeypatch
+):
+    install_daily_picks(tmp_path, monkeypatch, [published_row(feed_source=None)])
+    worker_cache._store_payload_cache("/api/daily-pick", "", _worker_payload(valid_pick(), today()))
+    board = srv._today_daily_pick_for_board()
+    assert board is not None
+    assert not _is_long_action((board or {}).get("action"))
+    assert not (board or {}).get("pick")
+
+
 # ---- 7: malformed numeric feed field --------------------------------------------------
 
 # The scorer ranks by netuid (score = 100 - netuid): 1 -> 99, 4 -> 96, 7 -> 93, 8 -> 92.
@@ -294,6 +320,37 @@ def test_weekly_letter_does_not_present_unapproved_today_long(tmp_path, monkeypa
     assert top is not None and {"action", "available"} <= set(top)
     assert not _is_long_action(top.get("action"))
     assert not top.get("available")
+
+
+def _hold_with_leftover_pick():
+    return hold_row(
+        pick=valid_pick(),
+        hold_kind="model",
+        reason="low confidence",
+        feed_source=None,
+    )
+
+
+def test_weekly_letter_hold_with_leftover_pick_is_held_not_available(tmp_path, monkeypatch):
+    from internal.letter.generator import build_weekly_letter
+
+    path = install_daily_picks(tmp_path, monkeypatch, [_hold_with_leftover_pick()])
+    letter = build_weekly_letter(daily_picks_path=str(path))
+    top = letter["top_pick"]
+    assert not _is_long_action(top.get("action"))
+    assert top.get("available") is False
+    assert top.get("held") is True
+    assert "No published long this period" in letter["markdown"]
+    assert "SN7 Seven" not in letter["markdown"]
+
+
+def test_brain_letter_hold_with_leftover_pick_is_not_published(tmp_path, monkeypatch):
+    from internal.letter.brain_letter import _today_pick_block
+
+    install_daily_picks(tmp_path, monkeypatch, [_hold_with_leftover_pick()])
+    block = _today_pick_block()
+    assert not _is_long_action(block.get("action"))
+    assert block.get("published") is False
 
 
 # ---- 9: conviction alerts -------------------------------------------------------------

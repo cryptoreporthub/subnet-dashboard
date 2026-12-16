@@ -50,3 +50,25 @@ def test_rank_fill_survives_audit_raising_for_one_rank(monkeypatch):
     assert 2 not in netuids
     assert netuids == [1, 3, 4]
     assert all((p.get("audit") or {}).get("approved") is True for p in picks)
+
+
+def test_rank_one_is_recorded_when_fill_scoring_raises(monkeypatch):
+    stub_hourly_scoring(monkeypatch, confidence=0.9, approved=True)
+    subnets = [
+        {"netuid": n, "name": f"S{n}", "symbol": f"S{n}", "price": 1.0 + n, "volume": 9000, "emission": float(n)}
+        for n in (1, 2, 3)
+    ]
+    recorded = []
+    monkeypatch.setattr(srv, "_record_pick_in_learning_loop", lambda pick, *a, **k: recorded.append(pick))
+    monkeypatch.setattr(
+        "internal.council.score_cache.score_universe",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("fill boom")),
+    )
+
+    picks = srv._ordered_hour_picks(
+        subnets, {}, limit=3, **live_feed_kwargs(srv._ordered_hour_picks)
+    )
+
+    assert recorded
+    assert recorded[0]["subnet"]["netuid"] == 1
+    assert picks[0]["netuid"] == 1

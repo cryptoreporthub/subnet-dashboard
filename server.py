@@ -815,7 +815,32 @@ _SIMIVISION_BG_LOCK = threading.Lock()
 _SIMIVISION_BG_REFRESHING = False
 _HOUR_PICK_TTL = float(os.environ.get("HOUR_PICK_CACHE_SECONDS", "60"))
 _HOUR_PICK_LOCK = threading.Lock()
-_HOUR_PICK_CACHE: Dict[str, Any] = {"at": 0.0, "payload": None}
+_HOUR_PICK_CACHE: Dict[str, Any] = {}
+
+
+def _hour_pick_cache_get(fingerprint: Any) -> Optional[Dict[str, Any]]:
+    entry = _HOUR_PICK_CACHE.get("entry")
+    if not isinstance(entry, dict):
+        return None
+    payload = entry.get("payload")
+    if (
+        isinstance(payload, dict)
+        and time.time() - float(entry.get("at") or 0) < _HOUR_PICK_TTL
+        and is_live_feed(fingerprint[1])
+        and entry.get("fingerprint") == fingerprint
+    ):
+        return payload
+    return None
+
+
+def _hour_pick_cache_put(payload: Dict[str, Any], fingerprint: Any) -> None:
+    _HOUR_PICK_CACHE["entry"] = {
+        "payload": payload,
+        "fingerprint": fingerprint,
+        "at": time.time(),
+    }
+
+
 _PUMP_ALERTS_TTL = float(os.environ.get("PUMP_ALERTS_CACHE_SECONDS", "30"))
 _PUMP_ALERTS_LOCK = threading.Lock()
 _PUMP_ALERTS_CACHE: Dict[str, Any] = {"at": 0.0, "payload": None}
@@ -3011,6 +3036,7 @@ def _ordered_hour_picks(
         _with_signals(audited)
     src = next((s for s in subnets if s.get("netuid") == top_netuid), {})
     picks.append(_unify(audited, src))
+    _record_pick_in_learning_loop(audited, subnets, market_context, "hour")
 
     if (
         _PICKS_ENGINE
@@ -3020,12 +3046,16 @@ def _ordered_hour_picks(
         from internal.council.hourly_pick import build_audited_hour_pick
         from internal.council.score_cache import score_universe
 
-        hour_scored, _ = score_universe(
-            subnets,
-            market_context,
-            score_hour=score_subnet_for_hour,
-            score_day=score_subnet_for_day,
-        )
+        try:
+            hour_scored, _ = score_universe(
+                subnets,
+                market_context,
+                score_hour=score_subnet_for_hour,
+                score_day=score_subnet_for_day,
+            )
+        except Exception as exc:
+            logger.warning("hour rank fill skipped: %s", exc)
+            return picks[:limit]
         scored = [
             item for item in hour_scored
             if top_netuid is None or item["subnet"].get("netuid") != top_netuid
@@ -3044,7 +3074,6 @@ def _ordered_hour_picks(
                     live_row, item["score"], subnets, feed_source=feed_source
                 )
             except Exception as exc:
-                # An unauditable rank is dropped, never served; ranks already audited stay.
                 logger.warning(
                     "hour rank netuid=%s dropped: audit failed: %s",
                     item["subnet"].get("netuid"), exc, exc_info=True,
@@ -3054,7 +3083,6 @@ def _ordered_hour_picks(
                 continue
             payload = _unify(_with_signals(ranked), item["subnet"])
             picks.append(payload)
-            # Phase 4 - audited near-miss hour picks as shadows (no RF-2 / no weight nudge).
             try:
                 from internal.learning.prediction_loop import record_pick_prediction
 
@@ -3068,8 +3096,6 @@ def _ordered_hour_picks(
             except Exception:
                 pass
 
-    # Close the learning loop for the audited #1 hour pick, once the picks are final.
-    _record_pick_in_learning_loop(audited, subnets, market_context, "hour")
     return picks[:limit]
 
 
@@ -3509,15 +3535,7 @@ async def api_top_pick_hour():
     hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
 
     def _cached_for(fingerprint):
-        cached = _HOUR_PICK_CACHE.get("payload")
-        if (
-            isinstance(cached, dict)
-            and time.time() - float(_HOUR_PICK_CACHE.get("at") or 0) < _HOUR_PICK_TTL
-            and is_live_feed(fingerprint[1])
-            and _HOUR_PICK_CACHE.get("fingerprint") == fingerprint
-        ):
-            return cached
-        return None
+        return _hour_pick_cache_get(fingerprint)
 
     def _build():
         from internal.council.score_cache import universe_cache_key
@@ -3547,9 +3565,7 @@ async def api_top_pick_hour():
             if not picks:
                 picks = [_highest_emission_pick(subnets)]
             payload = {"picks": picks}
-            _HOUR_PICK_CACHE["payload"] = payload
-            _HOUR_PICK_CACHE["fingerprint"] = fingerprint
-            _HOUR_PICK_CACHE["at"] = time.time()
+            _hour_pick_cache_put(payload, fingerprint)
             return payload
         finally:
             _HOUR_PICK_LOCK.release()
