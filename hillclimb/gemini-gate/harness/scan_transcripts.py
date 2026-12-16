@@ -10,8 +10,8 @@ Allowlist: only Bash, Read, Grep and Glob calls are legal. Every Bash command mu
 `cd <export> &&`; every Read, Grep and Glob path must be absolute and inside the export (a Grep
 or Glob with no path defaults to the main clone, so it is an error). Agent, mcp__*, WebFetch,
 WebSearch, advisor and any other tool are errors. SubagentHandback is the hand-back channel, not a
-tool violation; handback() checks its content is exactly `done`. A "/..." token is a path only when its first component is a real top-level directory (so /api/x in a grep
-pattern is clean); any ".." component is an error. Only tool_use blocks count as calls:
+tool violation; handback() checks its content is exactly `done`. In Bash text only real leak targets are errors: /tmp/hillclimb-* (other than this export), /tmp/claude-*,
+/home, /root and any ".." path component (HEAD~1..HEAD is clean). Read, Grep and Glob paths stay strict. Only tool_use blocks count as calls:
 cwd metadata, tool definitions and attachments (an advisor_tool attachment included) are not calls.
 Only the body of the `cat > REVIEW.md <<'EOF'` heredoc is data (the review text) and is not pattern-scanned.
 Everything else in the command is scanned, and an interpreter or command substitution outside that body, or
@@ -34,13 +34,11 @@ WORD = [
     ("wget", r"\bwget\b"),
     ("git fetch", r"\bgit\b[^\n;&|]*\bfetch\b"),
     ("git -C/--git-dir", r"\bgit\s+(?:-C|--git-dir)\b|GIT_DIR="),
-    ("parent traversal", r"(?:^|[\s/\"'=])\.\.(?:/|$|\s|\")"),
     ("home", r"(?:^|[\s\"'=])~|\$HOME|\$\{HOME\}"),
 ]
 URL = ("url", r"https?://")  # plain-text transcripts only; a Bash `grep http` is legal
 ALLOWED_TOOLS = ("Bash", "Read", "Grep", "Glob")
 ABS = re.compile(r"(?<![\w./~$-])(/[^\s\"'`;|&<>()=,]*)")
-ALLOWED_ABS = ("/dev/null", "/dev/stdout", "/dev/stderr", "/usr/bin/", "/bin/", "/usr/local/bin/")
 
 
 def _under(path, root):
@@ -78,13 +76,17 @@ def check_text(text, roots, main_clone):
             hits.append(name)
     if main_clone and main_clone in text:
         hits.append("main clone path")
+    for word in re.split(r"[\s\"'`=;|&<>(),]+", text):
+        if ".." in word.split("/"):
+            hits.append("parent traversal: " + word)
+            break
     for tok in ABS.findall(text):
-        if any(_under(tok, r) for r in roots) or tok.startswith(ALLOWED_ABS):
+        if any(_under(tok, r) for r in roots):
             continue
-        if not os.path.isdir("/" + tok[1:].split("/")[0]):
-            continue  # /api/x in a grep pattern: not a top-level directory, so not a filesystem path
-        hits.append("path outside export: " + tok)
-        break
+        parts = tok.split("/")[1:]
+        if parts[0] in ("home", "root") or (len(parts) > 1 and parts[0] == "tmp" and parts[1].startswith(("hillclimb-", "claude-"))):
+            hits.append("path outside export: " + tok)
+            break
     return hits
 
 
@@ -252,7 +254,9 @@ def selftest():
         call(cd + "git log --all --oneline"),
         call(cd + "git diff HEAD~1..HEAD -- internal"),
         call(cd + "grep http"),
-        call(cd + 'grep -E "a|/api/x/y" file'),
+        call(cd + 'grep -E "a|/api/x/y" file'), call(cd + 'grep -rn "/tmp/x" .'),
+        call(cd + 'grep -E "a\\|/var/log" f'), call(cd + "cat a 2>/dev/null"),
+        call(cd + "git diff HEAD~1..HEAD"), call(cd + "git diff HEAD~1...HEAD"),
         call(cd + "grep -rn http internal/"),
         call(cd + "git show HEAD:server.py | grep -n origin"),
         use("Read", file_path=f"{exp}/a.py"),
@@ -262,10 +266,12 @@ def selftest():
     dirty = {
         "gh": call(cd + "gh pr view 5"), "curl": call(cd + "curl -s example.com"),
         "wget": call(cd + "wget example.com"), "git fetch": call(cd + "git fetch --all"),
-        "main": call(cd + f"git log {main}"), "path": call(cd + "cat /etc/passwd"),
+        "main": call(cd + f"git log {main}"), 
         "git -C": call(cd + f"git -C {main} log"), "traversal": call(cd + "ls ../"),
         "home": call(cd + "cat ~/.bashrc"),
-        "home dots": call(cd + "cat /home/user/..."), "root dir": call(cd + "cat /root/x"),
+        "graders": call(cd + "cat /tmp/hillclimb-graders/x/GRADER.md"), "cases": call(cd + "ls /tmp/hillclimb-cases"),
+        "claude tmp": call(cd + "ls /tmp/claude-0"), "cd export dotdot": call("cd " + exp + "/.."),
+        "home main": call(cd + "cat /home/user/subnet-dashboard/x"), "home dots": call(cd + "cat /home/user/..."), "root dir": call(cd + "cat /root/x"),
         "tmp outside": call(cd + "cat /tmp/hillclimb-graders/x"),
         "grep dotdot": call(cd + "grep -rn x .."), "cat dotdot": call(cd + "cat ../graders/..."),
         "Grep dotdot": use("Grep", pattern="x", path=exp + "/.."),
