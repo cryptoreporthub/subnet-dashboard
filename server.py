@@ -3011,8 +3011,6 @@ def _ordered_hour_picks(
         _with_signals(audited)
     src = next((s for s in subnets if s.get("netuid") == top_netuid), {})
     picks.append(_unify(audited, src))
-    # Close the learning loop for the audited #1 hour pick.
-    _record_pick_in_learning_loop(audited, subnets, market_context, "hour")
 
     if (
         _PICKS_ENGINE
@@ -3070,6 +3068,8 @@ def _ordered_hour_picks(
             except Exception:
                 pass
 
+    # Close the learning loop for the audited #1 hour pick, once the picks are final.
+    _record_pick_in_learning_loop(audited, subnets, market_context, "hour")
     return picks[:limit]
 
 
