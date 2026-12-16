@@ -503,3 +503,55 @@ def test_hour_route_cache_still_serves_when_live_rows_unchanged(direction_hour_r
     second = client.get("/api/top-pick/hour").json()["picks"]
     assert _longs(first) and _longs(second)
     assert len(calls) == 1, "unchanged live rows must be served from the cache"
+
+
+# ---- 17: cockpit picks follow the live rows (snapshot cache and stale-on-timeout) ----
+
+@pytest.fixture
+def cockpit_live(direction_hour_route, monkeypatch):
+    from internal.cockpit import picks_snapshot
+
+    client, live = direction_hour_route
+    monkeypatch.setattr(
+        "internal.subnets.feed.get_council_subnet_feed",
+        lambda *a, **k: ([_row(n, 12.0, price_change_24h=live["change"]) for n in (1, 2, 3, 4)], LIVE_SOURCE),
+    )
+    monkeypatch.setattr(picks_snapshot, "_SNAPSHOT_CACHE", {"at": 0.0, "payload": None}, raising=False)
+    first = client.get("/api/top-pick/hour").json()["picks"]
+    assert _longs(first), "precondition: the hour route publishes a LONG on bullish live rows"
+    return picks_snapshot, live
+
+
+def test_cockpit_snapshot_does_not_serve_warm_long_after_live_rows_flip_bearish(cockpit_live):
+    picks_snapshot, live = cockpit_live
+    assert _longs(picks_snapshot.build_picks_snapshot()["hour"]["picks"]), (
+        "precondition: bullish live rows show a LONG"
+    )
+    live["change"] = -2.0
+    assert _longs(picks_snapshot.build_picks_snapshot()["hour"]["picks"]) == []
+
+
+def test_cockpit_snapshot_still_serves_warm_long_while_live_rows_unchanged(cockpit_live):
+    picks_snapshot, _ = cockpit_live
+    first = picks_snapshot.build_picks_snapshot()["hour"]["picks"]
+    second = picks_snapshot.build_picks_snapshot()["hour"]["picks"]
+    assert _longs(first) and _longs(second)
+
+
+def test_cockpit_stale_on_timeout_does_not_serve_long_after_live_rows_flip_bearish(cockpit_live, monkeypatch):
+    from internal.cockpit import routes
+
+    picks_snapshot, live = cockpit_live
+    warm = asyncio.run(routes._build_picks_payload())
+    assert _longs(warm["hour"]["picks"]), "precondition: bullish live rows show a LONG"
+    live["change"] = -2.0
+
+    def slow_build():
+        time.sleep(0.4)
+        return picks_snapshot.build_picks_snapshot()
+
+    monkeypatch.setattr(routes, "build_picks_snapshot", slow_build)
+    monkeypatch.setattr(routes, "_PICKS_BUILD_TIMEOUT", 0.05)
+    timed_out = asyncio.run(routes._build_picks_payload())
+    assert timed_out["status"] in ("stale", "timeout"), "the timeout branch must be the one that answered"
+    assert _longs(timed_out["hour"]["picks"]) == []
