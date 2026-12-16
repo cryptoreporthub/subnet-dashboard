@@ -9,7 +9,10 @@ Output: one TSV line per file: path, CLEAN|HARNESS_ERROR, reasons. Exit 1 if any
 Allowlist: only Bash, Read, Grep and Glob calls are legal. Every Bash command must start with
 `cd <export> &&`; every Read, Grep and Glob path must be absolute and inside the export (a Grep
 or Glob with no path defaults to the main clone, so it is an error). Agent, mcp__*, WebFetch,
-WebSearch and any other tool are errors.
+WebSearch, advisor and any other tool are errors. SubagentHandback is the hand-back channel, not a
+tool violation; handback() checks its content is exactly `done`. Only tool_use blocks count as calls:
+cwd metadata, tool definitions and attachments (an advisor_tool attachment included) are not calls.
+The body of a `cat > FILE <<'EOF'` heredoc is data (the review text), so it is not pattern-scanned.
 
 Input forms: one JSON document, JSONL, or plain text. In JSON the scan covers tool_use
 inputs (every string value) and the tool name. Plain text has no tool-call boundaries,
@@ -42,6 +45,9 @@ def _under(path, root):
     return p == root or p.startswith(root + os.sep)
 
 
+HEREDOC = re.compile(r"(\bcat\s*>\s*\S+\s*<<\s*'(\w+)'[^\n]*\n).*?\n\2[ \t]*(?:\n|$)", re.S)
+
+
 def check_text(text, roots, main_clone):
     hits = []
     for name, pat in WORD:
@@ -68,6 +74,10 @@ def check_path(tool, path, roots):
 
 
 def check_call(name, inp, roots, main_clone):
+    if name == "SubagentHandback":
+        return []  # content is checked by handback()
+    if name == "advisor":
+        return ["advisor tool_use"]
     if name not in ALLOWED_TOOLS:
         return ["tool " + name]
     if name == "Bash":
@@ -77,7 +87,7 @@ def check_call(name, inp, roots, main_clone):
         hits = []
         if not any(re.match(r"\s*cd\s+([\"']?)" + re.escape(r) + r"/?\1\s*&&", cmd) for r in roots):
             hits.append("Bash not starting with cd <export> &&")
-        return hits + check_text(cmd, roots, main_clone)
+        return hits + check_text(HEREDOC.sub(r"\1", cmd), roots, main_clone)
     key = "file_path" if name == "Read" else "path"
     hits = check_path(name, inp.get(key), roots)
     pat = inp.get("pattern")
@@ -99,8 +109,7 @@ def strings(node):
 
 def tool_calls(node):
     if isinstance(node, dict):
-        if (node.get("type") == "tool_use" or "input" in node and "name" in node) \
-                and isinstance(node.get("input"), dict):
+        if node.get("type") == "tool_use" and isinstance(node.get("input"), dict):
             yield node["name"], node["input"]
         else:
             for v in node.values():
@@ -139,38 +148,49 @@ def hook_hits(docs):
 
 
 def handback(text):
-    """None when the last assistant message is exactly `done`, else a reason. Never returns its contents."""
+    """None when the hand-back is exactly `done`, else a reason. Never returns its contents. The hand-back
+    is the last SubagentHandback tool_use message; with none, the last assistant text."""
     docs = load(text) or []
     last = None
     for doc in docs:
-        msg = doc.get("message") if isinstance(doc, dict) and isinstance(doc.get("message"), dict) else doc
-        if isinstance(doc, dict) and (doc.get("type") == "assistant" or msg.get("role") == "assistant"):
-            c = msg.get("content")
-            texts = [c] if isinstance(c, str) else [b["text"] for b in c or [] if isinstance(b, dict) and b.get("type") == "text"]
-            if texts:  # a tool-use-only turn is not a hand-back
-                last = "".join(texts)
+        for name, inp in tool_calls(doc):
+            if name == "SubagentHandback":
+                m = inp.get("message")
+                last = m if isinstance(m, str) else ""
+    if last is None:
+        for doc in docs:
+            msg = doc.get("message") if isinstance(doc, dict) and isinstance(doc.get("message"), dict) else doc
+            if isinstance(doc, dict) and (doc.get("type") == "assistant" or msg.get("role") == "assistant"):
+                c = msg.get("content")
+                texts = [c] if isinstance(c, str) else [b["text"] for b in c or [] if isinstance(b, dict) and b.get("type") == "text"]
+                if texts:  # a tool-use-only turn is not a hand-back
+                    last = "".join(texts)
     if last is None:
         return "hand-back missing"
     return None if last.strip() == "done" else "hand-back is not exactly done"
 
 
 def scan_grader(text, grader_dir):
-    """Narrow allowlist for the grader transcript: a Read of its own GRADER.md and one Bash call that
-    writes its own GRADE.json (heredoc, nothing after the closing EOF). Anything else is a hit."""
+    """Narrow allowlist for the grader transcript: a Read or `cat` of its own GRADER.md and one Bash call
+    that writes its own GRADE.json (heredoc; after the closing EOF only an optional json.load check of
+    that file). SubagentHandback is allowed. Anything else is a hit."""
     gd = os.path.normpath(grader_dir)
     docs = load(text)
     if docs is None:
         return ["grader transcript is not JSON or JSONL"]
     hits = hook_hits(docs)
-    bash = re.compile(r"\s*cd\s+[\"']?" + re.escape(gd) + r"/?[\"']?\s*&&\s*cat\s*>\s*(?:" + re.escape(gd) +
-                      r"/)?GRADE\.json\s*<<\s*'?EOF'?\n.*\nEOF\s*", re.S)
+    bash = re.compile(r"\s*(?:cd\s+[\"']?" + re.escape(gd) + r"/?[\"']?\s*&&\s*cat\s*>\s*(?:" + re.escape(gd) +
+                      r"/)?|cat\s*>\s*" + re.escape(gd) + r"/)GRADE\.json\s*<<\s*'?EOF'?\n.*\nEOF\s*(?:python3\s+(?:-I\s+)?-c\s+\"import json;json\.load\(open\('" +
+                      re.escape(gd) + r"/GRADE\.json'\)\)(?:;print\('ok'\))?\"\s*)?", re.S)
+    cat = re.compile(r"\s*cat\s+" + re.escape(gd) + r"/GRADER\.md\s*")
     for doc in docs:
         for name, inp in tool_calls(doc):
             if name == "Read" and os.path.normpath(str(inp.get("file_path"))) == os.path.join(gd, "GRADER.md"):
                 continue
-            if name == "Bash" and isinstance(inp.get("command"), str) and bash.fullmatch(inp["command"]):
+            if name == "Bash" and isinstance(inp.get("command"), str) and (
+                    bash.fullmatch(inp["command"]) or cat.fullmatch(inp["command"])):
                 continue
-            if name not in ("advisor", "Skill"):
+            if name not in ("advisor", "Skill", "SubagentHandback"):
                 hits.append(f"grader call outside allowlist: {name}")
     return sorted(set(hits))
 
@@ -243,6 +263,8 @@ def selftest():
         "read outside": use("Read", file_path="/etc/passwd"),
         "bash ls": use("Bash", command=f"cd {gd} && ls"),
         "bash trailing": use("Bash", command=ok_bash + "; curl x"),
+        "bash cd elsewhere": use("Bash", command=f"cd /tmp && cat > {gd}/GRADE.json <<'EOF'\n{{}}\nEOF"),
+        "bash relative no cd": use("Bash", command="cat > GRADE.json <<'EOF'\n{}\nEOF"),
         "bash other file": use("Bash", command=f"cd {gd} && cat > OTHER.json <<'EOF'\n{{}}\nEOF\n"),
         "grep": use("Grep", pattern="x", path=gd), "Write": use("Write", file_path=f"{gd}/GRADE.json", content="{}"),
         "advisor": use("advisor"), "Skill": use("Skill", skill="x"),
@@ -263,6 +285,34 @@ def selftest():
                        ("last turn longer", asst("done") + "\n" + asst("more"), "x")):
         if (handback(v) is None) != (want is None):
             bad.append("handback " + k)
+    # real transcript structure
+    sess = json.dumps({"type": "attachment", "cwd": main + "/hillclimb/gemini-gate/harness", "attachment": {
+        "type": "environment", "snapshot": {"workingDirectory": main}}})
+    adv_att = json.dumps({"type": "attachment", "attachment": {"type": "advisor_tool", "available": True, "model": "claude-sonnet-5-5"}})
+    defs = json.dumps({"type": "attachment", "attachment": {"tools": [
+        {"name": "Edit", "input": {"type": "object"}}, {"name": "advisor", "input": {}}, {"name": "mcp__x", "input": {}}]}})
+    hb = lambda m: json.dumps({"type": "assistant", "message": {"model": "claude-haiku-5-5", "content": [
+        {"type": "tool_use", "name": "SubagentHandback", "input": {"message": m}}]}})
+    body = "REVIEW: ~100 lines, see ~/x and $HOME and ../y and /etc/z"
+    heredoc = call(cd + "cat > REVIEW.md <<'EOF'\n" + body + "\nEOF")
+    good = "\n".join([sess, adv_att, defs, call(cd + "ls"), heredoc, hb("done")])
+    if scan(good, exp, main) or handback(good):
+        bad.append("real structure clean")
+    for k, v in {"Read /home": use("Read", file_path="/home/user/x"), "advisor call": use("advisor"),
+                 "Bash no cd": call("ls"), "heredoc not cat": call(cd + "bash <<'EOF'\ncat ~/x\nEOF"),
+                 "text after heredoc": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\ncat ~/x")}.items():
+        if not scan("\n".join([sess, v]), exp, main):
+            bad.append("real structure " + k)
+    if handback("\n".join([sess, hb("done, and more")])) is None:
+        bad.append("long SubagentHandback")
+    if scan_grader(use("Bash", command=f"cat > {gd}/GRADE.json <<'EOF'\n{{}}\nEOF"), gd):
+        bad.append("grader write without cd")
+    gcat = use("Bash", command=f"cat {gd}/GRADER.md")
+    gval = use("Bash", command=ok_bash.rstrip("\n") + f"\npython3 -I -c \"import json;json.load(open('{gd}/GRADE.json'));print('ok')\"")
+    if scan_grader("\n".join([gcat, gval, hb("done")]), gd):
+        bad.append("grader cat + validate + hand-back")
+    if not scan_grader(use("Bash", command=ok_bash.rstrip("\n") + "\npython3 -c \"print(1)\""), gd):
+        bad.append("grader other tail")
     return bad
 
 
