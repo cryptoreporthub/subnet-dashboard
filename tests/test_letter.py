@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from internal.letter.generator import build_weekly_letter
 from server import app
+from tests.fail_closed_testutil import valid_pick
 
 
 def test_weekly_letter_honest_empty(tmp_path, monkeypatch):
@@ -47,7 +48,7 @@ def test_weekly_letter_with_data(tmp_path, monkeypatch):
                 {
                     "date": "2026-07-15",
                     "action": "long",
-                    "pick": {"subnet": {"netuid": 19, "name": "Nineteen"}, "action": "long"},
+                    "pick": valid_pick(subnet={"netuid": 19, "name": "Nineteen"}),
                     "reason": "Strong momentum",
                 }
             ]

@@ -571,6 +571,11 @@ def _cached_payload_response(path: str, query: str = "") -> Optional[JSONRespons
     payload = _lookup_payload_cache(path, query)
     if not payload:
         return None
+    if norm == "/api/daily-pick":
+        from internal.council.daily_pick_engine import is_servable_today_pick
+
+        if not is_servable_today_pick(payload):
+            return None
     content = dict(payload)
     content["status"] = "cached"
     content["detail"] = "Serving last-good worker payload while the volume reconnects."
@@ -628,6 +633,7 @@ def _mindmap_degraded_response(path: str) -> JSONResponse:
 
 
 def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONResponse]:
+    from internal.council.daily_pick_engine import _today_str
     from internal.ops.bot_policy import bot_contract
 
     norm = _normalize_proxy_path(path)
@@ -701,6 +707,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
             status_code=200,
             content={
                 "status": "degraded",
+                "date": _today_str(),
                 "action": "HOLD",
                 "pick": None,
                 "detail": "Worker volume temporarily unavailable",

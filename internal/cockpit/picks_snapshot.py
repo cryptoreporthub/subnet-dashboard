@@ -62,10 +62,11 @@ def _hour_pick_row(pick: Dict[str, Any], rank: int) -> Dict[str, Any]:
 
 def _cached_hourly_payload() -> Optional[Dict[str, Any]]:
     try:
-        from internal.council.hourly_pick import _PICK_CACHE
+        from internal.council.hourly_pick import _PICK_CACHE, _PICK_CACHE_TTL
 
         payload = _PICK_CACHE.get("payload")
-        if isinstance(payload, dict) and payload.get("subnet"):
+        fresh = time.time() - float(_PICK_CACHE.get("ts") or 0) < _PICK_CACHE_TTL
+        if fresh and isinstance(payload, dict) and payload.get("subnet"):
             return dict(payload)
     except Exception:
         pass

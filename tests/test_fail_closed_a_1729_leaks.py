@@ -230,13 +230,22 @@ def test_board_fallback_does_not_resurrect_worker_long_over_local_hold(worker_ca
 
 # ---- 7: malformed numeric feed field --------------------------------------------------
 
-def test_rank_fill_malformed_price_change_never_yields_long(hour_model):
-    rows = [_row(1, 12.0), _row(2, 12.0, price_change_24h="N/A"), _row(3, 12.0), _row(4, 12.0)]
+# The scorer ranks by netuid (score = 100 - netuid): 1 -> 99, 4 -> 96, 7 -> 93, 8 -> 92.
+# Netuid 4 is the first fill candidate after rank 1. Its malformed price must drop it;
+# the valid control proves the drop is caused by the malformed field alone.
+@pytest.mark.parametrize(
+    "price_change_24h, expected",
+    [
+        pytest.param("N/A", [1, 7, 8], id="malformed-dropped"),
+        pytest.param(None, [1, 4, 7], id="valid-control-kept"),
+    ],
+)
+def test_rank_fill_malformed_price_change_never_yields_long(hour_model, price_change_24h, expected):
+    extra = {} if price_change_24h is None else {"price_change_24h": price_change_24h}
+    rows = [_row(1, 12.0), _row(4, 12.0, **extra), _row(7, 12.0), _row(8, 12.0)]
     picks = srv._ordered_hour_picks(rows, {}, limit=3, feed_source=LIVE_SOURCE)
-    by_netuid = {p["netuid"]: p for p in picks}
-    assert 1 in by_netuid and 3 in by_netuid, "precondition: fill ran past the malformed row"
-    bad = by_netuid.get(2)
-    assert bad is None or not _is_long_action(bad["action"])
+    assert [p["netuid"] for p in picks] == expected
+    assert _is_long_action(picks[0]["action"]), "precondition: rank 1 is a LONG"
 
 
 # ---- 8: letter readers ----------------------------------------------------------------
@@ -322,3 +331,19 @@ def test_model_hold_with_candidate_is_not_regenerated_on_non_force_call(tmp_path
     out = engine.get_or_create_today_pick(SUBNETS, {}, feed_source=LIVE_SOURCE)
     assert calls["select"] == []
     assert str(out["action"]).upper() == "HOLD"
+
+
+# ---- 9: cockpit SSE snapshot reads the hourly cache ----------------------------------
+
+def test_cockpit_snapshot_does_not_serve_expired_cached_long(hour_model, monkeypatch):
+    from internal.cockpit import picks_snapshot
+    from internal.council.hourly_pick import _PICK_CACHE, _PICK_CACHE_TTL
+
+    monkeypatch.setitem(picks_snapshot._SNAPSHOT_CACHE, "payload", None)
+    monkeypatch.setitem(picks_snapshot._SNAPSHOT_CACHE, "at", 0.0)
+    monkeypatch.setattr(picks_snapshot, "_registry_subnets_for_hour", _good_rows)
+    _PICK_CACHE.update(key=None, ts=time.time() - _PICK_CACHE_TTL - 3600, payload=valid_pick())
+    snap = picks_snapshot.build_picks_snapshot()
+    picks = snap["hour"]["picks"]
+    assert isinstance(picks, list)
+    assert _longs(picks) == []

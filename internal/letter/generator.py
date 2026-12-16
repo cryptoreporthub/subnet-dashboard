@@ -51,6 +51,16 @@ def _top_pick_block(picks: List[Dict[str, Any]]) -> Dict[str, Any]:
         return {"available": False, "summary": None}
     latest = picks[-1]
     pick = latest.get("pick")
+    from internal.council.daily_pick_engine import _row_is_servable
+
+    if isinstance(pick, dict) and not _row_is_servable(latest):
+        return {
+            "available": False,
+            "summary": None,
+            "date": latest.get("date"),
+            "action": "HOLD",
+            "reason": "stored pick no longer passes the publish gate",
+        }
     candidate = latest.get("candidate") or {}
     subnet = None
     if isinstance(pick, dict):

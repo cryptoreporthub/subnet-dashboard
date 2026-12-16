@@ -1165,7 +1165,7 @@ def _read_shell_daily_pick() -> Dict[str, Any]:
 def _today_daily_pick_for_board() -> Optional[Dict[str, Any]]:
     """Today's pick for weighing/hero context — local file, then worker cache."""
     pick = _read_shell_daily_pick()
-    if isinstance(pick, dict) and (pick.get("candidate") or pick.get("pick")):
+    if isinstance(pick, dict) and pick:
         return pick
     try:
         from internal.council.daily_pick_engine import is_servable_today_pick
@@ -3014,7 +3014,11 @@ def _ordered_hour_picks(
     # Close the learning loop for the audited #1 hour pick.
     _record_pick_in_learning_loop(audited, subnets, market_context, "hour")
 
-    if _PICKS_ENGINE and is_live_feed(feed_source):
+    if (
+        _PICKS_ENGINE
+        and is_live_feed(feed_source)
+        and str(audited.get("action") or "").upper() != "HOLD"
+    ):
         from internal.council.hourly_pick import build_audited_hour_pick
         from internal.council.score_cache import score_universe
 
@@ -3032,15 +3036,20 @@ def _ordered_hour_picks(
         for item in scored[: max(0, limit - len(picks)) * 3]:
             if len(picks) >= limit:
                 break
+            live_row = next(
+                (s for s in subnets if s.get("netuid") == item["subnet"].get("netuid")), None
+            )
+            if live_row is None:
+                continue
             try:
                 ranked = build_audited_hour_pick(
-                    item["subnet"], item["score"], subnets, feed_source=feed_source
+                    live_row, item["score"], subnets, feed_source=feed_source
                 )
             except Exception as exc:
                 # An unauditable rank is dropped, never served; ranks already audited stay.
                 logger.warning(
                     "hour rank netuid=%s dropped: audit failed: %s",
-                    item["subnet"].get("netuid"), exc,
+                    item["subnet"].get("netuid"), exc, exc_info=True,
                 )
                 continue
             if str(ranked.get("action") or "").upper() == "HOLD":
@@ -3494,21 +3503,27 @@ async def api_top_pick_hour():
     Cap + single-flight cache so cold scoring cannot wedge Fly (~9s thread pile-up).
     """
 
-    def _build():
-        now = time.time()
+    def _fresh_live_cache():
         cached = _HOUR_PICK_CACHE.get("payload")
-        if isinstance(cached, dict) and now - float(_HOUR_PICK_CACHE.get("at") or 0) < _HOUR_PICK_TTL:
+        if (
+            isinstance(cached, dict)
+            and time.time() - float(_HOUR_PICK_CACHE.get("at") or 0) < _HOUR_PICK_TTL
+            and is_live_feed(_HOUR_PICK_CACHE.get("feed_source"))
+        ):
+            return cached
+        return None
+
+    def _build():
+        cached = _fresh_live_cache()
+        if cached:
             return cached
         if not _HOUR_PICK_LOCK.acquire(blocking=False):
-            if isinstance(cached, dict):
-                return cached
             subnets, _ = _get_subnets_hydrate()
             return {"picks": [_highest_emission_pick(subnets)], "status": "busy"}
         try:
             # Re-check cache after winning the lock (another thread may have filled it).
-            now = time.time()
-            cached = _HOUR_PICK_CACHE.get("payload")
-            if isinstance(cached, dict) and now - float(_HOUR_PICK_CACHE.get("at") or 0) < _HOUR_PICK_TTL:
+            cached = _fresh_live_cache()
+            if cached:
                 return cached
             hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
             subnets, feed_source = _get_subnets_with_source(timeout=hydrate_timeout)
@@ -3525,6 +3540,7 @@ async def api_top_pick_hour():
                 picks = [_highest_emission_pick(subnets)]
             payload = {"picks": picks}
             _HOUR_PICK_CACHE["payload"] = payload
+            _HOUR_PICK_CACHE["feed_source"] = feed_source
             _HOUR_PICK_CACHE["at"] = time.time()
             return payload
         finally:
@@ -3533,8 +3549,8 @@ async def api_top_pick_hour():
     try:
         return await _to_thread_timeout(_build, PICK_HANDLER_TIMEOUT, label="top-pick-hour")
     except asyncio.TimeoutError:
-        cached = _HOUR_PICK_CACHE.get("payload")
-        if isinstance(cached, dict):
+        cached = _fresh_live_cache()
+        if cached:
             return cached
         try:
             subnets, _ = _get_subnets_hydrate()
