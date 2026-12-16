@@ -58,8 +58,9 @@ def db_conn(path: str) -> Iterator[sqlite3.Connection]:
         conn = get_connection(path)
         try:
             yield conn
-        except Exception:
-            conn.rollback()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
             raise
 
 
@@ -74,8 +75,9 @@ def write_conn(path: str) -> Iterator[sqlite3.Connection]:
             conn.execute("BEGIN IMMEDIATE")
             yield conn
             conn.commit()
-        except Exception:
-            conn.rollback()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
             raise
         finally:
             conn.isolation_level = prev

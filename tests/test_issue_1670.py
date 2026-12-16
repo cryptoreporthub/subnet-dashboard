@@ -11,6 +11,8 @@ from fastapi import Request
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse, StreamingResponse
 
+from fetchers._sqlite import get_connection
+
 from internal.council.daily_pick_engine import _today_str
 from internal.investigation import routes as investigation_routes
 from internal.investigation import service as investigation_service
@@ -160,7 +162,6 @@ def test_investigation_cache_query_closes_connection_on_raise(tmp_path, monkeypa
     db_path = str(tmp_path / "investigation_cache.db")
     monkeypatch.setattr(investigation_service, "CACHE_DB", db_path)
     closed = {"n": 0}
-    rolled = {"n": 0}
     real_connect = sqlite3.connect
 
     class TrackingConn:
@@ -177,7 +178,6 @@ def test_investigation_cache_query_closes_connection_on_raise(tmp_path, monkeypa
             return self._inner.commit()
 
         def rollback(self):
-            rolled["n"] += 1
             return self._inner.rollback()
 
         def close(self):
@@ -201,7 +201,7 @@ def test_investigation_cache_query_closes_connection_on_raise(tmp_path, monkeypa
 
     with patch("sqlite3.connect", side_effect=_connect):
         assert investigation_service._cache_get("missing") is None
-    assert rolled["n"] >= 1
+    assert get_connection(db_path).in_transaction is False
     assert closed["n"] == 0
 
 

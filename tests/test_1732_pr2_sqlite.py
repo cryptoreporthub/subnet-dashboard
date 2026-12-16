@@ -172,3 +172,28 @@ def test_11_self_learning_reads_leave_no_open_connection(tmp_path, monkeypatch):
     for conn in opened:
         with pytest.raises(sqlite3.ProgrammingError):
             conn.execute("SELECT 1")
+
+
+class Boom(BaseException):
+    pass
+
+
+def test_12_write_conn_baseexception_does_not_persist_and_next_write_works(tmp_path):
+    from fetchers._sqlite import db_conn, write_conn
+
+    path = str(tmp_path / "be.db")
+    with db_conn(path) as conn:
+        conn.execute("CREATE TABLE t (id INTEGER)")
+        conn.commit()
+    with pytest.raises(Boom):
+        with write_conn(path) as conn:
+            conn.execute("INSERT INTO t VALUES (1)")
+            raise Boom()
+    with db_conn(path) as conn:
+        n = conn.execute("SELECT COUNT(*) FROM t").fetchone()[0]
+    assert n == 0
+    with write_conn(path) as conn:
+        conn.execute("INSERT INTO t VALUES (2)")
+    with db_conn(path) as conn:
+        rows = [r[0] for r in conn.execute("SELECT id FROM t").fetchall()]
+    assert rows == [2]
