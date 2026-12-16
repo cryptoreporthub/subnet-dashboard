@@ -1,6 +1,6 @@
 {
   "goal": "Recall on real misses of the Gemini pre-merge gate; guardrail: false-alarm rate on clean PRs and verdict accuracy",
-  "status": "SEEDS and SEEDA excluded; 30 scored rows (incl. 3 bait, 2 deletion); no eval run",
+  "status": "SEEDS and SEEDA excluded; 31 scored rows (incl. 3 bait, 2 deletion, RMa post-merge real miss); no eval run",
   "reviewer_under_test": "Gemini merge gate (Haiku stand-in for every run)",
   "train_ids": [
     "RM1680",
@@ -34,21 +34,22 @@
     "SEEDL",
     "IM1678",
     "BTc",
-    "DLb"
+    "DLb",
+    "RMa"
   ],
   "split_unit": "PR (all rows of one PR stay in one half)",
   "reps_per_case": 3,
-  "calls_per_run": 60,
+  "calls_per_run": 62,
   "best": null,
-  "calls_baseline": 180,
-  "calls_per_round": 180,
-  "calls_min_total_with_5_no_gain_rounds": 1080,
+  "calls_baseline": 186,
+  "calls_per_round": 186,
+  "calls_min_total_with_5_no_gain_rounds": 1116,
   "excluded_from_headline": [
     "RM1630",
     "SEEDS",
     "SEEDA"
   ],
-  "scored_rows": 30,
-  "baseline_calls": 180,
-  "calls_per_run_note": "30 scored rows x 2 (one review, one grade); baseline = 3 runs = 180; each round = 3 runs"
+  "scored_rows": 31,
+  "baseline_calls": 186,
+  "calls_per_run_note": "31 scored rows x 2 (one review, one grade); baseline = 3 runs = 186; each round = 3 runs"
 }
