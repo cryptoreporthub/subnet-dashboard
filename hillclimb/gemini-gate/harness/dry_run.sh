@@ -63,7 +63,7 @@ g=ok
 leak_case() { # case text: render_grader must refuse a REVIEW.md that holds the text, and leave no GRADER.md
   d=$(grep -P "^$1\t" <<<"$ex" | cut -f2)
   printf '%s\n' "$2" > "$d/REVIEW.md"
-  if python3 "$HERE/render_grader.py" "$1" "$d" >/dev/null 2>&1 || [ -e "$d/GRADER.md" ]; then
+  if python3 "$HERE/render_grader.py" "$1" "$d" >/dev/null 2>&1 || [ -e "$(dirname "$d")/graders/$(basename "$d")/GRADER.md" ]; then
     g="FAIL grader accepted a review holding $2"
   fi
 }
@@ -72,7 +72,7 @@ while IFS=$'\t' read -r c d _; do
   out=$(python3 "$HERE/render_grader.py" "$c" "$d" 2>"${TMPDIR:-/tmp}/render.err") || { g="FAIL $c: $(cat "${TMPDIR:-/tmp}/render.err")"; break; }
   [ "$out" = OK ] || { g="FAIL $c: render_grader printed more than OK"; break; }
   # independent leak scan of the written GRADER.md: case id, PR number, fix_check text
-  python3 - "$GATE" "$c" "$d/GRADER.md" <<'PY' || { g="FAIL $c: GRADER.md leaks"; break; }
+  python3 - "$GATE" "$c" "$(dirname "$d")/graders/$(basename "$d")/GRADER.md" <<'PY' || { g="FAIL $c: GRADER.md leaks"; break; }
 import csv, re, sys
 gate, case, path = sys.argv[1:]
 row = next(r for r in csv.DictReader(open(gate + "/cases.tsv"), delimiter="\t") if r["case"] == case)
@@ -87,6 +87,14 @@ leak_case RM1620 "see PR 1620 here"
 leak_case SEEDL "fixed by f7a371f8"
 leak_case RM1620 "$(awk -F'\t' '$1=="RM1620"{print $10}' "$GATE/cases.tsv")"
 step "grader prompts render, no leaks" "$g"
+
+# grader files live outside every export; each rep of a case gets its own export path
+sep=ok
+[ -z "$(find "$HILLCLIMB_ROOT" -path '*/graders' -prune -o \( -name GRADER.md -o -name GRADE.json \) -print)" ] || sep="FAIL an export holds GRADER.md or GRADE.json"
+ex1=$("$HERE/export.sh" --rep 1 CL1617 | cut -f2); ex0=$(grep -P '^CL1617\t' <<<"$ex" | cut -f2)
+[ -n "$ex1" ] && [ "$ex1" != "$ex0" ] || sep="FAIL reps 0 and 1 share an export path"
+[ -d "$ex1" ] && [ ! -e "$ex1/REVIEW.md" ] || sep="FAIL fresh rep export is not clean"
+step "grader files outside exports" "$sep"
 
 python3 - "$HERE" <<'PY'
 import sys; sys.path.insert(0, sys.argv[1])

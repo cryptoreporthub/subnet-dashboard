@@ -37,3 +37,9 @@ def export_path(case, rep, root=None):
     """Absolute export dir for a case and rep: the same opaque name export.sh builds."""
     root = root or os.environ.get("HILLCLIMB_ROOT") or os.path.join(os.environ.get("TMPDIR", "/tmp"), "hillclimb-cases")
     return os.path.join(root, "c-" + hashlib.sha256(f"{case}:{rep}".encode()).hexdigest()[:12])
+
+
+def grader_dir(export_dir):
+    """Grader dir for an export: <root>/graders/<export name>, outside every export."""
+    export_dir = os.path.normpath(export_dir)
+    return os.path.join(os.path.dirname(export_dir), "graders", os.path.basename(export_dir))

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Render grader_prompt.md for one case into <export>/GRADER.md. Prints only the word OK.
+"""Render grader_prompt.md for one case into <grader dir>/GRADER.md. Prints only the word OK.
 
 Reads <export>/REVIEW.md (the runner's review) and the case's expected findings; only
-{expected_findings} and {review} are filled. The rendered text is written to <export>/GRADER.md and
+{expected_findings} and {review} are filled. The grader dir is <root>/graders/<export name>, outside
+every export, so the key never sits in a directory a runner can read. The text is written there and
 never printed, so a test row's review and key stay out of the orchestrator's context.
 Refuses (no GRADER.md left behind) if the case id, the PR number, a fix sha or the fix_check text
 would be visible (the review is checked too: a runner that quotes them has seen the key).
@@ -12,7 +13,7 @@ import os
 import re
 import sys
 
-from gate_common import GATE, load_cases
+from gate_common import GATE, grader_dir, load_cases
 from render_brief import REPO_NAMES
 
 HEX = re.compile(r"(?<![0-9a-f])[0-9a-f]{7,40}(?![0-9a-f])")
@@ -45,7 +46,9 @@ def render(case_id, review):
 def render_to_export(case_id, export_dir):
     if not os.path.isabs(export_dir):
         raise SystemExit(f"export path is not absolute: {export_dir}")
-    out_path = os.path.join(export_dir, "GRADER.md")
+    gdir = grader_dir(export_dir)
+    os.makedirs(gdir, exist_ok=True)
+    out_path = os.path.join(gdir, "GRADER.md")
     if os.path.lexists(out_path):
         os.unlink(out_path)
     review_path = os.path.join(export_dir, "REVIEW.md")

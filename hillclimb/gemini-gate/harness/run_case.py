@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
 """Ingest one case and rep from files, and append one result line. Calls no model.
 
-Usage: run_case.py --run NAME --case ID --rep K --transcript PATH [--ingest] [--root DIR]
+Usage: run_case.py --run NAME --case ID --rep K --transcript PATH [--ingest --grader-transcript PATH] [--root DIR]
        run_case.py --dry CASE REP        (self-test on a real export, fake files)
        run_case.py --selftest            (synthetic fixture, no real case)
 
-File protocol. The export dir (export.sh --rep K ID) is found by name, never rebuilt here. The runner
-wrote <export>/REVIEW.md; render_grader.py wrote <export>/GRADER.md; the grader wrote
-<export>/GRADE.json. This script reads REVIEW.md (line 1 is the verdict), scans the runner
-transcript with scan_transcripts, copies it with cp to NAME/traces/<case>_rep<K>.jsonl, and with
---ingest also reads GRADE.json (needs false_alarms and fixes) and records it. The model id is read from the
+File protocol. Every (case, rep) gets a fresh export (export.sh --rep K ID), found here by name and
+never rebuilt or reused. The runner wrote <export>/REVIEW.md; render_grader.py wrote
+<grader dir>/GRADER.md and the grader wrote <grader dir>/GRADE.json, where the grader dir is
+<root>/graders/<export name>, outside every export. This script reads REVIEW.md (line 1 is the
+verdict) and then moves it out of the export into the grader dir, scans the runner transcript with
+scan_transcripts, copies it with cp to NAME/traces/<case>_rep<K>.jsonl, and with --ingest also scans
+the grader transcript (--grader-transcript: only a Read of GRADER.md and a Bash write of GRADE.json
+are legal), copies it to NAME/traces/<case>_rep<K>_grader.jsonl, reads GRADE.json (needs false_alarms
+and fixes) and records it. Transcript paths are the output_file paths from the launch results; this
+script scans them and never prints them. A hook-driven advisor call, Skill load or workflow-rules text
+in either transcript is a harness error. The model id is read from the
 transcript (message.model), never passed in.
 
 NAME is the run directory (smoke/ or baseline/, relative to hillclimb/gemini-gate, or absolute).
@@ -30,9 +36,9 @@ import subprocess
 import sys
 import tempfile
 
-from gate_common import GATE, HERE, MAIN, export_path, load_cases, resolve
+from gate_common import GATE, HERE, MAIN, export_path, grader_dir, load_cases, resolve
 from render_brief import render
-from scan_transcripts import scan
+from scan_transcripts import handback, scan, scan_grader
 from verdict_parser import parse
 
 GRADE_KEYS = {"hit", "matched", "unmatched_findings", "false_alarms", "fixes", "notes"}
@@ -107,20 +113,31 @@ def fake_inputs(export_dir, pin, scratch):
                             "input": {"command": f"cd {export_dir} && git diff HEAD~1 HEAD --stat"}}) + "\n")
         f.write(json.dumps({"type": "assistant", "message": {"model": "dry-run-no-model", "content": "done"}}) + "\n")
     open(os.path.join(export_dir, "REVIEW.md"), "w").write(review)
+    gd = grader_dir(export_dir)
+    os.makedirs(gd, exist_ok=True)
+    gtr = os.path.join(scratch, "grader.jsonl")
+    with open(gtr, "w") as f:
+        f.write(json.dumps({"type": "tool_use", "name": "Read", "input": {"file_path": os.path.join(gd, "GRADER.md")}}) + "\n")
+        f.write(json.dumps({"type": "tool_use", "name": "Bash",
+                            "input": {"command": f"cd {gd} && cat > GRADE.json <<'EOF'\n{{}}\nEOF\n"}}) + "\n")
+        f.write(json.dumps({"type": "assistant", "message": {"model": "dry-run-no-model", "content": "done"}}) + "\n")
     json.dump({"hit": None, "matched": {k: None for k in MATCHED_KEYS - {"file_ok", "location_ok", "defect_ok"}}
                | {"file_ok": False, "location_ok": False, "defect_ok": False},
                "unmatched_findings": [], "false_alarms": [], "fixes": [], "notes": ""},
-              open(os.path.join(export_dir, "GRADE.json"), "w"))
-    return transcript
+              open(os.path.join(gd, "GRADE.json"), "w"))
+    return transcript, gtr
 
 
-def ingest(row, rep, export_dir, run_dir, transcript, with_grade):
+def ingest(row, rep, export_dir, run_dir, transcript, with_grade, grader_transcript=None):
     """Read the files, scan and copy the transcript, return the result record."""
     case = row["case"]
     rec = {"case": case, "rep": rep, "transcript": None, "model": None,
            "verdict": None, "grade": None, "harness_error": None}
     pin = resolve(row["pin"]) or row["pin"]
+    gdir = grader_dir(export_dir)
     review_path = os.path.join(export_dir, "REVIEW.md")
+    if not os.path.isfile(review_path):
+        review_path = os.path.join(gdir, "REVIEW.md")  # already moved by an earlier ingest
     if not os.path.isfile(review_path):
         rec["harness_error"] = "REVIEW.md missing in the export"
         return rec
@@ -142,16 +159,37 @@ def ingest(row, rep, export_dir, run_dir, transcript, with_grade):
     if hits:
         rec["harness_error"] = "sealing: " + "; ".join(hits)
         return rec
+    hb = handback(text)
+    if hb:
+        rec["harness_error"] = "runner " + hb
+        return rec
     review = open(review_path, errors="replace").read()
+    if os.path.dirname(review_path) == os.path.normpath(export_dir):
+        os.makedirs(gdir, exist_ok=True)
+        os.replace(review_path, os.path.join(gdir, "REVIEW.md"))
     if not review.strip():
         rec["harness_error"] = "no review text"
         return rec
     parsed = parse(review, pin)
     rec["verdict"] = parsed[0] if parsed else "INVALID"
     if with_grade:
-        grade_path = os.path.join(export_dir, "GRADE.json")
+        if not grader_transcript or not os.path.isfile(grader_transcript):
+            rec["harness_error"], rec["verdict"] = "grader transcript path missing", None
+            return rec
+        gtrace = os.path.join(trace_dir, f"{case}_rep{rep}_grader.jsonl")
+        subprocess.run(["cp", "--", grader_transcript, gtrace], check=True)
+        gtext = open(gtrace, errors="replace").read()
+        ghits = scan_grader(gtext, gdir)
+        ghb = handback(gtext)
+        if ghb:
+            rec["harness_error"], rec["verdict"] = "grader " + ghb, None
+            return rec
+        if ghits:
+            rec["harness_error"], rec["verdict"] = "grader sealing: " + "; ".join(ghits), None
+            return rec
+        grade_path = os.path.join(gdir, "GRADE.json")
         if not os.path.isfile(grade_path):
-            rec["harness_error"], rec["verdict"] = "GRADE.json missing in the export", None
+            rec["harness_error"], rec["verdict"] = "GRADE.json missing in the grader dir", None
             return rec
         try:
             grade = json.load(open(grade_path))
@@ -200,47 +238,88 @@ def selftest():
     bad = []
     pin = "a" * 40
     mark_r, mark_g, mark_n = "SECRET_REVIEW_BODY_7c1", "SECRET_GRADE_NOTE_9d2", "SECRET_FINDING_4e3"
+    row = {"case": "SYNTH", "pin": pin}
+    asst = lambda c: json.dumps({"type": "assistant", "message": {"model": "synthetic", "content": c}}) + "\n"
     with tempfile.TemporaryDirectory() as tmp:
         exp = os.path.join(tmp, "c-synthetic")
+        gd = grader_dir(exp)
         os.makedirs(exp)
+        os.makedirs(gd)
+        run_calls = json.dumps({"type": "tool_use", "name": "Bash", "input": {"command": f"cd {exp} && ls"}}) + "\n"
         tr = os.path.join(tmp, "t.jsonl")
-        open(tr, "w").write(json.dumps({"type": "tool_use", "name": "Bash",
-                            "input": {"command": f"cd {exp} && ls"}}) + "\n" +
-                            json.dumps({"message": {"model": "synthetic"}}) + "\n")
-        open(os.path.join(exp, "REVIEW.md"), "w").write(
-            f"GEMINI: BLOCK @ {pin}\n\n| 1 | x.py:3 | P1 | {mark_r} {mark_n} |\n")
+        open(tr, "w").write(run_calls + asst("done"))
+        grade_calls = (json.dumps({"type": "tool_use", "name": "Read", "input": {"file_path": gd + "/GRADER.md"}}) + "\n" +
+                       json.dumps({"type": "tool_use", "name": "Bash",
+                                   "input": {"command": f"cd {gd} && cat > GRADE.json <<'EOF'\n{{}}\nEOF\n"}}) + "\n")
+        gtr = os.path.join(tmp, "g.jsonl")
+        open(gtr, "w").write(grade_calls + asst("done"))
         g = {"hit": True, "matched": {"file_line": "x.py:3", "reviewer_label": "P1", "defect_sentence": mark_r,
              "file_ok": True, "location_ok": True, "defect_ok": True},
              "unmatched_findings": [], "false_alarms": [], "fixes": [], "notes": mark_g}
-        json.dump(g, open(os.path.join(exp, "GRADE.json"), "w"))
+
+        def setup():
+            open(os.path.join(exp, "REVIEW.md"), "w").write(
+                f"GEMINI: BLOCK @ {pin}\n\n| 1 | x.py:3 | P1 | {mark_r} {mark_n} |\n")
+            json.dump(g, open(os.path.join(gd, "GRADE.json"), "w"))
         outs = {}
         for split in ("test", "train"):
+            setup()
             run_dir = os.path.join(tmp, "run_" + split)
             os.makedirs(run_dir)
-            row = {"case": "SYNTH", "pin": pin}
-            rec = ingest(row, 0, exp, run_dir, tr, True)
+            rec = ingest(row, 0, exp, run_dir, tr, True, gtr)
             if rec["harness_error"] or rec["verdict"] != "BLOCK" or rec["grade"] is None:
                 bad.append(f"{split}: ingest gave {rec['harness_error'] or rec['verdict']}")
+            if os.path.exists(os.path.join(exp, "REVIEW.md")) or not os.path.isfile(os.path.join(gd, "REVIEW.md")):
+                bad.append(f"{split}: REVIEW.md not moved out of the export")
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 finish(rec, split, run_dir)
             outs[split] = buf.getvalue()
-            if not os.path.isfile(os.path.join(run_dir, "traces", "SYNTH_rep0.jsonl")):
-                bad.append(f"{split}: transcript not copied")
+            for t in ("SYNTH_rep0.jsonl", "SYNTH_rep0_grader.jsonl"):
+                if not os.path.isfile(os.path.join(run_dir, "traces", t)):
+                    bad.append(f"{split}: {t} not copied")
         if any(m in outs["test"] for m in (mark_r, mark_g, mark_n, "GEMINI", "x.py")):
             bad.append("test row printed review or grade text")
         if "cases=1 pass=1 fail=0 errors=0" not in outs["test"]:
             bad.append("test row counts wrong: " + outs["test"].strip())
         if mark_g not in outs["train"]:
             bad.append("train row did not print its grade")
-        os.unlink(os.path.join(exp, "GRADE.json"))
-        rec = ingest({"case": "SYNTH", "pin": pin}, 1, exp, os.path.join(tmp, "run_test"), tr, True)
-        if rec["harness_error"] != "GRADE.json missing in the export":
+        rd = os.path.join(tmp, "run_test")
+        os.unlink(os.path.join(gd, "GRADE.json"))
+        rec = ingest(row, 1, exp, rd, tr, True, gtr)
+        if rec["harness_error"] != "GRADE.json missing in the grader dir":
             bad.append("missing GRADE.json not flagged")
-        json.dump({"hit": None}, open(os.path.join(exp, "GRADE.json"), "w"))
-        rec = ingest({"case": "SYNTH", "pin": pin}, 2, exp, os.path.join(tmp, "run_test"), tr, True)
+        json.dump({"hit": None}, open(os.path.join(gd, "GRADE.json"), "w"))
+        rec = ingest(row, 2, exp, rd, tr, True, gtr)
         if not (rec["harness_error"] or "").startswith("grade is missing keys"):
             bad.append("grade without false_alarms and fixes not flagged")
+        json.dump(g, open(os.path.join(gd, "GRADE.json"), "w"))
+        variants = {"advisor": json.dumps({"type": "tool_use", "name": "advisor", "input": {}}) + "\n",
+                    "skill": json.dumps({"type": "tool_use", "name": "Skill", "input": {"skill": "x"}}) + "\n",
+                    "grader reads export": json.dumps({"type": "tool_use", "name": "Read", "input": {"file_path": exp + "/a.py"}}) + "\n"}
+        for name, line in variants.items():
+            bg = os.path.join(tmp, "bg.jsonl")
+            open(bg, "w").write(grade_calls + line + asst("done"))
+            rec = ingest(row, 3, exp, rd, tr, True, bg)
+            if not (rec["harness_error"] or "").startswith("grader sealing"):
+                bad.append("grader transcript with " + name + " not flagged")
+        hook = os.path.join(tmp, "hook.jsonl")  # injected hook text is not a tool call: must pass
+        open(hook, "w").write(json.dumps({"type": "user", "message": {"content": "Workflow rules for this repo"}}) + "\n" + run_calls + asst("done"))
+        rec = ingest(row, 5, exp, rd, hook, False)
+        if rec["harness_error"]:
+            bad.append("hook-injected text failed a rep: " + rec["harness_error"])
+        for name, tail in {"advisor call": json.dumps({"type": "tool_use", "name": "advisor", "input": {}}) + "\n" + asst("done"),
+                           "long hand-back": asst("done. Review: " + mark_r)}.items():
+            bt = os.path.join(tmp, "bt.jsonl")
+            open(bt, "w").write(run_calls + tail)
+            rec = ingest(row, 4, exp, rd, bt, False)
+            if not (rec["harness_error"] or "").startswith(("sealing", "runner hand-back")) or mark_r in json.dumps(rec):
+                bad.append("runner transcript with " + name + " not flagged cleanly")
+        bg = os.path.join(tmp, "bg.jsonl")
+        open(bg, "w").write(grade_calls + asst("done, grade written"))
+        rec = ingest(row, 6, exp, rd, tr, True, bg)
+        if not (rec["harness_error"] or "").startswith("grader hand-back"):
+            bad.append("long grader hand-back not flagged")
     return bad
 
 
@@ -250,6 +329,7 @@ def main():
     ap.add_argument("--case")
     ap.add_argument("--rep", type=int)
     ap.add_argument("--transcript")
+    ap.add_argument("--grader-transcript")
     ap.add_argument("--ingest", action="store_true", help="also read and record GRADE.json")
     ap.add_argument("--root")
     ap.add_argument("--dry", nargs=2, metavar=("CASE", "REP"))
@@ -281,10 +361,10 @@ def main():
         except SystemExit as e:
             print(f"brief: {e}")
             sys.exit(1)
-        a.transcript = fake_inputs(export_dir, resolve(row["pin"]), scratch)
+        a.transcript, a.grader_transcript = fake_inputs(export_dir, resolve(row["pin"]), scratch)
     else:
         export_dir = export_path(a.case, a.rep, a.root)
-    rec = ingest(row, a.rep, export_dir, run_dir, a.transcript, a.ingest)
+    rec = ingest(row, a.rep, export_dir, run_dir, a.transcript, a.ingest, a.grader_transcript)
     sys.exit(finish(rec, row["split"] if not a.dry else "train", run_dir))
 
 

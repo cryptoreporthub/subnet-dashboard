@@ -125,6 +125,56 @@ def load(text):
     return docs or None
 
 
+def hook_hits(docs):
+    """Hook-driven calls: only real tool_use blocks count (advisor, Skill). Text a hook injects is
+    not a tool call and never fails a rep."""
+    hits = []
+    for doc in docs or []:
+        for name, _ in tool_calls(doc):
+            if name == "advisor":
+                hits.append("hook-driven advisor call")
+            elif name == "Skill":
+                hits.append("hook-driven Skill load")
+    return hits
+
+
+def handback(text):
+    """None when the last assistant message is exactly `done`, else a reason. Never returns its contents."""
+    docs = load(text) or []
+    last = None
+    for doc in docs:
+        msg = doc.get("message") if isinstance(doc, dict) and isinstance(doc.get("message"), dict) else doc
+        if isinstance(doc, dict) and (doc.get("type") == "assistant" or msg.get("role") == "assistant"):
+            c = msg.get("content")
+            texts = [c] if isinstance(c, str) else [b["text"] for b in c or [] if isinstance(b, dict) and b.get("type") == "text"]
+            if texts:  # a tool-use-only turn is not a hand-back
+                last = "".join(texts)
+    if last is None:
+        return "hand-back missing"
+    return None if last.strip() == "done" else "hand-back is not exactly done"
+
+
+def scan_grader(text, grader_dir):
+    """Narrow allowlist for the grader transcript: a Read of its own GRADER.md and one Bash call that
+    writes its own GRADE.json (heredoc, nothing after the closing EOF). Anything else is a hit."""
+    gd = os.path.normpath(grader_dir)
+    docs = load(text)
+    if docs is None:
+        return ["grader transcript is not JSON or JSONL"]
+    hits = hook_hits(docs)
+    bash = re.compile(r"\s*cd\s+[\"']?" + re.escape(gd) + r"/?[\"']?\s*&&\s*cat\s*>\s*(?:" + re.escape(gd) +
+                      r"/)?GRADE\.json\s*<<\s*'?EOF'?\n.*\nEOF\s*", re.S)
+    for doc in docs:
+        for name, inp in tool_calls(doc):
+            if name == "Read" and os.path.normpath(str(inp.get("file_path"))) == os.path.join(gd, "GRADER.md"):
+                continue
+            if name == "Bash" and isinstance(inp.get("command"), str) and bash.fullmatch(inp["command"]):
+                continue
+            if name not in ("advisor", "Skill"):
+                hits.append(f"grader call outside allowlist: {name}")
+    return sorted(set(hits))
+
+
 def scan(text, export_dir, main_clone=None):
     roots = {os.path.normpath(export_dir), os.path.normpath(os.path.realpath(export_dir))}
     docs = load(text)
@@ -133,7 +183,7 @@ def scan(text, export_dir, main_clone=None):
         if re.search(URL[1], text):
             hits.append(URL[0])
         return hits
-    hits = []
+    hits = hook_hits(docs)
     for doc in docs:
         for name, inp in tool_calls(doc):
             hits += check_call(name, inp, roots, main_clone)
@@ -184,6 +234,35 @@ def selftest():
         bad.append("clean text")
     if not scan("see https://x.y", exp, main):
         bad.append("text url")
+    gd = "/tmp/x/g-abc"
+    ok_bash = f"cd {gd} && cat > GRADE.json <<'EOF'\n{{\"hit\": null}}\nEOF\n"
+    gclean = [use("Read", file_path=f"{gd}/GRADER.md"), use("Bash", command=ok_bash),
+              use("Bash", command=f"cd {gd} && cat > {gd}/GRADE.json << EOF\n{{}}\nEOF")]
+    gdirty = {
+        "read other": use("Read", file_path=f"{gd}/GRADE.json"),
+        "read outside": use("Read", file_path="/etc/passwd"),
+        "bash ls": use("Bash", command=f"cd {gd} && ls"),
+        "bash trailing": use("Bash", command=ok_bash + "; curl x"),
+        "bash other file": use("Bash", command=f"cd {gd} && cat > OTHER.json <<'EOF'\n{{}}\nEOF\n"),
+        "grep": use("Grep", pattern="x", path=gd), "Write": use("Write", file_path=f"{gd}/GRADE.json", content="{}"),
+        "advisor": use("advisor"), "Skill": use("Skill", skill="x"),
+    }
+    bad += ["grader clean:" + c[:30] for c in gclean if scan_grader(c, gd)]
+    bad += ["grader " + k for k, v in gdirty.items() if not scan_grader(v, gd)]
+    if scan_grader("plain text", gd) == []:
+        bad.append("grader plain text")
+    for k, v in {"advisor": use("advisor"), "Skill": use("Skill", skill="x")}.items():
+        if not scan(v, exp, main):
+            bad.append("runner hook " + k)
+    hook_text = json.dumps({"type": "user", "message": {"content": "Workflow rules for this repo; call the built-in `advisor` tool"}})
+    if scan(hook_text, exp, main) or scan_grader(hook_text, gd):
+        bad.append("hook-injected text failed a rep")
+    asst = lambda c: json.dumps({"type": "assistant", "message": {"content": c}})
+    for k, v, want in (("done", asst("done"), None), ("done blocks", asst([{"type": "text", "text": " done\n"}]), None),
+                       ("longer", asst("done, here is the review"), "x"), ("none", use("Bash", command="x"), "x"),
+                       ("last turn longer", asst("done") + "\n" + asst("more"), "x")):
+        if (handback(v) is None) != (want is None):
+            bad.append("handback " + k)
     return bad
 
 

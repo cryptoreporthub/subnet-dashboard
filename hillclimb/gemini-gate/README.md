@@ -16,7 +16,7 @@ blinded grader prompt. `harness/run_case.py` runs the non-model steps for one ca
 
 Revision 4: scan_transcripts.py is an allowlist (Bash must start with `cd <export> &&`; Read, Grep and
 Glob take absolute in-export paths; no Agent, mcp__*, WebFetch, WebSearch) and the brief renders the
-export path. `harness/render_grader.py CASE REVIEW_FILE` fills the grader prompt and refuses a leak.
+export path. `harness/render_grader.py CASE REVIEW_FILE` fills the grader prompt and refuses a leak. (Replaced in revision 6.)
 `harness/overlap.py` lists seed/positive file overlap. cases.tsv has a ground_truth column. SEEDS and
 SEEDA are excluded, so 25 rows are scored (50 calls per run). `run_case.py --run DIR` writes
 DIR/results.jsonl and copies each transcript to DIR/traces/ with cp.
@@ -25,3 +25,20 @@ Revision 5: IM1678 moved to test and CL1712 to train (split leak). Bait rows (BT
 rows (DLa-b, kind deletion) added; the grader JSON gains false_alarms and fixes; `harness/report.py` computes
 recall, false alarms by category and fix-size bloat. 30 scored rows: 60 calls per run, 180 for the 3-run baseline.
 `harness/REVIEWER_PROMPT.sha256` pins the reviewer prompt files, which this revision does not change.
+
+Revision 6 (file protocol): reviews and grades of test rows never enter the orchestrator's context.
+Every (case, rep) gets a fresh export (`export.sh --rep K ID`, path <export>); never reuse one between reps.
+`render_brief.py ID <export>` renders the brief, which tells the runner to write its review to
+<export>/REVIEW.md with Bash and reply exactly `done`. The runner is a general Haiku Agent (model "haiku",
+foreground) given only that brief. `render_grader.py ID <export>` reads REVIEW.md, writes
+<root>/graders/<export name>/GRADER.md (outside every export) and prints only OK. The grader is a general Haiku
+Agent whose whole prompt is `Read <grader dir>/GRADER.md and write the JSON result to <grader dir>/GRADE.json
+using Bash, then reply exactly done.`
+`run_case.py --run NAME --case ID --rep K --transcript RUNNER_OUTPUT_FILE --ingest --grader-transcript
+GRADER_OUTPUT_FILE` takes the output_file paths from the launch results (the orchestrator never reads them),
+reads REVIEW.md and moves it out of the export, scans both transcripts (runner: the export allowlist;
+grader: a Read of its GRADER.md and a Bash write of its GRADE.json only), requires each final message to be
+exactly `done`, cps the transcripts to NAME/traces/, reads GRADE.json and appends to NAME/results.jsonl. An
+advisor call, Skill load or other non-allowlisted tool call is a harness error; hook-injected text is not a
+tool call and is ignored. A train row prints its line; a test row prints only `cases= pass= fail= errors=`.
+`run_case.py --selftest` and `dry_run.sh` check this.
