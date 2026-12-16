@@ -576,3 +576,18 @@ def test_worker_cache_empty_daily_pick_removes_long_from_degraded_response_and_b
     board = srv._today_daily_pick_for_board()
     assert not _is_long_action((board or {}).get("action"))
     assert not (board or {}).get("pick")
+
+
+# ---- 19: weekly letter says HOLD, not "no data", for a stored pick that fails the gate
+
+def test_weekly_letter_renders_hold_for_stored_pick_failing_the_gate(tmp_path, monkeypatch):
+    from internal.letter import generator
+
+    monkeypatch.setattr(generator, "_win_rate_block", lambda: {"available": False})
+    monkeypatch.setattr(generator, "_scenarios_block", lambda limit=3: [])
+    path = install_daily_picks(tmp_path, monkeypatch, [_unapproved_today_long()])
+    letter = generator.build_weekly_letter(daily_picks_path=str(path))
+    assert "No published long this period" in letter["markdown"]
+    assert "No top pick data yet" not in letter["markdown"]
+    assert letter["empty"] is False
+    assert not _is_long_action(letter["top_pick"].get("action"))
