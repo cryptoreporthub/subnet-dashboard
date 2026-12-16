@@ -79,3 +79,4 @@ file protocol in place; test rows print counts only
 2026-12-16T18:24:40Z	smoke	logged smoke results for IM1601, CL1656, BTa (CL1656 voided by a documentation tool call; BTa hit false is correct for a bait row)	record the close-out of the 6-call smoke	commit c5917c3a	smoke close-out recorded
 hillclimb/gemini-gate/decisions.tsv					
 2026-12-16T18:24:40Z	harness	stopped the Sonnet fix worker (aecfca22f35972f8b) under the Haiku-only relay; coordinator verified its commits from the repo, not its report	worker was killed before reporting; its work was checked by selftest, dry run, pin and diff	commits 8a378063, 1ad17ac6, c5917c3a	verified; infra detector not tested on a real rate-limit transcript
+2026-12-16T18:25:29Z	harness	line 80 is a printf artifact from commit 0137bd1b, not a decision; it has no timestamp and no content	an extra argument recycled the printf format string	commit 0137bd1b, decisions.tsv line 80	superseded
