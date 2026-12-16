@@ -1,6 +1,16 @@
 # PR #1731 pstack disclosures
 
-Head this file was written against: `c0d83e42` plus this docs commit.
+Head this file was written against: the combined fix round on `dada747b`.
+
+## Combined fix round (thorough Ditto comment 7786962662)
+
+HIGH asking answered as (a): keep fail-closed rewrite of a today LONG with no `feed_source`. Pin `test_legacy_long_without_feed_source_regens_to_data_hold_on_non_live_feed`. Do not restore the `f514c44` exemption.
+
+MEDIUM: `_row_is_servable` is `not _published_pick_fails_gate(row)`. HOLD rows with a pick dict keep stored `hold_kind` and `reason`.
+
+LOW nits from that comment were not in the merge-blocking bar. Automated Ditto run `1123c3b0` cache findings were not this thorough comment. Not fixed.
+
+OCR CLI (`ocr review`) was not on this VM. `OCR_LLM` unset. Mechanical comment pass: Comment Sicko MUST KILL on the `_row_is_servable` sermon docstring. Dropped the sermon. Kept a one-line contract.
 
 ## This Cursor round (finish checks)
 

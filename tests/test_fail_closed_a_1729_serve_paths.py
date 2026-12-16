@@ -183,6 +183,14 @@ def test_every_daily_pick_reader_still_serves_valid_legacy_long(
     assert is_long(read())
 
 
+@pytest.mark.parametrize("read", READERS)
+def test_every_daily_pick_reader_holds_long_without_feed_source(
+    read, tmp_path, monkeypatch, isolated_readers
+):
+    install_daily_picks(tmp_path, monkeypatch, [published_row(feed_source=None)])
+    assert not is_long(read())
+
+
 # ---- 13: spotlight ------------------------------------------------------------------
 
 def _spotlight(monkeypatch, expert):

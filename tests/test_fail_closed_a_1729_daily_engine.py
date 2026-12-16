@@ -167,3 +167,21 @@ def test_new_daily_payload_persists_feed_source(store, monkeypatch):
     _run("taostats")
     row = json.loads(store.read_text(encoding="utf-8"))[-1]
     assert row.get("feed_source") == "taostats"
+
+
+def test_legacy_long_without_feed_source_regens_to_data_hold_on_non_live_feed(store, monkeypatch):
+    legacy = published_row(
+        timestamp_utc="2020-01-01T00:00:00Z",
+        build_started_at="2020-01-01T00:00:00Z",
+    )
+    del legacy["feed_source"]
+    store.write_text(json.dumps([legacy]), encoding="utf-8")
+    stub_daily_engine(monkeypatch, valid_pick(**CONFIDENT))
+    out = _run("registry")
+    assert _is_hold(out)
+    assert out.get("hold_kind") == "data"
+    row = json.loads(store.read_text(encoding="utf-8"))[-1]
+    assert str(row["action"]).upper() == "HOLD"
+    assert row["pick"] is None
+    assert row.get("hold_kind") == "data"
+    assert row.get("feed_source") == "registry"

@@ -256,8 +256,8 @@ def _row_blockers(payload: Dict[str, Any]) -> List[str]:
 
 
 def _row_is_servable(row: Dict[str, Any]) -> bool:
-    """True when a stored row may be served as-is (no failing LONG, no blocked pick)."""
-    return not _published_pick_fails_gate(row) and not (row.get("pick") and _row_blockers(row))
+    """True when a stored LONG still passes today's publish gate."""
+    return not _published_pick_fails_gate(row)
 
 
 def is_servable_today_pick(payload: Dict[str, Any]) -> bool:

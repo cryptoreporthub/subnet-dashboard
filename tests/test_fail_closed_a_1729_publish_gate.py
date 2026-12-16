@@ -236,6 +236,27 @@ def test_get_today_pick_readonly_no_row_returns_unpersisted_hold(tmp_path, monke
     assert not path.exists()
 
 
+def test_get_today_pick_readonly_keeps_hold_kind_when_row_has_pick_without_live_source(
+    tmp_path, monkeypatch
+):
+    from internal.council.daily_pick_engine import get_today_pick_readonly
+
+    row = hold_row(
+        pick=valid_pick(),
+        hold_kind="model",
+        reason="low confidence",
+        feed_source=None,
+    )
+    path = install_daily_picks(tmp_path, monkeypatch, [row])
+    before = path.read_bytes()
+    out = get_today_pick_readonly()
+    assert str(out["action"]).upper() == "HOLD"
+    assert out.get("hold_kind") == "model"
+    assert out.get("reason") == "low confidence"
+    assert out.get("persisted") is not False
+    assert path.read_bytes() == before
+
+
 def test_valid_live_bullish_approved_pick_publishes(tmp_path, monkeypatch):
     install_daily_picks(tmp_path, monkeypatch)
     calls = stub_daily_engine(monkeypatch, valid_pick())
