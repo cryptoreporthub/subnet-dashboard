@@ -26,9 +26,10 @@ step "excluded row refused" "$([ $? -ne 0 ] && echo ok || echo FAIL)"
 step "scanner selftest" "$(python3 "$HERE/scan_transcripts.py" --selftest | awk '{print $2}')"
 
 r=ok
-while IFS=$'\t' read -r c _; do
-  python3 "$HERE/render_brief.py" "$c" >/dev/null 2>"${TMPDIR:-/tmp}/render.err" || { r="FAIL $c: $(cat "${TMPDIR:-/tmp}/render.err")"; break; }
-done < <(awk -F'\t' 'NR>1 && $6!="excluded"{print $1}' "$GATE/cases.tsv")
+while IFS=$'\t' read -r c dir _; do
+  out=$(python3 "$HERE/render_brief.py" "$c" "$dir" 2>"${TMPDIR:-/tmp}/render.err") || { r="FAIL $c: $(cat "${TMPDIR:-/tmp}/render.err")"; break; }
+  grep -qF "cd $dir &&" <<<"$out" || { r="FAIL $c: brief lacks cd <export> &&"; break; }
+done <<<"$ex"
 step "briefs render, no leaks" "$r"
 
 python3 - "$HERE" <<'PY'

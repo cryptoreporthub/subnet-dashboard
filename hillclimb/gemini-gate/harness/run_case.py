@@ -89,7 +89,7 @@ def run(a):
         rec["harness_error"] = err
         return rec
     try:
-        render(a.case)
+        render(a.case, export_dir)
     except SystemExit as e:
         rec["harness_error"] = f"brief: {e}"
         return rec

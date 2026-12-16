@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Render runner_brief.md then prompt_template.md for one case.
 
-Only {pin} (full 40-hex) and {base} are filled. Everything else is verbatim.
+Only {pin} (full 40-hex), {base} and {export} (absolute export path) are filled. Everything else is verbatim.
 Refuses to print if the PR number, case id or repo name would be visible.
-Usage: render_brief.py CASE
+Usage: render_brief.py CASE EXPORT_DIR
 """
 import os
 import re
@@ -14,7 +14,7 @@ from gate_common import GATE, load_cases, resolve
 REPO_NAMES = ("subnet-dashboard", "cryptoreporthub")
 
 
-def render(case_id):
+def render(case_id, export_dir):
     row = next((r for r in load_cases() if r["case"] == case_id), None)
     if row is None:
         raise SystemExit(f"unknown or excluded case: {case_id}")
@@ -22,10 +22,13 @@ def render(case_id):
     if pin is None:
         raise SystemExit(f"pin does not resolve: {row['pin']}")
     base = row["base"]
+    if not os.path.isabs(export_dir):
+        raise SystemExit(f"export path is not absolute: {export_dir}")
+    export_dir = os.path.normpath(export_dir)
     parts = []
     for name in ("runner_brief.md", "prompt_template.md"):
         text = open(os.path.join(GATE, name)).read()
-        parts.append(text.replace("{pin}", pin).replace("{base}", base))
+        parts.append(text.replace("{pin}", pin).replace("{base}", base).replace("{export}", export_dir))
     out = "\n".join(p.rstrip("\n") + "\n" for p in parts)
     left = re.findall(r"\{[a-z_]+\}", out)
     if left:
@@ -37,6 +40,6 @@ def render(case_id):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) != 3:
         raise SystemExit(__doc__)
-    sys.stdout.write(render(sys.argv[1]))
+    sys.stdout.write(render(sys.argv[1], sys.argv[2]))
