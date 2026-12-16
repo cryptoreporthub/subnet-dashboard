@@ -1,0 +1,324 @@
+"""#1729 Unit 0: one store-then-serve test per leak found in review of e1a5a1b6.
+
+Each test states the requirement: a served LONG must pass today's publish gate.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from collections import OrderedDict
+
+import pytest
+from fastapi.testclient import TestClient
+
+import server as srv
+from tests.fail_closed_testutil import (
+    BAD_SOURCES,
+    LIVE_SOURCE,
+    SUBNETS,
+    hold_row,
+    install_daily_picks,
+    published_row,
+    stub_daily_engine,
+    today,
+    valid_pick,
+)
+
+LONGISH = ("LONG", "BUY")
+
+
+def _is_long_action(value) -> bool:
+    return str(value or "").upper() in LONGISH
+
+
+def _longs(picks):
+    return [p for p in picks if isinstance(p, dict) and _is_long_action(p.get("action"))]
+
+
+def _row(netuid: int, price: float, volume: float = 500000.0, **extra):
+    row = {
+        "netuid": netuid,
+        "name": f"S{netuid}",
+        "symbol": f"S{netuid}",
+        "price": price,
+        "volume": volume,
+        "emission": float(netuid),
+    }
+    row.update(extra)
+    return row
+
+
+def _score(sn, ctx):
+    return {
+        "total_score": 100.0 - float(sn["netuid"]),
+        "confidence": 0.9,
+        "expert_contributions": {},
+        "scenario_tags": {},
+        "signal_impact": {"net_direction": "bullish", "net_predicted_pct": 2.0},
+    }
+
+
+@pytest.fixture
+def hour_model(monkeypatch):
+    """Deterministic scoring. The score cache, audit, gate and rank-fill stay real."""
+    from internal.council import score_cache
+    from internal.council.hourly_pick import clear_hourly_pick_cache
+
+    clear_hourly_pick_cache()
+    score_cache.clear_score_cache()
+    monkeypatch.setattr(srv, "score_subnet_for_hour", _score)
+    monkeypatch.setattr(srv, "score_subnet_for_day", _score)
+    monkeypatch.setattr("internal.council.hourly_pick.score_subnet_for_hour", _score)
+    monkeypatch.setattr("internal.council.hourly_pick.pick_reasons", lambda *a, **k: [])
+    monkeypatch.setattr(
+        "internal.council.scoring_context.enrich_scoring_market_context",
+        lambda ctx=None: dict(ctx or {}),
+    )
+    monkeypatch.setattr(srv, "_record_pick_in_learning_loop", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "internal.learning.prediction_loop.record_pick_prediction", lambda *a, **k: None
+    )
+    yield
+    clear_hourly_pick_cache()
+    score_cache.clear_score_cache()
+
+
+def _good_rows():
+    return [_row(n, 12.0) for n in (1, 2, 3, 4)]
+
+
+# ---- 1, 2: /api/top-pick/hour cache on busy and timeout ------------------------------
+
+@pytest.fixture
+def hour_route(hour_model, monkeypatch):
+    rows = _good_rows()
+    feed = {"source": LIVE_SOURCE}
+    monkeypatch.setattr(srv, "_get_subnets_with_source", lambda *a, **k: (rows, feed["source"]))
+    monkeypatch.setattr(srv, "_get_subnets_hydrate", lambda *a, **k: (rows, "registry"))
+    monkeypatch.setattr(srv, "_market_context_with_weights", lambda subnets: {})
+    monkeypatch.setattr(srv, "_HOUR_PICK_CACHE", {"at": 0.0, "payload": None})
+    client = TestClient(srv.app)
+
+    def build_live_then_age():
+        first = client.get("/api/top-pick/hour")
+        assert first.status_code == 200
+        assert _longs(first.json()["picks"]), "precondition: live build must cache a LONG"
+        feed["source"] = "registry"
+        real = time.time
+        monkeypatch.setattr(time, "time", lambda: real() + srv._HOUR_PICK_TTL + 3600)
+
+    return client, build_live_then_age
+
+
+def test_hour_route_busy_branch_does_not_serve_expired_cached_long(hour_route):
+    client, build_live_then_age = hour_route
+    build_live_then_age()
+    assert srv._HOUR_PICK_LOCK.acquire(blocking=False)
+    try:
+        resp = client.get("/api/top-pick/hour")
+    finally:
+        srv._HOUR_PICK_LOCK.release()
+    assert resp.status_code == 200
+    picks = resp.json()["picks"]
+    assert isinstance(picks, list) and picks, "route must serve the HOLD fallback, not an empty list"
+    assert "action" in picks[0]
+    assert _longs(picks) == []
+
+
+def test_hour_route_timeout_branch_does_not_serve_expired_cached_long(hour_route, monkeypatch):
+    client, build_live_then_age = hour_route
+    build_live_then_age()
+
+    async def timed_out(fn, timeout_s, *, label, executor=None):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(srv, "_to_thread_timeout", timed_out)
+    resp = client.get("/api/top-pick/hour")
+    assert resp.status_code == 200
+    picks = resp.json()["picks"]
+    assert isinstance(picks, list) and picks, "route must serve the HOLD fallback, not an empty list"
+    assert "action" in picks[0]
+    assert _longs(picks) == []
+
+
+# ---- 3: rank-fill under a rank-1 HOLD --------------------------------------------------
+
+def test_rank_fill_adds_no_long_when_rank_one_is_hold(hour_model, monkeypatch):
+    rows = _good_rows()
+    control = srv._ordered_hour_picks(rows, {}, limit=3, feed_source=LIVE_SOURCE)
+    assert len(_longs(control)) == 3, "precondition: fill happens under a LONG rank 1"
+
+    hold = {
+        "subnet": {"netuid": 1, "name": "S1", "symbol": "S1"},
+        "score": 0.0,
+        "confidence": 0.0,
+        "action": "HOLD",
+        "hold_kind": "model",
+        "hold_reason": "confidence below gate",
+    }
+    monkeypatch.setattr(srv, "select_hourly_pick", lambda *a, **k: dict(hold))
+    picks = srv._ordered_hour_picks(rows, {}, limit=3, feed_source=LIVE_SOURCE)
+    assert str(picks[0]["action"]).upper() == "HOLD"
+    assert _longs(picks[1:]) == []
+
+
+# ---- 4: stale score-cache row ----------------------------------------------------------
+
+def test_rank_fill_does_not_publish_long_from_cached_row_after_price_collapse(hour_model):
+    from internal.council.hourly_pick import clear_hourly_pick_cache
+
+    warm = srv._ordered_hour_picks(_good_rows(), {}, limit=3, feed_source=LIVE_SOURCE)
+    assert len(_longs(warm)) == 3, "precondition: warm call fills ranks 2 and 3"
+
+    clear_hourly_pick_cache()
+    live = [_row(1, 12.0)] + [_row(n, 0.0, volume=0.0) for n in (2, 3, 4)]
+    picks = srv._ordered_hour_picks(live, {}, limit=3, feed_source=LIVE_SOURCE)
+    assert picks and picks[0]["netuid"] == 1, "rank 1 must still be served"
+    assert [p["netuid"] for p in picks][0] == 1
+    assert [p["netuid"] for p in _longs(picks) if p["netuid"] in (2, 3, 4)] == []
+
+
+# ---- 5: worker proxy degraded /api/daily-pick -----------------------------------------
+
+@pytest.fixture
+def worker_cache(monkeypatch):
+    import internal.worker_proxy as wp
+
+    monkeypatch.setattr(wp, "_LAST_GOOD_PAYLOADS", OrderedDict())
+    monkeypatch.setattr(wp, "_PAYLOAD_CACHE_SIZES", {})
+    return wp
+
+
+def _worker_payload(pick, date):
+    return {"status": "ok", "date": date, "action": "long", "pick": pick, "candidate": None}
+
+
+@pytest.mark.parametrize(
+    "pick,date",
+    [
+        pytest.param(valid_pick(), "2020-01-01", id="yesterday-long"),
+        pytest.param(
+            valid_pick(audit={"approved": False, "concerns": ["x"], "adjusted_confidence": 0.0}),
+            None,
+            id="unapproved-today-long",
+        ),
+    ],
+)
+def test_worker_proxy_degraded_daily_pick_never_serves_cached_ungated_long(worker_cache, pick, date):
+    worker_cache._store_payload_cache("/api/daily-pick", "", _worker_payload(pick, date or today()))
+    resp = worker_cache._proxy_degraded_response("/api/daily-pick")
+    assert resp is not None and resp.status_code == 200
+    body = json.loads(resp.body)
+    assert isinstance(body, dict) and "status" in body and "date" in body
+    assert not _is_long_action(body.get("action"))
+    assert not body.get("pick")
+
+
+# ---- 6: board fallback over a local HOLD ----------------------------------------------
+
+def test_board_fallback_does_not_resurrect_worker_long_over_local_hold(worker_cache, tmp_path, monkeypatch):
+    install_daily_picks(tmp_path, monkeypatch, [hold_row()])
+    worker_cache._store_payload_cache("/api/daily-pick", "", _worker_payload(valid_pick(), today()))
+    board = srv._today_daily_pick_for_board()
+    assert board is not None, "board must serve the local HOLD row"
+    assert "status" in board and board.get("date") == today()
+    assert not _is_long_action((board or {}).get("action"))
+    assert not (board or {}).get("pick")
+
+
+# ---- 7: malformed numeric feed field --------------------------------------------------
+
+def test_rank_fill_malformed_price_change_never_yields_long(hour_model):
+    rows = [_row(1, 12.0), _row(2, 12.0, price_change_24h="N/A"), _row(3, 12.0), _row(4, 12.0)]
+    picks = srv._ordered_hour_picks(rows, {}, limit=3, feed_source=LIVE_SOURCE)
+    by_netuid = {p["netuid"]: p for p in picks}
+    assert 1 in by_netuid and 3 in by_netuid, "precondition: fill ran past the malformed row"
+    bad = by_netuid.get(2)
+    assert bad is None or not _is_long_action(bad["action"])
+
+
+# ---- 8: letter readers ----------------------------------------------------------------
+
+def _unapproved_today_long():
+    return published_row(
+        valid_pick(
+            audit={"approved": False, "concerns": ["x"], "adjusted_confidence": 0.0},
+            final_confidence=0.9,
+            confidence=0.9,
+        )
+    )
+
+
+def test_brain_letter_does_not_present_unapproved_today_long(tmp_path, monkeypatch):
+    from internal.letter.brain_letter import _today_pick_block
+
+    install_daily_picks(tmp_path, monkeypatch, [_unapproved_today_long()])
+    block = _today_pick_block()
+    assert block is not None and {"action", "published", "date"} <= set(block)
+    assert not _is_long_action(block.get("action"))
+    assert block.get("published") is False
+
+
+def test_weekly_letter_does_not_present_unapproved_today_long(tmp_path, monkeypatch):
+    from internal.letter.generator import build_weekly_letter
+
+    path = install_daily_picks(tmp_path, monkeypatch, [_unapproved_today_long()])
+    top = build_weekly_letter(daily_picks_path=str(path))["top_pick"]
+    assert top is not None and {"action", "available"} <= set(top)
+    assert not _is_long_action(top.get("action"))
+    assert not top.get("available")
+
+
+# ---- 9: conviction alerts -------------------------------------------------------------
+
+@pytest.fixture
+def conviction(tmp_path, monkeypatch):
+    from internal.conviction_alerts.evaluate import run_conviction_evaluation
+    from internal.signals.alerts import AlertEngine
+
+    alerts = tmp_path / "alerts.json"
+    subs = tmp_path / "subs.json"
+    alerts.write_text(json.dumps({"alerts": []}), encoding="utf-8")
+    subs.write_text(json.dumps({"webhooks": []}), encoding="utf-8")
+    monkeypatch.setenv("ALERTS_PATH", str(alerts))
+    monkeypatch.setenv("ALERT_SUBSCRIPTIONS_PATH", str(subs))
+    monkeypatch.setenv("CONVICTION_ALERTS_ENABLED", "on")
+    monkeypatch.setenv("CONVICTION_ALERT_MIN", "70")
+    monkeypatch.setenv("PREDICTIONS_PATH", str(tmp_path / "no_predictions.json"))
+    monkeypatch.setenv("SOUL_MAP_PATH", str(tmp_path / "no_soul_map.json"))
+    engine = AlertEngine(alerts_path=str(alerts), subscriptions_path=str(subs))
+
+    def run(rows):
+        install_daily_picks(tmp_path, monkeypatch, rows)
+        return run_conviction_evaluation(engine)
+
+    return run
+
+
+def test_conviction_alert_skips_stored_long_that_fails_todays_gate(conviction):
+    bad = valid_pick(
+        audit={"approved": False, "concerns": ["x"], "adjusted_confidence": 0.0},
+        final_confidence=0.95,
+        confidence=0.95,
+    )
+    result = conviction([published_row(bad)])
+    assert isinstance(result, dict), "evaluation must return normally"
+    assert result["created_count"] == 0
+    assert result["candidates"] == 0
+
+
+# ---- 10: model HOLD regeneration (deferred) -------------------------------------------
+
+@pytest.mark.xfail(strict=True, reason="deferred, #1729 follow-up")
+def test_model_hold_with_candidate_is_not_regenerated_on_non_force_call(tmp_path, monkeypatch):
+    import internal.council.daily_pick_engine as engine
+
+    candidate = valid_pick(final_confidence=0.30, confidence=0.30)
+    row = hold_row(candidate=candidate, hold_kind="model")
+    install_daily_picks(tmp_path, monkeypatch, [row])
+    calls = stub_daily_engine(monkeypatch, valid_pick(final_confidence=0.9, confidence=0.9))
+    out = engine.get_or_create_today_pick(SUBNETS, {}, feed_source=LIVE_SOURCE)
+    assert calls["select"] == []
+    assert str(out["action"]).upper() == "HOLD"
