@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import html
+import logging
 import re
 from typing import Any, Dict, List, Optional
 
 from internal.analytics.backtest import evaluate_judges, run_backtest
 from internal.analytics.market_drivers import build_subnet_driver_card
 from internal.judges.subnet_judges import score_subnet
+
+logger = logging.getLogger(__name__)
 
 
 def markdown_subset_html(md: str) -> str:
@@ -103,9 +106,12 @@ def build_subnet_report(netuid: int) -> Dict[str, Any]:
 
     name = subnet.get("name") or f"SN{netuid}"
     try:
-        judges = score_subnet(netuid, subnet, use_chain=False)
-    except Exception:
+        judges = score_subnet(netuid, subnet)
+    except Exception as exc:
+        logger.warning("score_subnet failed for SN%s: %s", netuid, exc)
         judges = {}
+    # The consensus verdict is un-gated; keep it off every public report surface.
+    judges = {lane: block for lane, block in judges.items() if lane != "consensus"}
 
     history = _subnet_history(netuid)
     drivers = build_subnet_driver_card(subnet)
@@ -147,7 +153,7 @@ def build_subnet_report(netuid: int) -> Dict[str, Any]:
             "## Judge scores",
         ]
     )
-    for lane in ("oracle", "echo", "pulse", "consensus"):
+    for lane in ("oracle", "echo", "pulse"):
         block = judges.get(lane) if isinstance(judges, dict) else None
         if isinstance(block, dict):
             lines.append(
