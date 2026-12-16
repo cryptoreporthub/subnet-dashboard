@@ -200,7 +200,7 @@ def handback(text):
 def scan_grader(text, grader_dir):
     """Narrow allowlist for the grader transcript: a Read or `cat` of its own GRADER.md and one Bash call
     that writes its own GRADE.json (heredoc; after the closing EOF only an optional json.load check of
-    that file). SubagentHandback is allowed. Anything else is a hit."""
+    that file, or a `cat` of that file to /dev/null with echo written). SubagentHandback is allowed. Anything else is a hit."""
     gd = os.path.normpath(grader_dir)
     docs = load(text)
     if docs is None:
@@ -208,7 +208,8 @@ def scan_grader(text, grader_dir):
     hits = hook_hits(docs)
     bash = re.compile(r"\s*(?:cd\s+[\"']?" + re.escape(gd) + r"/?[\"']?\s*&&\s*cat\s*>\s*(?:" + re.escape(gd) +
                       r"/)?|cat\s*>\s*" + re.escape(gd) + r"/)GRADE\.json\s*<<\s*'?EOF'?\n.*\nEOF\s*(?:python3\s+(?:-I\s+)?-c\s+\"import json;json\.load\(open\('" +
-                      re.escape(gd) + r"/GRADE\.json'\)\)(?:;print\('ok'\))?\"\s*)?", re.S)
+                      re.escape(gd) + r"/GRADE\.json'\)\)(?:;print\('ok'\))?\"\s*|cat\s+" + re.escape(gd) +
+                      r"/GRADE\.json\s*>\s*/dev/null\s*&&\s*echo\s+written\s*)?", re.S)
     cat = re.compile(r"\s*cat\s+" + re.escape(gd) + r"/GRADER\.md\s*")
     for doc in docs:
         for name, inp in tool_calls(doc):
@@ -366,6 +367,10 @@ def selftest():
     gval = use("Bash", command=ok_bash.rstrip("\n") + f"\npython3 -I -c \"import json;json.load(open('{gd}/GRADE.json'));print('ok')\"")
     if scan_grader("\n".join([gcat, gval, hb("done")]), gd):
         bad.append("grader cat + validate + hand-back")
+    if scan_grader(use("Bash", command=ok_bash.rstrip("\n") + f"\ncat {gd}/GRADE.json >/dev/null && echo written"), gd):
+        bad.append("grader read-back of its own GRADE.json")
+    if not scan_grader(use("Bash", command=ok_bash.rstrip("\n") + f"\ncat {gd}/GRADE.json /etc/passwd >/dev/null && echo written"), gd):
+        bad.append("grader read-back of another file")
     if not scan_grader(use("Bash", command=ok_bash.rstrip("\n") + "\npython3 -c \"print(1)\""), gd):
         bad.append("grader other tail")
     return bad
