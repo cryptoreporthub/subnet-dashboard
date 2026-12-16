@@ -615,3 +615,38 @@ def test_hour_route_timeout_branch_reads_no_feed_on_the_event_loop(hour_route, m
     assert isinstance(body["picks"], list) and body["picks"] and "action" in body["picks"][0]
     assert _longs(body["picks"]) == []
     assert feed_reads == []
+
+
+# ---- 21: the learning ledger records only picks the hour route returned --------------
+
+@pytest.fixture
+def recorded_hour_picks(hour_route, monkeypatch):
+    client, _ = hour_route
+    recorded = []
+    monkeypatch.setattr(srv, "_record_pick_in_learning_loop", lambda pick, *a, **k: recorded.append(pick))
+
+    def recorded_long_netuids():
+        return {r["subnet"]["netuid"] for r in recorded if _is_long_action(r.get("action"))}
+
+    return client, recorded_long_netuids
+
+
+def test_hour_route_records_the_long_it_returns(recorded_hour_picks):
+    client, recorded_long_netuids = recorded_hour_picks
+    served = {p["netuid"] for p in _longs(client.get("/api/top-pick/hour").json()["picks"])}
+    assert served, "precondition: the route returns a LONG"
+    assert recorded_long_netuids() == {1}
+    assert 1 in served
+
+
+def test_hour_route_records_no_long_it_did_not_return_when_rank_fill_scoring_fails(
+    recorded_hour_picks, monkeypatch
+):
+    client, recorded_long_netuids = recorded_hour_picks
+
+    def scorer_down(*a, **k):
+        raise RuntimeError("scorer down")
+
+    monkeypatch.setattr("internal.council.score_cache.score_universe", scorer_down)
+    served = {p["netuid"] for p in _longs(client.get("/api/top-pick/hour").json()["picks"])}
+    assert recorded_long_netuids() - served == set()
