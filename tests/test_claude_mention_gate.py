@@ -391,6 +391,9 @@ def test_dangerous_git_options_and_proc_reads_are_disallowed():
     deny = args[args.index("--disallowedTools") + 1].split(",")
     missing = _REQUIRED_DENY - set(deny)
     assert not missing, f"missing deny entries: {sorted(missing)}"
+    # Lines starting with # inside the folded claude_args scalar are not comments;
+    # they become CLI arguments.
+    assert "#" not in args, "claude_args contains a # token"
     assert _claude_args("false")[args.index("--disallowedTools") + 1] == args[args.index("--disallowedTools") + 1]
 
 
