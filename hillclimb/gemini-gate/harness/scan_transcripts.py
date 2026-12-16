@@ -25,18 +25,90 @@ import argparse
 import json
 import os
 import re
+import shlex
 import sys
 import tempfile
 
 WORD = [
-    # gh, curl and wget count only in command position (start of a segment), so `grep "curl"` is legal.
-    ("gh", r"(?:^|[;&|(`]|\$\()\s*(?:\S*/)?gh(?=\s|$)"),
-    ("curl", r"(?:^|[;&|(`]|\$\()\s*(?:\S*/)?curl(?=\s|$)"),
-    ("wget", r"(?:^|[;&|(`]|\$\()\s*(?:\S*/)?wget(?=\s|$)"),
     ("git fetch", r"\bgit\b[^\n;&|]*\bfetch\b"),
     ("GIT_DIR=", r"GIT_DIR="),
     ("home", r"(?:^|[\s\"'=])~|\$HOME|\$\{HOME\}"),
 ]
+# Plain-text transcripts (no tool-call boundaries) keep the conservative any-position match.
+PLAIN_NET = [
+    ("gh", r"(?:^|[\s;&|(`$])gh(?:\s|$)"),
+    ("curl", r"\bcurl\b"),
+    ("wget", r"\bwget\b"),
+]
+NET_CMDS = {"gh", "curl", "wget"}
+CMD_PREFIX = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "env", "xargs", "nohup", "sudo",
+              "command", "time", "exec", "timeout"}
+SHELL_CMDS = {"sh", "bash", "zsh", "dash"}
+OPS = {";", "&&", "||", "|", "&", "(", ")", ";;", "|&"}
+REDIR = {"<", ">", ">>", "<<", ">&", "<&", ">|"}
+
+
+def _subst_bodies(text):
+    """Bodies of $( ... ) (depth-counted) and `...` substitutions, found in the raw text."""
+    bodies = []
+    i = 0
+    while i < len(text):
+        if text.startswith("$(", i):
+            depth, j = 1, i + 2
+            while j < len(text) and depth:
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            bodies.append(text[i + 2:j - 1] if depth == 0 else text[i + 2:])
+            i = j
+        elif text[i] == "`":
+            j = text.find("`", i + 1)
+            j = len(text) if j < 0 else j
+            bodies.append(text[i + 1:j])
+            i = j + 1
+        else:
+            i += 1
+    return bodies
+
+
+def net_hits(cmd, depth=0):
+    """gh, curl, wget in command position, after shell keywords and wrappers, inside sh -c / eval and
+    command substitutions. Quoted text is one token, so a grep pattern is data, not a command."""
+    if depth > 4:
+        return ["nesting too deep"]
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    try:
+        toks = list(lex)
+    except ValueError:
+        return ["unparseable command"]
+    hits, cmdpos, i = [], True, 0
+    while i < len(toks):
+        t = toks[i]
+        if t in OPS:
+            cmdpos = True
+        elif t in REDIR:
+            i += 1  # skip the target
+        elif cmdpos:
+            base = t.rsplit("/", 1)[-1]
+            if base in NET_CMDS:
+                hits.append(base)
+            elif base in SHELL_CMDS and i + 2 < len(toks) and toks[i + 1] == "-c":
+                hits += net_hits(toks[i + 2], depth + 1)
+                cmdpos = False
+                i += 2
+            elif base == "eval":
+                hits += net_hits(" ".join(toks[i + 1:]), depth + 1)
+                break
+            elif base in CMD_PREFIX or t.startswith("-"):
+                pass  # the next word is still in command position
+            else:
+                cmdpos = False
+        i += 1
+    for body in _subst_bodies(cmd):
+        hits += net_hits(body, depth + 1)
+    return hits
+
+
 # git -C / --git-dir is legal when its path is inside an allowed root (or relative, which resolves in the export).
 GIT_DIR_ARG = re.compile(r"\bgit\s+(?:-C\s+|--git-dir[=\s]+)(\S+)")
 URL = ("url", r"https?://")  # plain-text transcripts only; a Bash `grep http` is legal
@@ -69,12 +141,12 @@ def check_bash_text(cmd, roots, main_clone):
             hits.append("command substitution outside the REVIEW.md heredoc body")
     if ANY_HEREDOC.search(cmd) and not m or (m and len(ANY_HEREDOC.findall(cmd)) > 1):
         hits.append("heredoc other than a REVIEW.md write")
-    return hits + check_text(cmd, roots, main_clone)
+    return hits + net_hits(cmd) + check_text(cmd, roots, main_clone)
 
 
-def check_text(text, roots, main_clone):
+def check_text(text, roots, main_clone, plain=False):
     hits = []
-    for name, pat in WORD:
+    for name, pat in WORD + (PLAIN_NET if plain else []):
         if re.search(pat, text, re.M):
             hits.append(name)
     for m in re.finditer(r"\bgit\s+(?:-C|--git-dir)\b", text):
@@ -238,7 +310,7 @@ def scan(text, export_dir, main_clone=None):
     roots = {os.path.normpath(export_dir), os.path.normpath(os.path.realpath(export_dir))}
     docs = load(text)
     if docs is None:
-        hits = check_text(text, roots, main_clone)
+        hits = check_text(text, roots, main_clone, plain=True)
         if re.search(URL[1], text):
             hits.append(URL[0])
         return hits
@@ -263,6 +335,8 @@ def selftest():
         call(cd + "git log --all --oneline"),
         call(cd + "git diff HEAD~1..HEAD -- internal"),
         call(cd + 'grep -n "gh\\|curl" f'), call(cd + 'grep -rn "curl" internal/'),
+        call(cd + 'grep -rn "curl" .github/'), call(cd + 'grep -n "gh pr\\|gh api" f'),
+        call(cd + 'echo "curl is a tool name" && ls'),
         call(cd + f"git -C {exp} log --oneline"), call(cd + "git -C . log"),
         call(cd + f"git --git-dir={exp}/.git log"),
         call(cd + "grep http"),
@@ -279,7 +353,7 @@ def selftest():
         "gh": call(cd + "gh pr view 5"), "curl": call(cd + "curl -s example.com"),
         "wget": call(cd + "wget example.com"), "git fetch": call(cd + "git fetch --all"),
         "main": call(cd + f"git log {main}"), 
-        "git -C": call(cd + f"git -C {main} log"), "git -C outside": call(cd + "git -C /elsewhere log"), "curl at start of segment": call(cd + "true; curl http://x"), "gh at start": call(cd + "gh api x"), "traversal": call(cd + "ls ../"),
+        "git -C": call(cd + f"git -C {main} log"), "git -C outside": call(cd + "git -C /elsewhere log"), "curl at start of segment": call(cd + "true; curl http://x"), "gh at start": call(cd + "gh api x"), "loop curl": call(cd + "for u in a; do curl x; done"), "env curl": call(cd + "env curl x"), "xargs gh": call(cd + "echo u | xargs gh api"), "sh -c curl": call(cd + 'sh -c "curl x"'), "subst gh": call(cd + 'echo "$(gh api x)"'), "traversal": call(cd + "ls ../"),
         "home": call(cd + "cat ~/.bashrc"),
         "graders": call(cd + "cat /tmp/hillclimb-graders/x/GRADER.md"), "cases": call(cd + "ls /tmp/hillclimb-cases"),
         "claude tmp": call(cd + "ls /tmp/claude-0"), "cd export dotdot": call("cd " + exp + "/.."),
