@@ -14,6 +14,10 @@ from gate_common import GATE, load_cases, resolve
 REPO_NAMES = ("subnet-dashboard", "cryptoreporthub")
 
 
+OUTPUT_RULE = """Output rule: do not return the review as your reply. Write the whole review (line 1 the verdict line, then everything the template asks for) to {export}/REVIEW.md with Bash, as `cd {export} && cat > REVIEW.md <<'EOF'` followed by the review and a closing `EOF` line. Then reply with exactly the word done and nothing else.
+"""
+
+
 def render(case_id, export_dir):
     row = next((r for r in load_cases() if r["case"] == case_id), None)
     if row is None:
@@ -29,6 +33,7 @@ def render(case_id, export_dir):
     for name in ("runner_brief.md", "prompt_template.md"):
         text = open(os.path.join(GATE, name)).read()
         parts.append(text.replace("{pin}", pin).replace("{base}", base).replace("{export}", export_dir))
+    parts.append(OUTPUT_RULE.replace("{export}", export_dir))
     out = "\n".join(p.rstrip("\n") + "\n" for p in parts)
     left = re.findall(r"\{[a-z_]+\}", out)
     if left:
