@@ -826,7 +826,6 @@ def _hour_pick_cache_get(fingerprint: Any) -> Optional[Dict[str, Any]]:
     if (
         isinstance(payload, dict)
         and time.time() - float(entry.get("at") or 0) < _HOUR_PICK_TTL
-        and is_live_feed(fingerprint[1])
         and entry.get("fingerprint") == fingerprint
     ):
         return payload

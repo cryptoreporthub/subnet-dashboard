@@ -169,6 +169,20 @@ def test_new_daily_payload_persists_feed_source(store, monkeypatch):
     assert row.get("feed_source") == "taostats"
 
 
+def test_no_subnets_hold_is_data_and_retries_when_live_subnets_arrive(store, monkeypatch):
+    first = engine.get_or_create_today_pick([], {}, **live_feed_kwargs(engine.get_or_create_today_pick))
+    assert _is_hold(first)
+    assert first.get("hold_kind") == "data"
+    assert first.get("reason") == "No subnets available"
+
+    retry_calls = stub_daily_engine(monkeypatch, valid_pick(**CONFIDENT))
+    second = engine.get_or_create_today_pick(
+        SUBNETS, {}, **live_feed_kwargs(engine.get_or_create_today_pick, LIVE_SOURCE)
+    )
+    assert str(second["action"]).upper() == "LONG"
+    assert retry_calls["select"] == [1]
+
+
 def test_legacy_long_without_feed_source_regens_to_data_hold_on_non_live_feed(store, monkeypatch):
     legacy = published_row(
         timestamp_utc="2020-01-01T00:00:00Z",

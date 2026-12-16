@@ -423,6 +423,7 @@ def get_or_create_today_pick(
             "rotation_summary": get_rotation_summary(subnets),
             "market_context": market_context,
             "feed_source": normalized_source,
+            "hold_kind": "data",
             "build_started_at": started,
         }
         records = _upsert_today(records, payload)
@@ -532,6 +533,10 @@ def get_today_pick_readonly() -> Dict[str, Any]:
     """
     row = _find_today(_load())
     if row is not None and _row_is_servable(row):
+        if str(row.get("action", "")).upper() == "HOLD":
+            out = dict(row)
+            out["pick"] = None
+            return out
         return row
     blockers = _row_blockers(row) if row is not None else []
     return {

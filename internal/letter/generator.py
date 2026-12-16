@@ -84,7 +84,7 @@ def _top_pick_block(picks: List[Dict[str, Any]]) -> Dict[str, Any]:
     action = latest.get("action")
     if isinstance(pick, dict) and pick.get("action"):
         action = action or pick.get("action")
-    published = _action_is_published(latest.get("action"))
+    published = isinstance(pick, dict) and _action_is_published(latest.get("action"))
     return {
         "available": published,
         "summary": f"SN{netuid} {name}" if netuid is not None else str(name),

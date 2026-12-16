@@ -254,6 +254,7 @@ def test_get_today_pick_readonly_keeps_hold_kind_when_row_has_pick_without_live_
     assert out.get("hold_kind") == "model"
     assert out.get("reason") == "low confidence"
     assert out.get("persisted") is not False
+    assert out.get("pick") is None
     assert path.read_bytes() == before
 
 

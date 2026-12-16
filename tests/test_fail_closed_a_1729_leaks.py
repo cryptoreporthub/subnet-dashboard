@@ -112,6 +112,26 @@ def hour_route(hour_model, monkeypatch):
     return client, build_live_then_age
 
 
+def test_hour_pick_cache_hits_non_live_when_fingerprint_matches():
+    cached = {"picks": [{"netuid": 3, "action": "HOLD"}]}
+    fp = ("fp-degraded", "registry")
+    srv._hour_pick_cache_put(cached, fp)
+    assert srv._hour_pick_cache_get(fp) is cached
+
+
+def test_weekly_letter_long_without_stored_pick_not_available(tmp_path, monkeypatch):
+    from internal.letter.generator import build_weekly_letter
+
+    row = hold_row()
+    row["action"] = "long"
+    row["pick"] = None
+    row["candidate"] = valid_pick()
+    path = install_daily_picks(tmp_path, monkeypatch, [row])
+    top = build_weekly_letter(daily_picks_path=str(path))["top_pick"]
+    assert not top.get("available")
+    assert top.get("held")
+
+
 def test_hour_pick_cache_does_not_pair_split_payload_and_fingerprint():
     srv._HOUR_PICK_CACHE.clear()
     srv._HOUR_PICK_CACHE.update(

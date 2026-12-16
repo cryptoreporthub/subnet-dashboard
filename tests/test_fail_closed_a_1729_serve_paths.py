@@ -59,6 +59,11 @@ def top_pick_day(tmp_path, monkeypatch):
     return get
 
 
+def test_top_pick_day_never_serves_hold_leftover_pick_as_long(top_pick_day):
+    picks = top_pick_day([hold_row(pick=valid_pick())])
+    assert not [p for p in picks if is_long(p)]
+
+
 def test_top_pick_day_never_serves_hold_candidate_as_long(top_pick_day):
     candidate = valid_pick(final_confidence=0.30, confidence=0.30, action="long")
     picks = top_pick_day([hold_row(candidate=candidate)])

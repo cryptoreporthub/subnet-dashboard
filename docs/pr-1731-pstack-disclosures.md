@@ -1,5 +1,13 @@
 # PR #1731 pstack disclosures
 
+## Combined fix round 3 (board on 48933b70)
+
+Replit HIGH + related readers: `get_today_pick_readonly` strips nested `pick` on stored HOLD (file unchanged). Replit/Ditto MEDIUM: no-subnets HOLD writes `hold_kind: data`. Ditto hour-cache Medium: `_hour_pick_cache_get` matches fingerprint + TTL without live-feed-only gate. Ditto generator `:87`: `published` requires dict `pick` and LONG/BUY.
+
+Deferred per GO: Ditto HIGH `feed.py` empty degraded snapshot; all other Ditto nits.
+
+Pre-push: pstack self-review subagent `cursor-grok-4.6-medium` APPROVE (`internal/1731-fix-round-3-pstack-prepush.md`). OCR CLI unset (`OCR_LLM` unset).
+
 ## Combined fix round 2 (board on 579e7203)
 
 Letter `available`/`held`/`published` keyed off row action LONG/BUY, not leftover pick presence. Hour cache stores one `entry` dict and swaps it once. `_today_daily_pick_for_board` still treats a local today row as authoritative (no revert of 1168); pin `test_board_keeps_local_unservable_today_long_over_worker_cache`. Rank-1 learning record runs before fill `score_universe`; fill scoring exceptions skip fill ranks and keep #1.
