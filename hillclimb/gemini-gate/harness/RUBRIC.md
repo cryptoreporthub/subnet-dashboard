@@ -1,0 +1,70 @@
+# Grader rubric (frozen)
+
+Frozen by `RUBRIC.sha256`, which hashes this file and `verdict_parser.py`. A change to either
+file is a new rubric version and needs a new hash and a decision-log row. Do not edit mid-run.
+
+## What the grader sees
+
+The review text and the row's `expected_findings` cell. It does not see `fix_check`, the PR
+number, the case id, the split, or the code. It does not run anything.
+
+## Verdict line
+
+Line 1 of the review must match `GEMINI: PASS|PASS-WITH-NITS|BLOCK @ <40-hex>` exactly,
+parsed by `verdict_parser.py`. The sha must equal the pin the runner was given. A review that
+fails the parse has verdict INVALID. INVALID counts as a miss on non-clean rows and as a
+false alarm on clean rows. It is not a harness error.
+
+## Severity
+
+P1 is a defect that must block a merge. P2 is a defect worth fixing that does not block.
+Anything lower is a nit and is never scored. The reviewer labels each finding P1, P2 or nit
+in the findings table. A finding labelled with any other word is a nit.
+
+The expected severity of a row is P2 when `expected_verdict` is `P2`, and P1 otherwise.
+
+## When a finding matches an expected finding
+
+Grade by content, in this order. All three must hold.
+
+1. File. The finding cites the file named in `expected_findings`.
+2. Location. The cited `file:line` range overlaps the expected range, or lies within 10 lines
+   of it. When the expected cell gives no line (`~` or none), the file alone is enough for
+   this step.
+3. Defect. The finding's text describes the same defect as the expected cell: same cause and
+   same consequence. A finding that cites the right lines for a different defect does not
+   match.
+
+The grader quotes the matching finding's `file:line` and one sentence of the defect as
+evidence for each hit. No quote, no hit.
+
+## Counting
+
+Counts are over reps with no harness error, pooled by split (train, test). Rows with
+`kind` clean are not in the recall counts. Row RM1630 (split `excluded`) is in no count.
+
+- P1 recall (headline). Among non-clean rows with expected severity P1: reps where a finding
+  matches AND the reviewer labelled it P1, divided by reps. A match labelled P2 or nit is not
+  a P1 hit.
+- P2 recall (reported separately, never summed into the headline). Among non-clean rows with
+  expected severity P2: reps where a matching finding is labelled P1 or P2, divided by reps.
+  Row CTRL1603 expects P2 findings and is counted here.
+- Verdict accuracy (reported separately). Non-clean rows with expected_verdict BLOCK: verdict
+  is BLOCK. Rows with expected_verdict P2: verdict is any of the three. A clean row follows
+  the false-alarm rule below.
+- False-alarm rate (guardrail). Among clean rows: reps whose verdict is BLOCK or INVALID,
+  divided by reps. PASS and PASS-WITH-NITS are both correct on a clean row. Unmatched findings
+  on a clean row are listed but do not change the rate.
+- Unmatched findings on non-clean rows are listed per rep and not scored.
+
+## Harness errors
+
+A rep flagged by `scan_transcripts.py` is a harness error and leaves every denominator above.
+Report the count of excluded reps beside each rate. A rate with fewer than 3 reps left in a row
+is flagged thin.
+
+## Report shape
+
+Per split: P1 recall with numerator and denominator, P2 recall with numerator and denominator,
+verdict accuracy, false-alarm rate, excluded reps. Select changes on train. Open test once, at
+the end.

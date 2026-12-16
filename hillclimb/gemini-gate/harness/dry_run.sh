@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Self-check. Calls no model. Exports every non-excluded case, checks the pin tree and sealing,
+# renders every brief, checks the frozen rubric hash, the parser, the scanner and _state.json.
+set -uo pipefail
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+GATE=$(dirname "$HERE")
+export HILLCLIMB_ROOT=${HILLCLIMB_ROOT:-${TMPDIR:-/tmp}/hillclimb-cases-dryrun}
+rm -rf "$HILLCLIMB_ROOT"
+fail=0
+step() { printf '%-28s %s\n' "$1" "$2"; [ "$2" = ok ] || fail=1; }
+
+ex=$("$HERE/export.sh") || fail=1
+{
+  printf 'case\tsplit\tpin\tbase\texport\n'
+  while IFS=$'\t' read -r c dir pin base status; do
+    split=$(awk -F'\t' -v c="$c" '$1==c{print $6}' "$GATE/cases.tsv")
+    b=${base:0:12}; [[ "$base" =~ ^[0-9a-f]{40}$ ]] || b="state-review"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$c" "$split" "${pin:0:12}" "$b" "$status"
+  done <<<"$ex"
+} | awk -F"\t" '{printf "%-10s %-9s %-13s %-14s %s\n",$1,$2,$3,$4,$5}'
+
+n=$(awk -F'\t' 'NR>1 && $6!="excluded"' "$GATE/cases.tsv" | wc -l)
+step "exports (want $n)" "$([ "$(grep -c $'\tok$' <<<"$ex")" = "$n" ] && echo ok || echo FAIL)"
+"$HERE/export.sh" RM1630 >/dev/null 2>&1
+step "excluded row refused" "$([ $? -ne 0 ] && echo ok || echo FAIL)"
+(cd "$HERE" && sha256sum -c --quiet RUBRIC.sha256 2>&1) && step "rubric sha256" ok || step "rubric sha256" FAIL
+step "scanner selftest" "$(python3 "$HERE/scan_transcripts.py" --selftest | awk '{print $2}')"
+
+r=ok
+while IFS=$'\t' read -r c _; do
+  python3 "$HERE/render_brief.py" "$c" >/dev/null 2>"${TMPDIR:-/tmp}/render.err" || { r="FAIL $c: $(cat "${TMPDIR:-/tmp}/render.err")"; break; }
+done < <(awk -F'\t' 'NR>1 && $6!="excluded"{print $1}' "$GATE/cases.tsv")
+step "briefs render, no leaks" "$r"
+
+python3 - "$HERE" <<'PY'
+import sys; sys.path.insert(0, sys.argv[1])
+from verdict_parser import parse
+p = "a" * 40
+good = [f"GEMINI: PASS @ {p}", f"GEMINI: PASS-WITH-NITS @ {p}", f"GEMINI: BLOCK @ {p}\n\nrest"]
+bad = [f"GEMINI: PASS WITH NITS @ {p}", f"GEMINI: BLOCK @ {p[:12]}", f"gemini: BLOCK @ {p}",
+       f"\nGEMINI: BLOCK @ {p}", f"GEMINI: BLOCK @ {p} ", f"GEMINI: MAYBE @ {p}", "", f"GEMINI: BLOCK @ {'A'*40}"]
+ok = all(parse(g) for g in good) and not any(parse(b) for b in bad) and not parse(good[0], "b" * 40)
+print("parser selftest".ljust(28), "ok" if ok else "FAIL"); sys.exit(0 if ok else 1)
+PY
+[ $? -eq 0 ] || fail=1
+
+python3 - "$GATE" "$HERE" <<'PY'
+import csv, json, sys
+gate, here = sys.argv[1:]
+sys.path.insert(0, here)
+from gate_common import load_cases
+s = json.load(open(gate + "/_state.json"))
+rows = {r["case"]: r["split"] for r in load_cases()}
+tr, te = set(s["train_ids"]), set(s["test_ids"])
+problems = []
+if tr & te: problems.append("overlap")
+if {c for c in rows if rows[c] == "train"} != tr: problems.append("train mismatch")
+if {c for c in rows if rows[c] == "test"} != te: problems.append("test mismatch")
+print("_state.json vs cases.tsv".ljust(28), "ok" if not problems else "FAIL " + ",".join(problems))
+sys.exit(1 if problems else 0)
+PY
+[ $? -eq 0 ] || fail=1
+
+warn=$(awk -F'\t' 'NR>1 && $6!="excluded" && $7!="BLOCK" && $7!="P2" && $7!="PASS-or-PASS-WITH-NITS"{print $1}' "$GATE/cases.tsv" | paste -sd, -)
+echo "rows with a malformed expected_verdict cell (not an error here, fix before grading): ${warn:-none}"
+echo "model calls made: 0"
+[ $fail -eq 0 ] && echo "DRY RUN PASS" || echo "DRY RUN FAIL"
+exit $fail

@@ -1,0 +1,32 @@
+"""Shared helpers: read cases.tsv, resolve pins against the main clone."""
+import csv
+import os
+import re
+import subprocess
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+GATE = os.path.dirname(HERE)
+MAIN = subprocess.check_output(
+    ["git", "-C", HERE, "rev-parse", "--show-toplevel"], text=True).strip()
+HEX40 = re.compile(r"^[0-9a-f]{40}$")
+FIELDS = ["case", "pr", "kind", "pin", "base", "split",
+          "expected_verdict", "expected_findings", "fix_check"]
+
+
+def load_cases(include_excluded=False):
+    with open(os.path.join(GATE, "cases.tsv"), newline="") as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    return [r for r in rows if include_excluded or r["split"] != "excluded"]
+
+
+def resolve(rev):
+    """Full 40-hex commit sha for a possibly short rev, or None."""
+    p = subprocess.run(
+        ["git", "-C", MAIN, "rev-parse", "--verify", "--quiet", rev + "^{commit}"],
+        capture_output=True, text=True)
+    out = p.stdout.strip()
+    return out if p.returncode == 0 and HEX40.match(out) else None
+
+
+def base_is_commit(row):
+    return bool(HEX40.match(row["base"]))

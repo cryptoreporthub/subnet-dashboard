@@ -13,3 +13,7 @@ ts	phase	decision	why	evidence	result
 2026-12-16T08:31:00Z	seeded	left the seeded base column as a text note, not a 40-hex sha	no base commit exists for a state review	cases.tsv SEED* rows	schema exception, flagged
 2026-12-16T08:31:00Z	budget	corrected call counts: one run is 42 calls, baseline 126, each round 126, five no-gain rounds 756	a run is one pass over the 21 scored rows, with reps counted once	_state.json calls fields	no run yet; asks before each run
 2026-12-16T08:31:00Z	harness	handed harness build to a foreground pstack-worker; runs and grading stay on Haiku	build is non-basic work, and the user asked for Haiku-only runs	pending worker report	open
+2026-12-16T08:36:20Z	start	harness builder run; prior rows 2026-12-16T08:31:00Z not written by this run	appending to an existing log	claude session_015j9k44Xvt1X3RBbh4vTCUM harness builder	open
+2026-12-16T08:36:20Z	harness	export per case into an opaque directory name, not the case id	the runner's cwd would otherwise show the case id	hillclimb/gemini-gate/harness/export.sh	dry run: 27 of 27 exports ok
+2026-12-16T08:36:20Z	harness	froze RUBRIC.md and verdict_parser.py under one sha256	grader and parser must not drift mid-run	hillclimb/gemini-gate/harness/RUBRIC.sha256	sha256sum -c ok
+2026-12-16T08:36:20Z	harness	found RM1680b and CTRL1603 rows have a missing expected_verdict cell, left cases.tsv unedited	the cells are shifted left by one; the fix is a data call	hillclimb/gemini-gate/cases.tsv rows RM1680b, CTRL1603	open, flagged by dry_run.sh

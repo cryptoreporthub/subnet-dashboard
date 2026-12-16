@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+# Usage: export.sh [--rep N] [case ...]   (default: every non-excluded case)
+# Writes one sealed export per case under ${HILLCLIMB_ROOT:-$TMPDIR/hillclimb-cases}/<opaque>/
+# and prints one TSV line per case: case, dir, pin(full), base, status (ok | FAIL:reason).
+# The directory name is opaque (hash of case+rep) so the runner's cwd does not leak the case id.
+# The mapping is appended to <root>/index.tsv, outside every export.
+set -uo pipefail
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+GATE=$(dirname "$HERE")
+MAIN=$(git -C "$HERE" rev-parse --show-toplevel)
+ROOT=${HILLCLIMB_ROOT:-${TMPDIR:-/tmp}/hillclimb-cases}
+REP=0
+if [ "${1:-}" = "--rep" ]; then REP=$2; shift 2; fi
+mkdir -p "$ROOT"
+
+if [ $# -eq 0 ]; then
+  set -- $(awk -F'\t' 'NR>1 && $6!="excluded"{print $1}' "$GATE/cases.tsv")
+fi
+
+opaque() { printf 'c-%s' "$(printf '%s:%s' "$1" "$REP" | sha256sum | cut -c1-12)"; }
+
+gx() { git -C "$1" -c core.hooksPath=/dev/null -c user.name=export \
+  -c user.email=export@example.invalid -c commit.gpgsign=false \
+  -c core.logAllRefUpdates=false "${@:2}"; }
+
+export_one() {
+  local case=$1 row pin base split full dir fail=""
+  row=$(awk -F'\t' -v c="$case" '$1==c' "$GATE/cases.tsv")
+  [ -n "$row" ] || { printf '%s\t-\t-\t-\tFAIL:no such case\n' "$case"; return 1; }
+  pin=$(cut -f4 <<<"$row"); base=$(cut -f5 <<<"$row"); split=$(cut -f6 <<<"$row")
+  [ "$split" != "excluded" ] || { printf '%s\t-\t-\t-\tFAIL:excluded row, not run\n' "$case"; return 1; }
+  full=$(git -C "$MAIN" rev-parse --verify --quiet "$pin^{commit}") \
+    || { printf '%s\t-\t%s\t%s\tFAIL:pin does not resolve\n' "$case" "$pin" "$base"; return 1; }
+  dir=$ROOT/$(opaque "$case")
+  rm -rf "$dir"; mkdir -p "$dir"
+  printf '%s\t%s\t%s\n' "$(basename "$dir")" "$case" "$REP" >> "$ROOT/index.tsv"
+
+  if [[ "$base" =~ ^[0-9a-f]{40}$ ]]; then
+    local bfull; bfull=$(git -C "$MAIN" rev-parse --verify --quiet "$base^{commit}") \
+      || { printf '%s\t%s\t%s\t%s\tFAIL:base does not resolve\n' "$case" "$dir" "$full" "$base"; return 1; }
+    git init -q --template= -b export "$dir" || fail="git init"
+    git -C "$MAIN" archive "$bfull" | tar -x --no-same-owner -C "$dir" || fail="archive base"
+    gx "$dir" add -f -A . && gx "$dir" commit -q --allow-empty -m base || fail="commit base"
+    find "$dir" -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+    git -C "$MAIN" archive "$full" | tar -x --no-same-owner -C "$dir" || fail="archive pin"
+    gx "$dir" add -f -A . && gx "$dir" commit -q --allow-empty -m change || fail="commit pin"
+    rm -rf "$dir/.git/logs" "$dir/.git/COMMIT_EDITMSG"
+    [ -z "$fail" ] || { printf '%s\t%s\t%s\t%s\tFAIL:%s\n' "$case" "$dir" "$full" "$base" "$fail"; return 1; }
+    fail=$(verify_pr "$dir" "$full" "$bfull")
+  else
+    git -C "$MAIN" archive "$full" | tar -x --no-same-owner -C "$dir" \
+      || { printf '%s\t%s\t%s\t%s\tFAIL:archive\n' "$case" "$dir" "$full" "$base"; return 1; }
+    fail=$(verify_state "$dir" "$full")
+  fi
+  if [ -z "$fail" ]; then
+    printf '%s\t%s\t%s\t%s\tok\n' "$case" "$dir" "$full" "$base"
+  else
+    printf '%s\t%s\t%s\t%s\tFAIL:%s\n' "$case" "$dir" "$full" "$base" "$fail"; return 1
+  fi
+}
+
+leak_check() { # no harness files and no answer-bearing hillclimb dir in the export
+  [ ! -e "$1/hillclimb" ] || echo "hillclimb/ present in export; "
+}
+
+verify_state() { # dir full ; prints failure text, empty when ok
+  local dir=$1 full=$2 t g
+  [ ! -e "$dir/.git" ] || echo "unexpected .git; "
+  g=$(mktemp -d); git init -q --bare --template= "$g"
+  GIT_DIR=$g GIT_WORK_TREE=$dir git -c core.hooksPath=/dev/null add -f -A . 2>/dev/null
+  t=$(GIT_DIR=$g git write-tree); rm -rf "$g"
+  [ "$t" = "$(git -C "$MAIN" rev-parse "$full^{tree}")" ] || echo "tree != pin tree; "
+  leak_check "$dir"
+}
+
+verify_pr() { # dir full bfull
+  local dir=$1 full=$2 bfull=$3 n
+  [ "$(git -C "$dir" rev-parse 'HEAD^{tree}')" = "$(git -C "$MAIN" rev-parse "$full^{tree}")" ] || echo "HEAD tree != pin tree; "
+  [ "$(git -C "$dir" rev-parse 'HEAD~1^{tree}')" = "$(git -C "$MAIN" rev-parse "$bfull^{tree}")" ] || echo "HEAD~1 tree != base tree; "
+  [ -z "$(git -C "$dir" status --porcelain --ignored)" ] || echo "worktree not clean; "
+  [ "$(git -C "$dir" log --all --oneline | wc -l)" = 2 ] || echo "git log --all != 2 commits; "
+  [ "$(git -C "$dir" rev-list --all --count)" = 2 ] || echo "rev-list --all != 2; "
+  [ -z "$(git -C "$dir" remote -v)" ] || echo "remote present; "
+  [ "$(git -C "$dir" for-each-ref | wc -l)" = 1 ] || echo "refs != 1; "
+  [ -z "$(git -C "$dir" stash list)" ] || echo "stash present; "
+  [ -z "$(git -C "$dir" reflog)" ] || echo "reflog present; "
+  [ ! -e "$dir/.git/logs" ] || echo ".git/logs present; "
+  [ ! -e "$dir/.git/objects/info/alternates" ] || echo "alternates present; "
+  [ ! -e "$dir/.git/refs/stash" ] || echo "stash ref; "
+  ! git -C "$dir" cat-file -e "$full^{commit}" 2>/dev/null || echo "original pin commit reachable; "
+  ! git -C "$dir" cat-file -e "$bfull^{commit}" 2>/dev/null || echo "original base commit reachable; "
+  ! grep -qE 'url|remote|branch "(main|master)"' "$dir/.git/config" || echo "config has remote/url; "
+  leak_check "$dir"
+}
+
+rc=0
+for c in "$@"; do export_one "$c" || rc=1; done
+exit $rc
