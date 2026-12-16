@@ -1,5 +1,3 @@
-"""#1732 PR 2: SQLite transaction and connection behavior (tests 7-11)."""
-
 from __future__ import annotations
 
 import multiprocessing
