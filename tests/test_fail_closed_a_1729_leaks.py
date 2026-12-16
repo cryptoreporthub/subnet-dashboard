@@ -591,3 +591,27 @@ def test_weekly_letter_renders_hold_for_stored_pick_failing_the_gate(tmp_path, m
     assert "No top pick data yet" not in letter["markdown"]
     assert letter["empty"] is False
     assert not _is_long_action(letter["top_pick"].get("action"))
+
+
+# ---- 20: hour route timeout branch must not read the feed on the event loop ---------
+
+def test_hour_route_timeout_branch_reads_no_feed_on_the_event_loop(hour_route, monkeypatch):
+    client, _ = hour_route
+    feed_reads = []
+    monkeypatch.setattr(srv, "_get_subnets_hydrate", lambda *a, **k: feed_reads.append("hydrate") or ([], "x"))
+    monkeypatch.setattr(
+        "internal.subnets.feed.get_council_subnet_feed", lambda *a, **k: feed_reads.append("feed") or ([], "x")
+    )
+    monkeypatch.setattr(
+        "internal.subnets.feed.load_subnets_for_display", lambda *a, **k: feed_reads.append("display") or []
+    )
+
+    async def timed_out(fn, timeout_s, *, label, executor=None):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(srv, "_to_thread_timeout", timed_out)
+    body = client.get("/api/top-pick/hour").json()
+    assert body.get("status") == "timeout"
+    assert isinstance(body["picks"], list) and body["picks"] and "action" in body["picks"][0]
+    assert _longs(body["picks"]) == []
+    assert feed_reads == []
