@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Render grader_prompt.md for one case and one review text.
+"""Render grader_prompt.md for one case into <export>/GRADER.md. Prints only the word OK.
 
-Only {expected_findings} (the row's cell) and {review} (the runner's review) are filled.
-Refuses to print if the case id, the PR number, a fix sha or the fix_check text would be visible
-(the review is checked too: a runner that quotes them has seen the key).
-Usage: render_grader.py CASE REVIEW_FILE
+Reads <export>/REVIEW.md (the runner's review) and the case's expected findings; only
+{expected_findings} and {review} are filled. The rendered text is written to <export>/GRADER.md and
+never printed, so a test row's review and key stay out of the orchestrator's context.
+Refuses (no GRADER.md left behind) if the case id, the PR number, a fix sha or the fix_check text
+would be visible (the review is checked too: a runner that quotes them has seen the key).
+Usage: render_grader.py CASE EXPORT_DIR
 """
 import os
 import re
@@ -33,14 +35,29 @@ def render(case_id, review):
     secrets = {row["case"], row["pr"], re.sub(r"\D", "", row["case"]), *REPO_NAMES, *shas}
     for secret in sorted(s for s in secrets if s):
         if re.search(r"(?<![0-9A-Za-z])" + re.escape(secret) + r"(?![0-9A-Za-z])", out, re.I):
-            raise SystemExit(f"rendered grader prompt leaks {secret!r}")
+            raise SystemExit("rendered grader prompt leaks a blinded token (case id, PR, fix sha or repo name)")
     fix = row["fix_check"].strip()
     if fix and fix.lower() in out.lower():
         raise SystemExit("rendered grader prompt contains the fix_check text")
     return out
 
 
+def render_to_export(case_id, export_dir):
+    if not os.path.isabs(export_dir):
+        raise SystemExit(f"export path is not absolute: {export_dir}")
+    out_path = os.path.join(export_dir, "GRADER.md")
+    if os.path.lexists(out_path):
+        os.unlink(out_path)
+    review_path = os.path.join(export_dir, "REVIEW.md")
+    if not os.path.isfile(review_path):
+        raise SystemExit("REVIEW.md missing in the export")
+    text = render(case_id, open(review_path, errors="replace").read())
+    with open(out_path, "w") as f:
+        f.write(text)
+
+
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         raise SystemExit(__doc__)
-    sys.stdout.write(render(sys.argv[1], open(sys.argv[2]).read()))
+    render_to_export(sys.argv[1], sys.argv[2])
+    print("OK")

@@ -1,4 +1,4 @@
-You grade one code review against a known answer. You see two things only: the review text and the expected findings. You have no access to code, tools, the network or any other file. Judge from the two texts below and nothing else.
+You grade one code review against a known answer. You see two things only: the review text and the expected findings. Use no other file, no code and no network. Judge from the two texts below and nothing else.
 
 ## Expected findings
 
@@ -28,7 +28,7 @@ Do not use the reviewer's label to decide anything. Copy it as written in `label
 
 ## Output
 
-Return one JSON object and nothing else. No prose before or after it. No code fence.
+Write one JSON object to the output file you were told to write, and nothing else in that file. No prose before or after it. No code fence.
 
 {
   "hit": true | false | null,
