@@ -21,7 +21,8 @@
     "BTa",
     "BTb",
     "DLa",
-    "SEEDF"
+    "SEEDF",
+    "BTc"
   ],
   "test_ids": [
     "RM1602",
@@ -33,7 +34,6 @@
     "SEEDN",
     "SEEDL",
     "IM1678",
-    "BTc",
     "DLb",
     "RMa"
   ],

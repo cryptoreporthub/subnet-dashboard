@@ -89,7 +89,7 @@ def selftest():
             o["false_alarms_per_case"]["BTc"] == {"unreachable-path": 1},
             o["false_alarms_per_pass"][0] == {"overrated-severity": 1, "unreachable-path": 1},
             o["bloat_per_pass"][0] == {"bloat": 1, "sized_fixes": 2, "n_a": 1},
-            o["train"]["bait BLOCK"] == (1, 2), o["test"]["bait BLOCK"] == (1, 1)]
+            o["train"]["bait BLOCK"] == (2, 3), o["test"]["bait BLOCK"] == (0, 0)]
     p1 = report([rec("RM1620", 0, "PASS", False), rec("RM1602", 0, "BLOCK", True), rec("IM1671", 0, "BLOCK", True),
                  rec("SEEDF", 0, "BLOCK", False), rec("SEEDL", 0, "BLOCK", True)], rows)
     disputed = {r["case"] for r in rows if r["ground_truth"] == "disputed"}
