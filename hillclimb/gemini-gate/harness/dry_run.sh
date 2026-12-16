@@ -102,10 +102,12 @@ step "run_case dry (no model)" "$([ $? -eq 0 ] && echo ok || echo FAIL)"
 
 warn=$(awk -F'\t' 'NR>1 && $6!="excluded" && $7!="BLOCK" && $7!="NA" && $7!="PASS-or-PASS-WITH-NITS"{print $1}' "$GATE/cases.tsv" | paste -sd, -)
 echo "rows with a malformed expected_verdict cell (not an error here, fix before grading): ${warn:-none}"
-cells=$(awk -F'\t' 'NR>1 && NF!=11{print $1}' "$GATE/cases.tsv" | paste -sd, -)
+cells=$(awk -F'\t' 'NR>1 && NF!=12{print $1}' "$GATE/cases.tsv" | paste -sd, -)
 sevbad=$(awk -F'\t' 'NR>1 && !(($8=="P1"&&$7=="BLOCK")||($8=="P2"&&$7=="NA")||($8=="none"&&$7=="PASS-or-PASS-WITH-NITS")){print $1}' "$GATE/cases.tsv" | paste -sd, -)
-echo "rows with a cell count other than 11: ${cells:-none}; rows whose severity and verdict disagree: ${sevbad:-none}"
-[ -z "$cells$sevbad" ] || fail=1
+echo "rows with a cell count other than 12: ${cells:-none}; rows whose severity and verdict disagree: ${sevbad:-none}"
+gtbad=$(awk -F'\t' 'NR>1 && $12!~/^(confirmed-by-later-fix|unconfirmed|disputed|n\/a)$/{print $1}' "$GATE/cases.tsv" | paste -sd, -)
+echo "rows with an invalid ground_truth: ${gtbad:-none}"
+[ -z "$cells$sevbad$gtbad" ] || fail=1
 echo "model calls made: 0"
 [ $fail -eq 0 ] && echo "DRY RUN PASS" || echo "DRY RUN FAIL"
 exit $fail
