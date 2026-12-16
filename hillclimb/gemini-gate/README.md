@@ -42,3 +42,9 @@ exactly `done`, cps the transcripts to NAME/traces/, reads GRADE.json and append
 advisor call, Skill load or other non-allowlisted tool call is a harness error; hook-injected text is not a
 tool call and is ignored. A train row prints its line; a test row prints only `cases= pass= fail= errors=`.
 `run_case.py --selftest` and `dry_run.sh` check this.
+
+Infra rows. A row is `infra:` only when a transcript's last line is an API error (rate_limit, 429, overloaded). A clean
+finish with no REVIEW.md is an ordinary harness error and is never re-rolled. If only the grader died, rerun the grader
+alone against the existing REVIEW.md. A rerun of the same (case, rep) uses `--attempt N` (fresh export, trace suffix
+`_aN`, never overwriting an earlier trace). The latest row per (case, rep) counts; an infra row is out of the recall,
+the error counts and the 10% stop count. `run_case.py --pending --run NAME --reps N` lists pairs with no non-infra row.

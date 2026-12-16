@@ -32,6 +32,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -128,10 +129,51 @@ def fake_inputs(export_dir, pin, scratch):
     return transcript, gtr
 
 
-def ingest(row, rep, export_dir, run_dir, transcript, with_grade, grader_transcript=None):
-    """Read the files, scan and copy the transcript, return the result record."""
+INFRA = "infra: "
+API_ERROR = re.compile(r"rate_limit|rate limit|\b429\b|overloaded", re.I)
+
+
+def ended_in_api_error(text):
+    """Positive evidence of an infra death: the last line of the transcript is an API error. A clean
+    finish is never infra, however little it produced."""
+    lines = [l for l in text.splitlines() if l.strip()]
+    return bool(lines) and bool(API_ERROR.search(lines[-1]))
+
+
+def is_infra(rec):
+    return (rec.get("harness_error") or "").startswith(INFRA)
+
+
+def read_results(path):
+    return [json.loads(l) for l in open(path) if l.strip()] if os.path.isfile(path) else []
+
+
+def latest(recs):
+    """One record per (case, rep): the last line wins, so a rerun replaces an infra line."""
+    return list({(r["case"], r["rep"]): r for r in recs}.values())
+
+
+def pending(recs, cases, reps):
+    """(case, rep) pairs whose latest row is missing or infra."""
+    done = {(r["case"], r["rep"]) for r in latest(recs) if not is_infra(r)}
+    return [(c, k) for c in cases for k in range(reps) if (c, k) not in done]
+
+
+def fresh_path(path):
+    """A trace path that does not exist yet: a rerun never overwrites an earlier attempt's trace."""
+    out, n = path, 0
+    while os.path.exists(out):
+        n += 1
+        out = f"{path}.{n}"
+    return out
+
+
+def ingest(row, rep, export_dir, run_dir, transcript, with_grade, grader_transcript=None, attempt=0):
+    """Read the files, scan and copy the transcript, return the result record. Infra is recorded only when a
+    transcript ends in an API error; the infra row says which side died and a rerun starts from a fresh export
+    (--attempt N), or, when only the grader died, reruns the grader against the existing REVIEW.md."""
     case = row["case"]
-    rec = {"case": case, "rep": rep, "transcript": None, "model": None,
+    rec = {"case": case, "rep": rep, "attempt": attempt, "transcript": None, "model": None,
            "verdict": None, "grade": None, "harness_error": None}
     pin = resolve(row["pin"]) or row["pin"]
     gdir = grader_dir(export_dir)
@@ -140,13 +182,19 @@ def ingest(row, rep, export_dir, run_dir, transcript, with_grade, grader_transcr
         review_path = os.path.join(gdir, "REVIEW.md")  # already moved by an earlier ingest
     if not os.path.isfile(review_path):
         rec["harness_error"] = "REVIEW.md missing in the export"
+        if transcript and os.path.isfile(transcript):
+            if ended_in_api_error(open(transcript, errors="replace").read()):
+                rec["harness_error"] = INFRA + "runner transcript ends in an API error and left no REVIEW.md"
+            os.makedirs(os.path.join(run_dir, "traces"), exist_ok=True)
+            rec["transcript"] = fresh_path(os.path.join(run_dir, "traces", f"{case}_rep{rep}" + (f"_a{attempt}" if attempt else "") + ".jsonl"))
+            subprocess.run(["cp", "--", transcript, rec["transcript"]], check=True)
         return rec
     if not transcript or not os.path.isfile(transcript):
         rec["harness_error"] = "transcript path missing"
         return rec
     trace_dir = os.path.join(run_dir, "traces")
     os.makedirs(trace_dir, exist_ok=True)
-    trace = os.path.join(trace_dir, f"{case}_rep{rep}.jsonl")
+    trace = fresh_path(os.path.join(trace_dir, f"{case}_rep{rep}" + (f"_a{attempt}" if attempt else "") + ".jsonl"))
     subprocess.run(["cp", "--", transcript, trace], check=True)
     rec["transcript"] = trace
     text = open(trace, errors="replace").read()
@@ -176,9 +224,12 @@ def ingest(row, rep, export_dir, run_dir, transcript, with_grade, grader_transcr
         if not grader_transcript or not os.path.isfile(grader_transcript):
             rec["harness_error"], rec["verdict"] = "grader transcript path missing", None
             return rec
-        gtrace = os.path.join(trace_dir, f"{case}_rep{rep}_grader.jsonl")
+        gtrace = fresh_path(os.path.join(trace_dir, f"{case}_rep{rep}" + (f"_a{attempt}" if attempt else "") + "_grader.jsonl"))
         subprocess.run(["cp", "--", grader_transcript, gtrace], check=True)
         gtext = open(gtrace, errors="replace").read()
+        if ended_in_api_error(gtext):
+            rec["harness_error"], rec["verdict"] = INFRA + "grader transcript ends in an API error; rerun the grader only", None
+            return rec
         ghits = scan_grader(gtext, gdir)
         ghb = handback(gtext)
         if ghb:
@@ -216,11 +267,13 @@ def emit(rec, split, results_path):
     if split != "test":
         print(json.dumps(rec))
         return
-    recs = [json.loads(l) for l in open(results_path) if l.strip()]
+    allr = latest(read_results(results_path))
+    infra = [r for r in allr if is_infra(r)]
+    recs = [r for r in allr if not is_infra(r)]
     err = [r for r in recs if r["harness_error"]]
     ok = [r for r in recs if not r["harness_error"]]
     p = sum(passed(r) for r in ok)
-    print(f"test rows: cases={len(recs)} pass={p} fail={len(ok) - p} errors={len(err)}")
+    print(f"test rows: cases={len(recs)} pass={p} fail={len(ok) - p} errors={len(err)} infra={len(infra)}")
     if rec["harness_error"]:
         print("this row: harness error: " + rec["harness_error"].split(":")[0])
 
@@ -321,7 +374,65 @@ def selftest():
         rec = ingest(row, 6, exp, rd, tr, True, bg)
         if not (rec["harness_error"] or "").startswith("grader hand-back"):
             bad.append("long grader hand-back not flagged")
+        # infra only on an API error at the end of a transcript; a clean finish with no REVIEW.md is a harness error
+        rdi = os.path.join(tmp, "run_infra")
+        os.makedirs(rdi)
+        rp = os.path.join(rdi, "results.jsonl")
+        exp2 = os.path.join(tmp, "c-killed")
+        os.makedirs(exp2)
+        dead = os.path.join(tmp, "dead.jsonl")
+        open(dead, "w").write(run_calls + json.dumps({"type": "result", "is_error": True, "result": "API Error: 429 rate_limit_error"}) + "\n")
+        rec = ingest(row, 0, exp2, rdi, tr, False)
+        if is_infra(rec) or rec["harness_error"] != "REVIEW.md missing in the export":
+            bad.append("clean finish with no REVIEW.md treated as infra")
+        rec = ingest(row, 0, exp2, rdi, dead, False)
+        if not is_infra(rec) or rec["verdict"] is not None or rec["grade"] is not None:
+            bad.append("API-error death not recorded as infra")
+        with contextlib.redirect_stdout(io.StringIO()):
+            finish(rec, "train", rdi)
+            finish({**rec, "case": "OTHER", "harness_error": "sealing: x"}, "train", rdi)
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            emit(rec, "test", rp)
+        if "cases=1 pass=0 fail=0 errors=1 infra=1" not in buf.getvalue():
+            bad.append("infra counted as a case or error: " + buf.getvalue().strip())
+        if pending(read_results(rp), ["SYNTH"], 2) != [("SYNTH", 0), ("SYNTH", 1)]:
+            bad.append("infra rep not pending")
+        exp3 = os.path.join(tmp, "c-fresh")  # the rerun: a fresh export, attempt 1, its own trace
+        os.makedirs(exp3)
+        open(os.path.join(exp3, "REVIEW.md"), "w").write(f"GEMINI: PASS @ {pin}\n\nNo findings.\n")
+        rec2 = ingest(row, 0, exp3, rdi, tr, False, attempt=1)
+        with contextlib.redirect_stdout(io.StringIO()):
+            finish(rec2, "train", rdi)
+        if pending(read_results(rp), ["SYNTH"], 2) != [("SYNTH", 1)] or rec2["attempt"] != 1:
+            bad.append("rerun not recorded as done, or pending wrong")
+        if not {"SYNTH_rep0.jsonl", "SYNTH_rep0_a1.jsonl"} <= set(os.listdir(os.path.join(rdi, "traces"))):
+            bad.append("rerun overwrote or misnamed the first attempt's trace")
+        # grader-only death: the existing REVIEW.md is kept and the grader reruns alone
+        gdead = os.path.join(tmp, "gdead.jsonl")
+        open(gdead, "w").write(grade_calls + json.dumps({"type": "result", "is_error": True, "result": "overloaded_error"}) + "\n")
+        exp4 = os.path.join(tmp, "c-gd")
+        gd4 = grader_dir(exp4)
+        os.makedirs(exp4)
+        os.makedirs(gd4)
+        open(os.path.join(exp4, "REVIEW.md"), "w").write(f"GEMINI: PASS @ {pin}\n\nNo findings.\n")
+        tr4 = os.path.join(tmp, "t4.jsonl")
+        open(tr4, "w").write(json.dumps({"type": "tool_use", "name": "Bash", "input": {"command": f"cd {exp4} && ls"}}) + "\n" + asst("done"))
+        recg = ingest(row, 7, exp4, rdi, tr4, True, gdead)
+        if not is_infra(recg) or not os.path.isfile(os.path.join(gd4, "REVIEW.md")):
+            bad.append("grader-only death not infra, or REVIEW.md not kept")
+        json.dump(g, open(os.path.join(gd4, "GRADE.json"), "w"))
+        recg2 = ingest(row, 7, exp4, rdi, tr4, True, gtr_for(gd4, tmp, asst))
+        if recg2["harness_error"] or recg2["verdict"] != "PASS":
+            bad.append("grader rerun against the existing REVIEW.md failed: " + str(recg2["harness_error"]))
     return bad
+
+
+def gtr_for(gd, tmp, asst):
+    p = os.path.join(tmp, "g2.jsonl")
+    open(p, "w").write(json.dumps({"type": "tool_use", "name": "Read", "input": {"file_path": gd + "/GRADER.md"}}) + "\n" +
+                       json.dumps({"type": "tool_use", "name": "Bash", "input": {"command": f"cd {gd} && cat > GRADE.json <<'EOF'\n{{}}\nEOF\n"}}) + "\n" + asst("done"))
+    return p
 
 
 def main():
@@ -335,7 +446,17 @@ def main():
     ap.add_argument("--root")
     ap.add_argument("--dry", nargs=2, metavar=("CASE", "REP"))
     ap.add_argument("--selftest", action="store_true")
+    ap.add_argument("--attempt", type=int, default=0, help="rerun number after an infra row; keys a fresh export")
+    ap.add_argument("--pending", action="store_true", help="list case<TAB>rep with no non-infra row in --run; needs --reps")
+    ap.add_argument("--reps", type=int, default=1)
     a = ap.parse_args()
+    if a.pending:
+        if not a.run:
+            ap.error("--pending needs --run")
+        rd = a.run if os.path.isabs(a.run) else os.path.join(GATE, a.run)
+        for c, k in pending(read_results(os.path.join(rd, "results.jsonl")), [r["case"] for r in load_cases()], a.reps):
+            print(f"{c}\t{k}")
+        sys.exit(0)
     if a.selftest:
         bad = selftest()
         print("run_case selftest", "ok" if not bad else "FAIL " + "; ".join(bad))
@@ -349,7 +470,7 @@ def main():
         os.makedirs(run_dir, exist_ok=True)
     else:
         ap.error("--run, --case, --rep and --transcript are required (or --dry CASE REP, or --selftest)")
-    run_key = None if a.dry else os.path.basename(run_dir.rstrip("/"))  # keys export and grader dirs by run
+    run_key = None if a.dry else os.path.basename(run_dir.rstrip("/")) + (f"-a{a.attempt}" if a.attempt else "")  # keys export and grader dirs by run
     row = next((r for r in load_cases(include_excluded=True) if r["case"] == a.case), None)
     if row is None:
         print("unknown case")
@@ -367,7 +488,7 @@ def main():
         a.transcript, a.grader_transcript = fake_inputs(export_dir, resolve(row["pin"]), scratch)
     else:
         export_dir = export_path(a.case, a.rep, a.root, run_key)
-    rec = ingest(row, a.rep, export_dir, run_dir, a.transcript, a.ingest, a.grader_transcript)
+    rec = ingest(row, a.rep, export_dir, run_dir, a.transcript, a.ingest, a.grader_transcript, a.attempt)
     sys.exit(finish(rec, row["split"] if not a.dry else "train", run_dir))
 
 
