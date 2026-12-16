@@ -19,9 +19,8 @@ from internal.council.state_vector import (
 )
 from internal.council.red_team import audit_daily_pick
 from internal.council.publish_gate import (
-    directional_publish_guard,
-    publish_gate_fraction,
-    publish_gate_label,
+    hold_reason_for,
+    publish_blockers,
 )
 from internal.subnets.tradable import tradable_subnets
 
@@ -54,6 +53,7 @@ def _weights_for_context(market_context: Dict[str, Any]) -> Dict[str, float]:
 def select_hourly_pick(
     subnets: List[Dict[str, Any]],
     market_context: Optional[Dict[str, Any]] = None,
+    feed_source: Optional[str] = None,
 ) -> Dict[str, Any]:
     market_context = dict(market_context or {})
     market_context.setdefault("weights", _weights_for_context(market_context))
@@ -61,7 +61,7 @@ def select_hourly_pick(
 
     from internal.council.score_cache import universe_cache_key
 
-    cache_key = universe_cache_key(subnets, market_context)
+    cache_key = (universe_cache_key(subnets, market_context), str(feed_source or "").strip().lower())
     now = time.time()
     if (
         _PICK_CACHE["key"] == cache_key
@@ -130,20 +130,6 @@ def select_hourly_pick(
         impact = None
     reasons = pick_reasons(candidate, learning["signal_impact"])
 
-    gate = publish_gate_fraction()
-    hold_reason = None
-    directional_gate = directional_publish_guard(
-        {**prediction, "signal_impact": learning["signal_impact"]}
-    )
-    if final_confidence < gate or not directional_gate["approved"]:
-        action = "HOLD"
-        hold_reason = directional_gate["reason"] if not directional_gate["approved"] else (
-            f"Confidence {final_confidence:.0%} below {publish_gate_label()} — "
-            "no long call published"
-        )
-    else:
-        action = "long"
-
     result = {
         "subnet": {
             "netuid": candidate.get("netuid"),
@@ -156,8 +142,8 @@ def select_hourly_pick(
         "scenario_tags": score_payload["scenario_tags"],
         "audit": audit,
         "final_confidence": final_confidence,
-        "action": action,
-        "hold_reason": hold_reason,
+        "action": "long",
+        "hold_reason": None,
         "tie_break": tie_break,
         "impact": impact,
         "reasons": reasons,
@@ -167,6 +153,10 @@ def select_hourly_pick(
         "active_signals": learning["active_signals"],
         "generated_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
     }
+    blockers = publish_blockers(result, feed_source=feed_source)
+    if blockers:
+        result["action"] = "HOLD"
+        result["hold_reason"] = hold_reason_for(result, blockers)
     _PICK_CACHE.update(key=cache_key, ts=now, payload=copy.deepcopy(result))
     return result
 

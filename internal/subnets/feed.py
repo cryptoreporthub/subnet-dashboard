@@ -118,19 +118,23 @@ def _on_pool_thread() -> bool:
     return threading.current_thread() is not threading.main_thread()
 
 
-def load_subnets_snapshot_rows() -> List[Dict[str, Any]]:
-    """Snapshot-first subnet rows from the shared universe (no outbound network)."""
+def _read_snapshot_rows() -> Tuple[List[Dict[str, Any]], bool]:
+    """One universe-snapshot read: (rows served, whether they are stale or degraded)."""
     try:
         from internal.subnet_universe import get_snapshot
 
         snap = get_snapshot()
-        if snap.status == "emergency_registry":
-            return []
-        if snap.rows:
-            return [dict(row) for row in snap.rows]
+        if snap.status == "emergency_registry" or not snap.rows:
+            return [], False
+        return [dict(row) for row in snap.rows], snap.status != "ok" or bool(snap.degraded)
     except Exception as exc:
         logger.debug("universe snapshot unavailable: %s", exc)
-    return []
+    return [], False
+
+
+def load_subnets_snapshot_rows() -> List[Dict[str, Any]]:
+    """Snapshot-first subnet rows from the shared universe (no outbound network)."""
+    return _read_snapshot_rows()[0]
 
 
 def load_subnets_source(timeout: float | None = None) -> List[Dict[str, Any]]:
@@ -283,7 +287,11 @@ def probe_feed_layers() -> Dict[str, Any]:
 def get_council_subnet_feed(timeout: float | None = None) -> Tuple[List[Dict[str, Any]], str]:
     """Return enriched subnets + source label for pick and judge paths."""
     try:
-        rows = load_subnets_source(timeout=timeout)
+        rows, degraded = _read_snapshot_rows()
+        if not rows:
+            rows = load_subnets_source(timeout=timeout)
+        if rows and degraded:
+            return rows, "registry"
         if rows:
             meta = subnet_feed_meta(rows)
             return rows, str(meta.get("source") or "taomarketcap")

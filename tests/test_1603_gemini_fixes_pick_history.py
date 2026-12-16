@@ -128,8 +128,8 @@ def test_positions_incomplete_tick_stays_ok_without_liveness_failure(
     _positions_incomplete(monkeypatch, history)
     pick_scheduler.stop_pick_schedulers()
     pick = {"action": "long", "subnet": {"netuid": 7, "price": 12}, "final_confidence": 0.5}
-    monkeypatch.setattr("internal.council.hourly_pick.select_hourly_pick", lambda subnets, ctx: pick)
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: [{"netuid": 7, "price": 12}])
+    monkeypatch.setattr("internal.council.hourly_pick.select_hourly_pick", lambda subnets, ctx, **_kw: pick)
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 7, "price": 12}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
     monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda _r: None)

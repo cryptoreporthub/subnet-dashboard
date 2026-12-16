@@ -30,6 +30,7 @@ from internal.council.state_vector import (
     unpack_score_learning_fields,
 )
 from internal.council.red_team import audit_daily_pick
+from internal.council.publish_gate import publish_blockers
 from internal.council.stage_trace import stage
 from internal.subnets.tradable import tradable_subnets
 
@@ -113,6 +114,7 @@ def _weights_for_context(market_context: Dict[str, Any]) -> Dict[str, float]:
 def select_daily_pick(
     subnets: List[Dict[str, Any]],
     market_context: Optional[Dict[str, Any]] = None,
+    feed_source: Optional[str] = None,
 ) -> Dict[str, Any]:
     market_context = dict(market_context or {})
     market_context.setdefault("weights", _weights_for_context(market_context))
@@ -273,7 +275,7 @@ def select_daily_pick(
     except Exception:
         impact = None
 
-    return {
+    result = {
         "subnet": {
             "netuid": candidate.get("netuid"),
             "name": candidate.get("name"),
@@ -295,6 +297,9 @@ def select_daily_pick(
         "active_signals": learning["active_signals"],
         "telegram_evidence_calibration": score_payload.get("telegram_evidence_calibration"),
     }
+    if publish_blockers(result, feed_source=feed_source):
+        result["action"] = "HOLD"
+    return result
 
 
 def _apply_tie_break(

@@ -117,7 +117,7 @@ def test_select_daily_pick_returns_payload():
         _sample_subnet(netuid=1, emission=2.0, volume=600_000),
         _sample_subnet(netuid=2, emission=0.5, volume=50_000, price_change_24h=-5.0),
     ]
-    pick = select_daily_pick(subnets)
+    pick = select_daily_pick(subnets, feed_source="taomarketcap")
 
     assert pick["action"] == "long"
     assert pick["subnet"]["netuid"] == 1

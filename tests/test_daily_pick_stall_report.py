@@ -43,10 +43,8 @@ def tick(tmp_path, monkeypatch):
     pick_score_cache.clear_for_tests()
     monkeypatch.setattr(daily_pick, "LATENCY_PATH", str(tmp_path / "lat.jsonl"))
     monkeypatch.setattr(daily_pick_engine, "DAILY_PICKS_PATH", str(tmp_path / "daily_picks.json"))
-    monkeypatch.setattr(daily_pick_engine, "publish_gate_fraction", lambda: 0.0)
-    monkeypatch.setattr(
-        daily_pick_engine, "directional_publish_guard", lambda _pick: {"approved": True, "reason": ""}
-    )
+    monkeypatch.setattr(daily_pick_engine, "publish_blockers", lambda *_a, **_k: [])
+    monkeypatch.setattr(daily_pick, "publish_blockers", lambda *_a, **_k: [])
     monkeypatch.setattr(
         daily_pick,
         "score_subnet_for_day",
@@ -81,7 +79,7 @@ def tick(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "internal.learning.prediction_loop.record_hold_decision", lambda *a, **k: {"id": "h"}
     )
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: _rows())
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: (_rows(), "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda subnets: {})
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *a, **k: None)
     monkeypatch.setattr(

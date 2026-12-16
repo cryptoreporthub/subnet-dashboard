@@ -26,7 +26,7 @@ def duplicate_pick(tmp_path, monkeypatch):
     path = tmp_path / "pick_history.json"
     path.write_text(json.dumps({"active": None, "history": []}))
     monkeypatch.setattr(pick_history, "PICK_HISTORY_PATH", str(path))
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: SUBNETS)
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: (SUBNETS, "taomarketcap"))
     monkeypatch.setattr(
         prediction_loop,
         "record_pick",

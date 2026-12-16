@@ -31,6 +31,7 @@ def _scored_pick(final_confidence):
         "prediction": {
             "statement": "predicted to move +1.0% within 24 hours",
             "horizon_hours": 24,
+            "reference_price": 0.05,
         },
     }
 
@@ -47,9 +48,9 @@ def seed_today(monkeypatch, final_confidence, force=False):
     select_daily_pick is stubbed because the real scorer depends on runtime
     state under data/ for its output.
     """
-    monkeypatch.setattr(daily_pick_engine, "select_daily_pick", lambda subnets, ctx: _scored_pick(final_confidence))
+    monkeypatch.setattr(daily_pick_engine, "select_daily_pick", lambda subnets, ctx, **_kw: _scored_pick(final_confidence))
     _stub_recorders(monkeypatch)
-    return daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=force)
+    return daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=force, feed_source="taomarketcap")
 
 
 @pytest.fixture
@@ -206,7 +207,7 @@ def test_daily_pick_pending_hold_when_no_pick_stored(client):
 def test_daily_pick_never_publishes_root(client, monkeypatch):
     """Root (netuid 0) must never be published, even when a scorer favours it."""
 
-    def pick_highest_volume(subnets, ctx):
+    def pick_highest_volume(subnets, ctx, **_kw):
         top = max(subnets, key=lambda s: s["volume"])
         pick = _scored_pick(0.80)
         pick["subnet"] = {k: top[k] for k in ("netuid", "name", "symbol")}
@@ -214,7 +215,7 @@ def test_daily_pick_never_publishes_root(client, monkeypatch):
 
     monkeypatch.setattr(daily_pick_engine, "select_daily_pick", pick_highest_volume)
     _stub_recorders(monkeypatch)
-    published = daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=True)
+    published = daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=True, feed_source="taomarketcap")
     assert published["action"] != "HOLD" and published["pick"], "Apex must be published once Root is filtered"
     assert published["pick"]["subnet"]["netuid"] != 0
 
@@ -239,7 +240,7 @@ def test_daily_pick_root_never_surfaces_on_hold_path(client, monkeypatch):
     """Root must not reach a HOLD candidate. tradable_subnets filters Root before scoring, so the scorer
     never sees it. Only the HOLD output is checked here."""
 
-    def pick_highest_volume(subnets, ctx):
+    def pick_highest_volume(subnets, ctx, **_kw):
         top = max(subnets, key=lambda s: s["volume"])
         pick = _scored_pick(0.10)
         pick["subnet"] = {k: top[k] for k in ("netuid", "name", "symbol")}
@@ -247,7 +248,7 @@ def test_daily_pick_root_never_surfaces_on_hold_path(client, monkeypatch):
 
     monkeypatch.setattr(daily_pick_engine, "select_daily_pick", pick_highest_volume)
     _stub_recorders(monkeypatch)
-    held = daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=True)
+    held = daily_pick_engine.get_or_create_today_pick(SUBNETS, {}, force=True, feed_source="taomarketcap")
     assert held["action"] == "HOLD", "seed must be a HOLD or this test is vacuous"
     data = client.get("/api/daily-pick").json()
     assert data["action"] == "HOLD"

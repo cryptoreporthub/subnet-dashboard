@@ -29,12 +29,15 @@ def test_stale_boot_hold_regenerates_with_hydrated_subnets(monkeypatch, tmp_path
 
     regen_calls = {"n": 0}
 
-    def _fake_select(subnets, ctx):
+    def _fake_select(subnets, ctx, **_kw):
         regen_calls["n"] += 1
         return {
             "subnet": {"netuid": 42, "name": "Mid"},
             "final_confidence": 0.52,
             "action": "long",
+            "audit": {"approved": True, "concerns": []},
+            "prediction": {"reference_price": 1.0},
+            "signal_impact": {"net_direction": "bullish", "net_predicted_pct": 2.0},
         }
 
     monkeypatch.setattr(daily_pick_engine, "select_daily_pick", _fake_select)
@@ -49,7 +52,9 @@ def test_stale_boot_hold_regenerates_with_hydrated_subnets(monkeypatch, tmp_path
         {"netuid": 1, "name": "Apex", "price": 12.5, "volume": 5000, "marketcap_rank": 1},
         {"netuid": 42, "name": "Mid", "price": 2.0, "volume": 8000, "marketcap_rank": 25},
     ]
-    out = daily_pick_engine.get_or_create_today_pick(subnets, {}, force=False)
+    out = daily_pick_engine.get_or_create_today_pick(
+        subnets, {}, force=False, feed_source="taomarketcap"
+    )
 
     assert regen_calls["n"] == 1
     assert out["action"] == "long"
@@ -83,7 +88,7 @@ def test_stale_published_long_regenerates_when_gate_fails(monkeypatch, tmp_path)
 
     regen_calls = {"n": 0}
 
-    def _fake_select(subnets, ctx):
+    def _fake_select(subnets, ctx, **_kw):
         regen_calls["n"] += 1
         return {
             "subnet": {"netuid": 30, "name": "Endure Network"},
@@ -91,6 +96,7 @@ def test_stale_published_long_regenerates_when_gate_fails(monkeypatch, tmp_path)
             "action": "long",
             "signal_impact": {"net_direction": "bullish", "net_predicted_pct": 2.1},
             "audit": {"approved": True, "concerns": []},
+            "prediction": {"reference_price": 0.5},
         }
 
     monkeypatch.setattr(daily_pick_engine, "select_daily_pick", _fake_select)
@@ -105,7 +111,9 @@ def test_stale_published_long_regenerates_when_gate_fails(monkeypatch, tmp_path)
         {"netuid": 2, "name": "DSperse", "price": 1.0, "volume": 3792, "marketcap_rank": 18},
         {"netuid": 30, "name": "Endure Network", "price": 0.5, "volume": 12000, "marketcap_rank": 30},
     ]
-    out = daily_pick_engine.get_or_create_today_pick(subnets, {}, force=False)
+    out = daily_pick_engine.get_or_create_today_pick(
+        subnets, {}, force=False, feed_source="taomarketcap"
+    )
 
     assert regen_calls["n"] == 1
     assert out["action"] == "long"

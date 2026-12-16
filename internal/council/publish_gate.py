@@ -15,6 +15,47 @@ from internal.subnets.tradable import is_tradable_subnet
 _DEFAULT_GATE = 0.50
 LIVE_FEED_SOURCES = frozenset({"blockmachine", "taomarketcap", "taostats", "live"})
 
+# One table for blocker -> hold kind. A pick with any "data" blocker is a "data" hold
+# (retried when the feed recovers, no shadow); otherwise it is a "model" hold (final).
+BLOCKER_HOLD_KIND = {
+    "audit_not_approved": "data",
+    "not_tradable": "data",
+    "feed_not_live": "data",
+    "price_invalid": "data",
+    "direction_not_bullish": "model",
+    "confidence_below_gate": "model",
+}
+
+
+def is_live_feed(feed_source: Any) -> bool:
+    return str(feed_source or "").strip().lower() in LIVE_FEED_SOURCES
+
+
+def hold_kind_for(blockers: List[str]) -> str:
+    """"data" when any blocker is a data blocker (data wins), else "model"."""
+    return "data" if any(BLOCKER_HOLD_KIND[b] == "data" for b in blockers) else "model"
+
+
+def hold_reason_for(pick: Dict[str, Any], blockers: List[str]) -> str:
+    """Human reason naming the blockers that decide the hold kind."""
+    kind = hold_kind_for(blockers)
+    named = [b for b in blockers if BLOCKER_HOLD_KIND[b] == kind]
+    if kind == "data":
+        return "Data blocker: " + ", ".join(named) + " - no long call published"
+    parts = []
+    if "direction_not_bullish" in named:
+        guard = directional_publish_guard(pick)
+        parts.append(
+            guard["reason"]
+            or "Directional signal is not explicitly bullish; no LONG published."
+        )
+    if "confidence_below_gate" in named:
+        confidence = _finite(pick.get("final_confidence")) or 0.0
+        parts.append(
+            f"Confidence {confidence:.0%} below {publish_gate_label()} — no long call published"
+        )
+    return " ".join(parts)
+
 
 def publish_gate_fraction() -> float:
     """Minimum audited ``final_confidence`` required to publish a LONG call."""
@@ -84,7 +125,7 @@ def publish_blockers(
     if not (isinstance(subnet, dict) and is_tradable_subnet(subnet)):
         blockers.append("not_tradable")
 
-    if str(feed_source or "").strip().lower() not in LIVE_FEED_SOURCES:
+    if not is_live_feed(feed_source):
         blockers.append("feed_not_live")
 
     if price is None:

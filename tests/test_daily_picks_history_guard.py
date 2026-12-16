@@ -124,12 +124,9 @@ def test_get_or_create_fails_closed_on_prelock_transient_oserror(picks, monkeypa
 
     scored = []
     predictions = []
-    monkeypatch.setattr(engine, "publish_gate_fraction", lambda: 0.0)
-    monkeypatch.setattr(
-        engine, "directional_publish_guard", lambda _pick: {"approved": True, "reason": ""}
-    )
+    monkeypatch.setattr(engine, "publish_blockers", lambda *_a, **_k: [])
 
-    def select(_subnets, _ctx):
+    def select(_subnets, _ctx, **_kw):
         scored.append(1)
         return {"action": "long", "final_confidence": 0.9, "subnet": {"netuid": 54, "price": 1.0}}
 
@@ -240,10 +237,7 @@ _RACE_SUBNETS = [{"netuid": 54, "price": 1.0}]
 def _arm_corrupting_select(monkeypatch, picks):
     """History is valid at entry; select_daily_pick corrupts it, then returns a LONG pick."""
     predictions = []
-    monkeypatch.setattr(engine, "publish_gate_fraction", lambda: 0.0)
-    monkeypatch.setattr(
-        engine, "directional_publish_guard", lambda _pick: {"approved": True, "reason": ""}
-    )
+    monkeypatch.setattr(engine, "publish_blockers", lambda *_a, **_k: [])
     monkeypatch.setattr(engine, "classify_regime", lambda _ctx: "test")
     monkeypatch.setattr(engine, "get_rotation_summary", lambda _subnets: {})
     monkeypatch.setattr(
@@ -255,7 +249,7 @@ def _arm_corrupting_select(monkeypatch, picks):
         lambda *_a, **_k: predictions.append("hold"),
     )
 
-    def select(_subnets, _ctx):
+    def select(_subnets, _ctx, **_kw):
         picks.write_bytes(_RACE_BYTES)
         return {"action": "long", "final_confidence": 0.9, "subnet": {"netuid": 54, "price": 1.0}}
 
