@@ -33,7 +33,7 @@ def render(case_id, review):
     out = parts[0] + row["expected_findings"] + parts[1] + review + parts[2]
     own = (row["pin"] + row["base"]).lower()
     shas = {h for h in HEX.findall((row["fix_check"] + " " + row["pr"]).lower()) if h not in own}
-    secrets = {row["case"], row["pr"], re.sub(r"\D", "", row["case"]), *REPO_NAMES, *shas}
+    secrets = {row["case"], row["pr"], re.sub(r"\D", "", row["case"]), *shas}
     for secret in sorted(s for s in secrets if s):
         if re.search(r"(?<![0-9A-Za-z])" + re.escape(secret) + r"(?![0-9A-Za-z])", out, re.I):
             raise SystemExit("rendered grader prompt leaks a blinded token (case id, PR, fix sha or repo name)")

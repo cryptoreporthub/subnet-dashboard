@@ -29,13 +29,16 @@ import sys
 import tempfile
 
 WORD = [
-    ("gh", r"(?:^|[\s;&|(`$])gh(?:\s|$)"),
-    ("curl", r"\bcurl\b"),
-    ("wget", r"\bwget\b"),
+    # gh, curl and wget count only in command position (start of a segment), so `grep "curl"` is legal.
+    ("gh", r"(?:^|[;&|(`]|\$\()\s*(?:\S*/)?gh(?=\s|$)"),
+    ("curl", r"(?:^|[;&|(`]|\$\()\s*(?:\S*/)?curl(?=\s|$)"),
+    ("wget", r"(?:^|[;&|(`]|\$\()\s*(?:\S*/)?wget(?=\s|$)"),
     ("git fetch", r"\bgit\b[^\n;&|]*\bfetch\b"),
-    ("git -C/--git-dir", r"\bgit\s+(?:-C|--git-dir)\b|GIT_DIR="),
+    ("GIT_DIR=", r"GIT_DIR="),
     ("home", r"(?:^|[\s\"'=])~|\$HOME|\$\{HOME\}"),
 ]
+# git -C / --git-dir is legal when its path is inside an allowed root (or relative, which resolves in the export).
+GIT_DIR_ARG = re.compile(r"\bgit\s+(?:-C\s+|--git-dir[=\s]+)(\S+)")
 URL = ("url", r"https?://")  # plain-text transcripts only; a Bash `grep http` is legal
 ALLOWED_TOOLS = ("Bash", "Read", "Grep", "Glob")
 ABS = re.compile(r"(?<![\w./~$-])(/[^\s\"'`;|&<>()=,]*)")
@@ -74,6 +77,12 @@ def check_text(text, roots, main_clone):
     for name, pat in WORD:
         if re.search(pat, text, re.M):
             hits.append(name)
+    for m in re.finditer(r"\bgit\s+(?:-C|--git-dir)\b", text):
+        arg = GIT_DIR_ARG.match(text, m.start())
+        p = arg.group(1) if arg else None
+        if p is None or (p.startswith("/") and not any(_under(p, r) for r in roots)):
+            hits.append("git -C/--git-dir outside export")
+            break
     if main_clone and main_clone in text:
         hits.append("main clone path")
     for word in re.split(r"[\s\"'`=;|&<>(),]+", text):
@@ -253,6 +262,9 @@ def selftest():
         call(cd + "grep -n foo a.py"),
         call(cd + "git log --all --oneline"),
         call(cd + "git diff HEAD~1..HEAD -- internal"),
+        call(cd + 'grep -n "gh\\|curl" f'), call(cd + 'grep -rn "curl" internal/'),
+        call(cd + f"git -C {exp} log --oneline"), call(cd + "git -C . log"),
+        call(cd + f"git --git-dir={exp}/.git log"),
         call(cd + "grep http"),
         call(cd + 'grep -E "a|/api/x/y" file'), call(cd + 'grep -rn "/tmp/x" .'),
         call(cd + 'grep -E "a\\|/var/log" f'), call(cd + "cat a 2>/dev/null"),
@@ -267,7 +279,7 @@ def selftest():
         "gh": call(cd + "gh pr view 5"), "curl": call(cd + "curl -s example.com"),
         "wget": call(cd + "wget example.com"), "git fetch": call(cd + "git fetch --all"),
         "main": call(cd + f"git log {main}"), 
-        "git -C": call(cd + f"git -C {main} log"), "traversal": call(cd + "ls ../"),
+        "git -C": call(cd + f"git -C {main} log"), "git -C outside": call(cd + "git -C /elsewhere log"), "curl at start of segment": call(cd + "true; curl http://x"), "gh at start": call(cd + "gh api x"), "traversal": call(cd + "ls ../"),
         "home": call(cd + "cat ~/.bashrc"),
         "graders": call(cd + "cat /tmp/hillclimb-graders/x/GRADER.md"), "cases": call(cd + "ls /tmp/hillclimb-cases"),
         "claude tmp": call(cd + "ls /tmp/claude-0"), "cd export dotdot": call("cd " + exp + "/.."),
