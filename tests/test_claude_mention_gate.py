@@ -250,7 +250,6 @@ _GIT_TOOLS = {
     "Bash(git show:*)",
     "Bash(git blame:*)",
     "Bash(git status:*)",
-    "Bash(git grep:*)",
 }
 _PYTEST_TOOLS = {
     "Bash(timeout 600 python -m pytest:*)",
@@ -337,6 +336,62 @@ def test_same_repo_runs_get_exactly_git_and_time_limited_pytest():
 def test_fork_and_unknown_runs_get_only_read_only_git(same_repo):
     # Pytest on fork code would load the fork's conftest.py, so it is not allowed there.
     assert _resolved_allowed_tools(same_repo) == _GIT_TOOLS
+
+
+# Options on the allowed git commands that write a file, run a command, or read
+# outside the repository (Gemini and Replit reviews of PR 1727, Dec 15).
+_REQUIRED_DENY = {
+    "Read(//proc/**)",
+    "Grep(//proc/**)",
+    "Glob(//proc/**)",
+    "Bash(git diff*--output*)",
+    "Bash(git log*--output*)",
+    "Bash(git show*--output*)",
+    "Bash(git diff*--ext-diff*)",
+    "Bash(git log*--ext-diff*)",
+    "Bash(git show*--ext-diff*)",
+    "Bash(git diff*--textconv*)",
+    "Bash(git log*--textconv*)",
+    "Bash(git show*--textconv*)",
+    "Bash(git diff*-O*)",
+    "Bash(git log*-O*)",
+    "Bash(git show*-O*)",
+    "Bash(git diff*--no-index*)",
+    "Bash(git diff* /**)",
+    "Bash(git diff* ..*)",
+    "Bash(git blame*--con*)",
+    "Bash(git blame*--ignore-revs-*)",
+    "Bash(git log*--show-signature*)",
+    "Bash(git show*--show-signature*)",
+}
+
+
+def _claude_args(same_repo):
+    import shlex
+
+    raw = _step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"]
+
+    def sub(m):
+        return evaluate_value(m.group(1), {"steps": {"origin": {"outputs": {"same_repo": same_repo}}}})
+
+    return shlex.split(re.sub(r"\$\{\{(.*?)\}\}", sub, raw))
+
+
+@pytest.mark.parametrize("same_repo", ["true", "false", "", None])
+def test_git_grep_is_not_allowed_for_any_run(same_repo):
+    # git grep -O runs a pager command, so it is not read-only.
+    allowed = _resolved_allowed_tools(same_repo)
+    assert not any("git grep" in entry for entry in allowed), allowed
+    assert "git grep" not in " ".join(_claude_args(same_repo))
+
+
+def test_dangerous_git_options_and_proc_reads_are_disallowed():
+    args = _claude_args("true")
+    assert args.count("--disallowedTools") == 1, "expected exactly one --disallowedTools"
+    deny = args[args.index("--disallowedTools") + 1].split(",")
+    missing = _REQUIRED_DENY - set(deny)
+    assert not missing, f"missing deny entries: {sorted(missing)}"
+    assert _claude_args("false")[args.index("--disallowedTools") + 1] == args[args.index("--disallowedTools") + 1]
 
 
 def test_install_steps_run_only_for_same_repo_prs_and_after_the_origin_check():
