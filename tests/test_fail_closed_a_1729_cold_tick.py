@@ -123,3 +123,50 @@ def test_overlapping_cold_calls_both_get_hour_picks(valid_daily_long, monkeypatc
     for payload in asyncio.run(run()):
         assert payload["status"] != "timeout"
         assert payload["hour"]["picks"]
+
+
+def _gated_builder(release: threading.Event, done: threading.Event, started: list):
+    def build():
+        started.append(1)
+        try:
+            release.wait(5)
+            return _fast_hour_payload()
+        finally:
+            done.set()
+
+    return build
+
+
+def test_release_after_timed_out_build_lets_next_call_build(valid_daily_long, monkeypatch):
+    release, done, started = threading.Event(), threading.Event(), []
+    monkeypatch.setattr(routes, "build_picks_snapshot", _gated_builder(release, done, started))
+
+    async def run():
+        first = await routes._build_picks_payload()
+        release.set()
+        await asyncio.to_thread(done.wait, 5)
+        return first, await routes._build_picks_payload()
+
+    first, second = asyncio.run(run())
+    assert first["status"] == "timeout"
+    assert second["status"] != "timeout"
+    assert second["hour"]["picks"]
+
+
+def test_queued_build_cancelled_before_start_does_not_block_later_call(valid_daily_long, monkeypatch):
+    release, done, started = threading.Event(), threading.Event(), []
+    monkeypatch.setattr(routes, "build_picks_snapshot", _gated_builder(release, done, started))
+
+    async def run():
+        blocked, queued = await asyncio.gather(
+            routes._build_picks_payload(), routes._build_picks_payload()
+        )
+        release.set()
+        await asyncio.to_thread(done.wait, 5)
+        return blocked, queued, await routes._build_picks_payload()
+
+    blocked, queued, later = asyncio.run(run())
+    assert blocked["status"] == "timeout"
+    assert queued["status"] == "timeout"
+    assert later["status"] != "timeout"
+    assert later["hour"]["picks"]
