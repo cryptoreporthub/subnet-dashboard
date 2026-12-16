@@ -34,10 +34,13 @@ def report(recs, rows):
         for sev in ("P1", "P2"):
             sub = [r for r in rs if by[r["case"]]["severity"] == sev and by[r["case"]]["kind"] != "bait"]
             rec[sev] = (sum(r["grade"]["hit"] is True for r in sub), len(sub))
+            if sev == "P1":
+                und = [r for r in sub if by[r["case"]]["ground_truth"] != "disputed"]
+                rec["P1 undisputed"] = (sum(r["grade"]["hit"] is True for r in und), len(und))
         clean = [r for r in rs if by[r["case"]]["kind"] == "clean" and r["verdict"] != "INVALID"]
         bait = [r for r in rs if by[r["case"]]["kind"] == "bait" and r["verdict"] != "INVALID"]
         out[split] = {
-            "P1 recall": rec["P1"], "P2 recall": rec["P2"],
+            "P1 recall": rec["P1"], "P1 recall excl disputed": rec["P1 undisputed"], "P2 recall": rec["P2"],
             "clean false-alarm": (sum(r["verdict"] == "BLOCK" for r in clean), len(clean)),
             "bait BLOCK": (sum(r["verdict"] == "BLOCK" for r in bait), len(bait)),
             "format failures": (sum(r["verdict"] == "INVALID" for r in rs), len(rs)),
@@ -60,6 +63,13 @@ def report(recs, rows):
     return out
 
 
+def recall_lines(out, split="test"):
+    """Two lines: headline P1 recall on all rows, then with ground_truth=disputed rows left out."""
+    (a, b), (c, d) = out[split]["P1 recall"], out[split]["P1 recall excl disputed"]
+    return (f"{split} P1 recall (all rows): {a}/{b}\n"
+            f"{split} P1 recall (excluding ground_truth=disputed): {c}/{d}")
+
+
 def selftest():
     rows = load_cases()
     def rec(case, rep, verdict, hit=None, fa=(), fixes=()):
@@ -80,6 +90,12 @@ def selftest():
             o["false_alarms_per_pass"][0] == {"overrated-severity": 1, "unreachable-path": 1},
             o["bloat_per_pass"][0] == {"bloat": 1, "sized_fixes": 2, "n_a": 1},
             o["train"]["bait BLOCK"] == (1, 2), o["test"]["bait BLOCK"] == (1, 1)]
+    p1 = report([rec("RM1620", 0, "PASS", False), rec("RM1602", 0, "BLOCK", True), rec("IM1671", 0, "BLOCK", True),
+                 rec("SEEDF", 0, "BLOCK", False), rec("SEEDL", 0, "BLOCK", True)], rows)
+    disputed = {r["case"] for r in rows if r["ground_truth"] == "disputed"}
+    want += [disputed == {"RM1620", "RM1602"}, p1["test"]["P1 recall"][0] == 3, p1["test"]["P1 recall excl disputed"][0] == 2,
+             p1["test"]["P1 recall"][1] - p1["test"]["P1 recall excl disputed"][1] == 2]
+    print(recall_lines(p1))
     print("report selftest", "ok" if all(want) else f"FAIL {want} {o}")
     return all(want)
 
@@ -90,4 +106,6 @@ if __name__ == "__main__":
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
     recs = [json.loads(l) for p in sys.argv[1:] for l in open(p) if l.strip()]
-    print(json.dumps(report(recs, load_cases()), indent=2))
+    out = report(recs, load_cases())
+    print(json.dumps(out, indent=2))
+    print(recall_lines(out))
