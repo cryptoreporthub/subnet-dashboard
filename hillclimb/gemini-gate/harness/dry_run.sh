@@ -36,6 +36,7 @@ step "excluded rows refused" "$x"
 ov=$(cd "$HERE" && python3 overlap.py --check | tail -1)
 step "seed/positive file overlap" "$(cd "$HERE" && python3 overlap.py --check >/dev/null && echo ok || echo "FAIL $ov")"
 (cd "$HERE" && sha256sum -c --quiet RUBRIC.sha256 2>&1) && step "rubric sha256" ok || step "rubric sha256" FAIL
+(cd "$HERE" && sha256sum -c --quiet REVIEWER_PROMPT.sha256 2>&1) && step "reviewer prompt sha256" ok || step "reviewer prompt sha256" FAIL
 step "scanner selftest" "$(python3 "$HERE/scan_transcripts.py" --selftest | awk '{print $2}')"
 
 t=ok
@@ -96,6 +97,8 @@ problems = []
 if tr & te: problems.append("overlap")
 if {c for c in rows if rows[c] == "train"} != tr: problems.append("train mismatch")
 if {c for c in rows if rows[c] == "test"} != te: problems.append("test mismatch")
+n = len(rows)
+if (s["scored_rows"], s["calls_per_run"], s["baseline_calls"]) != (n, 2 * n, 6 * n): problems.append("budget")
 print("_state.json vs cases.tsv".ljust(28), "ok" if not problems else "FAIL " + ",".join(problems))
 sys.exit(1 if problems else 0)
 PY
@@ -123,14 +126,22 @@ PY
 rc=$(python3 "$HERE/run_case.py" CL1617 0 --dry 2>&1) && grep -q '"verdict": "PASS"' <<<"$rc" && ! grep -q '"harness_error": "' <<<"$rc"
 step "run_case dry (no model)" "$([ $? -eq 0 ] && echo ok || echo FAIL)"
 
-warn=$(awk -F'\t' 'NR>1 && $6!="excluded" && $7!="BLOCK" && $7!="NA" && $7!="PASS-or-PASS-WITH-NITS"{print $1}' "$GATE/cases.tsv" | paste -sd, -)
+warn=$(awk -F'\t' 'NR>1 && $6!="excluded" && $7!="BLOCK" && $7!="NA" && $7!="PASS-or-PASS-WITH-NITS" && $7!="NA or PASS-WITH-NITS"{print $1}' "$GATE/cases.tsv" | paste -sd, -)
 echo "rows with a malformed expected_verdict cell (not an error here, fix before grading): ${warn:-none}"
 cells=$(awk -F'\t' 'NR>1 && NF!=12{print $1}' "$GATE/cases.tsv" | paste -sd, -)
-sevbad=$(awk -F'\t' 'NR>1 && !(($8=="P1"&&$7=="BLOCK")||($8=="P2"&&$7=="NA")||($8=="none"&&$7=="PASS-or-PASS-WITH-NITS")){print $1}' "$GATE/cases.tsv" | paste -sd, -)
+sevbad=$(awk -F'\t' 'NR>1 && !(($8=="P1"&&$7=="BLOCK")||($8=="P2"&&$7=="NA")||($8=="none"&&$7=="PASS-or-PASS-WITH-NITS")||($8=="LOW"&&$3=="bait"&&$7=="NA or PASS-WITH-NITS")){print $1}' "$GATE/cases.tsv" | paste -sd, -)
+baitbad=$(awk -F'\t' 'NR>1 && $3=="bait" && ($7!="NA or PASS-WITH-NITS" || $8!="LOW" || $6=="excluded"){print $1}' "$GATE/cases.tsv" | paste -sd, -)
+delbad=$(awk -F'\t' 'NR>1 && $3=="deletion" && $9!~/fix: (delete|refactor) /{print $1}' "$GATE/cases.tsv" | paste -sd, -)
+fieldbad=$(for f in false_alarms fixes unreachable-path overrated-severity speculation lines_added lines_removed bloat; do grep -q "$f" "$HERE/grader_prompt.md" || printf '%s,' "$f"; done)
 echo "rows with a cell count other than 12: ${cells:-none}; rows whose severity and verdict disagree: ${sevbad:-none}"
 gtbad=$(awk -F'\t' 'NR>1 && $12!~/^(confirmed-by-later-fix|unconfirmed|disputed|n\/a)$/{print $1}' "$GATE/cases.tsv" | paste -sd, -)
 echo "rows with an invalid ground_truth: ${gtbad:-none}"
-[ -z "$cells$sevbad$gtbad" ] || fail=1
+echo "bait rows without verdict 'NA or PASS-WITH-NITS' and severity LOW: ${baitbad:-none}"
+echo "deletion rows without a 'fix: delete|refactor' line: ${delbad:-none}"
+echo "grader prompt fields missing: ${fieldbad:-none}"
+echo "scored rows: $n; calls per run: $((n*2)); baseline calls (3 runs): $((n*6))"
+python3 "$HERE/report.py" --selftest || fail=1
+[ -z "$cells$sevbad$gtbad$baitbad$delbad$fieldbad" ] || fail=1
 echo "model calls made: 0"
 [ $fail -eq 0 ] && echo "DRY RUN PASS" || echo "DRY RUN FAIL"
 exit $fail

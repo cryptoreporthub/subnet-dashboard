@@ -34,7 +34,9 @@ from render_brief import render
 from scan_transcripts import scan
 from verdict_parser import parse
 
-GRADE_KEYS = {"hit", "matched", "unmatched_findings", "notes"}
+GRADE_KEYS = {"hit", "matched", "unmatched_findings", "false_alarms", "fixes", "notes"}
+FA_CATEGORIES = {"unreachable-path", "overrated-severity", "speculation"}
+FIX_KEYS = {"finding", "lines_added", "lines_removed", "bloat"}
 MATCHED_KEYS = {"file_line", "reviewer_label", "defect_sentence", "file_ok", "location_ok", "defect_ok"}
 
 
@@ -77,6 +79,21 @@ def check_grade(g):
         return "grade.matched is missing keys"
     if not isinstance(g["unmatched_findings"], list):
         return "grade.unmatched_findings is not a list"
+    if not isinstance(g["false_alarms"], list):
+        return "grade.false_alarms is not a list"
+    for fa in g["false_alarms"]:
+        if not isinstance(fa, dict) or set(fa) != {"finding", "category"} or fa["category"] not in FA_CATEGORIES:
+            return "grade.false_alarms entry needs finding and a category of " + "|".join(sorted(FA_CATEGORIES))
+    if not isinstance(g["fixes"], list):
+        return "grade.fixes is not a list"
+    for fx in g["fixes"]:
+        if not isinstance(fx, dict) or not FIX_KEYS <= fx.keys():
+            return "grade.fixes entry is missing keys"
+        sized = all(isinstance(fx[k], int) and not isinstance(fx[k], bool) and fx[k] >= 0
+                    for k in ("lines_added", "lines_removed"))
+        na = fx["lines_added"] == "N/A" and fx["lines_removed"] == "N/A" and fx["bloat"] is None
+        if not (sized and fx["bloat"] in (True, False)) and not na:
+            return "grade.fixes entry must be two counts and a bool bloat, or N/A, N/A and null (never 0 for unknown)"
     return None
 
 
@@ -92,7 +109,7 @@ def fake_inputs(export_dir, pin, scratch):
     grade_path = os.path.join(scratch, "grade.json")
     json.dump({"hit": None, "matched": {k: None for k in MATCHED_KEYS - {"file_ok", "location_ok", "defect_ok"}}
                | {"file_ok": False, "location_ok": False, "defect_ok": False},
-               "unmatched_findings": [], "notes": ""}, open(grade_path, "w"))
+               "unmatched_findings": [], "false_alarms": [], "fixes": [], "notes": ""}, open(grade_path, "w"))
     return transcript, review_path, grade_path
 
 

@@ -18,7 +18,9 @@ from gate_common import MAIN, load_cases
 NARRATIVE = re.compile(r"^(cursor-agents-communication|docs|queue|handoffs|attached_assets|artifacts|results)/"
                        r"|^(CHANGELOG|AGENTS|DEPLOY|replit)\.md$|^_ci/mission_control_[^/]*\.md$")
 CITE = re.compile(r"([\w./-]+\.(?:py|md|yml|sh|js)):\d+")
-ALLOWED = {("RM1602", "SEEDL", "internal/council/resolver.py")}
+ALLOWED = {("RM1602", "SEEDL", "internal/council/resolver.py"),
+           # bait rows cite learning/routes.py, which SEEDL's diff also changes (different lines, no fix text shared)
+           ("BTa", "SEEDL", "internal/learning/routes.py"), ("BTb", "SEEDL", "internal/learning/routes.py")}
 
 
 def git(*a):
@@ -75,6 +77,6 @@ if __name__ == "__main__":
     for a, sa, b, sb, f in table():
         ok = (a, b, f) in ALLOWED
         bad += not ok
-        print(f"{a}({sa}) cites {f} also in {b}({sb})" + ("  [documented RM1602 overlap]" if ok else ""))
+        print(f"{a}({sa}) cites {f} also in {b}({sb})" + ("  [documented overlap]" if ok else ""))
     print(f"overlap hits other than the documented one: {bad}")
     sys.exit(1 if bad and "--check" in sys.argv else 0)
