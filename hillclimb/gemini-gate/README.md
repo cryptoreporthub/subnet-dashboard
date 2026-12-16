@@ -13,3 +13,10 @@ paths (cursor-agents-communication, docs, queue, handoffs, attached_assets, arti
 CHANGELOG, AGENTS, DEPLOY, replit.md, mission-control prompts) from both commits unless the diff
 touches them; `harness/leak_grep.py ROOT` counts what is left. `harness/grader_prompt.md` is the
 blinded grader prompt. `harness/run_case.py` runs the non-model steps for one case and rep.
+
+Revision 4: scan_transcripts.py is an allowlist (Bash must start with `cd <export> &&`; Read, Grep and
+Glob take absolute in-export paths; no Agent, mcp__*, WebFetch, WebSearch) and the brief renders the
+export path. `harness/render_grader.py CASE REVIEW_FILE` fills the grader prompt and refuses a leak.
+`harness/overlap.py` lists seed/positive file overlap. cases.tsv has a ground_truth column. SEEDS and
+SEEDA are excluded, so 25 rows are scored (50 calls per run). `run_case.py --run DIR` writes
+DIR/results.jsonl and copies each transcript to DIR/traces/ with cp.

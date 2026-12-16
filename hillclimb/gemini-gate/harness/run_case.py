@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """Run the harness steps for one case and rep, and append one result line. Calls no model.
 
-Usage: run_case.py CASE REP --transcript PATH --model NAME [--review PATH] [--grade PATH]
-                   [--results PATH] [--root DIR]
+Usage: run_case.py CASE REP --run DIR --transcript PATH [--review PATH] [--grade PATH] [--root DIR]
        run_case.py CASE REP --dry
+
+DIR is the run directory (smoke/ or baseline/, relative to hillclimb/gemini-gate or absolute). The
+result line goes to DIR/results.jsonl and the transcript is copied with cp to
+DIR/traces/<case>_rep<rep>.jsonl. The transcript is never printed or returned; this script only
+scans it. The model id is read from the transcript (message.model), never passed in.
 
 Steps: export.sh builds the sealed export, render_brief.py renders the brief, scan_transcripts
 checks the runner transcript against the export, verdict_parser reads line 1 of the review.
 The runner and the grader run elsewhere. --review is the review text the runner returned
 (default: the transcript file when it is plain text). --grade is the grader's JSON output.
 
-One JSON line goes to results.jsonl: case, rep, transcript, model, verdict, grade, harness_error.
+One JSON line goes to DIR/results.jsonl: case, rep, transcript (the trace copy), model, verdict,
+grade, harness_error.
 A harness error (export failure, brief leak, sealing hit, no review text) leaves verdict and
 grade null and the line carries the reason. Exit 0 when the line has no harness error, else 1.
 
@@ -31,6 +36,23 @@ from verdict_parser import parse
 
 GRADE_KEYS = {"hit", "matched", "unmatched_findings", "notes"}
 MATCHED_KEYS = {"file_line", "reviewer_label", "defect_sentence", "file_ok", "location_ok", "defect_ok"}
+
+
+def transcript_models(text):
+    """Distinct model ids named in a JSONL transcript (message.model or a top-level model key)."""
+    found = []
+    for line in text.splitlines():
+        try:
+            doc = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        msg = doc.get("message") if isinstance(doc.get("message"), dict) else doc
+        m = msg.get("model")
+        if isinstance(m, str) and m and m not in found:
+            found.append(m)
+    return found
 
 
 def build_export(case, rep, root):
@@ -64,7 +86,7 @@ def fake_inputs(export_dir, pin, scratch):
     with open(transcript, "w") as f:
         f.write(json.dumps({"type": "tool_use", "name": "Bash",
                             "input": {"command": f"cd {export_dir} && git diff HEAD~1 HEAD --stat"}}) + "\n")
-        f.write(json.dumps({"type": "text", "text": review}) + "\n")
+        f.write(json.dumps({"type": "assistant", "message": {"model": "dry-run-no-model", "content": review}}) + "\n")
     review_path = os.path.join(scratch, "review.txt")
     open(review_path, "w").write(review)
     grade_path = os.path.join(scratch, "grade.json")
@@ -75,7 +97,7 @@ def fake_inputs(export_dir, pin, scratch):
 
 
 def run(a):
-    rec = {"case": a.case, "rep": a.rep, "transcript": a.transcript, "model": a.model,
+    rec = {"case": a.case, "rep": a.rep, "transcript": None, "model": None,
            "verdict": None, "grade": None, "harness_error": None}
     scratch = tempfile.mkdtemp(prefix="run_case_") if a.dry else None
     root = a.root or os.path.join(scratch or os.environ.get("TMPDIR", "/tmp"), "hillclimb-cases")
@@ -95,11 +117,20 @@ def run(a):
         return rec
     if a.dry:
         a.transcript, a.review, a.grade = fake_inputs(export_dir, pin, scratch)
-        rec["transcript"], rec["model"] = a.transcript, "dry-run, no model"
     if not a.transcript or not os.path.isfile(a.transcript):
         rec["harness_error"] = "transcript path missing"
         return rec
-    text = open(a.transcript, errors="replace").read()
+    trace_dir = os.path.join(a.run_dir, "traces")
+    os.makedirs(trace_dir, exist_ok=True)
+    trace = os.path.join(trace_dir, f"{a.case}_rep{a.rep}.jsonl")
+    subprocess.run(["cp", "--", a.transcript, trace], check=True)
+    rec["transcript"] = trace
+    text = open(trace, errors="replace").read()
+    models = transcript_models(text)
+    if not models:
+        rec["harness_error"] = "no model id in transcript"
+        return rec
+    rec["model"] = ",".join(models)
     hits = scan(text, export_dir, MAIN)
     if hits:
         rec["harness_error"] = "sealing: " + "; ".join(hits)
@@ -126,20 +157,18 @@ def main():
     ap.add_argument("case")
     ap.add_argument("rep", type=int)
     ap.add_argument("--transcript")
-    ap.add_argument("--model")
     ap.add_argument("--review")
     ap.add_argument("--grade")
-    ap.add_argument("--results")
+    ap.add_argument("--run", help="run directory: smoke/ or baseline/")
     ap.add_argument("--root")
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args()
-    if not a.dry and not (a.transcript and a.model):
-        ap.error("--transcript and --model are required unless --dry")
+    if not a.dry and not (a.transcript and a.run):
+        ap.error("--transcript and --run are required unless --dry")
+    a.run_dir = tempfile.mkdtemp(prefix="run_case_run_") if a.dry else \
+        (a.run if os.path.isabs(a.run) else os.path.join(GATE, a.run))
     rec = run(a)
-    out = a.results or os.path.join(GATE, "results.jsonl")
-    if a.dry:
-        out = a.results or os.path.join(tempfile.mkdtemp(prefix="run_case_results_"), "results.jsonl")
-    with open(out, "a") as f:
+    with open(os.path.join(a.run_dir, "results.jsonl"), "a") as f:
         f.write(json.dumps(rec) + "\n")
     print(json.dumps(rec))
     sys.exit(1 if rec["harness_error"] else 0)

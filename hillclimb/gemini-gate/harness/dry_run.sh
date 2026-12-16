@@ -5,6 +5,14 @@ set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 GATE=$(dirname "$HERE")
 export HILLCLIMB_ROOT=${HILLCLIMB_ROOT:-${TMPDIR:-/tmp}/hillclimb-cases-dryrun}
+# refuse to delete anything that is not a non-empty path strictly under $TMPDIR (or /tmp)
+tmp_root=$(realpath -m "${TMPDIR:-/tmp}")
+root_real=$(realpath -m "${HILLCLIMB_ROOT:-/nonexistent-empty}")
+case "${HILLCLIMB_ROOT:-}:$root_real" in
+  :*) echo "refusing rm -rf: HILLCLIMB_ROOT is empty" >&2; exit 2 ;;
+  *:"$tmp_root"/?*) ;;
+  *) echo "refusing rm -rf: $root_real is not under $tmp_root" >&2; exit 2 ;;
+esac
 rm -rf "$HILLCLIMB_ROOT"
 fail=0
 step() { printf '%-28s %s\n' "$1" "$2"; [ "$2" = ok ] || fail=1; }
@@ -48,6 +56,21 @@ while IFS=$'\t' read -r c dir _; do
   grep -qF "cd $dir &&" <<<"$out" || { r="FAIL $c: brief lacks cd <export> &&"; break; }
 done <<<"$ex"
 step "briefs render, no leaks" "$r"
+
+g=ok
+rev="${TMPDIR:-/tmp}/dry_review.txt"
+printf 'GEMINI: PASS @ %s\n\nNo findings.\n' "$(printf 'a%.0s' {1..40})" > "$rev"
+while IFS=$'\t' read -r c _; do
+  python3 "$HERE/render_grader.py" "$c" "$rev" >/dev/null 2>"${TMPDIR:-/tmp}/render.err" || { g="FAIL $c: $(cat "${TMPDIR:-/tmp}/render.err")"; break; }
+done < <(awk -F'\t' 'NR>1 && $6!="excluded"{print $1}' "$GATE/cases.tsv")
+leak_case() { # case text: the grader renderer must refuse a review that holds the text
+  printf '%s\n' "$2" > "$rev"
+  ! python3 "$HERE/render_grader.py" "$1" "$rev" >/dev/null 2>&1 || g="FAIL grader accepted a review holding $2"
+}
+leak_case RM1620 "see PR 1620 here"
+leak_case SEEDL "fixed by f7a371f8"
+leak_case RM1620 "$(awk -F'\t' '$1=="RM1620"{print $10}' "$GATE/cases.tsv")"
+step "grader prompts render, no leaks" "$g"
 
 python3 - "$HERE" <<'PY'
 import sys; sys.path.insert(0, sys.argv[1])
