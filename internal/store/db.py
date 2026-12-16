@@ -11,7 +11,8 @@ from contextlib import contextmanager
 from typing import Iterator, Optional
 
 from fetchers._sqlite import db_conn as _shared_db_conn
-from fetchers._sqlite import get_connection
+from fetchers._sqlite import ensure_schema as _ensure_schema
+from fetchers._sqlite import write_conn as _shared_write_conn
 
 STORE_DB_PATH = os.environ.get("STORE_DB_PATH", "data/store.db")
 
@@ -54,6 +55,16 @@ def ensure_db_dir(path: Optional[str] = None) -> str:
     return db_path
 
 
+def ensure_store_schema(path: Optional[str] = None) -> str:
+    db_path = ensure_db_dir(path)
+
+    def apply(conn: sqlite3.Connection) -> None:
+        conn.executescript(_SCHEMA_SQL)
+
+    _ensure_schema(db_path, apply)
+    return db_path
+
+
 @contextmanager
 def db_conn(path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
     """Shared WAL connection with per-path lock. Do not close the connection."""
@@ -63,14 +74,13 @@ def db_conn(path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
         yield conn
 
 
-def connect(path: Optional[str] = None) -> sqlite3.Connection:
-    """Return shared WAL connection (prefer ``db_conn`` context manager)."""
+@contextmanager
+def write_conn(path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
+    """BEGIN IMMEDIATE; commit on success, rollback on error. Do not close."""
     db_path = ensure_db_dir(path)
-    # Acquire via helper so lock+WAL apply; caller using bare connect() without
-    # the lock is discouraged — use db_conn().
-    conn = get_connection(db_path)
-    conn.row_factory = sqlite3.Row
-    return conn
+    with _shared_write_conn(db_path) as conn:
+        conn.row_factory = sqlite3.Row
+        yield conn
 
 
 def create_tables(conn: sqlite3.Connection) -> None:

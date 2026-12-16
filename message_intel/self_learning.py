@@ -73,7 +73,7 @@ class SelfLearning:
     def update_author_reliability(self) -> None:
         if self.db is None:
             return
-        with self.db._connect() as conn:
+        with self.db._connection() as conn:
             rows = conn.execute(
                 """SELECT m.author_id, m.author_name, m.id as message_id,
                           m.source, m.content, a.entities_json,
@@ -137,7 +137,7 @@ class SelfLearning:
     def discover_patterns(self) -> List[Dict[str, Any]]:
         if self.db is None:
             return []
-        with self.db._connect() as conn:
+        with self.db._connection() as conn:
             rows = conn.execute(
                 """SELECT m.id, m.content, a.hype_score, a.substance_score,
                           a.sentiment, v.verdict, v.predicted_direction,

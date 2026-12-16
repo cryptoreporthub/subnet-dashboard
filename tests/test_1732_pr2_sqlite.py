@@ -51,36 +51,23 @@ def test_8_upsert_inside_write_conn_stays_in_transaction(tmp_path, monkeypatch):
     with db_conn(path) as conn:
         create_tables(conn)
 
+    import internal.store.db as store_db
     import internal.store.query as query
 
-    schema_calls: list[int] = []
-    real_create = query.create_tables
-
-    def spy_create(conn):
-        schema_calls.append(1)
-        return real_create(conn)
-
-    monkeypatch.setattr(query, "create_tables", spy_create)
-
     in_tx_at_exit: list[bool] = []
-    write_cm = getattr(sql, "write_conn", None)
-    if write_cm is not None:
+    write_cm = sql.write_conn
 
-        @contextmanager
-        def wrapped(p):
-            with write_cm(p) as conn:
-                try:
-                    yield conn
-                finally:
-                    in_tx_at_exit.append(bool(conn.in_transaction))
+    @contextmanager
+    def wrapped(p):
+        with write_cm(p) as conn:
+            try:
+                yield conn
+            finally:
+                in_tx_at_exit.append(bool(conn.in_transaction))
 
-        monkeypatch.setattr(sql, "write_conn", wrapped)
-        import internal.store.db as store_db
-
-        if getattr(query, "write_conn", None) is not None:
-            monkeypatch.setattr(query, "write_conn", wrapped)
-        if getattr(store_db, "write_conn", None) is not None:
-            monkeypatch.setattr(store_db, "write_conn", wrapped)
+    monkeypatch.setattr(sql, "write_conn", wrapped)
+    monkeypatch.setattr(query, "write_conn", wrapped)
+    monkeypatch.setattr(store_db, "write_conn", wrapped)
 
     upsert_trail_row(
         {
@@ -94,9 +81,8 @@ def test_8_upsert_inside_write_conn_stays_in_transaction(tmp_path, monkeypatch):
         },
         db_path=path,
     )
-    assert schema_calls == []
-    if write_cm is not None:
-        assert in_tx_at_exit == [True]
+    assert getattr(query, "create_tables", None) is None
+    assert in_tx_at_exit == [True]
 
 
 def test_9_two_processes_write_conn_rmw_both_land(tmp_path):
@@ -140,19 +126,22 @@ def test_10_bare_volume_db_inits_wal_and_write_error_rolls_back(tmp_path, monkey
         conn.close()
     assert str(mode).lower() == "wal"
 
-    real_execute = sqlite3.Connection.execute
+    from fetchers._sqlite import db_conn
 
-    def boom(self, sql, *args, **kwargs):
-        if isinstance(sql, str) and "INSERT OR REPLACE INTO pool_snapshots" in sql:
-            real_execute(self, sql, *args, **kwargs)
-            raise RuntimeError("write boom")
-        return real_execute(self, sql, *args, **kwargs)
-
-    monkeypatch.setattr(sqlite3.Connection, "execute", boom)
-    with pytest.raises(RuntimeError, match="write boom"):
+    with db_conn(cc.VOLUME_DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TRIGGER boom_insert BEFORE INSERT ON pool_snapshots
+            BEGIN
+                SELECT RAISE(ABORT, 'write boom');
+            END
+            """
+        )
+        conn.commit()
+    with pytest.raises(sqlite3.IntegrityError, match="write boom"):
         cc.ChainClient(init_volume_db=False)._store_pool_snapshot(1, 1.0, 2.0)
 
-    pooled = get_connection(os.path.abspath("volume_cache.db"))
+    pooled = get_connection(cc.VOLUME_DB_PATH)
     assert pooled.in_transaction is False
     check = sqlite3.connect("volume_cache.db")
     try:
