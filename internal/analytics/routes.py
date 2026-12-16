@@ -175,8 +175,11 @@ async def api_market_drivers_subnet(netuid: int):
 @analytics_router.get("/api/report/{netuid}")
 async def api_subnet_report(netuid: int):
     """Exportable per-subnet analysis (markdown + structured sections)."""
+    from internal.investigation.routes import require_netuid
+
+    require_netuid(netuid)
     try:
-        return build_subnet_report(netuid)
+        return await asyncio.to_thread(build_subnet_report, netuid)
     except Exception as exc:
         logger.warning("subnet report failed for SN%s: %s", netuid, exc)
         return {
