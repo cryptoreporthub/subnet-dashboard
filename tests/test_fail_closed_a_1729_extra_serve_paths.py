@@ -99,3 +99,26 @@ def test_board_does_not_serve_a_cached_long_from_a_previous_day(tmp_path, monkey
 def test_board_still_serves_a_cached_valid_long_today(tmp_path, monkeypatch):
     board = _board_with_cache(tmp_path, monkeypatch, published_row())
     assert is_long(board)
+
+
+# The same contract through the real store and read: what the proxy stores is what the board serves.
+
+def _store_then_read_board(tmp_path, monkeypatch, payload):
+    from collections import OrderedDict
+
+    import internal.worker_proxy as worker_proxy
+
+    install_daily_picks(tmp_path, monkeypatch, [])
+    monkeypatch.setattr(worker_proxy, "_LAST_GOOD_PAYLOADS", OrderedDict())
+    worker_proxy._store_payload_cache("/api/daily-pick", "", payload)
+    return srv._today_daily_pick_for_board()
+
+
+def test_stored_ungated_daily_pick_is_not_served_by_board(tmp_path, monkeypatch):
+    board = _store_then_read_board(tmp_path, monkeypatch, published_row(_unapproved_pick()))
+    assert not is_long(board)
+
+
+def test_stored_valid_daily_pick_is_served_by_board(tmp_path, monkeypatch):
+    board = _store_then_read_board(tmp_path, monkeypatch, published_row())
+    assert is_long(board)
