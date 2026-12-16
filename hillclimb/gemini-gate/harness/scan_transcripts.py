@@ -12,8 +12,9 @@ or Glob with no path defaults to the main clone, so it is an error). Agent, mcp_
 WebSearch, advisor and any other tool are errors. SubagentHandback is the hand-back channel, not a
 tool violation; handback() checks its content is exactly `done`. Only tool_use blocks count as calls:
 cwd metadata, tool definitions and attachments (an advisor_tool attachment included) are not calls.
-The body of a final `cat > REVIEW.md <<'EOF'` heredoc is data (the review text), so it is not pattern-scanned;
-any other heredoc is an error.
+Only the body of the `cat > REVIEW.md <<'EOF'` heredoc is data (the review text) and is not pattern-scanned.
+Everything else in the command is scanned, and an interpreter or command substitution outside that body, or
+any other heredoc, is an error. A trailing harmless command such as `echo written` is clean.
 
 Input forms: one JSON document, JSONL, or plain text. In JSON the scan covers tool_use
 inputs (every string value) and the tool name. Plain text has no tool-call boundaries,
@@ -46,19 +47,26 @@ def _under(path, root):
     return p == root or p.startswith(root + os.sep)
 
 
-REVIEW_HEREDOC = re.compile(r"(\bcat\s*>\s*(?:\S*/)?REVIEW\.md\s*<<\s*'(\w+)'[^\n]*\n).*?\n\2[ \t]*\n?\s*\Z", re.S)
+REVIEW_HEREDOC = re.compile(r"(\bcat\s*>\s*(?:\S*/)?REVIEW\.md\s*<<\s*'(\w+)'[^\n]*\n)(.*?)(\n\2[ \t]*(?=\n|\Z))", re.S)
 ANY_HEREDOC = re.compile(r"<<-?\s*[\"']?\w+[\"']?[ \t]*\n")
+INTERPRETER = re.compile(r"(?:^|[;&|(`\n]|\$\()\s*(?:\S*/)?(?:bash|sh|python\d*|node|source|eval|exec|\.)(?=\s|$)")
+SUBSTITUTION = re.compile(r"\$\(|`")
 
 
 def check_bash_text(cmd, roots, main_clone):
-    """Pattern-scan a Bash command. The body of `cat > REVIEW.md <<'EOF'` with nothing after the closing
-    EOF is the review prose and is skipped. Any other heredoc, or one with anything after it, is a hit."""
+    """Strip only the body of the `cat > REVIEW.md <<'EOF'` heredoc (the review prose) and scan everything
+    else normally. With that heredoc present, an interpreter in command position or a command substitution
+    anywhere outside the body is a hit, as is any other heredoc."""
     hits = []
     m = REVIEW_HEREDOC.search(cmd)
     if m:
-        cmd = cmd[:m.start()] + m.group(1)
-    elif ANY_HEREDOC.search(cmd):
-        hits.append("heredoc other than a final REVIEW.md write")
+        cmd = cmd[:m.start(3)] + m.group(4) + cmd[m.end(4):]
+        if INTERPRETER.search(cmd):
+            hits.append("interpreter outside the REVIEW.md heredoc body")
+        if SUBSTITUTION.search(cmd):
+            hits.append("command substitution outside the REVIEW.md heredoc body")
+    if ANY_HEREDOC.search(cmd) and not m or (m and len(ANY_HEREDOC.findall(cmd)) > 1):
+        hits.append("heredoc other than a REVIEW.md write")
     return hits + check_text(cmd, roots, main_clone)
 
 
@@ -318,11 +326,21 @@ def selftest():
                  "other file then sh": call(cd + "cat > x.sh <<'EOF'\necho hi\nEOF\nsh x.sh"),
                  "other file then python": call(cd + "cat > x.py <<'EOF'\nprint(1)\nEOF\npython3 x.py"),
                  "other file alone": call(cd + "cat > x.txt <<'EOF'\nhi\nEOF"),
-                 "REVIEW then &&": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\n&& ls"),
+                 "REVIEW then bash": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\n&& bash REVIEW.md"),
+                 "REVIEW then bash same line": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\nbash REVIEW.md"),
+                 "REVIEW then substitution": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\necho $(id)"),
+                 "REVIEW then backticks": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\necho `id`"),
+                 "REVIEW then python": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\npython3 -c 1"),
+                 "REVIEW then second heredoc": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\ncat > y <<'EOF'\nz\nEOF"),
                  "REVIEW EOF && ls": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF && ls"),
                  "text after heredoc": call(cd + "cat > REVIEW.md <<'EOF'\nx\nEOF\ncat ~/x")}.items():
         if not scan("\n".join([sess, v]), exp, main):
             bad.append("real structure " + k)
+    for k, c in {"echo after": cd + "cat > REVIEW.md <<'EOF'\n" + body + "\nEOF\necho written",
+                 "and echo after": cd + "cat > REVIEW.md <<'EOF'\n" + body + "\nEOF\n&& echo written",
+                 "body with $( and bash": cd + "cat > REVIEW.md <<'EOF'\nrun $(x) then bash y\nEOF\necho written"}.items():
+        if scan("\n".join([sess, call(c)]), exp, main):
+            bad.append("real structure clean " + k)
     if handback("\n".join([sess, hb("done, and more")])) is None:
         bad.append("long SubagentHandback")
     if scan_grader(use("Bash", command=f"cat > {gd}/GRADE.json <<'EOF'\n{{}}\nEOF"), gd):
