@@ -555,3 +555,24 @@ def test_cockpit_stale_on_timeout_does_not_serve_long_after_live_rows_flip_beari
     timed_out = asyncio.run(routes._build_picks_payload())
     assert timed_out["status"] in ("stale", "timeout"), "the timeout branch must be the one that answered"
     assert _longs(timed_out["hour"]["picks"]) == []
+
+
+# ---- 18: worker cache, empty daily-pick, both readers of the bare daily-pick key ------
+
+def test_worker_cache_empty_daily_pick_removes_long_from_degraded_response_and_board(worker_cache, monkeypatch):
+    monkeypatch.setattr(srv, "_read_shell_daily_pick", lambda: {})
+    worker_cache._store_payload_cache("/api/daily-pick", "", _worker_payload(valid_pick(), today()))
+    degraded = json.loads(worker_cache._proxy_degraded_response("/api/daily-pick").body)
+    board = srv._today_daily_pick_for_board()
+    assert _is_long_action(degraded.get("action")), "precondition: degraded response serves the cached LONG"
+    assert board and _is_long_action(board.get("action")), "precondition: board serves the cached LONG"
+
+    empty = {"status": "success", "date": today(), "action": "HOLD", "pick": None, "candidate": None}
+    worker_cache._store_payload_cache("/api/daily-pick", "", empty)
+
+    degraded = json.loads(worker_cache._proxy_degraded_response("/api/daily-pick").body)
+    assert not _is_long_action(degraded.get("action"))
+    assert not degraded.get("pick")
+    board = srv._today_daily_pick_for_board()
+    assert not _is_long_action((board or {}).get("action"))
+    assert not (board or {}).get("pick")
