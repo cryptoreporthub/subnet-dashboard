@@ -1170,8 +1170,19 @@ def _today_daily_pick_for_board() -> Optional[Dict[str, Any]]:
     try:
         from internal.worker_proxy import get_last_good_payload
 
+        from internal.council.daily_pick_engine import (
+            _published_pick_fails_gate,
+            _row_blockers,
+            _today_str,
+        )
+
         cached = get_last_good_payload("/api/daily-pick")
-        if isinstance(cached, dict) and cached:
+        if (
+            isinstance(cached, dict)
+            and cached.get("date") == _today_str()
+            and not _published_pick_fails_gate(cached)
+            and not (cached.get("pick") and _row_blockers(cached))
+        ):
             return _enrich_daily_pick_payload_lite(dict(cached))
     except Exception as exc:
         logger.warning("daily pick board context cache skipped: %s", exc)
@@ -2838,6 +2849,7 @@ def _record_pick_in_learning_loop(
                 horizon_type=horizon_type,
                 subnet=_subnet_for_pick(subnets, pick) or None,
                 market_context=market_context,
+                record_shadow=pick.get("hold_kind") != "data",
             )
         except Exception as exc:
             logger.warning("HOLD learning record failed (%s): %s", horizon_type, exc)
@@ -2880,6 +2892,7 @@ def _highest_emission_pick(subnets: List[Dict[str, Any]]) -> Dict[str, Any]:
             "volume": best.get("volume"),
         },
         "action": "HOLD",
+        "hold_kind": "data",
         "hold_reason": "Council scoring unavailable — showing highest-emission subnet only",
         "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }

@@ -27,7 +27,13 @@ def _picks_file(tmp_path, monkeypatch, chdir=True):
     row = {
         "date": TODAY,
         "action": "LONG",
-        "pick": {"subnet": {"netuid": 7777, "name": MARK}},
+        "pick": {
+            "subnet": {"netuid": 7777, "name": MARK},
+            "final_confidence": 0.8,
+            "audit": {"approved": True},
+            "prediction": {"reference_price": 1.0},
+            "signal_impact": {"net_direction": "bullish", "net_predicted_pct": 2.0},
+        },
     }
     path.write_text(json.dumps([row]))
     monkeypatch.setenv("DAILY_PICKS_PATH", str(path))
