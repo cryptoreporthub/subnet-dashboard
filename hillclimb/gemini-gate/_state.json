@@ -1,11 +1,40 @@
 {
   "goal": "Recall on real misses of the Gemini pre-merge gate; guardrail: false-alarm rate on clean PRs and verdict accuracy",
-  "status": "step-0 draft: no baseline run yet; approval pending",
+  "status": "step 0 data complete; sealed harness not built; no eval run; awaiting user go on template and P2 labels",
   "reviewer_under_test": "Gemini merge gate (Haiku stand-in for every run)",
-  "train_ids": ["RM1680","RM1680b","RM1679","RM1600","IM1601","IM1678","IM1672","IM1659","CTRL1603","CL1617","CL1677","CL1656","CL1628","CL1694"],
-  "test_ids": ["RM1602","RM1620","IM1671","IM1660","CL1723","CL1687","CL1712"],
+  "train_ids": [
+    "RM1680",
+    "RM1680b",
+    "RM1679",
+    "RM1600",
+    "IM1601",
+    "IM1678",
+    "IM1672",
+    "IM1659",
+    "CTRL1603",
+    "CL1617",
+    "CL1677",
+    "CL1656",
+    "CL1628",
+    "CL1694"
+  ],
+  "test_ids": [
+    "RM1602",
+    "RM1620",
+    "IM1671",
+    "IM1660",
+    "CL1723",
+    "CL1687",
+    "CL1712"
+  ],
   "split_unit": "PR (all rows of one PR stay in one half)",
   "reps_per_case": 3,
-  "calls_per_run": "rows x 3 reps x 2 (review + grade)",
-  "best": null
+  "calls_per_run": "42 (21 rows x 2: one review and one grade); 3 runs for the baseline and 3 per round",
+  "best": null,
+  "calls_baseline": 126,
+  "calls_per_round": 126,
+  "calls_min_total_with_5_no_gain_rounds": 756,
+  "excluded_from_headline": [
+    "RM1630"
+  ]
 }
