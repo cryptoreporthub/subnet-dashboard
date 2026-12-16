@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -93,3 +94,32 @@ def test_cold_ticks_do_not_stack_build_threads(valid_daily_long, monkeypatch):
         assert payload["hour"]["picks"] == []
         assert payload["day"]["action"] == "LONG"
         assert payload["day"]["published"] is True
+
+
+def _fast_hour_payload():
+    return {
+        "type": "cockpit.picks",
+        "status": "success",
+        "hour": {"picks": [{"subnet": {"netuid": 7}}], "meta": {}},
+        "day": {"action": "HOLD", "published": False},
+    }
+
+
+def test_overlapping_cold_calls_both_get_hour_picks(valid_daily_long, monkeypatch):
+    monkeypatch.setattr(routes, "_PICKS_BUILD_TIMEOUT", 2.0)
+
+    def fast_build():
+        time.sleep(0.2)
+        return _fast_hour_payload()
+
+    monkeypatch.setattr(routes, "build_picks_snapshot", fast_build)
+
+    async def run():
+        first = asyncio.ensure_future(routes._build_picks_payload())
+        await asyncio.sleep(0.05)
+        second = asyncio.ensure_future(routes._build_picks_payload())
+        return await asyncio.gather(first, second)
+
+    for payload in asyncio.run(run()):
+        assert payload["status"] != "timeout"
+        assert payload["hour"]["picks"]
