@@ -60,6 +60,7 @@ def _top_pick_block(picks: List[Dict[str, Any]]) -> Dict[str, Any]:
             "date": latest.get("date"),
             "action": "HOLD",
             "reason": "stored pick no longer passes the publish gate",
+            "held": True,
         }
     candidate = latest.get("candidate") or {}
     subnet = None
