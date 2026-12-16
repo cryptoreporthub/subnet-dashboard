@@ -61,6 +61,23 @@ sys.exit(1 if problems else 0)
 PY
 [ $? -eq 0 ] || fail=1
 
+python3 - "$HERE" <<'PY'
+import re, sys
+sys.path.insert(0, sys.argv[1])
+from gate_common import load_cases
+loc = re.compile(r"[\w./-]+:\d+(?:[-,]\d+)*")
+bad = []
+for r in load_cases():
+    if r["severity"] == "none":
+        continue
+    words = re.findall(r"[A-Za-z]{3,}", loc.sub(" ", r["expected_findings"]))
+    if len(words) < 5:
+        bad.append(r["case"])
+print("positives carry defect text".ljust(28), "ok" if not bad else "FAIL " + ",".join(bad))
+sys.exit(1 if bad else 0)
+PY
+[ $? -eq 0 ] || fail=1
+
 rc=$(python3 "$HERE/run_case.py" CL1617 0 --dry 2>&1) && grep -q '"verdict": "PASS"' <<<"$rc" && ! grep -q '"harness_error": "' <<<"$rc"
 step "run_case dry (no model)" "$([ $? -eq 0 ] && echo ok || echo FAIL)"
 
