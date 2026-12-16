@@ -20,7 +20,8 @@
     "CL1712",
     "BTa",
     "BTb",
-    "DLa"
+    "DLa",
+    "SEEDF"
   ],
   "test_ids": [
     "RM1602",
@@ -29,7 +30,6 @@
     "IM1660",
     "CL1723",
     "CL1687",
-    "SEEDF",
     "SEEDN",
     "SEEDL",
     "IM1678",
