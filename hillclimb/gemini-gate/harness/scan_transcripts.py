@@ -258,9 +258,8 @@ def hook_hits(docs):
     return hits
 
 
-def handback(text):
-    """None when the hand-back is exactly `done`, else a reason. Never returns its contents. The hand-back
-    is the last SubagentHandback tool_use message; with none, the last assistant text."""
+def _last_handback(text):
+    """The final hand-back text: the last SubagentHandback message, else the last assistant text. None if none."""
     docs = load(text) or []
     last = None
     for doc in docs:
@@ -276,10 +275,20 @@ def handback(text):
                 texts = [c] if isinstance(c, str) else [b["text"] for b in c or [] if isinstance(b, dict) and b.get("type") == "text"]
                 if texts:  # a tool-use-only turn is not a hand-back
                     last = "".join(texts)
+    return last
+
+
+def handback_chars(text):
+    """Length of the final hand-back text, in characters. Never returns its contents."""
+    return len(_last_handback(text) or "")
+
+
+def handback(text):
+    """None when the hand-back is exactly `done`, else a reason. Never returns its contents."""
+    last = _last_handback(text)
     if last is None:
         return "hand-back missing"
     return None if last.strip() == "done" else "hand-back is not exactly done"
-
 
 def scan_grader(text, grader_dir):
     """Narrow allowlist for the grader transcript: a Read or `cat` of its own GRADER.md and one Bash call

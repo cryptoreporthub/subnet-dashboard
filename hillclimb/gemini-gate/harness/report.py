@@ -105,7 +105,18 @@ if __name__ == "__main__":
         sys.exit(0 if selftest() else 1)
     if len(sys.argv) < 2:
         raise SystemExit(__doc__)
-    recs = [json.loads(l) for p in sys.argv[1:] for l in open(p) if l.strip()]
-    out = report(recs, load_cases())
-    print(json.dumps(out, indent=2))
-    print(recall_lines(out))
+    rows = [json.loads(l) for p in sys.argv[1:] for l in open(p) if l.strip()]
+    latest = {}
+    for r in rows:
+        latest[(r["case"], r["rep"])] = r  # the latest row per case-rep wins
+    recs = list(latest.values())
+    flagged = sorted(r["case"] for r in recs if r.get("handback_ok") is False or r.get("grader_handback_ok") is False)
+    strict = [r for r in recs if r.get("handback_ok") is not False and r.get("grader_handback_ok") is not False]
+    cases = load_cases()
+    print("COUNTED (hand-back text tolerated; flagged rows listed by case id only):")
+    print(json.dumps(report(recs, cases), indent=2))
+    print(recall_lines(report(recs, cases)))
+    print("STRICT (any hand-back text is a void):")
+    print(json.dumps(report(strict, cases), indent=2))
+    print(recall_lines(report(strict, cases)))
+    print("flagged rows:", ", ".join(flagged) or "none")

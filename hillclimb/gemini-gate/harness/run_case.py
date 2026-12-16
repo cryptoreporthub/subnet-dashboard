@@ -39,7 +39,7 @@ import tempfile
 
 from gate_common import GATE, HERE, MAIN, export_path, grader_dir, load_cases, resolve
 from render_brief import render
-from scan_transcripts import handback, scan, scan_grader
+from scan_transcripts import handback, handback_chars, scan, scan_grader
 from verdict_parser import parse
 
 GRADE_KEYS = {"hit", "matched", "unmatched_findings", "false_alarms", "fixes", "notes"}
@@ -208,9 +208,9 @@ def ingest(row, rep, export_dir, run_dir, transcript, with_grade, grader_transcr
         rec["harness_error"] = "sealing: " + "; ".join(hits)
         return rec
     hb = handback(text)
+    rec["handback_ok"] = not hb  # hand-back text is counted and flagged; strict totals are in report.py
     if hb:
-        rec["harness_error"] = "runner " + hb
-        return rec
+        rec["handback_chars"] = handback_chars(text)
     review = open(review_path, errors="replace").read()
     if os.path.dirname(review_path) == os.path.normpath(export_dir):
         os.makedirs(gdir, exist_ok=True)
@@ -232,9 +232,9 @@ def ingest(row, rep, export_dir, run_dir, transcript, with_grade, grader_transcr
             return rec
         ghits = scan_grader(gtext, gdir)
         ghb = handback(gtext)
+        rec["grader_handback_ok"] = not ghb
         if ghb:
-            rec["harness_error"], rec["verdict"] = "grader " + ghb, None
-            return rec
+            rec["grader_handback_chars"] = handback_chars(gtext)
         if ghits:
             rec["harness_error"], rec["verdict"] = "grader sealing: " + "; ".join(ghits), None
             return rec
@@ -367,13 +367,18 @@ def selftest():
             bt = os.path.join(tmp, "bt.jsonl")
             open(bt, "w").write(run_calls + tail)
             rec = ingest(row, 4, exp, rd, bt, False)
-            if not (rec["harness_error"] or "").startswith(("sealing", "runner hand-back")) or mark_r in json.dumps(rec):
-                bad.append("runner transcript with " + name + " not flagged cleanly")
+            if name == "advisor call":
+                if not (rec["harness_error"] or "").startswith("sealing"):
+                    bad.append("advisor tool_use not a sealing void")
+            elif rec["harness_error"] or rec.get("handback_ok") is not False or not rec.get("handback_chars"):
+                bad.append("verbose hand-back with clean tools not counted and flagged")
+            if mark_r in json.dumps(rec):
+                bad.append("hand-back content stored in the record")
         bg = os.path.join(tmp, "bg.jsonl")
         open(bg, "w").write(grade_calls + asst("done, grade written"))
         rec = ingest(row, 6, exp, rd, tr, True, bg)
-        if not (rec["harness_error"] or "").startswith("grader hand-back"):
-            bad.append("long grader hand-back not flagged")
+        if rec["harness_error"] or rec.get("grader_handback_ok") is not False:
+            bad.append("long grader hand-back not counted and flagged")
         # infra only on an API error at the end of a transcript; a clean finish with no REVIEW.md is a harness error
         rdi = os.path.join(tmp, "run_infra")
         os.makedirs(rdi)
