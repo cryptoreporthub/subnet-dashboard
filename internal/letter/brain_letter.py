@@ -140,9 +140,9 @@ def _today_pick_block() -> Dict[str, Any]:
         if isinstance(records, list):
             for rec in reversed(records):
                 if isinstance(rec, dict) and str(rec.get("date") or "")[:10] == today:
-                    from internal.council.daily_pick_engine import is_servable_today_pick
+                    from internal.council.daily_pick_engine import _row_is_servable
 
-                    payload = rec if is_servable_today_pick(rec) else {}
+                    payload = rec if _row_is_servable(rec) else {}
                     break
     except Exception:
         payload = {}

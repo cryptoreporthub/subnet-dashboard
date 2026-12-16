@@ -552,6 +552,8 @@ def _store_payload_cache(norm_path: str, query: str, payload: Dict[str, Any]) ->
     elif norm_path == "/api/pump-alerts" or norm_path.startswith("/api/message-intel"):
         eligible = status in {"success", "ok"}
     if not eligible:
+        if norm_path == "/api/daily-pick" and status in {"success", "ok", "cached"}:
+            _drop_payload_cache_key(norm_path, query)
         return
     key = _cache_key(norm_path, query)
     stored = dict(payload)

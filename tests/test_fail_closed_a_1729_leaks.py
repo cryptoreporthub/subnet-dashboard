@@ -201,7 +201,14 @@ def worker_cache(monkeypatch):
 
 
 def _worker_payload(pick, date):
-    return {"status": "ok", "date": date, "action": "long", "pick": pick, "candidate": None}
+    return {
+        "status": "ok",
+        "date": date,
+        "action": "long",
+        "pick": pick,
+        "candidate": None,
+        "feed_source": LIVE_SOURCE,
+    }
 
 
 @pytest.mark.parametrize(
@@ -356,3 +363,89 @@ def test_cockpit_snapshot_does_not_serve_expired_cached_long(hour_model, monkeyp
     picks = snap["hour"]["picks"]
     assert isinstance(picks, list)
     assert _longs(picks) == []
+
+
+# ---- 11: score cache keyed on the rows' own scoring fields --------------------------
+
+def test_score_universe_rescoring_after_price_change_flip_matches_fresh_score(monkeypatch):
+    from internal.council import score_cache
+
+    monkeypatch.setattr(
+        "internal.council.scoring_context.enrich_scoring_market_context",
+        lambda ctx=None: dict(ctx or {}),
+    )
+
+    def totals(rows):
+        hour, _ = score_cache.score_universe(
+            rows, {}, score_hour=srv.score_subnet_for_hour, score_day=srv.score_subnet_for_day
+        )
+        return {i["subnet"]["netuid"]: i["score"]["total_score"] for i in hour}
+
+    up = [_row(1, 12.0), _row(2, 12.0, price_change_24h=2.0)]
+    down = [_row(1, 12.0), _row(2, 12.0, price_change_24h=-2.0)]
+    score_cache.clear_score_cache()
+    try:
+        warm = totals(up)
+        flipped = totals(down)
+        score_cache.clear_score_cache()
+        fresh = totals(down)
+    finally:
+        score_cache.clear_score_cache()
+    assert warm[2] != fresh[2], "precondition: the flip must move the score"
+    assert flipped[2] == fresh[2]
+
+
+# ---- 12: worker cache after a successful empty daily-pick ----------------------------
+
+def test_worker_cache_drops_long_after_successful_empty_daily_pick(worker_cache):
+    worker_cache._store_payload_cache("/api/daily-pick", "", _worker_payload(valid_pick(), today()))
+    assert worker_cache._cached_payload_response("/api/daily-pick") is not None, (
+        "precondition: a valid same-day LONG is served from cache"
+    )
+    empty = {"status": "success", "date": today(), "action": "HOLD", "pick": None, "candidate": None}
+    worker_cache._store_payload_cache("/api/daily-pick", "", empty)
+    assert worker_cache._cached_payload_response("/api/daily-pick") is None
+
+
+# ---- 14: letter reads a timestamped same-day row through the publish gate -----------
+
+@pytest.mark.parametrize(
+    "pick, published",
+    [
+        pytest.param(valid_pick(), True, id="passes-gate"),
+        pytest.param(
+            valid_pick(audit={"approved": False, "concerns": ["x"], "adjusted_confidence": 0.0}),
+            False,
+            id="fails-gate",
+        ),
+    ],
+)
+def test_brain_letter_timestamped_same_day_row_follows_publish_gate(tmp_path, monkeypatch, pick, published):
+    from internal.letter.brain_letter import _today_pick_block
+
+    row = published_row(pick, date=f"{today()}T00:00:00Z")
+    install_daily_picks(tmp_path, monkeypatch, [row])
+    block = _today_pick_block()
+    assert block["published"] is published
+    assert _is_long_action(block["action"]) is published
+
+
+# ---- 15: hour route, fresh live LONG in cache, hydrate times out ---------------------
+
+def test_hour_route_hydrate_timeout_does_not_serve_fresh_cached_long(hour_route, monkeypatch):
+    client, _ = hour_route
+    first = client.get("/api/top-pick/hour")
+    assert _longs(first.json()["picks"]), "precondition: live build must cache a LONG"
+
+    def hydrate_timeout(*a, **k):
+        raise asyncio.TimeoutError()
+
+    monkeypatch.setattr(srv, "_get_subnets_with_source", hydrate_timeout)
+    resp = client.get("/api/top-pick/hour")
+    assert resp.status_code == 200
+    body = resp.json()
+    picks = body["picks"]
+    assert isinstance(picks, list) and picks, "route must serve the HOLD fallback, not an empty list"
+    assert "action" in picks[0]
+    assert _longs(picks) == []
+    assert body.get("status") == "timeout", "the timeout branch must be the one that answered"

@@ -561,6 +561,7 @@ def test_home_hero_and_pick_sections_do_not_call_engine(monkeypatch):
         "internal.council.daily_pick_engine._find_today",
         lambda _rows: {
             "action": "HOLD",
+            "feed_source": "taomarketcap",
             "pick": valid_pick(subnet={"netuid": 4, "name": "Delta", "symbol": "SN4"}),
         },
     )

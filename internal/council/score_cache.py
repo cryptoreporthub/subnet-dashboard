@@ -14,17 +14,17 @@ _store: Dict[str, Any] = {"key": None, "ts": 0.0, "hour": [], "day": []}
 
 
 def _universe_key(subnets: List[Dict[str, Any]], market_context: Optional[Dict[str, Any]]) -> str:
-    netuids = sorted(int(s.get("netuid", s.get("id", 0)) or 0) for s in subnets)
+    rows = sorted(subnets, key=lambda s: int(s.get("netuid", s.get("id", 0)) or 0))
     ctx = market_context or {}
     weights = ctx.get("weights") if isinstance(ctx.get("weights"), dict) else {}
     w_bits = tuple(sorted((k, round(float(v or 0), 4)) for k, v in weights.items()))
     payload = {
-        "netuids": netuids,
+        "rows": rows,
         "tao": round(float(ctx.get("tao_change_24h", 0) or 0), 4),
         "weights": w_bits,
     }
     return hashlib.md5(
-        json.dumps(payload, sort_keys=True).encode(),
+        json.dumps(payload, sort_keys=True, default=str).encode(),
         usedforsecurity=False,
     ).hexdigest()
 

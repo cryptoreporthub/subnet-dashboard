@@ -49,6 +49,7 @@ def test_pick_sections_does_not_call_get_or_create_today_pick(monkeypatch):
         "internal.council.daily_pick_engine._find_today",
         lambda _rows: {
             "action": "long",
+            "feed_source": "taomarketcap",
             "pick": valid_pick(
                 subnet={"netuid": 9, "name": "Gamma", "symbol": "SN9"}, score=0.8, confidence=0.7
             ),

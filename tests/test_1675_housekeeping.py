@@ -27,6 +27,7 @@ def _picks_file(tmp_path, monkeypatch, chdir=True):
     row = {
         "date": TODAY,
         "action": "LONG",
+        "feed_source": "taomarketcap",
         "pick": {
             "subnet": {"netuid": 7777, "name": MARK},
             "final_confidence": 0.8,

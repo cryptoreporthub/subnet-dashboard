@@ -37,6 +37,7 @@ _FIXTURE_PICK_RECORD = {
     "date": _TODAY,
     "status": "ok",
     "action": "long",
+    "feed_source": "taomarketcap",
     "pick": {
         "subnet": {"netuid": 42, "name": "MockNet", "symbol": "MOCK"},
         "score": 88.5,

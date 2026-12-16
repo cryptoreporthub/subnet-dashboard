@@ -60,13 +60,29 @@ def _hour_pick_row(pick: Dict[str, Any], rank: int) -> Dict[str, Any]:
     }
 
 
+def _current_feed_source() -> str:
+    """Feed source right now, read from the snapshot (no network when warm)."""
+    from internal.subnets.feed import get_council_subnet_feed
+
+    timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
+    return get_council_subnet_feed(timeout=timeout)[1]
+
+
 def _cached_hourly_payload() -> Optional[Dict[str, Any]]:
     try:
         from internal.council.hourly_pick import _PICK_CACHE, _PICK_CACHE_TTL
+        from internal.council.publish_gate import is_live_feed
 
         payload = _PICK_CACHE.get("payload")
         fresh = time.time() - float(_PICK_CACHE.get("ts") or 0) < _PICK_CACHE_TTL
-        if fresh and isinstance(payload, dict) and payload.get("subnet"):
+        stored_source = (_PICK_CACHE.get("key") or (None, None))[1]
+        if (
+            fresh
+            and isinstance(payload, dict)
+            and payload.get("subnet")
+            and is_live_feed(stored_source)
+            and is_live_feed(_current_feed_source())
+        ):
             return dict(payload)
     except Exception:
         pass
