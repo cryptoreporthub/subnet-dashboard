@@ -516,7 +516,7 @@ def cockpit_live(direction_hour_route, monkeypatch):
         "internal.subnets.feed.get_council_subnet_feed",
         lambda *a, **k: ([_row(n, 12.0, price_change_24h=live["change"]) for n in (1, 2, 3, 4)], LIVE_SOURCE),
     )
-    monkeypatch.setattr(picks_snapshot, "_SNAPSHOT_CACHE", {"at": 0.0, "payload": None}, raising=False)
+    monkeypatch.setattr(picks_snapshot, "_SNAPSHOT_CACHE", {"at": 0.0, "payload": None})
     first = client.get("/api/top-pick/hour").json()["picks"]
     assert _longs(first), "precondition: the hour route publishes a LONG on bullish live rows"
     return picks_snapshot, live

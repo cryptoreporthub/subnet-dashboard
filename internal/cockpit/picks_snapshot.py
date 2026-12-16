@@ -6,13 +6,15 @@ import json
 import os
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from internal.council.publish_gate import publish_gate_fraction, publish_gate_label
+from internal.council.score_cache import universe_cache_key
 
 _last_lead_netuid: Optional[int] = None
 _SNAPSHOT_CACHE: Dict[str, Any] = {"at": 0.0, "payload": None}
 _SNAPSHOT_TTL = int(os.environ.get("COCKPIT_PICKS_CACHE_TTL", "60"))
+_FEED_WAIT_SECONDS = 1.0
 
 
 def _emitted_at_z() -> str:
@@ -60,35 +62,6 @@ def _hour_pick_row(pick: Dict[str, Any], rank: int) -> Dict[str, Any]:
     }
 
 
-def _current_feed_source() -> str:
-    """Feed source right now, read from the snapshot (no network when warm)."""
-    from internal.subnets.feed import get_council_subnet_feed
-
-    timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
-    return get_council_subnet_feed(timeout=timeout)[1]
-
-
-def _cached_hourly_payload() -> Optional[Dict[str, Any]]:
-    try:
-        from internal.council.hourly_pick import _PICK_CACHE, _PICK_CACHE_TTL
-        from internal.council.publish_gate import is_live_feed
-
-        payload = _PICK_CACHE.get("payload")
-        fresh = time.time() - float(_PICK_CACHE.get("ts") or 0) < _PICK_CACHE_TTL
-        stored_source = (_PICK_CACHE.get("key") or (None, None))[1]
-        if (
-            fresh
-            and isinstance(payload, dict)
-            and payload.get("subnet")
-            and is_live_feed(stored_source)
-            and is_live_feed(_current_feed_source())
-        ):
-            return dict(payload)
-    except Exception:
-        pass
-    return None
-
-
 def _registry_subnets_for_hour() -> List[Dict[str, Any]]:
     """Registry-only rows — avoids slow live feed on SSE tick."""
     try:
@@ -102,22 +75,31 @@ def _registry_subnets_for_hour() -> List[Dict[str, Any]]:
         return []
 
 
-def _load_hour_picks() -> List[Dict[str, Any]]:
-    cached = _cached_hourly_payload()
-    if cached:
-        row = dict(cached)
-        row.setdefault("generated_at", _generated_at_from_cache())
-        return [_hour_pick_row(row, 1)]
+def _hour_inputs() -> Tuple[List[Dict[str, Any]], Dict[str, Any], str]:
+    """Current tradable rows, market context and feed source, shared with /api/top-pick/hour.
 
+    Warm, this is a snapshot read with no network. Cold, the feed load is bounded
+    by ``_FEED_WAIT_SECONDS``, under the SSE build budget.
+    """
+    from internal.subnets.feed import get_council_subnet_feed
+    from internal.subnets.tradable import tradable_subnets
+    from server import _market_context_with_weights
+
+    rows, source = get_council_subnet_feed(timeout=_FEED_WAIT_SECONDS)
+    rows = tradable_subnets(rows)
+    if not rows:
+        rows, source = tradable_subnets(_registry_subnets_for_hour()), "registry"
+    return rows, _market_context_with_weights(rows), source
+
+
+def _load_hour_picks(inputs=None) -> List[Dict[str, Any]]:
     try:
         from internal.council.hourly_pick import select_hourly_pick
-        from internal.council.weights import load_weights
 
-        subnets = _registry_subnets_for_hour()
-        if not subnets:
+        rows, ctx, source = inputs or _hour_inputs()
+        if not rows:
             return []
-        ctx = {"tao_change_24h": 0.0, "weights": load_weights()}
-        top = select_hourly_pick(subnets, ctx, feed_source="registry")
+        top = select_hourly_pick(rows, ctx, feed_source=source)
         if not isinstance(top, dict) or not top.get("subnet"):
             return []
         row = dict(top)
@@ -175,22 +157,21 @@ def _load_day_snapshot() -> Dict[str, Any]:
     return day
 
 
-def get_stale_picks_snapshot() -> Optional[Dict[str, Any]]:
-    """Last good snapshot for SSE timeout fallback."""
-    payload = _SNAPSHOT_CACHE.get("payload")
-    if isinstance(payload, dict):
-        return dict(payload)
-    return None
-
-
 def build_picks_snapshot() -> Dict[str, Any]:
     """Atomic hour+day snapshot for cockpit.picks SSE."""
     global _last_lead_netuid
 
     now = time.time()
+    try:
+        inputs = _hour_inputs()
+    except Exception:
+        inputs = ([], {}, "none")
+    rows, ctx, source = inputs
+    fingerprint = (universe_cache_key(rows, ctx), source)
     cached = _SNAPSHOT_CACHE.get("payload")
     if (
         isinstance(cached, dict)
+        and _SNAPSHOT_CACHE.get("fingerprint") == fingerprint
         and now - float(_SNAPSHOT_CACHE.get("at") or 0) < _SNAPSHOT_TTL
     ):
         out = dict(cached)
@@ -198,7 +179,7 @@ def build_picks_snapshot() -> Dict[str, Any]:
         return out
 
     emitted_at = _emitted_at_z()
-    hour_picks = _load_hour_picks()
+    hour_picks = _load_hour_picks(inputs)
     day = _load_day_snapshot()
 
     changed = False
@@ -236,5 +217,6 @@ def build_picks_snapshot() -> Dict[str, Any]:
         "day": day,
     }
     _SNAPSHOT_CACHE["payload"] = out
+    _SNAPSHOT_CACHE["fingerprint"] = fingerprint
     _SNAPSHOT_CACHE["at"] = now
     return out

@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Query, Request
 from starlette.responses import StreamingResponse
 
-from internal.cockpit.picks_snapshot import build_picks_snapshot, get_stale_picks_snapshot
+from internal.cockpit.picks_snapshot import build_picks_snapshot
 from internal.cockpit.sections import get_cockpit_sections
 
 logger = logging.getLogger(__name__)
@@ -136,12 +136,6 @@ async def _build_picks_payload() -> dict:
         )
     except asyncio.TimeoutError:
         logger.warning("cockpit.picks build timed out after %.1fs", _PICKS_BUILD_TIMEOUT)
-        stale = get_stale_picks_snapshot()
-        if stale:
-            stale = dict(stale)
-            stale["emitted_at"] = _emitted_at_z()
-            stale["status"] = "stale"
-            return stale
         return {
             "type": "cockpit.picks",
             "version": 1,
