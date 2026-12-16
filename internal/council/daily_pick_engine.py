@@ -259,6 +259,16 @@ def _row_blockers(payload: Dict[str, Any]) -> List[str]:
     return blockers
 
 
+def _row_is_servable(row: Dict[str, Any]) -> bool:
+    """True when a stored row may be served as-is (no failing LONG, no blocked pick)."""
+    return not _published_pick_fails_gate(row) and not (row.get("pick") and _row_blockers(row))
+
+
+def is_servable_today_pick(payload: Dict[str, Any]) -> bool:
+    """True when ``payload`` is today's row and still passes the publish gate."""
+    return payload.get("date") == _today_str() and _row_is_servable(payload)
+
+
 def _payload_uses_root(payload: Dict[str, Any]) -> bool:
     """True if cached pick/candidate points at Root or a missing netuid."""
     for key in ("pick", "candidate"):
@@ -525,10 +535,7 @@ def get_today_pick_readonly() -> Dict[str, Any]:
     as a non-persisted HOLD.
     """
     row = _find_today(_load())
-    serves_pick = row is not None and bool(row.get("pick"))
-    if row is not None and not _published_pick_fails_gate(row) and not (
-        serves_pick and _row_blockers(row)
-    ):
+    if row is not None and _row_is_servable(row):
         return row
     blockers = _row_blockers(row) if row is not None else []
     return {
