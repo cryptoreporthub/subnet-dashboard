@@ -3032,9 +3032,17 @@ def _ordered_hour_picks(
         for item in scored[: max(0, limit - len(picks)) * 3]:
             if len(picks) >= limit:
                 break
-            ranked = build_audited_hour_pick(
-                item["subnet"], item["score"], subnets, feed_source=feed_source
-            )
+            try:
+                ranked = build_audited_hour_pick(
+                    item["subnet"], item["score"], subnets, feed_source=feed_source
+                )
+            except Exception as exc:
+                # An unauditable rank is dropped, never served; ranks already audited stay.
+                logger.warning(
+                    "hour rank netuid=%s dropped: audit failed: %s",
+                    item["subnet"].get("netuid"), exc,
+                )
+                continue
             if str(ranked.get("action") or "").upper() == "HOLD":
                 continue
             payload = _unify(_with_signals(ranked), item["subnet"])
