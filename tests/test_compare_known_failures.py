@@ -49,6 +49,11 @@ def _count(path: Path, n: int) -> Path:
     return path
 
 
+def _nodeids(path: Path, ids: list[str]) -> Path:
+    path.write_text("\n".join(ids) + ("\n" if ids else ""), encoding="utf-8")
+    return path
+
+
 def _run(tmp_path: Path, args: list[str], env_extra: dict[str, str] | None = None):
     env = dict(**{k: v for k, v in os.environ.items()})
     summary = tmp_path / "summary.md"
@@ -271,6 +276,109 @@ def test_partial_report_fails_completeness(tmp_path):
     assert "incomplete JUnit report" in (proc.stderr + summary)
 
 
+def test_duplicate_padded_partial_missing_collected_id_exits_2(tmp_path):
+    junit = tmp_path / "pytest.xml"
+    junit.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<testsuites name="pytest tests">'
+        '<testsuite name="pytest" tests="2" failures="1" errors="1" skipped="0" time="1">'
+        '<testcase classname="tests.test_a" name="test_a" time="0.01">'
+        '<failure message="boom">boom</failure></testcase>'
+        '<testcase classname="tests.test_a" name="test_a" time="0.01">'
+        '<error message="teardown">teardown</error></testcase>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    known = _known(tmp_path / "known.txt", ["tests.test_a::test_a"])
+    _count(tmp_path / "collected.count", 2)
+    _nodeids(
+        tmp_path / "collected.ids",
+        ["tests/test_a.py::test_a", "tests/test_b.py::test_b"],
+    )
+    proc, summary = _run(
+        tmp_path,
+        [
+            "--junit",
+            str(junit),
+            "--known",
+            str(known),
+            "--expected-count-file",
+            "collected.count",
+            "--expected-ids-file",
+            "collected.ids",
+        ],
+    )
+    assert proc.returncode == 2
+    assert "missing" in (proc.stderr + summary).lower()
+    assert "test_b" in (proc.stderr + summary)
+
+
+def test_duplicate_rows_known_still_failing_passes(tmp_path):
+    junit = tmp_path / "pytest.xml"
+    junit.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<testsuites name="pytest tests">'
+        '<testsuite name="pytest" tests="2" failures="1" errors="1" skipped="0" time="1">'
+        '<testcase classname="tests.test_a" name="test_old" time="0.01">'
+        '<failure message="boom">boom</failure></testcase>'
+        '<testcase classname="tests.test_a" name="test_old" time="0.01">'
+        '<error message="teardown">teardown</error></testcase>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    known = _known(tmp_path / "known.txt", ["tests.test_a::test_old"])
+    _count(tmp_path / "collected.count", 1)
+    _nodeids(tmp_path / "collected.ids", ["tests/test_a.py::test_old"])
+    proc, _summary = _run(
+        tmp_path,
+        [
+            "--junit",
+            str(junit),
+            "--known",
+            str(known),
+            "--expected-count-file",
+            "collected.count",
+            "--expected-ids-file",
+            "collected.ids",
+        ],
+    )
+    assert proc.returncode == 0
+    assert "STILL FAILING" in proc.stdout
+
+
+def test_duplicate_rows_unlisted_failure_exits_1(tmp_path):
+    junit = tmp_path / "pytest.xml"
+    junit.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<testsuites name="pytest tests">'
+        '<testsuite name="pytest" tests="2" failures="1" errors="1" skipped="0" time="1">'
+        '<testcase classname="tests.test_a" name="test_new" time="0.01">'
+        '<failure message="boom">boom</failure></testcase>'
+        '<testcase classname="tests.test_a" name="test_new" time="0.01">'
+        '<error message="teardown">teardown</error></testcase>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    known = _known(tmp_path / "known.txt", [])
+    _count(tmp_path / "collected.count", 1)
+    _nodeids(tmp_path / "collected.ids", ["tests/test_a.py::test_new"])
+    proc, _summary = _run(
+        tmp_path,
+        [
+            "--junit",
+            str(junit),
+            "--known",
+            str(known),
+            "--expected-count-file",
+            "collected.count",
+            "--expected-ids-file",
+            "collected.ids",
+        ],
+    )
+    assert proc.returncode == 1
+    assert "tests.test_a::test_new" in proc.stdout
+
+
 def test_extra_testcase_for_same_id_still_reports_new_failure(tmp_path):
     """Call failure plus teardown error duplicates testcase count but not collection count."""
     junit = tmp_path / "pytest.xml"
@@ -304,10 +412,23 @@ def test_duplicate_id_fail_then_pass_counts_as_fail(tmp_path):
     ]
     junit = _xml(tmp_path / "pytest.xml", cases)
     known = _known(tmp_path / "known.txt", [])
-    _count(tmp_path / "collected.count", 3)
+    _count(tmp_path / "collected.count", 2)
+    _nodeids(
+        tmp_path / "collected.ids",
+        ["tests/test_a.py::test_dup", "tests/test_a.py::test_other"],
+    )
     proc, _summary = _run(
         tmp_path,
-        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+        [
+            "--junit",
+            str(junit),
+            "--known",
+            str(known),
+            "--expected-count-file",
+            "collected.count",
+            "--expected-ids-file",
+            "collected.ids",
+        ],
     )
     assert proc.returncode == 1
     assert "tests.test_a::test_dup" in proc.stdout

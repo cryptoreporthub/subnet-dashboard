@@ -48,6 +48,7 @@ jobs:
           cp scripts/compare_known_failures.py "${TRUST_DIR}/compare_known_failures.py"
           echo "gate_script=${TRUST_DIR}/compare_known_failures.py" >> "${GITHUB_OUTPUT}"
           echo "count_file=${RUNNER_TEMP}/pytest-collected.count" >> "${GITHUB_OUTPUT}"
+          echo "ids_file=${RUNNER_TEMP}/pytest-collected.ids" >> "${GITHUB_OUTPUT}"
           echo "compare_list_growth=0" >> "${GITHUB_OUTPUT}"
 
           if [ "${EVENT_NAME}" = "push" ]; then
@@ -81,6 +82,8 @@ jobs:
           echo "no_trusted_baseline=0" >> "${GITHUB_OUTPUT}"
           echo "baseline_sha=${BASE_SHA}" >> "${GITHUB_OUTPUT}"
       - name: Record collected test count
+        env:
+          DISABLE_BACKGROUND_SCANS: "1"
         run: |
           set -euo pipefail
           python - <<'PY'
@@ -90,11 +93,14 @@ jobs:
           import sys
           from pathlib import Path
 
-          out = Path(os.environ["RUNNER_TEMP"]) / "pytest-collected.count"
+          runner_temp = Path(os.environ["RUNNER_TEMP"])
+          count_out = runner_temp / "pytest-collected.count"
+          ids_out = runner_temp / "pytest-collected.ids"
           proc = subprocess.run(
               [sys.executable, "-m", "pytest", "tests", "--collect-only", "-q"],
               capture_output=True,
               text=True,
+              env=os.environ.copy(),
           )
           blob = proc.stdout + proc.stderr
           if proc.returncode not in (0, 5):
@@ -105,7 +111,19 @@ jobs:
               sys.stderr.write("Could not parse pytest collection count\n")
               sys.stderr.write(blob[-4000:])
               sys.exit(1)
-          out.write_text(match.group(1) + "\n", encoding="utf-8")
+          nodeids = [
+              ln.strip()
+              for ln in blob.splitlines()
+              if ".py::" in ln and not ln.strip().startswith("=")
+          ]
+          expected_n = int(match.group(1))
+          if len(nodeids) != expected_n:
+              sys.stderr.write(
+                  f"Collected ID count {len(nodeids)} != pytest summary {expected_n}\n"
+              )
+              sys.exit(1)
+          count_out.write_text(f"{expected_n}\n", encoding="utf-8")
+          ids_out.write_text("\n".join(nodeids) + "\n", encoding="utf-8")
           PY
       - name: Run full suite
         continue-on-error: true
@@ -150,4 +168,5 @@ jobs:
             --junit pytest.xml \
             --known "${{ steps.baseline.outputs.known_file }}" \
             --expected-count-file "${{ steps.baseline.outputs.count_file }}" \
+            --expected-ids-file "${{ steps.baseline.outputs.ids_file }}" \
             "${EXTRA[@]}"

@@ -90,12 +90,45 @@ def read_expected_count(path: Path) -> int:
     return value
 
 
+def load_expected_nodeids(path: Path) -> set[str]:
+    ids: set[str] = set()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        text = line.strip()
+        if text and not text.startswith("#"):
+            ids.add(text)
+    if not ids:
+        raise ValueError(f"empty collected node ID list: {path}")
+    return ids
+
+
+def junit_report_nodeids(root: ET.Element) -> set[str]:
+    present: set[str] = set()
+    for case in root.iter("testcase"):
+        tid = _case_id(case)
+        if not tid:
+            continue
+        present.add(junit_id_to_nodeid(tid))
+    return present
+
+
 def assert_report_complete(root: ET.Element, expected: int) -> None:
     actual = count_testcases(root)
     if actual < expected:
         raise ValueError(
             f"incomplete JUnit report: {actual} testcase(s) in report, "
             f"pytest collected {expected}"
+        )
+
+
+def assert_collected_ids_present(root: ET.Element, collected: set[str]) -> None:
+    present = junit_report_nodeids(root)
+    missing = sorted(collected - present)
+    if missing:
+        sample = ", ".join(missing[:5])
+        extra = f" (+{len(missing) - 5} more)" if len(missing) > 5 else ""
+        raise ValueError(
+            f"incomplete JUnit report: {len(missing)} collected test(s) missing "
+            f"from report, e.g. {sample}{extra}"
         )
 
 
@@ -353,6 +386,11 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="File containing the collected test count from pytest --collect-only.",
     )
+    parser.add_argument(
+        "--expected-ids-file",
+        default="",
+        help="File of pytest node IDs from --collect-only (one per line).",
+    )
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument(
         "--no-trusted-baseline",
@@ -392,6 +430,9 @@ def main(argv: list[str] | None = None) -> int:
             expected = read_expected_count(Path(args.expected_count_file))
         if expected:
             assert_report_complete(root, expected)
+        if args.expected_ids_file:
+            collected_ids = load_expected_nodeids(Path(args.expected_ids_file))
+            assert_collected_ids_present(root, collected_ids)
         outcomes = load_outcomes(junit_path)
         known = load_known(Path(args.known))
     except FileNotFoundError as exc:
