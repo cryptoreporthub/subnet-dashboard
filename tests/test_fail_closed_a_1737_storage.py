@@ -154,8 +154,10 @@ def test_display_timeout_zero_falls_back_when_source_raises(monkeypatch):
     monkeypatch.setattr("internal.subnet_names.enrich_subnet_rows", lambda rows: list(rows))
     display = load_subnets_for_display(timeout=0)
     assert display and display[0]["netuid"] == 8
+    assert display[0]["source"] == "registry"
     pick_rows = load_pick_subnets()
     assert pick_rows and pick_rows[0]["netuid"] == 8
+    assert pick_rows[0]["source"] == "registry"
 
 
 def test_load_subnets_source_timeout_zero_inner_error_uses_registry(monkeypatch):
