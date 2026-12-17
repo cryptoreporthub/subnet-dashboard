@@ -26,7 +26,7 @@ def _stub_registry(monkeypatch, subnets=None, delay=0.0):
         time.sleep(delay)
         return rows, "registry"
 
-    monkeypatch.setattr(server, "_get_subnets_with_source", _fetch)
+    monkeypatch.setattr(server, "_display_subnets", _fetch)
     monkeypatch.setattr(report_mod, "run_backtest", lambda limit=500: {"history": []})
 
 
@@ -72,7 +72,7 @@ def test_score_failure_logs_one_warning_and_report_survives(monkeypatch, caplog)
 
 
 def test_api_report_does_not_block_event_loop(monkeypatch):
-    # build_subnet_report imports server._get_subnets_with_source at call time (report.py:81),
+    # build_subnet_report imports server._display_subnets at call time,
     # so patching it on `server` is what the route really hits.
     _stub_registry(monkeypatch)
     entered = []
@@ -82,7 +82,7 @@ def test_api_report_does_not_block_event_loop(monkeypatch):
         time.sleep(1.5)
         return [SUBNET], "registry"
 
-    monkeypatch.setattr(server, "_get_subnets_with_source", _slow_fetch)
+    monkeypatch.setattr(server, "_display_subnets", _slow_fetch)
     result = {}
 
     async def _run():

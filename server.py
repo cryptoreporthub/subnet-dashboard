@@ -1725,7 +1725,7 @@ def _minimal_index_context(request: Request) -> Dict[str, Any]:
 
 
 def _build_index_context(request: Request) -> Dict[str, Any]:
-    subnets, source = _get_subnets_with_source()
+    subnets, source = _display_subnets()
     market_context = {"tao_change_24h": _market_mood_proxy(subnets)}
 
     # --- Agent A slice 12a: learning/council/freshness dashboard context ---
@@ -2789,6 +2789,10 @@ def _get_subnets_hydrate():
     return tradable_subnets([dict(s) for s in _STATIC_SUBNETS]), "static-fallback"
 
 
+def _display_subnets():
+    """Read/display paths: TMC + registry hydrate, not strict publish feed."""
+    return _get_subnets_hydrate()
+
 
 def _market_mood_proxy(subnets: List[Dict[str, Any]]) -> float:
     """Market-wide 24h change proxy from the average subnet change."""
@@ -2930,7 +2934,7 @@ def _safe_simivision_payload(
     )
 
     if subnets is None:
-        subnets, source = _get_subnets_with_source()
+        subnets, source = _display_subnets()
     source = source or "unknown"
     if market_context is None:
         market_context = _market_context_with_weights(subnets)
@@ -3490,7 +3494,7 @@ async def api_daily_pick(full: bool = False):
 def api_pick_explain(netuid: int):
     """§32 — why this subnet was or was not today's council pick."""
     try:
-        subnets, _ = _get_subnets_with_source()
+        subnets, _ = _display_subnets()
         market_context = _market_context_with_weights(subnets)
         from internal.council.pick_explain import explain_subnet
 

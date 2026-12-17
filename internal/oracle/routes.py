@@ -16,9 +16,9 @@ oracle_router = APIRouter(tags=["oracle"])
 async def api_oracle():
     """Oracle subnet snapshot plus latest judge backtest summary."""
     try:
-        from server import _get_subnets_with_source
+        from server import _display_subnets
 
-        subnets, source = _get_subnets_with_source()
+        subnets, source = _display_subnets()
         snapshot: List[Dict[str, Any]] = [
             {
                 "netuid": s.get("netuid"),
