@@ -137,4 +137,4 @@ def test_subnet_feed_meta_majority_not_one_live_row():
     rows = [{"netuid": i, "source": "taomarketcap"} for i in range(1, 129)]
     rows.append({"netuid": 129, "live": True, "source": "blockmachine"})
     meta = subnet_feed_meta(rows)
-    assert meta["source"] != "blockmachine"
+    assert meta["source"] == "taomarketcap"

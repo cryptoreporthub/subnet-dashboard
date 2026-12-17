@@ -285,7 +285,11 @@ def probe_feed_layers() -> Dict[str, Any]:
 
 
 def get_council_subnet_feed(timeout: float | None = None) -> Tuple[List[Dict[str, Any]], str]:
-    """Publish-path feed: ok universe snapshot only. Display uses load_subnets_source."""
+    """Publish-path feed: ok universe snapshot only. Display uses load_subnets_source.
+
+    ``timeout`` is unused: the snapshot read is in-memory. Kept so callers that
+    pass ``timeout=`` (cockpit, judges) stay valid.
+    """
     try:
         from internal.subnet_universe import get_snapshot
 
@@ -311,7 +315,7 @@ def load_subnets_for_display(timeout: float = 4.0) -> List[Dict[str, Any]]:
 
 
 def load_pick_subnets() -> List[Dict[str, Any]]:
-    """Subnet rows for daily pick / story paths (§29-7)."""
+    """Display/learning rows: TMC/live then registry. Publish uses get_council_subnet_feed."""
     from internal.subnet_names import enrich_subnet_rows
 
     rows = load_subnets_source()

@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 from internal.council import stage_trace
+from internal.council.publish_gate import is_live_feed
 from internal.job_scheduler import cancel_job, schedule_in_seconds
 from internal.liveness import LivenessTracker, get_tracker
 
@@ -231,8 +232,6 @@ def _record_ab_benchmark(
     feed_source: Any = None,
 ) -> Optional[str]:
     """Capture one dynamic-ranking observation without making it request-driven."""
-    from internal.council.publish_gate import is_live_feed
-
     if not is_live_feed(feed_source):
         return None
     try:
