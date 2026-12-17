@@ -193,17 +193,25 @@ def emit_workflow_commands(kind: str, title: str, message: str) -> None:
     print(f"::{kind} title={safe_title}::{safe_message}", file=sys.stderr)
 
 
+def _error_section_title(kind: str) -> str:
+    if kind == "no_baseline":
+        return "## full-suite failed: no trusted baseline on the base commit"
+    if kind == "known_list":
+        return "## full-suite failed: could not read known-failures list"
+    if kind == "gate_setup":
+        return "## full-suite failed: trusted baseline setup did not complete"
+    return "## full-suite failed: the full suite did not produce a complete report"
+
+
 def plain_words_header(
     *,
     new_failures: list[str],
     list_additions: list[str],
     report_error: str | None,
+    report_error_kind: str = "junit",
 ) -> str:
     if report_error:
-        return (
-            "## full-suite failed: the full suite did not produce a complete report\n\n"
-            f"{report_error}\n"
-        )
+        return f"{_error_section_title(report_error_kind)}\n\n{report_error}\n"
     if list_additions:
         lines = [
             "## full-suite failed: tests/known_failures.txt gained ids versus base",
@@ -234,13 +242,18 @@ def announce_blockers(
     new_failures: list[str],
     list_additions: list[str],
     report_error: str | None,
+    report_error_kind: str = "junit",
 ) -> None:
     if report_error:
-        emit_workflow_commands(
-            "error",
-            "full-suite blocked",
-            f"The full suite did not produce a complete report: {report_error}",
-        )
+        if report_error_kind == "no_baseline":
+            message = report_error
+        elif report_error_kind == "known_list":
+            message = f"Could not read known-failures list: {report_error}"
+        elif report_error_kind == "gate_setup":
+            message = report_error
+        else:
+            message = f"The full suite did not produce a complete report: {report_error}"
+        emit_workflow_commands("error", "full-suite blocked", message)
         return
     if list_additions:
         emit_workflow_commands(
@@ -289,13 +302,25 @@ def _write_summary(text: str) -> None:
         handle.write(text if text.endswith("\n") else text + "\n")
 
 
-def _emit_report_error(report_error: str, *, quiet: bool) -> int:
+def _emit_report_error(
+    report_error: str, *, quiet: bool, report_error_kind: str = "junit"
+) -> int:
     print(f"compare_known_failures FAILED: {report_error}", file=sys.stderr)
-    header = plain_words_header(new_failures=[], list_additions=[], report_error=report_error)
+    header = plain_words_header(
+        new_failures=[],
+        list_additions=[],
+        report_error=report_error,
+        report_error_kind=report_error_kind,
+    )
     if not quiet:
         if header:
             _write_summary(header)
-        announce_blockers(new_failures=[], list_additions=[], report_error=report_error)
+        announce_blockers(
+            new_failures=[],
+            list_additions=[],
+            report_error=report_error,
+            report_error_kind=report_error_kind,
+        )
     return 2
 
 
@@ -335,12 +360,27 @@ def main(argv: list[str] | None = None) -> int:
         metavar="BASE_SHA",
         help="Fail closed: base has no tests/known_failures.txt blob to trust.",
     )
+    parser.add_argument(
+        "--gate-setup-error",
+        default="",
+        metavar="MESSAGE",
+        help="Fail closed: trusted baseline step did not finish successfully.",
+    )
     args = parser.parse_args(argv)
 
     if args.no_trusted_baseline:
         return _emit_report_error(
-            f"no trusted baseline on base {args.no_trusted_baseline}",
+            f"No trusted baseline on base {args.no_trusted_baseline}: "
+            "tests/known_failures.txt is missing at the base commit.",
             quiet=args.quiet,
+            report_error_kind="no_baseline",
+        )
+
+    if args.gate_setup_error:
+        return _emit_report_error(
+            args.gate_setup_error,
+            quiet=args.quiet,
+            report_error_kind="gate_setup",
         )
 
     report_error: str | None = None
@@ -354,15 +394,21 @@ def main(argv: list[str] | None = None) -> int:
             assert_report_complete(root, expected)
         outcomes = load_outcomes(junit_path)
         known = load_known(Path(args.known))
+    except FileNotFoundError as exc:
+        msg = str(exc)
+        kind = "known_list" if "known-failures" in msg else "junit"
+        return _emit_report_error(msg, quiet=args.quiet, report_error_kind=kind)
     except (OSError, ValueError) as exc:
-        return _emit_report_error(str(exc), quiet=args.quiet)
+        return _emit_report_error(str(exc), quiet=args.quiet, report_error_kind="junit")
 
     added_ids: list[str] = []
     if args.pr_known and args.base_known:
         try:
             added_ids = list_additions(Path(args.pr_known), Path(args.base_known))
-        except OSError as exc:
-            return _emit_report_error(str(exc), quiet=args.quiet)
+        except (OSError, ValueError) as exc:
+            return _emit_report_error(
+                str(exc), quiet=args.quiet, report_error_kind="known_list"
+            )
 
     new_failures, fixed, still_failing, absent = classify(outcomes, known)
     header = plain_words_header(

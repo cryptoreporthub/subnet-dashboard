@@ -176,7 +176,7 @@ def test_no_trusted_baseline_fails_closed(tmp_path):
         ["--no-trusted-baseline", "f3618fc2ab2bb9095eac6e6be8d859584a03cf11"],
     )
     assert proc.returncode == 2
-    assert "no trusted baseline on base" in summary
+    assert "no trusted baseline on the base commit" in summary
     assert "full-suite blocked" in proc.stderr
 
 
@@ -200,7 +200,8 @@ def test_list_additions_oserror_emits_summary(tmp_path):
         ],
     )
     assert proc.returncode == 2
-    assert "did not produce a complete report" in summary or "missing" in summary.lower()
+    assert "could not read known-failures list" in summary
+    assert "missing known-failures list" in (proc.stderr + summary)
 
 
 def test_error_annotation_message_keeps_colons(tmp_path):
@@ -362,7 +363,23 @@ def test_class_nodeid_empty_classname_passthrough():
     assert _junit_id_to_nodeid("collection_error") == "collection_error"
 
 
-def test_repo_known_failures_count_matches_bcea3084_baseline():
+def test_gate_setup_error_fails_closed(tmp_path):
+    proc, summary = _run(
+        tmp_path,
+        ["--gate-setup-error", "PR head is missing tests/known_failures.txt"],
+    )
+    assert proc.returncode == 2
+    assert "trusted baseline setup did not complete" in summary
+    assert "full-suite blocked" in proc.stderr
+
+
+def test_repo_known_failures_file_invariants():
     path = REPO / "tests" / "known_failures.txt"
-    lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    assert len(lines) == 109
+    lines = [
+        ln.strip()
+        for ln in path.read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    ]
+    assert lines, "known_failures.txt must list at least one id"
+    assert len(lines) == len(set(lines)), "duplicate ids in known_failures.txt"
+    assert lines == sorted(lines), "known_failures.txt should stay sorted"

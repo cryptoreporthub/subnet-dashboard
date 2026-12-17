@@ -45,6 +45,8 @@ jobs:
           set -euo pipefail
           TRUST_DIR="${RUNNER_TEMP}/known-failures-gate"
           mkdir -p "${TRUST_DIR}"
+          cp scripts/compare_known_failures.py "${TRUST_DIR}/compare_known_failures.py"
+          echo "gate_script=${TRUST_DIR}/compare_known_failures.py" >> "${GITHUB_OUTPUT}"
           echo "count_file=${RUNNER_TEMP}/pytest-collected.count" >> "${GITHUB_OUTPUT}"
           if [ -z "${BASE_SHA:-}" ] || [ "${BASE_SHA}" = "0000000000000000000000000000000000000000" ]; then
             echo "no_trusted_baseline=1" >> "${GITHUB_OUTPUT}"
@@ -55,6 +57,10 @@ jobs:
             echo "no_trusted_baseline=1" >> "${GITHUB_OUTPUT}"
             echo "baseline_sha=${BASE_SHA}" >> "${GITHUB_OUTPUT}"
             exit 0
+          fi
+          if ! git cat-file -e "${HEAD_SHA}:tests/known_failures.txt" 2>/dev/null; then
+            echo "::error title=full-suite baseline::PR head is missing tests/known_failures.txt"
+            exit 1
           fi
           git show "${BASE_SHA}:tests/known_failures.txt" > "${TRUST_DIR}/base_known_failures.txt"
           git show "${HEAD_SHA}:tests/known_failures.txt" > "${TRUST_DIR}/head_known_failures.txt"
@@ -107,11 +113,16 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          GATE_PY="${{ steps.baseline.outputs.gate_script }}"
           if [ "${{ steps.baseline.outputs.no_trusted_baseline }}" = "1" ]; then
-            python scripts/compare_known_failures.py \
+            exec python "${GATE_PY}" \
               --no-trusted-baseline "${{ steps.baseline.outputs.baseline_sha }}"
           fi
-          python scripts/compare_known_failures.py \
+          if [ "${{ steps.baseline.conclusion }}" != "success" ]; then
+            exec python "${GATE_PY}" \
+              --gate-setup-error "Prepare trusted baseline step did not succeed (conclusion=${{ steps.baseline.conclusion }}). The comparison gate was not run."
+          fi
+          exec python "${GATE_PY}" \
             --junit pytest.xml \
             --known "${{ steps.baseline.outputs.known_file }}" \
             --pr-known "${{ steps.baseline.outputs.pr_known_file }}" \
