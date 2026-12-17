@@ -91,6 +91,18 @@ def hold_row(candidate: Dict[str, Any] | None = None, **extra: Any) -> Dict[str,
     return row
 
 
+def stub_ok_council_publish_feed(
+    monkeypatch, rows: List[Dict[str, Any]] | None = None, source: str = LIVE_SOURCE
+) -> None:
+    """Council snapshot is healthy so servable LONG rows can be read in tests."""
+    data = copy.deepcopy(rows if rows is not None else SUBNETS)
+
+    def _feed(timeout=None):
+        return data, source
+
+    monkeypatch.setattr("internal.subnets.feed.get_council_subnet_feed", _feed)
+
+
 def install_daily_picks(tmp_path, monkeypatch, rows: List[Dict[str, Any]] | None = None):
     """Point every daily_picks.json reader at a tmp file and seed it."""
     import internal.council.daily_pick_engine as engine

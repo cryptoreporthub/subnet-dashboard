@@ -12,7 +12,8 @@ import internal.subnets.feed as feed
 from internal.analytics.market_drivers import build_driver_card_for_netuid
 from internal.analytics.report import build_subnet_report
 from internal.subnets.feed import get_council_subnet_feed
-from server import _build_index_context, app
+from server import _build_index_context, _read_shell_daily_pick, app
+from tests.fail_closed_testutil import install_daily_picks, published_row
 
 _TMC_ROW = {
     "netuid": 7,
@@ -24,6 +25,17 @@ _TMC_ROW = {
     "apy": 12.0,
     "emission": 1.0,
 }
+
+
+def _ok_publish_snapshot() -> universe.UniverseSnapshot:
+    resolved = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return universe.UniverseSnapshot(
+        netuids=(7,),
+        rows=(dict(_TMC_ROW),),
+        resolved_at=resolved,
+        status="ok",
+        degraded=False,
+    )
 
 
 def _degraded_empty_snapshot() -> universe.UniverseSnapshot:
@@ -134,3 +146,33 @@ def test_homepage_hour_picks_empty_when_publish_feed_none(degraded_publish_live_
     )
     assert ctx.get("hour_picks") == []
     assert recorded == []
+
+
+def test_stored_daily_long_hidden_when_publish_feed_none(
+    degraded_publish_live_display, tmp_path, monkeypatch
+):
+    from internal.council.daily_pick_engine import get_today_pick_readonly
+
+    install_daily_picks(tmp_path, monkeypatch, [published_row()])
+    rows, source = get_council_subnet_feed()
+    assert rows == [] and source == "none"
+    out = get_today_pick_readonly()
+    assert str(out.get("action", "")).upper() == "HOLD"
+    assert out.get("pick") is None
+    hero = _read_shell_daily_pick()
+    assert not hero or str(hero.get("action", "")).upper() == "HOLD"
+    with TestClient(app) as client:
+        body = client.get("/api/daily-pick").json()
+    assert str(body.get("action", "")).upper() == "HOLD"
+    assert body.get("pick") is None
+
+
+def test_stored_daily_long_served_when_publish_snapshot_ok(tmp_path, monkeypatch):
+    from internal.council.daily_pick_engine import get_today_pick_readonly
+
+    monkeypatch.setattr(universe, "get_snapshot", _ok_publish_snapshot)
+    install_daily_picks(tmp_path, monkeypatch, [published_row()])
+    rows, source = get_council_subnet_feed()
+    assert rows and source == "taomarketcap"
+    out = get_today_pick_readonly()
+    assert out.get("pick", {}).get("subnet", {}).get("netuid") == 7

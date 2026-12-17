@@ -18,9 +18,15 @@ from tests.fail_closed_testutil import (
     live_feed_kwargs,
     published_row,
     stub_hourly_scoring,
+    stub_ok_council_publish_feed,
     today,
     valid_pick,
 )
+
+
+@pytest.fixture(autouse=True)
+def _ok_council_publish_feed(monkeypatch):
+    stub_ok_council_publish_feed(monkeypatch)
 
 
 def _unapproved_pick():
@@ -291,6 +297,10 @@ def _publishes(rows):
 
 
 def test_picks_snapshot_never_publishes_registry_rows(snapshot, monkeypatch):
+    monkeypatch.setattr(
+        "internal.subnets.feed.get_council_subnet_feed",
+        lambda timeout=None: ([], "none"),
+    )
     stub_hourly_scoring(monkeypatch, confidence=0.9, approved=True)
     assert _publishes(snapshot._load_hour_picks()) == []
 

@@ -242,10 +242,25 @@ def _hold_from_stale_boot_data(
     return False
 
 
+def _strict_publish_feed_unusable() -> bool:
+    """True when the council publish feed cannot justify serving a stored LONG now."""
+    try:
+        from internal.subnets.feed import get_council_subnet_feed
+
+        rows, source = get_council_subnet_feed()
+    except Exception:
+        return True
+    if not is_live_feed(source):
+        return True
+    return not rows
+
+
 def _published_pick_fails_gate(payload: Dict[str, Any]) -> bool:
     """True when a cached LONG would not pass today's publish or directional gates."""
     if str(payload.get("action", "")).upper() not in ("LONG", "BUY"):
         return False
+    if _strict_publish_feed_unusable():
+        return True
     return bool(_row_blockers(payload))
 
 

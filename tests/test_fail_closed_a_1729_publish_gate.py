@@ -17,8 +17,14 @@ from tests.fail_closed_testutil import (
     live_feed_kwargs,
     published_row,
     stub_daily_engine,
+    stub_ok_council_publish_feed,
     valid_pick,
 )
+
+
+@pytest.fixture(autouse=True)
+def _ok_council_publish_feed(monkeypatch):
+    stub_ok_council_publish_feed(monkeypatch)
 
 
 def _bullish(pct=2.0):
