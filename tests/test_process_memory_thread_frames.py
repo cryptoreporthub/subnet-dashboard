@@ -1,0 +1,188 @@
+"""Regression tests for rss-heartbeat thread-name and top-frame logging."""
+
+from __future__ import annotations
+
+import logging
+import threading
+import types
+
+import pytest
+
+import internal.process_memory as pm
+
+
+def _snapshot_messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [r.message for r in caplog.records if r.name == "process_memory"]
+
+
+def test_log_memory_snapshot_includes_live_thread_names_and_top_frames(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caplog.set_level(logging.INFO, logger="process_memory")
+    monkeypatch.setattr("internal.process_memory.read_rss_kb", lambda pid=None: 123456)
+
+    ready = threading.Event()
+    release = threading.Event()
+
+    def _pinned_worker_frame() -> None:
+        ready.set()
+        release.wait(timeout=5.0)
+
+    worker = threading.Thread(
+        target=_pinned_worker_frame,
+        name="test-heartbeat-worker",
+        daemon=True,
+    )
+    worker.start()
+    try:
+        assert ready.wait(timeout=5.0)
+        pm.log_memory_snapshot("rss-heartbeat run_mode=worker")
+    finally:
+        release.set()
+        worker.join(timeout=5.0)
+
+    msgs = _snapshot_messages(caplog)
+    assert len(msgs) == 1
+    msg = msgs[0]
+    assert "rss-heartbeat run_mode=worker" in msg
+    assert "rss_kb=123456" in msg
+    assert "threads=" in msg
+    assert "thread_frames=" in msg
+    assert "MainThread=" in msg
+    assert "test-heartbeat-worker=" in msg
+    # Verify filename:lineno:funcname shape on our thread entry
+    frames_part = msg.split("thread_frames=", 1)[1]
+    entries = dict(item.split("=", 1) for item in frames_part.split(",") if "=" in item)
+    assert "test-heartbeat-worker" in entries
+    parts = entries["test-heartbeat-worker"].split(":")
+    assert len(parts) == 3, entries["test-heartbeat-worker"]
+    assert parts[0].endswith(".py")
+    assert parts[1].isdigit()
+    assert parts[2]
+
+
+def test_log_memory_snapshot_handles_missing_ident_missing_frame_and_frame_error(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caplog.set_level(logging.INFO, logger="process_memory")
+    monkeypatch.setattr("internal.process_memory.read_rss_kb", lambda pid=None: 42000)
+
+    class _BadFrame:
+        @property
+        def f_code(self):
+            raise RuntimeError("boom reading f_code")
+
+    fake_threads = [
+        types.SimpleNamespace(name="no-ident-thread", ident=None),
+        types.SimpleNamespace(name="exited-thread", ident=999001),
+        types.SimpleNamespace(name="broken-frame-thread", ident=999002),
+        types.SimpleNamespace(
+            name="ok-thread",
+            ident=999003,
+        ),
+    ]
+    ok_frame = types.SimpleNamespace(
+        f_code=types.SimpleNamespace(
+            co_filename="/app/internal/pump/scheduler.py",
+            co_name="_run_pump_scan",
+        ),
+        f_lineno=214,
+    )
+    monkeypatch.setattr(pm.threading, "enumerate", lambda: fake_threads)
+    monkeypatch.setattr(pm.threading, "active_count", lambda: len(fake_threads))
+    monkeypatch.setattr(
+        pm.sys,
+        "_current_frames",
+        lambda: {999002: _BadFrame(), 999003: ok_frame},
+    )
+
+    pm.log_memory_snapshot("rss-heartbeat run_mode=worker")
+
+    msgs = _snapshot_messages(caplog)
+    assert len(msgs) == 1
+    msg = msgs[0]
+    assert "rss_kb=42000" in msg
+    assert "threads=4" in msg
+    assert "no-ident-thread=no_ident" in msg
+    assert "exited-thread=no_frame" in msg
+    assert "broken-frame-thread=frame_error" in msg
+    assert "ok-thread=pump/scheduler.py:214:_run_pump_scan" in msg
+
+
+def test_log_memory_snapshot_survives_current_frames_exception_and_unknown_rss(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caplog.set_level(logging.INFO, logger="process_memory")
+    monkeypatch.setattr("internal.process_memory.read_rss_kb", lambda pid=None: None)
+
+    def _boom():
+        raise RuntimeError("sys._current_frames failed")
+
+    monkeypatch.setattr(pm.sys, "_current_frames", _boom)
+
+    pm.log_memory_snapshot("rss-heartbeat run_mode=web")
+
+    msgs = _snapshot_messages(caplog)
+    assert len(msgs) == 1
+    msg = msgs[0]
+    assert "rss-heartbeat run_mode=web" in msg
+    assert "rss_kb=unknown" in msg
+    assert "thread_frames=unavailable" in msg
+
+
+def test_format_thread_frames_bounds_thread_count_and_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_threads = [
+        types.SimpleNamespace(name=f"worker-thread-{i:03d}", ident=1000 + i)
+        for i in range(60)
+    ]
+    fake_frames = {
+        1000 + i: types.SimpleNamespace(
+            f_code=types.SimpleNamespace(
+                co_filename="/app/internal/council/resolver_scheduler.py",
+                co_name="_run_resolver_cycle",
+            ),
+            f_lineno=100 + i,
+        )
+        for i in range(60)
+    }
+    monkeypatch.setattr(pm.threading, "enumerate", lambda: fake_threads)
+    monkeypatch.setattr(pm.sys, "_current_frames", lambda: fake_frames)
+
+    by_count = pm._format_thread_frames(max_threads=5, max_chars=2000)
+    assert by_count.endswith(",+55_more"), by_count
+    assert len([p for p in by_count.split(",") if "=" in p]) == 5
+
+    by_chars = pm._format_thread_frames(max_threads=60, max_chars=180)
+    assert len(by_chars) <= 180, len(by_chars)
+    assert "_more" in by_chars, by_chars
+
+
+def test_format_thread_frames_sanitizes_names_and_keeps_single_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_threads = [
+        types.SimpleNamespace(name="bad name=with,chars\nand\ttabs", ident=555),
+    ]
+    fake_frames = {
+        555: types.SimpleNamespace(
+            f_code=types.SimpleNamespace(
+                co_filename="/secret/home/user/repo/internal/process_memory.py",
+                co_name="my_func",
+            ),
+            f_lineno=88,
+        )
+    }
+    monkeypatch.setattr(pm.threading, "enumerate", lambda: fake_threads)
+    monkeypatch.setattr(pm.sys, "_current_frames", lambda: fake_frames)
+
+    out = pm._format_thread_frames()
+    assert "\n" not in out
+    assert "\t" not in out
+    assert " " not in out
+    assert "/secret/home/user" not in out
+    assert out == "bad_name_with_chars_and_tabs=internal/process_memory.py:88:my_func"
