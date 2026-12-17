@@ -1321,7 +1321,7 @@ class PredictionResolverScheduler:
 
                 register_abandoned_work(
                     "prediction_resolver",
-                    is_alive=fut.running,
+                    is_alive=lambda f=fut: not f.done(),
                     lease_seconds=timeout,
                 )
                 timing.set_abandoned_live(abandoned_live)
@@ -2140,7 +2140,7 @@ def _resolver_cycle_lock_stale(
     budget = _max_cycle_timeout_budget_seconds()
     if inflight is not None and not inflight.done():
         return age_before is not None and age_before > budget
-    if sched._abandoned_live > 0:
+    if sched._get_abandoned_live() > 0:
         return True
     return sched._cycle_lock.locked()
 

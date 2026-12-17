@@ -88,6 +88,7 @@ def _needs_fast_retry(result: Dict[str, Any]) -> bool:
         "interpreter shutdown",
         "scan_in_progress",
         "heavy_job_busy",
+        "abandoned_work_running",
         "no subnet signals",
     )
     return any(n in blob for n in needles)

@@ -307,3 +307,53 @@ def test_abandoned_work_running_recorded_as_skip_not_failure_or_success(
     assert snap_live["consecutive_failures"] == 0
     assert snap_live["status"] != "ok"
     assert snap_live["last_skip_reason"] == "abandoned_work_running"
+
+
+def test_pending_abandoned_future_still_holds_lease(monkeypatch, isolated_paths):
+    """A timed-out resolver future that is PENDING (not started, not done) still holds the lease."""
+    real_pool = resolver_scheduler.ThreadPoolExecutor
+    created = []
+
+    class _NeverStartsPool(real_pool):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            # No worker thread starts, so the submitted future stays PENDING.
+            self._adjust_thread_count = lambda: None
+            created.append(self)
+
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            # Keep the queued future PENDING past the timeout path so the test can
+            # observe the lease; the real shutdown would cancel it.
+            super().shutdown(wait=False, cancel_futures=False)
+
+    monkeypatch.setattr(resolver_scheduler, "ThreadPoolExecutor", _NeverStartsPool)
+    monkeypatch.setattr(resolver_scheduler, "RESOLVER_FIRST_TICK_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(resolver_scheduler, "RESOLVER_CYCLE_TIMEOUT_SECONDS", 0.1)
+
+    res_sched = resolver_scheduler.PredictionResolverScheduler(refresh_minutes=10)
+    res_sched._active = True
+    res_sched._first_tick_pending = True
+    monkeypatch.setattr(res_sched, "_schedule_next", lambda *a, **k: None)
+    monkeypatch.setattr(res_sched, "_persist_lifecycle_state", lambda: None)
+    monkeypatch.setattr(res_sched, "_persist_cycle_summary", lambda *a, **k: None)
+
+    try:
+        timeout_res = res_sched._tick(sync_manual=True)
+        assert "cycle_timeout" in str(timeout_res.get("error") or "")
+        fut = res_sched._abandoned_futures[0]
+        assert fut.running() is False
+        assert fut.done() is False
+        assert res_sched._get_abandoned_live() == 1
+        assert heavy_job_gate.has_active_abandoned_work() is True
+    finally:
+        for f in list(res_sched._abandoned_futures):
+            f.cancel()
+        for pool in created:
+            real_pool.shutdown(pool, wait=False, cancel_futures=True)
+
+
+def test_pump_fast_retry_on_abandoned_work_running():
+    assert (
+        pump_scheduler._needs_fast_retry({"ok": False, "skipped": "abandoned_work_running"})
+        is True
+    )
