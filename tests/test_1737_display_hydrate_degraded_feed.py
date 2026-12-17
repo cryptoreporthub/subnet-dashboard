@@ -160,6 +160,10 @@ def test_stored_daily_long_hidden_when_publish_feed_none(
     out = get_today_pick_readonly()
     assert str(out.get("action", "")).upper() == "HOLD"
     assert out.get("pick") is None
+    assert out.get("candidate") is None
+    assert out.get("reason") == "publish feed unavailable"
+    assert out.get("hold_kind") == "data"
+    assert out.get("persisted") is False
     hero = _read_shell_daily_pick()
     assert not hero or str(hero.get("action", "")).upper() == "HOLD"
     with TestClient(app) as client:
