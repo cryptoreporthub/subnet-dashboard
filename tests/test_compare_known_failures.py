@@ -136,6 +136,86 @@ def test_absent_listed_id_warns_but_passes(tmp_path):
     assert "warning" in proc.stderr.lower()
 
 
+def test_skipped_known_id_is_absent_with_warning(tmp_path):
+    junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_old", "skip")])
+    known = _known(tmp_path / "known.txt", ["tests.test_a::test_old"])
+    _count(tmp_path / "collected.count", 1)
+    proc, _summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
+    assert proc.returncode == 0
+    assert "ABSENT FROM REPORT (1)" in proc.stdout
+    assert "tests.test_a::test_old" in proc.stdout
+    assert "warning" in proc.stderr.lower()
+
+
+def test_blank_testcase_identity_fails(tmp_path):
+    junit = tmp_path / "pytest.xml"
+    junit.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<testsuites name="pytest tests">'
+        '<testsuite name="pytest" tests="1" failures="0" skipped="0" errors="0" time="1">'
+        '<testcase classname="" name="" time="0.01"/>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    known = _known(tmp_path / "known.txt", [])
+    _count(tmp_path / "collected.count", 1)
+    proc, summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
+    assert proc.returncode == 2
+    assert "empty testcase identity" in (proc.stderr + summary)
+
+
+def test_no_trusted_baseline_fails_closed(tmp_path):
+    proc, summary = _run(
+        tmp_path,
+        ["--no-trusted-baseline", "f3618fc2ab2bb9095eac6e6be8d859584a03cf11"],
+    )
+    assert proc.returncode == 2
+    assert "no trusted baseline on base" in summary
+    assert "full-suite blocked" in proc.stderr
+
+
+def test_list_additions_oserror_emits_summary(tmp_path):
+    junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_ok", "pass")])
+    base = _known(tmp_path / "base_known.txt", ["tests.test_a::test_old"])
+    _count(tmp_path / "collected.count", 1)
+    proc, summary = _run(
+        tmp_path,
+        [
+            "--junit",
+            str(junit),
+            "--known",
+            str(base),
+            "--pr-known",
+            str(tmp_path / "missing_pr_known.txt"),
+            "--base-known",
+            str(base),
+            "--expected-count-file",
+            "collected.count",
+        ],
+    )
+    assert proc.returncode == 2
+    assert "did not produce a complete report" in summary or "missing" in summary.lower()
+
+
+def test_error_annotation_message_keeps_colons(tmp_path):
+    junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_new", "fail")])
+    known = _known(tmp_path / "known.txt", [])
+    _count(tmp_path / "collected.count", 1)
+    proc, _summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
+    assert proc.returncode == 1
+    assert "tests/test_a.py::test_new" in proc.stderr
+    assert "%3A" not in proc.stderr
+
+
 def test_missing_pytest_xml_fails_loudly(tmp_path):
     known = _known(tmp_path / "known.txt", [])
     _count(tmp_path / "collected.count", 1)

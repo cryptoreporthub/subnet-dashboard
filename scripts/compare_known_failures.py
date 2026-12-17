@@ -53,6 +53,8 @@ def load_outcomes(path: Path) -> dict[str, str]:
     outcomes: dict[str, str] = {}
     for case in root.iter("testcase"):
         tid = _case_id(case)
+        if not tid:
+            raise ValueError("empty testcase identity in JUnit report")
         state = _outcome(case)
         prev = outcomes.get(tid)
         if prev == "fail" or state == "fail":
@@ -123,7 +125,11 @@ def classify(
     new_failures = sorted(failed - known)
     still_failing = sorted(failed & known)
     fixed = sorted(tid for tid in known if tid in passed)
-    absent = sorted(tid for tid in known if tid not in outcomes)
+    absent = sorted(
+        tid
+        for tid in known
+        if tid not in outcomes or outcomes.get(tid) == "skip"
+    )
     return new_failures, fixed, still_failing, absent
 
 
@@ -167,7 +173,7 @@ def format_report(
     return "\n".join(lines).rstrip() + "\n"
 
 
-def _github_escape(value: str) -> str:
+def _github_escape_title(value: str) -> str:
     return (
         value.replace("%", "%25")
         .replace("\r", "%0D")
@@ -177,9 +183,13 @@ def _github_escape(value: str) -> str:
     )
 
 
+def _github_escape_message(value: str) -> str:
+    return value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def emit_workflow_commands(kind: str, title: str, message: str) -> None:
-    safe_title = _github_escape(title)
-    safe_message = _github_escape(message)
+    safe_title = _github_escape_title(title)
+    safe_message = _github_escape_message(message)
     print(f"::{kind} title={safe_title}::{safe_message}", file=sys.stderr)
 
 
@@ -279,6 +289,16 @@ def _write_summary(text: str) -> None:
         handle.write(text if text.endswith("\n") else text + "\n")
 
 
+def _emit_report_error(report_error: str, *, quiet: bool) -> int:
+    print(f"compare_known_failures FAILED: {report_error}", file=sys.stderr)
+    header = plain_words_header(new_failures=[], list_additions=[], report_error=report_error)
+    if not quiet:
+        if header:
+            _write_summary(header)
+        announce_blockers(new_failures=[], list_additions=[], report_error=report_error)
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--junit", default="pytest.xml")
@@ -309,7 +329,19 @@ def main(argv: list[str] | None = None) -> int:
         help="File containing the collected test count from pytest --collect-only.",
     )
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument(
+        "--no-trusted-baseline",
+        default="",
+        metavar="BASE_SHA",
+        help="Fail closed: base has no tests/known_failures.txt blob to trust.",
+    )
     args = parser.parse_args(argv)
+
+    if args.no_trusted_baseline:
+        return _emit_report_error(
+            f"no trusted baseline on base {args.no_trusted_baseline}",
+            quiet=args.quiet,
+        )
 
     report_error: str | None = None
     try:
@@ -323,21 +355,14 @@ def main(argv: list[str] | None = None) -> int:
         outcomes = load_outcomes(junit_path)
         known = load_known(Path(args.known))
     except (OSError, ValueError) as exc:
-        report_error = str(exc)
-        print(f"compare_known_failures FAILED: {exc}", file=sys.stderr)
-        header = plain_words_header(new_failures=[], list_additions=[], report_error=report_error)
-        if header and not args.quiet:
-            _write_summary(header)
-            announce_blockers(new_failures=[], list_additions=[], report_error=report_error)
-        return 2
+        return _emit_report_error(str(exc), quiet=args.quiet)
 
     added_ids: list[str] = []
     if args.pr_known and args.base_known:
         try:
             added_ids = list_additions(Path(args.pr_known), Path(args.base_known))
         except OSError as exc:
-            print(f"compare_known_failures FAILED: {exc}", file=sys.stderr)
-            return 2
+            return _emit_report_error(str(exc), quiet=args.quiet)
 
     new_failures, fixed, still_failing, absent = classify(outcomes, known)
     header = plain_words_header(
