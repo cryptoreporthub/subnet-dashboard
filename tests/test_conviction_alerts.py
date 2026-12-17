@@ -43,6 +43,7 @@ def test_conviction_creates_alert_when_enabled(engine, tmp_path, monkeypatch):
             [
                 {
                     "date": "2099-01-01",
+                    "action": "long",
                     "feed_source": LIVE_SOURCE,
                     "pick": valid_pick(
                         final_confidence=0.82,
@@ -71,6 +72,7 @@ def test_conviction_dedupes_second_run(engine, tmp_path, monkeypatch):
             [
                 {
                     "date": "2099-01-01",
+                    "action": "long",
                     "feed_source": LIVE_SOURCE,
                     "pick": valid_pick(
                         final_confidence=80,

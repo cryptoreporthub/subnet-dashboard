@@ -352,6 +352,23 @@ def test_conviction_alert_skips_hold_day_candidate(conviction):
     assert result["candidates"] == 0
 
 
+@pytest.mark.parametrize(
+    "action",
+    [pytest.param(None, id="missing"), pytest.param("", id="empty"), pytest.param("SHORT", id="short")],
+)
+def test_conviction_skips_non_long_action_leftover_pick(action, conviction):
+    pick = valid_pick(
+        audit={"approved": False, "concerns": ["x"], "adjusted_confidence": 0.0},
+        final_confidence=0.85,
+        confidence=0.85,
+    )
+    row = hold_row(pick=pick)
+    row["action"] = action
+    result = conviction([row])
+    assert result["created_count"] == 0
+    assert result["candidates"] == 0
+
+
 def test_conviction_alert_still_fires_for_published_pick(conviction):
     result = conviction([published_row(valid_pick(final_confidence=0.95, confidence=0.95))])
     assert result["created_count"] == 1

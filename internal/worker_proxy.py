@@ -574,11 +574,16 @@ def _cached_payload_response(path: str, query: str = "") -> Optional[JSONRespons
     if not payload:
         return None
     if norm == "/api/daily-pick":
-        from internal.council.daily_pick_engine import is_servable_today_pick
+        from internal.council.daily_pick_engine import (
+            is_servable_today_pick,
+            strip_nested_pick_unless_published_action,
+        )
 
         if not is_servable_today_pick(payload):
             return None
-    content = dict(payload)
+        content = strip_nested_pick_unless_published_action(payload)
+    else:
+        content = dict(payload)
     content["status"] = "cached"
     content["detail"] = "Serving last-good worker payload while the volume reconnects."
     content["path"] = norm

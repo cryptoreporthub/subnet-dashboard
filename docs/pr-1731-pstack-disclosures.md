@@ -1,5 +1,11 @@
 # PR #1731 pstack disclosures
 
+## Combined fix round 5 (board on 8622b6ee)
+
+Replit/Gemini: `strip_nested_pick_unless_published_action` shared with readonly; applied in `worker_proxy._cached_payload_response` and `server._today_daily_pick_for_board`. Conviction scan skips any action ∉ {LONG,BUY}. Out of scope: `feed.py`, Ditto cockpit Mediums, letter nits.
+
+Pre-push: pstack self-review + OCR (pending).
+
 ## Combined fix round 4 (board on f5c79c2d)
 
 Gemini/Replit/Auto: `get_today_pick_readonly` strips nested `pick` unless parent `action` is `LONG`/`BUY` (all non-published actions, not HOLD-only). JUnit NEW: `test_home_hero_and_pick_sections_do_not_call_engine` expects `day_picks == []` after HOLD strip.

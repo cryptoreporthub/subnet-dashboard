@@ -525,6 +525,14 @@ def get_or_create_today_pick(
     return payload
 
 
+def strip_nested_pick_unless_published_action(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Shallow copy for serve paths: nested ``pick`` only when parent action is LONG/BUY."""
+    out = dict(row)
+    if str(row.get("action", "")).upper() not in ("LONG", "BUY"):
+        out["pick"] = None
+    return out
+
+
 def get_today_pick_readonly() -> Dict[str, Any]:
     """Today's stored pick for display paths. Never creates or persists a row.
 
@@ -533,10 +541,7 @@ def get_today_pick_readonly() -> Dict[str, Any]:
     """
     row = _find_today(_load())
     if row is not None and _row_is_servable(row):
-        out = dict(row)
-        if str(row.get("action", "")).upper() not in ("LONG", "BUY"):
-            out["pick"] = None
-        return out
+        return strip_nested_pick_unless_published_action(row)
     blockers = _row_blockers(row) if row is not None else []
     return {
         "status": "ok",

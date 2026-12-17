@@ -246,6 +246,16 @@ def _worker_payload(pick, date):
     }
 
 
+def test_worker_proxy_degraded_strips_hold_with_nested_unapproved_pick(worker_cache):
+    row = hold_row(
+        pick=valid_pick(audit={"approved": False, "concerns": ["x"], "adjusted_confidence": 0.0}),
+    )
+    worker_cache._store_payload_cache("/api/daily-pick", "", row)
+    body = json.loads(worker_cache._proxy_degraded_response("/api/daily-pick").body)
+    assert body.get("action") == "HOLD"
+    assert body.get("pick") is None
+
+
 @pytest.mark.parametrize(
     "pick,date",
     [
@@ -268,6 +278,18 @@ def test_worker_proxy_degraded_daily_pick_never_serves_cached_ungated_long(worke
 
 
 # ---- 6: board fallback over a local HOLD ----------------------------------------------
+
+def test_board_worker_cache_strips_hold_with_nested_unapproved_pick(worker_cache, monkeypatch):
+    monkeypatch.setattr(srv, "_read_shell_daily_pick", lambda: {})
+    row = hold_row(
+        pick=valid_pick(audit={"approved": False, "concerns": ["x"], "adjusted_confidence": 0.0}),
+    )
+    worker_cache._store_payload_cache("/api/daily-pick", "", row)
+    board = srv._today_daily_pick_for_board()
+    assert board is not None
+    assert board.get("action") == "HOLD"
+    assert board.get("pick") is None
+
 
 def test_board_fallback_does_not_resurrect_worker_long_over_local_hold(worker_cache, tmp_path, monkeypatch):
     install_daily_picks(tmp_path, monkeypatch, [hold_row()])

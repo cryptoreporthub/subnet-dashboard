@@ -70,7 +70,7 @@ def _collect_candidates() -> List[Dict[str, Any]]:
                 continue
             pick = rec.get("pick")
             if (
-                str(rec.get("action") or "").upper() == "HOLD"
+                str(rec.get("action") or "").upper() not in ("LONG", "BUY")
                 or not isinstance(pick, dict)
                 or not _row_is_servable(rec)
             ):

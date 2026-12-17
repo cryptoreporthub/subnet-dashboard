@@ -1192,12 +1192,15 @@ def _today_daily_pick_for_board() -> Optional[Dict[str, Any]]:
     if isinstance(pick, dict) and pick:
         return pick
     try:
-        from internal.council.daily_pick_engine import is_servable_today_pick
+        from internal.council.daily_pick_engine import (
+            is_servable_today_pick,
+            strip_nested_pick_unless_published_action,
+        )
         from internal.worker_proxy import get_last_good_payload
 
         cached = get_last_good_payload("/api/daily-pick")
         if isinstance(cached, dict) and is_servable_today_pick(cached):
-            return _enrich_daily_pick_payload_lite(dict(cached))
+            return _enrich_daily_pick_payload_lite(strip_nested_pick_unless_published_action(cached))
     except Exception as exc:
         logger.warning("daily pick board context cache skipped: %s", exc)
     return pick if pick else None
