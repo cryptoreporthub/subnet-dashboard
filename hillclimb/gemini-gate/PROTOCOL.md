@@ -26,9 +26,9 @@ this file holds the rules a next run follows.
 - `14e58348`: per-batch tripwire row and a changed grader launch text (since restored, see above).
 - `e84adf27`: batch-2 stop.
 - `a77106f3`: hand-back counted and flagged, not voided; strict and counted totals.
-- `db83a151`: grader launch text restored; test grades sealed at ingest (fail-closed: anything but `train`); split-aware selftest; `GRADER_LAUNCH.sha256` pin; `PROTOCOL.md`.
-- `d2062d22`: follow-up after review: fail-closed seal, corrected protocol, run 1 report saved as `report_run1.txt`.
-- Follow-up commit (after `d2062d22`): `**/traces/` ignore pattern (the old `*/traces/` missed nested run folders); `render_grader.py` reads REVIEW.md from the grader dir.
+- `db83a151`: grader launch text restored; test grades sealed at ingest (fail-open: sealed only when split is exactly `test`); `GRADER_LAUNCH.sha256` pin; `PROTOCOL.md`.
+- `d2062d22`: fail-closed seal (anything but `train`); split-aware selftest; corrected protocol; run 1 report saved as `report_run1.txt`.
+- `4021c7ff`: `**/traces/` ignore pattern (the old `*/traces/` missed nested run folders); `render_grader.py` reads REVIEW.md from the grader dir.
 
 Run 1 changes were made mid-run, so run 1 is not a clean protocol. The next run starts from this list.
 
