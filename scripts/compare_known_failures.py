@@ -95,6 +95,8 @@ def load_expected_nodeids(path: Path) -> set[str]:
     for line in path.read_text(encoding="utf-8").splitlines():
         text = line.strip()
         if text and not text.startswith("#"):
+            if text in ids:
+                raise ValueError(f"duplicate collected node ID in {path}: {text!r}")
             ids.add(text)
     if not ids:
         raise ValueError(f"empty collected node ID list: {path}")

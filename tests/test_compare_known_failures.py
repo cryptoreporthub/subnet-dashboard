@@ -313,6 +313,42 @@ def test_duplicate_padded_partial_missing_collected_id_exits_2(tmp_path):
     assert "test_b" in (proc.stderr + summary)
 
 
+def test_duplicate_collected_id_manifest_partial_junit_exits_2(tmp_path):
+    junit = tmp_path / "pytest.xml"
+    junit.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<testsuites name="pytest tests">'
+        '<testsuite name="pytest" tests="2" failures="1" errors="1" skipped="0" time="1">'
+        '<testcase classname="tests.test_a" name="test_a" time="0.01">'
+        '<failure message="boom">boom</failure></testcase>'
+        '<testcase classname="tests.test_a" name="test_a" time="0.01">'
+        '<error message="teardown">teardown</error></testcase>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    known = _known(tmp_path / "known.txt", ["tests.test_a::test_a"])
+    _count(tmp_path / "collected.count", 2)
+    _nodeids(
+        tmp_path / "collected.ids",
+        ["tests/test_a.py::test_a", "tests/test_a.py::test_a"],
+    )
+    proc, summary = _run(
+        tmp_path,
+        [
+            "--junit",
+            str(junit),
+            "--known",
+            str(known),
+            "--expected-count-file",
+            "collected.count",
+            "--expected-ids-file",
+            "collected.ids",
+        ],
+    )
+    assert proc.returncode == 2
+    assert "duplicate collected node ID" in (proc.stderr + summary)
+
+
 def test_duplicate_rows_known_still_failing_passes(tmp_path):
     junit = tmp_path / "pytest.xml"
     junit.write_text(
