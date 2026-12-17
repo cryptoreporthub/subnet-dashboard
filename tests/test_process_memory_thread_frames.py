@@ -21,6 +21,8 @@ def test_log_memory_snapshot_includes_live_thread_names_and_top_frames(
 ) -> None:
     caplog.set_level(logging.INFO, logger="process_memory")
     monkeypatch.setattr("internal.process_memory.read_rss_kb", lambda pid=None: 123456)
+    monkeypatch.setattr(pm, "_MAX_HEARTBEAT_THREADS", max(24, threading.active_count() + 8))
+    monkeypatch.setattr(pm, "_MAX_HEARTBEAT_THREAD_FRAMES_CHARS", 8000)
 
     ready = threading.Event()
     release = threading.Event()
@@ -151,7 +153,7 @@ def test_format_thread_frames_bounds_thread_count_and_length(
         for i in range(60)
     }
     monkeypatch.setattr(pm.threading, "enumerate", lambda: fake_threads)
-    monkeypatch.setattr(pm.sys, "_current_frames", lambda: fake_frames)
+    monkeypatch.setattr(pm.sys, "_current_frames", lambda: dict(fake_frames))
 
     by_count = pm._format_thread_frames(max_threads=5, max_chars=2000)
     assert by_count.endswith(",+55_more"), by_count
@@ -160,6 +162,8 @@ def test_format_thread_frames_bounds_thread_count_and_length(
     by_chars = pm._format_thread_frames(max_threads=60, max_chars=180)
     assert len(by_chars) <= 180, len(by_chars)
     assert "_more" in by_chars, by_chars
+    assert "resolver_scheduler.py:" in by_chars, by_chars
+    assert "no_frame" not in by_chars, by_chars
 
 
 def test_format_thread_frames_sanitizes_names_and_keeps_single_line(
@@ -186,3 +190,47 @@ def test_format_thread_frames_sanitizes_names_and_keeps_single_line(
     assert " " not in out
     assert "/secret/home/user" not in out
     assert out == "bad_name_with_chars_and_tabs=internal/process_memory.py:88:my_func"
+def test_format_thread_frames_prioritizes_heavy_worker_threads_above_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Known heavy-worker threads appearing after 24 ordinary threads must not be dropped."""
+    ordinary = [
+        types.SimpleNamespace(name=f"request-work_{i:02d}", ident=2000 + i)
+        for i in range(30)
+    ]
+    heavy = [
+        types.SimpleNamespace(name="MainThread", ident=3001),
+        types.SimpleNamespace(name="resolver-cycle-work_0", ident=3002),
+        types.SimpleNamespace(name="pump-ladder-body", ident=3003),
+        types.SimpleNamespace(name="score-snap-write_0", ident=3004),
+        types.SimpleNamespace(name="daily-pick-work_0", ident=3005),
+        types.SimpleNamespace(name="hour-pick-tick", ident=3006),
+    ]
+    all_threads = ordinary + heavy
+    fake_frames = {
+        t.ident: types.SimpleNamespace(
+            f_code=types.SimpleNamespace(
+                co_filename="/app/internal/worker.py",
+                co_name="run_job",
+            ),
+            f_lineno=42,
+        )
+        for t in all_threads
+    }
+    monkeypatch.setattr(pm.threading, "enumerate", lambda: list(all_threads))
+    monkeypatch.setattr(pm.sys, "_current_frames", lambda: dict(fake_frames))
+
+    out = pm._format_thread_frames(max_threads=24, max_chars=4000)
+    assert out.endswith(",+12_more"), out
+    entries = [p for p in out.split(",") if "=" in p]
+    assert len(entries) == 24
+    names = {p.split("=", 1)[0] for p in entries}
+    for expected in (
+        "MainThread",
+        "resolver-cycle-work_0",
+        "pump-ladder-body",
+        "score-snap-write_0",
+        "daily-pick-work_0",
+        "hour-pick-tick",
+    ):
+        assert expected in names, f"{expected} was dropped from {sorted(names)}"

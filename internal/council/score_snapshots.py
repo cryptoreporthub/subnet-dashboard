@@ -1323,6 +1323,13 @@ def write_full_universe_snapshot(
         return fut.result(timeout=timeout)
     except FuturesTimeoutError:
         caller_abandoned.set()
+        from internal.heavy_job_gate import register_abandoned_work
+
+        register_abandoned_work(
+            "score_snapshot",
+            is_alive=lambda f=fut: not f.done(),
+            lease_seconds=float(timeout),
+        )
         logger.warning(
             "score snapshot build timed out after %ds "
             "(build continues in background)",
@@ -1577,7 +1584,9 @@ class ScoreSnapshotScheduler:
         if gate_on_arm and not self._arm_still_valid():
             return {"ok": False, "run_at": _now_iso(), "skipped": "stopped_during_arm"}
 
-        if self._scoring_in_progress():
+        with _lock:
+            own_busy = _TICK_ACTIVE or _write_future_active()
+        if self._scoring_in_progress() or own_busy:
             skipped = {"ok": False, "run_at": _now_iso(), "skipped": "scoring_in_progress"}
             # ponytail: skip persist while body runs — would drop phase=scoring and hide in-flight work
             if not self._tick_active:

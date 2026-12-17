@@ -82,6 +82,34 @@ def read_rss_kb(pid: Optional[int] = None) -> Optional[int]:
 
 _MAX_HEARTBEAT_THREADS = 24
 _MAX_HEARTBEAT_THREAD_FRAMES_CHARS = 1600
+_PRIORITY_THREAD_NAME_PREFIXES: tuple[str, ...] = (
+    "MainThread",
+    "resolver-cycle-work",
+    "pump-ladder-body",
+    "pump-ladder-scan",
+    "pump-ladder-fetch",
+    "score-snap-write",
+    "snap-score",
+    "daily-pick-work",
+    "daily-pick-tick",
+    "dpick-score",
+    "hour-pick-tick",
+    "desk-snapshot-work",
+    "live-subnets-sync",
+    "rss-heartbeat",
+)
+
+
+def _thread_priority(thread: object) -> int:
+    """Rank known heavy-worker and main threads ahead of generic pool threads."""
+    try:
+        name = str(getattr(thread, "name", "") or "")
+    except Exception:
+        return 1
+    for prefix in _PRIORITY_THREAD_NAME_PREFIXES:
+        if name.startswith(prefix):
+            return 0
+    return 1
 
 
 def _sanitize_log_token(value: object, max_len: int = 40) -> str:
@@ -129,6 +157,7 @@ def _format_thread_frames(
         total = len(threads)
         if total == 0:
             return "none"
+        threads.sort(key=_thread_priority)
         cap_threads = max(0, max_threads)
         cap_chars = max(0, max_chars)
         entries: list[str] = []

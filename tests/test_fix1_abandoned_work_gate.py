@@ -10,7 +10,7 @@ from typing import Any, Dict
 import pytest
 
 from internal import heavy_job_gate
-from internal.council import resolver_scheduler, score_snapshots as snaps, weights as council_weights
+from internal.council import pick_scheduler, resolver_scheduler, score_snapshots as snaps, weights as council_weights
 from internal.pump import scheduler as pump_scheduler
 from internal.pump import state as pump_state
 
@@ -46,8 +46,6 @@ def test_abandoned_resolver_causes_pump_and_score_snapshot_to_skip(
         release.wait(timeout=5.0)
         return {"ok": True, "resolved_now": 0, "expired_now": 0, "pending": 0}
 
-    monkeypatch.setattr(resolver_scheduler, "RESOLVER_FIRST_TICK_TIMEOUT_SECONDS", 0.08)
-    monkeypatch.setattr(resolver_scheduler, "RESOLVER_CYCLE_TIMEOUT_SECONDS", 0.08)
     monkeypatch.setattr(
         resolver_scheduler.PredictionResolverScheduler,
         "_run_refresh_cycle",
@@ -69,9 +67,8 @@ def test_abandoned_resolver_causes_pump_and_score_snapshot_to_skip(
     monkeypatch.setattr(snap_sched, "_schedule_tick", lambda *a, **k: None)
 
     try:
-        # Increase lease via monkeypatch of timeout budget so it stays within lease during assertions.
-        monkeypatch.setattr(resolver_scheduler, "RESOLVER_FIRST_TICK_TIMEOUT_SECONDS", 0.15)
-        monkeypatch.setattr(resolver_scheduler, "RESOLVER_CYCLE_TIMEOUT_SECONDS", 0.15)
+        monkeypatch.setattr(resolver_scheduler, "RESOLVER_FIRST_TICK_TIMEOUT_SECONDS", 0.5)
+        monkeypatch.setattr(resolver_scheduler, "RESOLVER_CYCLE_TIMEOUT_SECONDS", 0.5)
         timeout_res = res_sched._tick(sync_manual=True)
         assert started.wait(timeout=2.0)
         assert "cycle_timeout" in str(timeout_res.get("error") or "")
@@ -206,7 +203,7 @@ def test_abandoned_work_lease_expiry_allows_next_job_and_logs_warning(
     caplog.set_level(logging.WARNING, logger="internal.heavy_job_gate")
 
     fake_now = [1000.0]
-    monkeypatch.setattr(heavy_job_gate.time, "monotonic", lambda: fake_now[0])
+    monkeypatch.setattr(heavy_job_gate, "_monotonic", lambda: fake_now[0])
 
     alive_flag = True
     heavy_job_gate.register_abandoned_work(
@@ -357,3 +354,219 @@ def test_pump_fast_retry_on_abandoned_work_running():
         pump_scheduler._needs_fast_retry({"ok": False, "skipped": "abandoned_work_running"})
         is True
     )
+def test_daily_pick_skips_when_abandoned_work_running(monkeypatch, isolated_paths):
+    """DailyPickScheduler must acquire heavy_job_slot and skip with abandoned_work_running."""
+    pick_started = False
+
+    def _should_not_run(*a, **k):
+        nonlocal pick_started
+        pick_started = True
+        return {"action": "HOLD", "date": "2026-12-17", "pick": None}
+
+    monkeypatch.setattr(
+        "internal.council.daily_pick_engine.get_or_create_today_pick", _should_not_run
+    )
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
+    monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+
+    heavy_job_gate.register_abandoned_work(
+        "prediction_resolver", is_alive=lambda: True, lease_seconds=60.0
+    )
+
+    sched = pick_scheduler.DailyPickScheduler()
+    res = sched._tick(reschedule=False)
+    assert pick_started is False
+    assert res["ok"] is False
+    assert res.get("skipped") == "abandoned_work_running"
+    assert sched.liveness.snapshot().get("last_skip_reason") == "abandoned_work_running"
+
+
+def test_daily_pick_timeout_registers_abandoned_work_and_blocks_other_heavy_jobs(
+    monkeypatch, isolated_paths
+):
+    """Timed-out DailyPickScheduler worker must register abandoned work so other heavy jobs skip until it finishes."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_pick(*a, **k):
+        started.set()
+        release.wait(timeout=15.0)
+        return {"action": "HOLD", "date": "2026-12-17", "pick": None}
+
+    monkeypatch.setattr(
+        "internal.council.daily_pick_engine.get_or_create_today_pick", _slow_pick
+    )
+    monkeypatch.setattr(
+        "internal.council.daily_pick_engine.write_scheduler_hold",
+        lambda reason: {"action": "HOLD", "date": "2026-12-17"},
+    )
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
+    monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
+    monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *a, **k: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+    monkeypatch.setattr(pick_scheduler, "DAILY_PICK_TICK_TIMEOUT_SECONDS", 5)
+
+    # Speed up the test by patching the computed timeout via a tiny wrapper? DailyPickScheduler
+    # clamps timeout = max(5, min(DAILY_PICK_TICK_TIMEOUT_SECONDS, 600)), so 5s is the real floor.
+    sched = pick_scheduler.DailyPickScheduler()
+    try:
+        res = sched._tick(reschedule=False)
+        assert started.is_set()
+        assert "timed out" in str(res.get("error") or "")
+        assert sched._inflight_future is not None
+        assert sched._inflight_future.done() is False
+        assert heavy_job_gate.has_active_abandoned_work() is True
+
+        # Resolver, pump, score_snapshot, and hour_pick must all skip with abandoned_work_running.
+        with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
+            assert acquired is False
+            assert heavy_job_gate.last_reject_reason() == "abandoned_work_running"
+
+        hour_sched = pick_scheduler.HourPickScheduler(refresh_minutes=60)
+        hour_res = hour_sched._tick(reschedule=False)
+        assert hour_res["ok"] is False
+        assert hour_res.get("skipped") == "abandoned_work_running"
+    finally:
+        release.set()
+        if sched._inflight_future is not None:
+            sched._inflight_future.result(timeout=5.0)
+
+    # Once the abandoned daily-pick worker finishes, the gate unblocks immediately.
+    assert heavy_job_gate.has_active_abandoned_work() is False
+    with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
+        assert acquired is True
+
+
+def test_hour_pick_skips_when_abandoned_work_running_and_holds_gate(
+    monkeypatch, isolated_paths
+):
+    """HourPickScheduler must skip on abandoned work and hold heavy_job_slot while running."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_hour_pick(*a, **k):
+        started.set()
+        release.wait(timeout=5.0)
+        return {"subnet": {"netuid": 7, "name": "T"}, "final_confidence": 0.5}
+
+    monkeypatch.setattr("internal.council.hourly_pick.select_hourly_pick", _slow_hour_pick)
+    monkeypatch.setattr(pick_scheduler, "_record_hour_pick", lambda *a, **k: None)
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *a, **k: None)
+    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda *a, **k: None)
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 7, "price": 1.0}], "taomarketcap"))
+    monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
+
+    sched = pick_scheduler.HourPickScheduler(refresh_minutes=60)
+
+    # 1) Skips when abandoned work is active.
+    heavy_job_gate.register_abandoned_work(
+        "pump_ladder", is_alive=lambda: True, lease_seconds=60.0
+    )
+    skipped = sched._tick(reschedule=False)
+    assert skipped["ok"] is False
+    assert skipped.get("skipped") == "abandoned_work_running"
+    assert started.is_set() is False
+
+    # 2) Holds heavy_job_slot while running so concurrent heavy jobs skip with heavy_job_busy.
+    heavy_job_gate.reset_for_tests()
+    box: Dict[str, Any] = {}
+
+    def _run():
+        box["result"] = sched._tick(reschedule=False)
+
+    t = threading.Thread(target=_run, daemon=True)
+    t.start()
+    try:
+        assert started.wait(timeout=2.0)
+        with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
+            assert acquired is False
+            assert heavy_job_gate.last_reject_reason() == "heavy_job_busy"
+    finally:
+        release.set()
+        t.join(timeout=5.0)
+
+    assert box["result"]["ok"] is True
+
+
+def test_score_snapshot_write_timeout_registers_abandoned_work_and_blocks_other_heavy_jobs(
+    monkeypatch, isolated_paths
+):
+    """Timed-out write_full_universe_snapshot must register its live future in heavy_job_gate."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_build(*a, **k):
+        started.set()
+        release.wait(timeout=5.0)
+        return {"subnets": {}, "count": 0, "written_at": "2026-12-17T00:00:00Z", "coverage": {"complete": True}}
+
+    monkeypatch.setattr(snaps, "SCORE_SNAPSHOT_WRITE_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(snaps, "current_weights_digest", lambda: "test-digest")
+    monkeypatch.setattr("server._get_subnets_with_source", lambda timeout=20: ([{"netuid": 1}], "taomarketcap"))
+    monkeypatch.setattr("server._get_subnets_hydrate", lambda: ([{"netuid": 1}], "registry"))
+    monkeypatch.setattr("server._market_context_with_weights", lambda _s: {"weights": {}})
+    monkeypatch.setattr(
+        "internal.council.snapshot_coverage.load_membership_receipt",
+        lambda: {"expected_netuids": [1], "generation": "g1"},
+    )
+    monkeypatch.setattr(
+        "internal.council.snapshot_coverage.membership_scoring_candidate_rows",
+        lambda *a, **k: ([{"netuid": 1}], {"expected_count": 1, "admitted_count": 1}),
+    )
+    monkeypatch.setattr(snaps, "build_full_universe_snapshot", _slow_build)
+    monkeypatch.setattr(snaps, "publish_complete_snapshot", lambda *a, **k: {"published": False, "skipped_older": False})
+
+    try:
+        res = snaps.write_full_universe_snapshot()
+        assert started.wait(timeout=2.0)
+        assert res["ok"] is False
+        assert "write_timeout" in str(res.get("error") or "")
+        assert heavy_job_gate.has_active_abandoned_work() is True
+
+        with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
+            assert acquired is False
+            assert heavy_job_gate.last_reject_reason() == "abandoned_work_running"
+    finally:
+        release.set()
+        with snaps._lock:
+            fut = snaps._write_future
+        if fut is not None:
+            fut.result(timeout=5.0)
+
+    # Once the abandoned snapshot build finishes, the gate unblocks immediately.
+    assert heavy_job_gate.has_active_abandoned_work() is False
+    with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
+        assert acquired is True
+
+
+def test_register_abandoned_work_non_positive_lease_warns_and_ignores(caplog):
+    """Non-positive lease_seconds must log a warning instead of silently dropping."""
+    caplog.set_level(logging.WARNING, logger="internal.heavy_job_gate")
+    heavy_job_gate.register_abandoned_work(
+        "prediction_resolver", is_alive=lambda: True, lease_seconds=0.0
+    )
+    assert heavy_job_gate.has_active_abandoned_work() is False
+    warnings = [
+        r.message
+        for r in caplog.records
+        if r.name == "internal.heavy_job_gate" and r.levelno == logging.WARNING
+    ]
+    assert len(warnings) == 1
+    assert "non-positive" in warnings[0].lower() or "lease" in warnings[0].lower()
+
+
+def test_is_alive_callback_reentering_gate_does_not_deadlock():
+    """Calling heavy_job_gate from inside an is_alive callback must not deadlock."""
+    def _reentrant_alive() -> bool:
+        _ = heavy_job_gate.current_holder()
+        return True
+
+    heavy_job_gate.register_abandoned_work(
+        "prediction_resolver", is_alive=_reentrant_alive, lease_seconds=60.0
+    )
+    assert heavy_job_gate.has_active_abandoned_work() is True
+    with heavy_job_gate.heavy_job_slot("pump_ladder") as acquired:
+        assert acquired is False
+        assert heavy_job_gate.last_reject_reason() == "abandoned_work_running"

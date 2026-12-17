@@ -333,6 +333,34 @@ class DailyPickScheduler:
         return result
 
     def _tick(self, reschedule: bool = True) -> Dict[str, Any]:
+        from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
+
+        with self._submit_lock:
+            inflight = self._inflight_future
+            if inflight is not None and not inflight.done():
+                return self._refuse_inflight(reschedule)
+
+        with heavy_job_slot("daily_pick") as acquired:
+            if not acquired:
+                skip_reason = last_reject_reason()
+                result: Dict[str, Any] = {
+                    "ok": False,
+                    "skipped": skip_reason,
+                    "run_at": _now_iso(),
+                    "error": None,
+                }
+                self.liveness.record_skip(skip_reason)
+                if reschedule:
+                    with _lock:
+                        still_scheduled = _daily is self
+                    if still_scheduled:
+                        delay = min(120, _seconds_until_next_daily_tick(today_ready=False))
+                        schedule_in_seconds(DAILY_JOB_ID, self._tick, delay)
+                        result["next_delay_seconds"] = delay
+                return result
+            return self._tick_body(reschedule=reschedule)
+
+    def _tick_body(self, reschedule: bool = True) -> Dict[str, Any]:
         result: Dict[str, Any] = {"ok": False, "run_at": _now_iso(), "error": None}
         today_ready = False
         try:
@@ -384,6 +412,13 @@ class DailyPickScheduler:
             except FuturesTimeoutError:
                 with self._work_lock:
                     self._work_generation += 1
+                from internal.heavy_job_gate import register_abandoned_work
+
+                register_abandoned_work(
+                    "daily_pick",
+                    is_alive=lambda f=fut: not f.done(),
+                    lease_seconds=float(timeout),
+                )
                 result["error"] = f"daily pick tick timed out after {timeout}s"
                 result["stall"] = stage_trace.describe_stall(trace)
                 logger.warning("%s (worker abandoned)", result["error"])
@@ -517,6 +552,29 @@ class HourPickScheduler:
         return self._tick(reschedule=False)
 
     def _tick(self, reschedule: bool = True) -> Dict[str, Any]:
+        from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
+
+        with heavy_job_slot("hour_pick") as acquired:
+            if not acquired:
+                skip_reason = last_reject_reason()
+                result: Dict[str, Any] = {
+                    "ok": False,
+                    "skipped": skip_reason,
+                    "run_at": _now_iso(),
+                    "error": None,
+                }
+                self.liveness.record_skip(skip_reason)
+                if reschedule:
+                    with _lock:
+                        still_scheduled = _hour is self
+                    if still_scheduled:
+                        delay = min(120, self.refresh_minutes * 60)
+                        schedule_in_seconds(HOUR_JOB_ID, self._tick, delay)
+                        result["next_delay_seconds"] = delay
+                return result
+            return self._tick_body(reschedule=reschedule)
+
+    def _tick_body(self, reschedule: bool = True) -> Dict[str, Any]:
         import contextlib
 
         result: Dict[str, Any] = {"ok": False, "run_at": _now_iso(), "error": None}
