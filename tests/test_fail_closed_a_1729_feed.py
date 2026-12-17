@@ -105,7 +105,8 @@ def test_nonempty_degraded_snapshot_is_none(status, degraded, monkeypatch):
 def test_missing_feed_meta_source_is_none(monkeypatch):
     monkeypatch.setattr(universe, "get_snapshot", lambda: _snapshot("ok", False))
     monkeypatch.setattr(feed, "subnet_feed_meta", lambda _rows: {})
-    _rows, source = get_council_subnet_feed(timeout=0)
+    rows, source = get_council_subnet_feed(timeout=0)
+    assert len(rows) == 3
     assert source == "none"
     assert source not in LIVE_SOURCES
 
