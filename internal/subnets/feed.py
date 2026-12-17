@@ -298,7 +298,7 @@ def get_council_subnet_feed(timeout: float | None = None) -> Tuple[List[Dict[str
             return [], "none"
         rows = [dict(row) for row in snap.rows]
         meta = subnet_feed_meta(rows)
-        return rows, str(meta.get("source") or "taomarketcap")
+        return rows, str(meta.get("source") or "none")
     except Exception as exc:
         logger.debug("council feed unavailable: %s", exc)
         return [], "none"
