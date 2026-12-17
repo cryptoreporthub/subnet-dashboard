@@ -174,3 +174,4 @@ def test_load_subnets_source_timeout_zero_inner_error_uses_registry(monkeypatch)
     )
     rows = feed_mod.load_subnets_source(timeout=0)
     assert rows and rows[0]["netuid"] == 8
+    assert rows[0]["source"] == "registry"
