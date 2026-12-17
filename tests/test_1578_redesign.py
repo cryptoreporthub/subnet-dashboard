@@ -437,7 +437,7 @@ def test_hour_history_failed_write_is_repaired_or_stays_not_ok(tmp_path, monkeyp
         raise OSError("open failed after append")
 
     monkeypatch.setattr(portfolios, "open_positions_for_prediction", boom_open)
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: [{"netuid": 7, "name": "Seven", "price": 12}])
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 7, "name": "Seven", "price": 12}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _rows: {})
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
     monkeypatch.setattr(
@@ -960,7 +960,7 @@ def test_idless_hourly_duplicate_and_corrupt_history_are_not_green(tmp_path, mon
     monkeypatch.setattr(portfolios, "PORTFOLIOS_PATH", str(port_path))
     monkeypatch.setattr(pick_history, "PICK_HISTORY_PATH", str(hist_path))
     monkeypatch.setattr(tradable, "is_tradable_subnet", lambda *_a, **_kw: True, raising=False)
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: [{"netuid": 7, "name": "Seven", "price": 12}])
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 7, "name": "Seven", "price": 12}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _rows: {})
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
     monkeypatch.setattr(

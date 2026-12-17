@@ -8,12 +8,13 @@ import logging
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Query, Request
 from starlette.responses import StreamingResponse
 
-from internal.cockpit.picks_snapshot import build_picks_snapshot, get_stale_picks_snapshot
+from internal.cockpit.picks_snapshot import _load_day_snapshot, build_picks_snapshot
 from internal.cockpit.sections import get_cockpit_sections
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,10 @@ _SECTIONS_CACHE: dict = {"at": 0.0, "payload": None}
 _SECTIONS_SEM = threading.Semaphore(int(os.environ.get("COCKPIT_HEAVY_CONCURRENCY", "2")))
 _SECTIONS_BG_LOCK = threading.Lock()
 _SECTIONS_BG_REFRESHING = False
+# Own pool: the default executor can be full of orphaned hour builds.
+_DAY_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cockpit-day")
+# One hour-build thread at a time; overlapping callers queue and a timed-out queued call cancels itself.
+_HOUR_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="cockpit-hour")
 
 
 def _kick_sections_background_refresh() -> None:
@@ -131,24 +136,26 @@ async def _format_sections_event(emitted_at: str) -> str:
 async def _build_picks_payload() -> dict:
     try:
         return await asyncio.wait_for(
-            asyncio.to_thread(build_picks_snapshot),
+            asyncio.get_running_loop().run_in_executor(_HOUR_EXECUTOR, build_picks_snapshot),
             timeout=_PICKS_BUILD_TIMEOUT,
         )
     except asyncio.TimeoutError:
         logger.warning("cockpit.picks build timed out after %.1fs", _PICKS_BUILD_TIMEOUT)
-        stale = get_stale_picks_snapshot()
-        if stale:
-            stale = dict(stale)
-            stale["emitted_at"] = _emitted_at_z()
-            stale["status"] = "stale"
-            return stale
+        day = {"action": "HOLD", "published": False, "reason": "snapshot timeout"}
+        try:
+            day = await asyncio.wait_for(
+                asyncio.get_running_loop().run_in_executor(_DAY_EXECUTOR, _load_day_snapshot),
+                timeout=_PICKS_BUILD_TIMEOUT,
+            )
+        except Exception as exc:
+            logger.warning("cockpit.picks day read failed: %r", exc)
         return {
             "type": "cockpit.picks",
             "version": 1,
             "emitted_at": _emitted_at_z(),
             "status": "timeout",
             "hour": {"picks": [], "meta": {"quiet_reason": "Hour watch delayed — retry shortly"}},
-            "day": {"action": "HOLD", "published": False, "reason": "snapshot timeout"},
+            "day": day,
         }
 
 

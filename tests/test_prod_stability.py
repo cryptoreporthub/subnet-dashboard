@@ -547,6 +547,7 @@ def test_daily_pick_read_path_does_not_block_health(monkeypatch):
 def test_home_hero_and_pick_sections_do_not_call_engine(monkeypatch):
     import server as srv
     from internal.learning.dashboard_context import _pick_sections
+    from tests.fail_closed_testutil import valid_pick
 
     def _boom(*_a, **_k):
         raise AssertionError("homepage SSR must not call get_or_create_today_pick")
@@ -560,7 +561,8 @@ def test_home_hero_and_pick_sections_do_not_call_engine(monkeypatch):
         "internal.council.daily_pick_engine._find_today",
         lambda _rows: {
             "action": "HOLD",
-            "pick": {"subnet": {"netuid": 4, "name": "Delta"}, "score": 0.1, "confidence": 0.2},
+            "feed_source": "taomarketcap",
+            "pick": valid_pick(subnet={"netuid": 4, "name": "Delta", "symbol": "SN4"}),
         },
     )
 
@@ -568,4 +570,4 @@ def test_home_hero_and_pick_sections_do_not_call_engine(monkeypatch):
     assert hero["daily_pick_stage"].get("action") == "HOLD"
     with patch("server._ordered_hour_picks", return_value=[]):
         picks = _pick_sections([], {})
-    assert picks["day_picks"][0]["netuid"] == 4
+    assert picks["day_picks"] == []

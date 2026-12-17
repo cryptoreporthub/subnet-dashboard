@@ -14,7 +14,7 @@ import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from internal.council import stage_trace
 from internal.job_scheduler import cancel_job, schedule_in_seconds
@@ -95,7 +95,7 @@ def _today_pick_ready() -> bool:
         rec = _find_today(_load())
         if not isinstance(rec, dict):
             return False
-        if rec.get("scheduler_hold"):
+        if rec.get("scheduler_hold") or rec.get("hold_kind") == "data":
             return False
         return True
     except Exception:
@@ -158,16 +158,16 @@ def load_pick_scheduler_state_file() -> Optional[Dict[str, Any]]:
         return None
 
 
-def _load_subnets() -> Any:
-    """Lazy subnet snapshot for the pick scheduler."""
+def _load_subnets_with_source() -> Tuple[Any, Optional[str]]:
+    """Lazy ``(subnets, feed_source)`` snapshot for the pick scheduler."""
     try:
         from server import _get_subnets_with_source
 
-        subnets, _ = _get_subnets_with_source()
-        return subnets or []
+        subnets, source = _get_subnets_with_source()
+        return subnets or [], source
     except Exception as exc:
         logger.warning("pick scheduler subnet load failed: %s", exc)
-        return []
+        return [], None
 
 
 def _market_context(subnets: Any) -> Dict[str, Any]:
@@ -206,6 +206,7 @@ def _record_hour_pick(pick: Dict[str, Any], subnets: Any, market_context: Dict[s
                 horizon_type="hour",
                 subnet=subnet_row or None,
                 market_context=market_context,
+                record_shadow=pick.get("hold_kind") != "data",
             )
             return
 
@@ -340,7 +341,7 @@ class DailyPickScheduler:
             _reconcile_judge_positions_for_tick(result)
 
             with _rss_bookend("daily_pick_scheduler:load_subnets"):
-                subnets = _load_subnets()
+                subnets, feed_source = _load_subnets_with_source()
             with _rss_bookend("daily_pick_scheduler:market_context"):
                 ctx = _market_context(subnets)
             timeout = max(5, min(DAILY_PICK_TICK_TIMEOUT_SECONDS, 600))
@@ -366,6 +367,7 @@ class DailyPickScheduler:
                         ctx,
                         False,
                         is_cancelled=lambda: self._work_generation != tick_gen,
+                        feed_source=feed_source,
                     )
 
             with self._submit_lock:
@@ -529,12 +531,12 @@ class HourPickScheduler:
             try:
                 from internal.council.hourly_pick import select_hourly_pick
 
-                subnets = _load_subnets()
+                subnets, feed_source = _load_subnets_with_source()
                 ctx = _market_context(subnets)
                 result["ab_benchmark"] = _record_ab_benchmark(
                     subnets, ctx, "hour-pick-scheduler"
                 )
-                pick = select_hourly_pick(subnets, ctx)
+                pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
                 _reconcile_judge_positions_for_tick(result)
                 pick_outcome = _record_hour_pick(pick if isinstance(pick, dict) else {}, subnets, ctx)
                 result["pick_record_outcome"] = pick_outcome

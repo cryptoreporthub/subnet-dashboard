@@ -20,9 +20,10 @@ from internal.file_utils import daily_picks_path, file_lock, safe_write_json
 from internal.council.scenario_memory import classify_regime
 from internal.council.rotation_tracker import get_rotation_summary
 from internal.council.publish_gate import (
-    directional_publish_guard,
-    publish_gate_fraction,
-    publish_gate_label,
+    hold_kind_for,
+    hold_reason_for,
+    is_live_feed,
+    publish_blockers,
 )
 from internal.subnets.tradable import is_tradable_subnet, subnet_netuid, subnet_volume, tradable_subnets
 
@@ -245,16 +246,23 @@ def _published_pick_fails_gate(payload: Dict[str, Any]) -> bool:
     """True when a cached LONG would not pass today's publish or directional gates."""
     if str(payload.get("action", "")).upper() not in ("LONG", "BUY"):
         return False
+    return bool(_row_blockers(payload))
+
+
+def _row_blockers(payload: Dict[str, Any]) -> List[str]:
+    """Publish blockers of a stored LONG row. A row with no feed_source is not live."""
     pick = payload.get("pick")
-    if not isinstance(pick, dict):
-        return True
-    try:
-        final_confidence = float(pick.get("final_confidence", 0.0))
-    except (TypeError, ValueError):
-        final_confidence = 0.0
-    if final_confidence < publish_gate_fraction():
-        return True
-    return not directional_publish_guard(pick)["approved"]
+    return publish_blockers(pick if isinstance(pick, dict) else {}, feed_source=payload.get("feed_source"))
+
+
+def _row_is_servable(row: Dict[str, Any]) -> bool:
+    """True when a stored LONG still passes today's publish gate."""
+    return not _published_pick_fails_gate(row)
+
+
+def is_servable_today_pick(payload: Dict[str, Any]) -> bool:
+    """True when ``payload`` is today's row and still passes the publish gate."""
+    return payload.get("date") == _today_str() and _row_is_servable(payload)
 
 
 def _payload_uses_root(payload: Dict[str, Any]) -> bool:
@@ -352,6 +360,7 @@ def get_or_create_today_pick(
     market_context: Optional[Dict[str, Any]] = None,
     force: bool = False,
     is_cancelled: Optional[Callable[[], bool]] = None,
+    feed_source: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Return today's daily pick, creating it if necessary.
@@ -362,6 +371,7 @@ def get_or_create_today_pick(
     low, and persisted.
     """
     market_context = market_context or {}
+    normalized_source = str(feed_source or "").strip().lower() or None
     started = _now_stamp()
     op_date = started[:10]
     subnets = tradable_subnets(subnets)
@@ -375,6 +385,11 @@ def get_or_create_today_pick(
             # Scheduler timeout/failure HOLD — keep retrying a real score this UTC day.
             if existing.get("scheduler_hold"):
                 logger.info("daily pick: regen scheduler_hold")
+            # Data HOLD (feed, price, audit): final only until a live feed arrives.
+            elif existing.get("hold_kind") == "data":
+                if not is_live_feed(feed_source):
+                    return existing
+                logger.info("daily pick: regen data HOLD now that a live feed arrived")
             # HOLD with no audited pick: attach a live candidate for display only
             # (does not change the persisted HOLD decision or invent a BUY).
             elif (
@@ -407,6 +422,8 @@ def get_or_create_today_pick(
             "regime": classify_regime(market_context),
             "rotation_summary": get_rotation_summary(subnets),
             "market_context": market_context,
+            "feed_source": normalized_source,
+            "hold_kind": "data",
             "build_started_at": started,
         }
         records = _upsert_today(records, payload)
@@ -420,18 +437,15 @@ def get_or_create_today_pick(
             logger.warning("record_hold_decision failed (no subnets): %s", exc)
         return payload
 
-    pick = select_daily_pick(subnets, market_context)
-    final_confidence = float(pick.get("final_confidence", 0.0))
-    gate = publish_gate_fraction()
-    directional_gate = directional_publish_guard(pick)
+    pick = select_daily_pick(subnets, market_context, feed_source=feed_source)
+    blockers = publish_blockers(pick, feed_source=feed_source)
 
-    if final_confidence < gate or not directional_gate["approved"]:
+    hold_kind: Optional[str] = None
+    if blockers:
         action = "HOLD"
         stored_pick: Optional[Dict[str, Any]] = None
-        reason = directional_gate["reason"] if not directional_gate["approved"] else (
-            f"Confidence {final_confidence:.0%} below {publish_gate_label()} — "
-            "no long call published"
-        )
+        hold_kind = hold_kind_for(blockers)
+        reason = hold_reason_for(pick, blockers)
         candidate: Optional[Dict[str, Any]] = pick
     else:
         action = pick.get("action", "long")
@@ -449,6 +463,8 @@ def get_or_create_today_pick(
         "pick": stored_pick,
         "candidate": candidate,
         "reason": reason,
+        "hold_kind": hold_kind,
+        "feed_source": normalized_source,
         "market_context": market_context,
         "build_started_at": started,
     }
@@ -501,11 +517,44 @@ def get_or_create_today_pick(
                     horizon_type="day",
                     subnet=subnet_row,
                     market_context=market_context,
+                    record_shadow=hold_kind != "data",
                 )
         except Exception as exc:
             logger.warning("record_hold_decision failed: %s", exc)
 
     return payload
+
+
+def strip_nested_pick_unless_published_action(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Shallow copy for serve paths: nested ``pick`` only when parent action is LONG/BUY."""
+    out = dict(row)
+    if str(row.get("action", "")).upper() not in ("LONG", "BUY"):
+        out["pick"] = None
+    return out
+
+
+def get_today_pick_readonly() -> Dict[str, Any]:
+    """Today's stored pick for display paths. Never creates or persists a row.
+
+    A published LONG that fails the publish gate, or no row at all, comes back
+    as a non-persisted HOLD.
+    """
+    row = _find_today(_load())
+    if row is not None and _row_is_servable(row):
+        return strip_nested_pick_unless_published_action(row)
+    blockers = _row_blockers(row) if row is not None else []
+    return {
+        "status": "ok",
+        "date": _today_str(),
+        "timestamp_utc": _now_stamp(),
+        "action": "HOLD",
+        "reason": hold_reason_for(row.get("pick") or {}, blockers) if blockers else "no pick published today",
+        "hold_kind": hold_kind_for(blockers) if blockers else "data",
+        "pick": None,
+        "candidate": None,
+        "persisted": False,
+        "pending": row is None,
+    }
 
 
 def load_past_picks(limit: int = 7) -> List[Dict[str, Any]]:

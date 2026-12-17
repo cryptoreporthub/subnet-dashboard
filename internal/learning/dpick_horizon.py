@@ -208,6 +208,7 @@ def attach_horizon_views_to_daily_pick(
     daily_payload: Optional[Dict[str, Any]],
     subnets: Optional[List[Dict[str, Any]]] = None,
     market_context: Optional[Dict[str, Any]] = None,
+    feed_source: Optional[str] = None,
 ) -> Dict[str, Any]:
     base = dict(daily_payload) if isinstance(daily_payload, dict) else {}
     hour_payload: Optional[Dict[str, Any]] = None
@@ -215,7 +216,13 @@ def attach_horizon_views_to_daily_pick(
         from internal.council.hourly_pick import select_hourly_pick
 
         if subnets:
-            hour_payload = select_hourly_pick(subnets, market_context or {})
+            if feed_source is None:
+                from internal.subnets.feed import get_council_subnet_feed
+
+                _, feed_source = get_council_subnet_feed()
+            hour_payload = select_hourly_pick(
+                subnets, market_context or {}, feed_source=feed_source
+            )
     except Exception as exc:
         logger.warning("horizon hour pick failed: %s", exc)
 

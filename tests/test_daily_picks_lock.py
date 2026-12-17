@@ -54,12 +54,7 @@ def test_older_build_does_not_clobber_newer_today(tmp_path, monkeypatch):
 def test_timeout_hold_beats_abandoned_worker(tmp_path, monkeypatch):
     path = tmp_path / "daily_picks.json"
     monkeypatch.setattr(engine, "DAILY_PICKS_PATH", str(path))
-    monkeypatch.setattr(engine, "publish_gate_fraction", lambda: 0.0)
-    monkeypatch.setattr(
-        engine,
-        "directional_publish_guard",
-        lambda _pick: {"approved": True, "reason": ""},
-    )
+    monkeypatch.setattr(engine, "publish_blockers", lambda *_a, **_k: [])
     recorded = {"n": 0}
     monkeypatch.setattr(
         "internal.learning.prediction_loop.record_pick_prediction",
@@ -68,7 +63,7 @@ def test_timeout_hold_beats_abandoned_worker(tmp_path, monkeypatch):
     started = threading.Event()
     release = threading.Event()
 
-    def slow_select(_subnets, _ctx):
+    def slow_select(_subnets, _ctx, **_kw):
         started.set()
         assert release.wait(timeout=5)
         return {
@@ -106,12 +101,7 @@ def test_timeout_hold_beats_abandoned_worker(tmp_path, monkeypatch):
 def test_cancelled_worker_skips_save_and_prediction(tmp_path, monkeypatch):
     path = tmp_path / "daily_picks.json"
     monkeypatch.setattr(engine, "DAILY_PICKS_PATH", str(path))
-    monkeypatch.setattr(engine, "publish_gate_fraction", lambda: 0.0)
-    monkeypatch.setattr(
-        engine,
-        "directional_publish_guard",
-        lambda _pick: {"approved": True, "reason": ""},
-    )
+    monkeypatch.setattr(engine, "publish_blockers", lambda *_a, **_k: [])
     save_calls = {"n": 0}
     real_save = engine._save
 
@@ -128,7 +118,7 @@ def test_cancelled_worker_skips_save_and_prediction(tmp_path, monkeypatch):
     monkeypatch.setattr(
         engine,
         "select_daily_pick",
-        lambda _subnets, _ctx: {
+        lambda _subnets, _ctx, **_kw: {
             "action": "long",
             "final_confidence": 0.9,
             "subnet": {"netuid": 54, "price": 1.0},

@@ -315,10 +315,10 @@ def test_hour_tick_indeterminate_pick_does_not_record_history(monkeypatch):
     from internal.council import hourly_pick, pick_history, pick_scheduler
 
     pick = {"action": "long", "subnet": {"netuid": 7, "price": 12}}
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: [{"netuid": 7, "price": 12}])
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 7, "price": 12}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _rows: {})
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
-    monkeypatch.setattr(hourly_pick, "select_hourly_pick", lambda *_a: pick)
+    monkeypatch.setattr(hourly_pick, "select_hourly_pick", lambda *_a, **_kw: pick)
     monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", lambda **_kw: 0, raising=False)
     history = []
     monkeypatch.setattr(pick_history, "record_hour_pick", lambda *_a, **_kw: history.append(True))
@@ -342,7 +342,7 @@ def test_daily_pick_tick_reconciles_judge_positions(monkeypatch):
 
     calls = []
     monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", lambda **_kw: calls.append(True), raising=False)
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: [])
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _rows: {})
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
@@ -483,10 +483,10 @@ def test_hour_tick_records_pick_when_reconcile_times_out(monkeypatch):
         raise portfolios.PortfolioLockTimeout("portfolios lock held")
 
     monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", boom, raising=False)
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: [{"netuid": 7, "price": 12}])
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 7, "price": 12}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _rows: {})
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
-    monkeypatch.setattr(hourly_pick, "select_hourly_pick", lambda *_a: {"action": "long", "subnet": {"netuid": 7, "price": 12}})
+    monkeypatch.setattr(hourly_pick, "select_hourly_pick", lambda *_a, **_kw: {"action": "long", "subnet": {"netuid": 7, "price": 12}})
     monkeypatch.setattr(pick_scheduler, "_record_hour_pick", lambda *_a, **_kw: "applied")
     result = pick_scheduler.HourPickScheduler(refresh_minutes=15).run_once()
     assert result["ok"] is True
@@ -503,7 +503,7 @@ def test_daily_tick_still_picks_when_reconcile_times_out(monkeypatch):
         raise portfolios.PortfolioLockTimeout("portfolios lock held")
 
     monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", boom, raising=False)
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: [])
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _rows: {})
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
@@ -604,7 +604,7 @@ def test_hour_history_written_when_portfolio_open_is_incomplete(tmp_path, monkey
         "positions_incomplete",
     )
     monkeypatch.setattr(prediction_loop, "record_pick", lambda *a, **k: stored)
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: [{"netuid": 7, "price": 12}])
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 7, "price": 12}], "taomarketcap"))
     outcome = pick_scheduler._record_hour_pick(
         {"action": "long", "subnet": {"netuid": 7, "price": 12}},
         [{"netuid": 7, "price": 12}],
@@ -662,10 +662,10 @@ def test_hour_tick_continues_when_reconcile_raises_non_timeout(monkeypatch):
         raise ValueError("invalid judge portfolio")
 
     monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", boom, raising=False)
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: [{"netuid": 7, "price": 12}])
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 7, "price": 12}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _rows: {})
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
-    monkeypatch.setattr(hourly_pick, "select_hourly_pick", lambda *_a: {"action": "long", "subnet": {"netuid": 7, "price": 12}})
+    monkeypatch.setattr(hourly_pick, "select_hourly_pick", lambda *_a, **_kw: {"action": "long", "subnet": {"netuid": 7, "price": 12}})
     monkeypatch.setattr(pick_scheduler, "_record_hour_pick", lambda *_a, **_kw: "applied")
     result = pick_scheduler.HourPickScheduler(refresh_minutes=15).run_once()
     assert result["ok"] is True
@@ -682,7 +682,7 @@ def test_daily_tick_does_not_hold_when_reconcile_raises_non_timeout(monkeypatch)
         raise ValueError("could not convert string to float: 'abc'")
 
     monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", boom, raising=False)
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: [])
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _rows: {})
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)

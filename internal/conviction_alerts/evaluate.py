@@ -58,6 +58,8 @@ def _today_str() -> str:
 
 def _collect_candidates() -> List[Dict[str, Any]]:
     """Honest-empty scan of persisted council conviction sources."""
+    from internal.council.daily_pick_engine import _row_is_servable
+
     out: List[Dict[str, Any]] = []
 
     picks_path = os.environ.get("DAILY_PICKS_PATH", "data/daily_picks.json")
@@ -66,8 +68,12 @@ def _collect_candidates() -> List[Dict[str, Any]]:
         for rec in reversed(picks):
             if rec.get("date") != _today_str():
                 continue
-            pick = rec.get("pick") or rec.get("candidate") or {}
-            if not isinstance(pick, dict):
+            pick = rec.get("pick")
+            if (
+                str(rec.get("action") or "").upper() not in ("LONG", "BUY")
+                or not isinstance(pick, dict)
+                or not _row_is_servable(rec)
+            ):
                 break
             conf = _normalize_confidence(
                 pick.get("final_confidence") or pick.get("confidence")

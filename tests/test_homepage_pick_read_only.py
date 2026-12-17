@@ -35,6 +35,7 @@ def test_home_hero_context_does_not_call_get_or_create_today_pick(monkeypatch):
 
 def test_pick_sections_does_not_call_get_or_create_today_pick(monkeypatch):
     import server as srv
+    from tests.fail_closed_testutil import valid_pick
 
     def _boom(*_a, **_k):
         raise AssertionError("get_or_create_today_pick must not run on pick_sections")
@@ -47,11 +48,11 @@ def test_pick_sections_does_not_call_get_or_create_today_pick(monkeypatch):
     monkeypatch.setattr(
         "internal.council.daily_pick_engine._find_today",
         lambda _rows: {
-            "pick": {
-                "subnet": {"netuid": 9, "name": "Gamma"},
-                "score": 0.8,
-                "confidence": 0.7,
-            },
+            "action": "long",
+            "feed_source": "taomarketcap",
+            "pick": valid_pick(
+                subnet={"netuid": 9, "name": "Gamma", "symbol": "SN9"}, score=0.8, confidence=0.7
+            ),
         },
     )
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from internal.council.publish_gate import directional_publish_guard
+from internal.council.publish_gate import is_bearish_signal
 
 
 def _registry_subnets_for_spotlight() -> List[Dict[str, Any]]:
@@ -26,7 +26,7 @@ def _registry_subnets_for_spotlight() -> List[Dict[str, Any]]:
 
 def _hold_has_directional_conflict(payload: Dict[str, Any], expert: Dict[str, Any]) -> bool:
     """True when HOLD is due to bearish council signal, not just low confidence."""
-    if not directional_publish_guard(expert).get("approved"):
+    if is_bearish_signal(expert):
         return True
     reason = str(payload.get("reason") or "").lower()
     return "directional conflict" in reason

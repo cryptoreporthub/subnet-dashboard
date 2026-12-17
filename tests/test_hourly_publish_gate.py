@@ -36,19 +36,19 @@ def _stub_score_path(monkeypatch, adjusted_confidence: float):
     monkeypatch.setattr(
         "internal.council.hourly_pick.audit_daily_pick",
         lambda candidate, subnets: {
-            "approved": adjusted_confidence >= 0.4,
+            "approved": True,
             "concerns": [],
             "adjusted_confidence": adjusted_confidence,
         },
     )
     monkeypatch.setattr(
         "internal.council.hourly_pick.attach_council_prediction",
-        lambda *args, **kwargs: {"statement": "test"},
+        lambda *args, **kwargs: {"statement": "test", "reference_price": 1.0},
     )
     monkeypatch.setattr(
         "internal.council.hourly_pick.unpack_score_learning_fields",
         lambda score: {
-            "signal_impact": None,
+            "signal_impact": {"net_direction": "bullish", "net_predicted_pct": 2.0},
             "signal_contributions": None,
             "active_signals": [],
         },
@@ -67,7 +67,7 @@ def test_empty_subnets_returns_hold():
 def test_low_confidence_holds_with_gate_message(monkeypatch):
     monkeypatch.delenv("DAILY_PICK_PUBLISH_GATE", raising=False)
     _stub_score_path(monkeypatch, adjusted_confidence=0.25)
-    pick = select_hourly_pick([_subnet()])
+    pick = select_hourly_pick([_subnet()], feed_source="taomarketcap")
     assert pick["action"] == "HOLD"
     assert pick["hold_reason"]
     assert "below" in pick["hold_reason"].lower()
@@ -77,7 +77,7 @@ def test_low_confidence_holds_with_gate_message(monkeypatch):
 def test_high_confidence_publishes_long(monkeypatch):
     monkeypatch.delenv("DAILY_PICK_PUBLISH_GATE", raising=False)
     _stub_score_path(monkeypatch, adjusted_confidence=0.55)
-    pick = select_hourly_pick([_subnet()])
+    pick = select_hourly_pick([_subnet()], feed_source="taomarketcap")
     assert pick["action"] == "long"
     assert pick.get("hold_reason") is None
     assert pick["final_confidence"] == 0.55

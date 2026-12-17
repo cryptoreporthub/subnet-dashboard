@@ -9,6 +9,7 @@ import subprocess
 import sys
 import threading
 from collections import OrderedDict
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -320,6 +321,36 @@ def test_maybe_web_spotlight_skips_on_worker(monkeypatch):
     assert wp._maybe_web_spotlight_daily_pick(raw) == raw
 
 
+def test_daily_pick_degraded_strips_hold_leftover_unapproved_pick(monkeypatch):
+    import internal.worker_proxy as wp
+
+    from tests.fail_closed_testutil import today, valid_pick
+
+    pick = valid_pick(audit={"approved": False, "concerns": ["x"], "adjusted_confidence": 0.0})
+    monkeypatch.setattr(
+        wp,
+        "_LAST_GOOD_PAYLOADS",
+        OrderedDict(
+            {
+                "/api/daily-pick": {
+                    "status": "ok",
+                    "date": today(),
+                    "action": "HOLD",
+                    "pick": pick,
+                    "candidate": None,
+                }
+            }
+        ),
+    )
+    response = wp._proxy_degraded_response("/api/daily-pick")
+    import json
+
+    data = json.loads(response.body)
+    assert data["status"] == "cached"
+    assert data.get("action") == "HOLD"
+    assert data.get("pick") is None
+
+
 def test_daily_pick_cache_served_when_degraded(monkeypatch):
     import internal.worker_proxy as wp
 
@@ -330,6 +361,7 @@ def test_daily_pick_cache_served_when_degraded(monkeypatch):
             {
                 "/api/daily-pick": {
                     "status": "ok",
+                    "date": datetime.now(timezone.utc).date().isoformat(),
                     "action": "HOLD",
                     "candidate": {"subnet": {"netuid": 4, "name": "Targon"}},
                 }
@@ -347,11 +379,16 @@ def test_daily_pick_cache_served_when_degraded(monkeypatch):
 def test_daily_pick_spotlight_cache_uses_request_query_key(monkeypatch):
     import internal.worker_proxy as wp
 
+    today = datetime.now(timezone.utc).date().isoformat()
     raw = b'{"status":"ok","candidate":{"subnet":{"netuid":9}}}'
-    enriched = b'{"status":"ok","candidate":{"subnet":{"netuid":9}},"spotlight":true}'
     with patch(
         "internal.learning.dpick_spotlight.enrich_daily_pick_spotlight_for_web",
-        return_value={"status": "ok", "candidate": {"subnet": {"netuid": 9}}, "spotlight": True},
+        return_value={
+            "status": "ok",
+            "date": today,
+            "candidate": {"subnet": {"netuid": 9}},
+            "spotlight": True,
+        },
     ):
         wp._maybe_web_spotlight_daily_pick(raw, "debug=1")
     assert "/api/daily-pick?debug=1" in wp._LAST_GOOD_PAYLOADS

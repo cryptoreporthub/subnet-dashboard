@@ -552,6 +552,8 @@ def _store_payload_cache(norm_path: str, query: str, payload: Dict[str, Any]) ->
     elif norm_path == "/api/pump-alerts" or norm_path.startswith("/api/message-intel"):
         eligible = status in {"success", "ok"}
     if not eligible:
+        if norm_path == "/api/daily-pick" and status in {"success", "ok", "cached"}:
+            _drop_payload_cache_key(norm_path, query)
         return
     key = _cache_key(norm_path, query)
     stored = dict(payload)
@@ -571,7 +573,17 @@ def _cached_payload_response(path: str, query: str = "") -> Optional[JSONRespons
     payload = _lookup_payload_cache(path, query)
     if not payload:
         return None
-    content = dict(payload)
+    if norm == "/api/daily-pick":
+        from internal.council.daily_pick_engine import (
+            is_servable_today_pick,
+            strip_nested_pick_unless_published_action,
+        )
+
+        if not is_servable_today_pick(payload):
+            return None
+        content = strip_nested_pick_unless_published_action(payload)
+    else:
+        content = dict(payload)
     content["status"] = "cached"
     content["detail"] = "Serving last-good worker payload while the volume reconnects."
     content["path"] = norm
@@ -628,6 +640,7 @@ def _mindmap_degraded_response(path: str) -> JSONResponse:
 
 
 def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONResponse]:
+    from internal.council.daily_pick_engine import _today_str
     from internal.ops.bot_policy import bot_contract
 
     norm = _normalize_proxy_path(path)
@@ -701,6 +714,7 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
             status_code=200,
             content={
                 "status": "degraded",
+                "date": _today_str(),
                 "action": "HOLD",
                 "pick": None,
                 "detail": "Worker volume temporarily unavailable",

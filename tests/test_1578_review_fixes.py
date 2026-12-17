@@ -500,7 +500,7 @@ def test_scheduler_site_records_pick_history_only_for_committed_rows(
     import internal.council.pick_scheduler as pick_scheduler
     from internal.learning import prediction_loop
 
-    monkeypatch.setattr(pick_scheduler, "_load_subnets", lambda: _PICK_SITE_SUBNETS)
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: (_PICK_SITE_SUBNETS, "taomarketcap"))
     monkeypatch.setattr(
         prediction_loop,
         "record_pick",

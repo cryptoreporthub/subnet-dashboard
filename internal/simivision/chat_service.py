@@ -12,8 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeou
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 
 from datastore.learning_engine import LearningEngine
-from internal.council.daily_pick_engine import _find_today
-from internal.file_utils import daily_picks_path
+from internal.council.daily_pick_engine import get_today_pick_readonly
 from internal.integrations import clients as integration_clients
 from internal.integrations.clients import (
     chutes_chat_model,
@@ -42,15 +41,6 @@ _CHAT_CONTEXT_CACHE: Dict[str, Any] = {"at": 0.0, "ctx": None}
 def sanitize_reply(text: str) -> str:
     """XSS-safe reply text (escape HTML specials)."""
     return html.escape(str(text or ""), quote=False)
-
-
-def _safe_load_json(directory: str, filename: str, default: Any = None) -> Any:
-    path = os.path.join(directory, filename)
-    try:
-        with open(path, "r") as f:
-            return json.load(f)
-    except Exception:
-        return default if default is not None else {}
 
 
 def build_simivision_prompt(message: str, context: Dict[str, Any]) -> str:
@@ -391,13 +381,7 @@ def build_chat_context() -> Dict[str, Any]:
     stats = engine.get_stats()
     expert_weights = stats.get("expert_weights", {})
 
-    daily_pick_data = _safe_load_json(*os.path.split(daily_picks_path()), default=[])
-    records = (
-        [row for row in daily_pick_data if isinstance(row, dict)]
-        if isinstance(daily_pick_data, list)
-        else []
-    )
-    daily_pick = _find_today(records) or (records[-1] if records else {})
+    daily_pick = get_today_pick_readonly()
 
     ctx = {
         "source": source,

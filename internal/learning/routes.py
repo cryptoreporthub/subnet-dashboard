@@ -970,14 +970,14 @@ async def api_mindmap_story_path():
 
 def _load_today_pick_payload_lite() -> Dict[str, Any]:
     """File-backed daily pick — no live subnet-universe scoring."""
-    from internal.council.daily_pick_engine import _find_today, _load
+    from internal.council.daily_pick_engine import get_today_pick_readonly
 
     try:
-        daily = _find_today(_load())
+        daily = get_today_pick_readonly()
     except Exception as exc:
         logger.warning("daily pick lite load failed: %s", exc)
         return {}
-    return daily if isinstance(daily, dict) else {}
+    return {} if daily.get("pending") else daily
 
 
 def _get_stale_story_path() -> Dict[str, Any] | None:

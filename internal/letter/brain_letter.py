@@ -140,7 +140,9 @@ def _today_pick_block() -> Dict[str, Any]:
         if isinstance(records, list):
             for rec in reversed(records):
                 if isinstance(rec, dict) and str(rec.get("date") or "")[:10] == today:
-                    payload = rec
+                    from internal.council.daily_pick_engine import _row_is_servable
+
+                    payload = rec if _row_is_servable(rec) else {}
                     break
     except Exception:
         payload = {}
@@ -190,7 +192,7 @@ def _today_pick_block() -> Dict[str, Any]:
     row = {
         "date": enriched.get("date") or _today_utc(),
         "action": str(enriched.get("action") or "HOLD").upper(),
-        "published": pick is not None,
+        "published": str(enriched.get("action") or "").upper() in ("LONG", "BUY"),
         "netuid": netuid,
         "name": subnet.get("name"),
         "symbol": subnet.get("symbol"),

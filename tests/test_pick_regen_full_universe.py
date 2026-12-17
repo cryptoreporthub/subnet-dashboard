@@ -25,12 +25,15 @@ def test_regen_calls_select_on_full_universe(monkeypatch, tmp_path):
 
     select_args = {}
 
-    def _fake_select(subnets, ctx):
+    def _fake_select(subnets, ctx, **_kw):
         select_args["netuids"] = [s.get("netuid") for s in subnets]
         return {
             "subnet": {"netuid": 40, "name": "Chunking"},
             "final_confidence": 0.52,
             "action": "long",
+            "audit": {"approved": True, "concerns": []},
+            "prediction": {"reference_price": 1.0},
+            "signal_impact": {"net_direction": "bullish", "net_predicted_pct": 2.0},
         }
 
     monkeypatch.setattr(daily_pick_engine, "select_daily_pick", _fake_select)
@@ -43,7 +46,7 @@ def test_regen_calls_select_on_full_universe(monkeypatch, tmp_path):
 
     full = [{"netuid": i, "name": f"SN{i}", "price": 1.0, "marketcap_rank": i} for i in range(1, 60)]
     hydrated = [{"netuid": 78, "name": "SN78", "price": 1.0, "marketcap_rank": 78}]
-    out = daily_pick_engine.get_or_create_today_pick(hydrated + full, {}, force=False)
+    out = daily_pick_engine.get_or_create_today_pick(hydrated + full, {}, force=False, feed_source="taomarketcap")
 
     assert sorted(select_args["netuids"]) == sorted(s["netuid"] for s in hydrated + full)
     assert out["action"] == "long"

@@ -585,7 +585,7 @@ def _jinja_shorten(value: Any, places: int = 1) -> str:
 templates.env.filters["safe_list"] = _jinja_safe_list
 templates.env.filters["shorten"] = _jinja_shorten
 
-from internal.council.publish_gate import publish_gate_label
+from internal.council.publish_gate import is_live_feed, publish_gate_label
 from internal.static_version import STATIC_V
 
 from internal.subnets.apy import subnet_apy_percent
@@ -815,7 +815,31 @@ _SIMIVISION_BG_LOCK = threading.Lock()
 _SIMIVISION_BG_REFRESHING = False
 _HOUR_PICK_TTL = float(os.environ.get("HOUR_PICK_CACHE_SECONDS", "60"))
 _HOUR_PICK_LOCK = threading.Lock()
-_HOUR_PICK_CACHE: Dict[str, Any] = {"at": 0.0, "payload": None}
+_HOUR_PICK_CACHE: Dict[str, Any] = {}
+
+
+def _hour_pick_cache_get(fingerprint: Any) -> Optional[Dict[str, Any]]:
+    entry = _HOUR_PICK_CACHE.get("entry")
+    if not isinstance(entry, dict):
+        return None
+    payload = entry.get("payload")
+    if (
+        isinstance(payload, dict)
+        and time.time() - float(entry.get("at") or 0) < _HOUR_PICK_TTL
+        and entry.get("fingerprint") == fingerprint
+    ):
+        return payload
+    return None
+
+
+def _hour_pick_cache_put(payload: Dict[str, Any], fingerprint: Any) -> None:
+    _HOUR_PICK_CACHE["entry"] = {
+        "payload": payload,
+        "fingerprint": fingerprint,
+        "at": time.time(),
+    }
+
+
 _PUMP_ALERTS_TTL = float(os.environ.get("PUMP_ALERTS_CACHE_SECONDS", "30"))
 _PUMP_ALERTS_LOCK = threading.Lock()
 _PUMP_ALERTS_CACHE: Dict[str, Any] = {"at": 0.0, "payload": None}
@@ -1151,10 +1175,10 @@ def _safe_mindmap_graph_context(*, timeout_s: float = 2.0) -> Dict[str, Any]:
 def _read_shell_daily_pick() -> Dict[str, Any]:
     """Lite pick from local JSON — instant SSR, no scoring or live feeds."""
     try:
-        from internal.council.daily_pick_engine import _find_today, _load
+        from internal.council.daily_pick_engine import get_today_pick_readonly
 
-        existing = _find_today(_load())
-        if existing is None:
+        existing = get_today_pick_readonly()
+        if existing.get("pending"):
             return {}
         return _enrich_daily_pick_payload_lite(dict(existing))
     except Exception as exc:
@@ -1165,14 +1189,18 @@ def _read_shell_daily_pick() -> Dict[str, Any]:
 def _today_daily_pick_for_board() -> Optional[Dict[str, Any]]:
     """Today's pick for weighing/hero context — local file, then worker cache."""
     pick = _read_shell_daily_pick()
-    if isinstance(pick, dict) and (pick.get("candidate") or pick.get("pick")):
+    if isinstance(pick, dict) and pick:
         return pick
     try:
+        from internal.council.daily_pick_engine import (
+            is_servable_today_pick,
+            strip_nested_pick_unless_published_action,
+        )
         from internal.worker_proxy import get_last_good_payload
 
         cached = get_last_good_payload("/api/daily-pick")
-        if isinstance(cached, dict) and cached:
-            return _enrich_daily_pick_payload_lite(dict(cached))
+        if isinstance(cached, dict) and is_servable_today_pick(cached):
+            return _enrich_daily_pick_payload_lite(strip_nested_pick_unless_published_action(cached))
     except Exception as exc:
         logger.warning("daily pick board context cache skipped: %s", exc)
     return pick if pick else None
@@ -1224,7 +1252,9 @@ def _shell_pump_and_picks(
         try:
             from internal.learning.dashboard_context import _pick_sections
 
-            picks = _pick_sections(subnets, _market_context_with_weights(subnets))
+            picks = _pick_sections(
+                subnets, _market_context_with_weights(subnets), feed_source="registry"
+            )
             out["hour_picks"] = picks.get("hour_picks") or []
             out["day_picks"] = picks.get("day_picks") or []
         except Exception as exc:
@@ -1411,6 +1441,7 @@ def _enrich_daily_pick_payload(
     pick_payload: Optional[Dict[str, Any]],
     subnets: List[Dict[str, Any]],
     market_context: Dict[str, Any],
+    feed_source: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Names, shortlist, temporal, horizon, K3-7 brief, and K3-7b pump chip."""
     if not isinstance(pick_payload, dict):
@@ -1425,7 +1456,7 @@ def _enrich_daily_pick_payload(
     out = refresh_daily_pick_names(pick_payload)
     out = attach_shortlist_to_daily_pick(out, subnets, market_context)
     out = attach_temporal_to_daily_pick(out)
-    out = attach_horizon_views_to_daily_pick(out, subnets, market_context)
+    out = attach_horizon_views_to_daily_pick(out, subnets, market_context, feed_source=feed_source)
     out = attach_brief_to_daily_pick(out)
     from internal.learning.dpick_spotlight import attach_hero_spotlight_candidate
 
@@ -1705,7 +1736,9 @@ def _build_index_context(request: Request) -> Dict[str, Any]:
             default_learning_dashboard_context,
         )
 
-        learning_ctx = build_learning_dashboard_context(subnets, market_context)
+        learning_ctx = build_learning_dashboard_context(
+            subnets, market_context, feed_source=source
+        )
     except Exception as exc:
         logger.warning("slice 12a learning dashboard context failed: %s", exc)
         from internal.learning.dashboard_context import default_learning_dashboard_context
@@ -2833,6 +2866,7 @@ def _record_pick_in_learning_loop(
                 horizon_type=horizon_type,
                 subnet=_subnet_for_pick(subnets, pick) or None,
                 market_context=market_context,
+                record_shadow=pick.get("hold_kind") != "data",
             )
         except Exception as exc:
             logger.warning("HOLD learning record failed (%s): %s", horizon_type, exc)
@@ -2875,6 +2909,7 @@ def _highest_emission_pick(subnets: List[Dict[str, Any]]) -> Dict[str, Any]:
             "volume": best.get("volume"),
         },
         "action": "HOLD",
+        "hold_kind": "data",
         "hold_reason": "Council scoring unavailable — showing highest-emission subnet only",
         "generated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
@@ -2939,44 +2974,13 @@ def _safe_simivision_payload(
     return {"status": "success", "data": {"top": top, "meta": meta}}
 
 
-def _build_hour_pick_payload(sn: Dict[str, Any], score: Dict[str, Any]) -> Dict[str, Any]:
-    """Format a subnet + hour state-vector into the public hour-pick shape."""
-    from internal.council.state_vector import unpack_score_learning_fields
-
-    learning = unpack_score_learning_fields(score)
-    try:
-        from internal.subnets.impact import impact_profile
-
-        impact = impact_profile(sn)
-    except Exception:
-        impact = None
-    metric_signals = {
-        "price_change_24h": sn.get("price_change_24h"),
-        "price_change_7d": sn.get("price_change_7d"),
-        "emission": sn.get("emission"),
-        "apy": sn.get("apy"),
-        "volume": sn.get("volume"),
-    }
-    return {
-        "subnet": {"netuid": sn.get("netuid"), "name": sn.get("name"), "symbol": sn.get("symbol")},
-        "score": score["total_score"],
-        "confidence": score["confidence"],
-        "expert_contributions": score["expert_contributions"],
-        "scenario_tags": score["scenario_tags"],
-        "signals": learning["signal_impact"] or metric_signals,
-        "signal_impact": learning["signal_impact"],
-        "recovery_context": score.get("recovery_context"),
-        "signal_contributions": learning["signal_contributions"],
-        "active_signals": learning["active_signals"],
-        "action": "long",
-        "impact": impact,
-    }
-
-
-def _ordered_hour_picks(subnets, market_context, limit: int = 3) -> List[Dict[str, Any]]:
-    """Canonical ordered hourly picks: RedTeam-audited #1 (select_hourly_pick),
-    then distinct fill by raw hour score. Excludes the #1 netuid so no subnet
-    repeats. #1 is recorded into the learning loop (pick → prediction)."""
+def _ordered_hour_picks(
+    subnets, market_context, limit: int = 3, feed_source: Optional[str] = None
+) -> List[Dict[str, Any]]:
+    """Canonical ordered hourly picks. Every rank goes through the same audit and
+    publish gate (``build_audited_hour_pick``); a rank that fails it is dropped, so
+    no subnet is served as a LONG without an approved audit. Excludes the #1 netuid
+    so no subnet repeats. #1 is recorded into the learning loop (pick -> prediction)."""
     picks: List[Dict[str, Any]] = []
     if not subnets:
         return picks
@@ -2984,37 +2988,37 @@ def _ordered_hour_picks(subnets, market_context, limit: int = 3) -> List[Dict[st
     audited = None
     if _PICKS_ENGINE:
         try:
-            audited = select_hourly_pick(subnets, market_context)
+            audited = select_hourly_pick(subnets, market_context, feed_source=feed_source)
         except Exception as exc:
             logger.warning("select_hourly_pick failed: %s", exc)
     if not audited:
         audited = _highest_emission_pick(subnets)
 
-    top_netuid = None
-    if isinstance(audited, dict) and isinstance(audited.get("subnet"), dict):
-        top_netuid = audited["subnet"].get("netuid")
-        if "signals" not in audited:
+    def _with_signals(pick):
+        netuid = (pick.get("subnet") or {}).get("netuid") if isinstance(pick.get("subnet"), dict) else None
+        if "signals" not in pick:
             # Prefer scored signal_impact; fall back to market snapshot metrics.
-            if isinstance(audited.get("signal_impact"), dict):
-                audited["signals"] = audited["signal_impact"]
+            if isinstance(pick.get("signal_impact"), dict):
+                pick["signals"] = pick["signal_impact"]
             else:
-                src = next((s for s in subnets if s.get("netuid") == top_netuid), {})
-                audited["signals"] = {
+                src = next((s for s in subnets if s.get("netuid") == netuid), {})
+                pick["signals"] = {
                     "price_change_24h": src.get("price_change_24h"),
                     "price_change_7d": src.get("price_change_7d"),
                     "emission": src.get("emission"),
                     "apy": src.get("apy"),
                     "volume": src.get("volume"),
                 }
-        if not audited.get("impact"):
+        if not pick.get("impact"):
             try:
                 from internal.subnets.impact import impact_profile
 
-                src = next((s for s in subnets if s.get("netuid") == top_netuid), {})
+                src = next((s for s in subnets if s.get("netuid") == netuid), {})
                 if src:
-                    audited["impact"] = impact_profile(src)
+                    pick["impact"] = impact_profile(src)
             except Exception:
                 pass
+        return pick
 
     def _unify(payload, sn):
         subnet = payload.get("subnet") if isinstance(payload.get("subnet"), dict) else {}
@@ -3028,29 +3032,59 @@ def _ordered_hour_picks(subnets, market_context, limit: int = 3) -> List[Dict[st
         unified.setdefault("signals", payload.get("signals", {}))
         return unified
 
+    top_netuid = None
+    if isinstance(audited.get("subnet"), dict):
+        top_netuid = audited["subnet"].get("netuid")
+        _with_signals(audited)
     src = next((s for s in subnets if s.get("netuid") == top_netuid), {})
     picks.append(_unify(audited, src))
-    # Close the learning loop for the audited #1 hour pick.
     _record_pick_in_learning_loop(audited, subnets, market_context, "hour")
 
-    if _PICKS_ENGINE:
+    if (
+        _PICKS_ENGINE
+        and is_live_feed(feed_source)
+        and str(audited.get("action") or "").upper() != "HOLD"
+    ):
+        from internal.council.hourly_pick import build_audited_hour_pick
         from internal.council.score_cache import score_universe
 
-        hour_scored, _ = score_universe(
-            subnets,
-            market_context,
-            score_hour=score_subnet_for_hour,
-            score_day=score_subnet_for_day,
-        )
+        try:
+            hour_scored, _ = score_universe(
+                subnets,
+                market_context,
+                score_hour=score_subnet_for_hour,
+                score_day=score_subnet_for_day,
+            )
+        except Exception as exc:
+            logger.warning("hour rank fill skipped: %s", exc)
+            return picks[:limit]
         scored = [
             item for item in hour_scored
             if top_netuid is None or item["subnet"].get("netuid") != top_netuid
         ]
         scored.sort(key=lambda x: x["score"]["total_score"], reverse=True)
-        for item in scored[: max(0, limit - len(picks))]:
-            payload = _unify(_build_hour_pick_payload(item["subnet"], item["score"]), item["subnet"])
+        for item in scored[: max(0, limit - len(picks)) * 3]:
+            if len(picks) >= limit:
+                break
+            live_row = next(
+                (s for s in subnets if s.get("netuid") == item["subnet"].get("netuid")), None
+            )
+            if live_row is None:
+                continue
+            try:
+                ranked = build_audited_hour_pick(
+                    live_row, item["score"], subnets, feed_source=feed_source
+                )
+            except Exception as exc:
+                logger.warning(
+                    "hour rank netuid=%s dropped: audit failed: %s",
+                    item["subnet"].get("netuid"), exc, exc_info=True,
+                )
+                continue
+            if str(ranked.get("action") or "").upper() == "HOLD":
+                continue
+            payload = _unify(_with_signals(ranked), item["subnet"])
             picks.append(payload)
-            # Phase 4 — near-miss hour picks as shadows (no RF-2 / no weight nudge).
             try:
                 from internal.learning.prediction_loop import record_pick_prediction
 
@@ -3308,10 +3342,10 @@ async def api_daily_pick_weighed():
     """Deferred hydrate read — shortlist only, scored on live-priced subnets."""
 
     def _build():
-        from internal.council.daily_pick_engine import _find_today, _load
+        from internal.council.daily_pick_engine import get_today_pick_readonly
 
-        existing = _find_today(_load())
-        if existing is None:
+        existing = get_today_pick_readonly()
+        if existing.get("pending"):
             return {"shortlist": []}
         return {"shortlist": _daily_pick_weighed_shortlist(existing)}
 
@@ -3339,6 +3373,8 @@ def _daily_pick_timeout_hold() -> Dict[str, Any]:
 
 
 def _daily_pick_pending_hold() -> Dict[str, Any]:
+    from internal.whales.enrichment_badge import empty_whale_flow_badge
+
     return _attach_daily_pick_meta(
         {
             "status": "pending",
@@ -3346,17 +3382,18 @@ def _daily_pick_pending_hold() -> Dict[str, Any]:
             "action": "HOLD",
             "reason": "today's pick forming",
             "pick": None,
+            "enrichment_badge": empty_whale_flow_badge("no_pick"),
         }
     )
 
 
 def _hydrate_daily_pick_lite(stash: Dict[str, Any]) -> Dict[str, Any]:
     """One JSON load + lite enrich — never scores. Shared by single-flight GET."""
-    from internal.council.daily_pick_engine import _find_today, _load
+    from internal.council.daily_pick_engine import get_today_pick_readonly
     from internal.whales.enrichment_badge import empty_whale_flow_badge
 
-    existing = _find_today(_load())
-    if existing is None:
+    existing = get_today_pick_readonly()
+    if existing.get("pending"):
         pending = _daily_pick_pending_hold()
         stash["payload"] = pending
         return pending
@@ -3466,17 +3503,15 @@ async def api_top_pick_day():
     """Top pick for the current day — read persisted pick only; never run pick engine on API."""
 
     def _build():
-        from internal.council.daily_pick_engine import _find_today, _load
+        from internal.council.daily_pick_engine import get_today_pick_readonly
 
         try:
-            existing = _find_today(_load())
+            existing = get_today_pick_readonly()
         except Exception as exc:
             logger.warning("top-pick/day: daily picks unreadable, using fallback: %s", exc)
             existing = None
         if isinstance(existing, dict):
             day_pick = existing.get("pick")
-            if not day_pick and existing.get("candidate"):
-                day_pick = existing.get("candidate")
             if day_pick:
                 return {"picks": [day_pick]}
         hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
@@ -3499,37 +3534,40 @@ async def api_top_pick_hour():
     Cap + single-flight cache so cold scoring cannot wedge Fly (~9s thread pile-up).
     """
 
+    hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
+
+    def _cached_for(fingerprint):
+        return _hour_pick_cache_get(fingerprint)
+
     def _build():
-        now = time.time()
-        cached = _HOUR_PICK_CACHE.get("payload")
-        if isinstance(cached, dict) and now - float(_HOUR_PICK_CACHE.get("at") or 0) < _HOUR_PICK_TTL:
+        from internal.council.score_cache import universe_cache_key
+
+        subnets, feed_source = _get_subnets_with_source(timeout=hydrate_timeout)
+        if not subnets:
+            subnets, _ = _get_subnets_hydrate()
+            feed_source = "registry"
+        market_context = _market_context_with_weights(subnets)
+        fingerprint = (universe_cache_key(subnets, market_context), feed_source)
+        cached = _cached_for(fingerprint)
+        if cached:
             return cached
         if not _HOUR_PICK_LOCK.acquire(blocking=False):
-            if isinstance(cached, dict):
-                return cached
             subnets, _ = _get_subnets_hydrate()
             return {"picks": [_highest_emission_pick(subnets)], "status": "busy"}
         try:
             # Re-check cache after winning the lock (another thread may have filled it).
-            now = time.time()
-            cached = _HOUR_PICK_CACHE.get("payload")
-            if isinstance(cached, dict) and now - float(_HOUR_PICK_CACHE.get("at") or 0) < _HOUR_PICK_TTL:
+            cached = _cached_for(fingerprint)
+            if cached:
                 return cached
-            hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
-            subnets, _ = _get_subnets_with_source(timeout=hydrate_timeout)
-            if not subnets:
-                subnets, _ = _get_subnets_hydrate()
-            market_context = _market_context_with_weights(subnets)
             picks: List[Dict[str, Any]] = []
             try:
-                picks = _ordered_hour_picks(subnets, market_context, limit=3)
+                picks = _ordered_hour_picks(subnets, market_context, limit=3, feed_source=feed_source)
             except Exception as e:
                 logger.error("Error fetching hour pick: %s", e)
             if not picks:
                 picks = [_highest_emission_pick(subnets)]
             payload = {"picks": picks}
-            _HOUR_PICK_CACHE["payload"] = payload
-            _HOUR_PICK_CACHE["at"] = time.time()
+            _hour_pick_cache_put(payload, fingerprint)
             return payload
         finally:
             _HOUR_PICK_LOCK.release()
@@ -3537,14 +3575,12 @@ async def api_top_pick_hour():
     try:
         return await _to_thread_timeout(_build, PICK_HANDLER_TIMEOUT, label="top-pick-hour")
     except asyncio.TimeoutError:
-        cached = _HOUR_PICK_CACHE.get("payload")
-        if isinstance(cached, dict):
-            return cached
-        try:
-            subnets, _ = _get_subnets_hydrate()
-            return {"picks": [_highest_emission_pick(subnets)], "status": "timeout"}
-        except Exception:
-            return {"picks": [], "status": "timeout"}
+        # No cache serve and no feed read here: both would run on the event loop, so a
+        # timed-out request gets the HOLD fallback built from the in-memory static rows.
+        from internal.subnets.tradable import tradable_subnets
+
+        static_rows = tradable_subnets([dict(s) for s in _STATIC_SUBNETS])
+        return {"picks": [_highest_emission_pick(static_rows)], "status": "timeout"}
     except Exception as exc:
         logger.error("top-pick/hour failed: %s", exc)
         return {"picks": [], "error": str(exc)}

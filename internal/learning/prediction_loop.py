@@ -741,11 +741,13 @@ def record_hold_decision(
     horizon_type: str = "day",
     subnet: Optional[Dict[str, Any]] = None,
     market_context: Optional[Dict[str, Any]] = None,
+    record_shadow: bool = True,
 ) -> None:
     """HOLD still writes the brain — trail + soul-map, no gradeable primary prediction.
 
     Phase 3: also enqueue a ``shadow`` counterfactual prediction for the
     candidate when a priced subnet row is available (excluded from RF-2).
+    ``record_shadow=False`` skips it.
     """
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     cand = candidate if isinstance(candidate, dict) else {}
@@ -806,8 +808,9 @@ def record_hold_decision(
     except Exception as exc:
         logger.warning("HOLD soul-map mirror failed: %s", exc)
 
-    # Phase 3 — counterfactual shadow (no RF-2 / no weight nudge).
-    if cand:
+    # Phase 3 — counterfactual shadow (no RF-2 / no weight nudge). Data holds pass
+    # record_shadow=False: no honest counterfactual to grade.
+    if cand and record_shadow:
         try:
             subnet_row = subnet if isinstance(subnet, dict) else None
             if subnet_row is None and netuid is not None:

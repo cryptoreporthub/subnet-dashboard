@@ -7,6 +7,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from internal.council.daily_pick_engine import _row_is_servable
 from internal.file_utils import daily_picks_path
 
 DAILY_PICKS_PATH = os.environ.get("DAILY_PICKS_PATH", os.path.join("data", "daily_picks.json"))
@@ -21,6 +22,10 @@ def _iso_date(val: Any) -> Optional[str]:
     if len(s) >= 10 and s[4] == "-" and s[7] == "-":
         return s[:10]
     return None
+
+
+def _action_is_published(action: Any) -> bool:
+    return str(action or "").upper() in ("LONG", "BUY")
 
 
 def _yesterday_utc() -> str:
@@ -51,6 +56,15 @@ def _top_pick_block(picks: List[Dict[str, Any]]) -> Dict[str, Any]:
         return {"available": False, "summary": None}
     latest = picks[-1]
     pick = latest.get("pick")
+    if isinstance(pick, dict) and not _row_is_servable(latest):
+        return {
+            "available": False,
+            "summary": None,
+            "date": latest.get("date"),
+            "action": "HOLD",
+            "reason": "stored pick no longer passes the publish gate",
+            "held": True,
+        }
     candidate = latest.get("candidate") or {}
     subnet = None
     if isinstance(pick, dict):
@@ -70,15 +84,16 @@ def _top_pick_block(picks: List[Dict[str, Any]]) -> Dict[str, Any]:
     action = latest.get("action")
     if isinstance(pick, dict) and pick.get("action"):
         action = action or pick.get("action")
+    published = isinstance(pick, dict) and _action_is_published(latest.get("action"))
     return {
-        "available": pick is not None,
+        "available": published,
         "summary": f"SN{netuid} {name}" if netuid is not None else str(name),
         "netuid": netuid,
         "name": name,
         "action": action,
         "date": latest.get("date"),
         "reason": latest.get("reason"),
-        "held": pick is None,
+        "held": not published,
     }
 
 
@@ -235,6 +250,13 @@ def _summarize_pick(row: Dict[str, Any]) -> Dict[str, Any]:
     action = row.get("action")
     if isinstance(pick, dict) and pick.get("action"):
         action = action or pick.get("action")
+    published = (
+        isinstance(pick, dict)
+        and _action_is_published(row.get("action"))
+        and _row_is_servable(row)
+    )
+    if not published:
+        action = "HOLD"
     summary = f"SN{netuid} {name}" if netuid is not None and name else (name or "pick")
     return {
         "summary": summary,
@@ -242,7 +264,7 @@ def _summarize_pick(row: Dict[str, Any]) -> Dict[str, Any]:
         "name": name,
         "action": action,
         "reason": row.get("reason"),
-        "published": pick is not None,
+        "published": published,
         "timestamp_utc": row.get("timestamp_utc"),
     }
 
@@ -357,8 +379,11 @@ def _render_daily_markdown(
         lines.append("- No council picks recorded for this day.")
     else:
         for p in picks:
-            pub = "published" if p.get("published") else "hold/candidate"
-            lines.append(f"- **{p.get('summary')}** ({p.get('action') or pub})")
+            if p.get("published"):
+                label = p.get("action") or "published"
+            else:
+                label = "hold/candidate"
+            lines.append(f"- **{p.get('summary')}** ({label})")
             if p.get("reason"):
                 lines.append(f"  - {p['reason']}")
     lines.append("")

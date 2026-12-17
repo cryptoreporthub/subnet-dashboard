@@ -108,7 +108,10 @@ def test_daily_pick_weighed_endpoint_returns_shortlist(monkeypatch):
         {"netuid": 2, "name": "Beta", "conviction": 38, "role": "volume thin"},
     ]
 
-    monkeypatch.setattr("internal.council.daily_pick_engine._find_today", lambda _rows: stored)
+    monkeypatch.setattr(
+        "internal.council.daily_pick_engine.get_today_pick_readonly",
+        lambda: stored,
+    )
     monkeypatch.setattr(srv, "_daily_pick_weighed_shortlist", lambda _payload: fake_shortlist)
 
     client = TestClient(srv.app)
@@ -139,6 +142,7 @@ def test_top_pick_day_does_not_invoke_pick_engine(monkeypatch):
     from fastapi.testclient import TestClient
 
     import server as srv
+    from tests.fail_closed_testutil import valid_pick
 
     def _boom(*_a, **_k):
         raise AssertionError("get_or_create_today_pick must not run on API read")
@@ -146,7 +150,11 @@ def test_top_pick_day_does_not_invoke_pick_engine(monkeypatch):
     monkeypatch.setattr("internal.council.daily_pick_engine.get_or_create_today_pick", _boom)
     monkeypatch.setattr(
         "internal.council.daily_pick_engine._find_today",
-        lambda _rows: {"pick": {"subnet": {"netuid": 9, "name": "Gamma"}}},
+        lambda _rows: {
+            "action": "long",
+            "feed_source": "taomarketcap",
+            "pick": valid_pick(subnet={"netuid": 9, "name": "Gamma", "symbol": "SN9"}),
+        },
     )
 
     client = TestClient(srv.app)

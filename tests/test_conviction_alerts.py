@@ -12,6 +12,7 @@ from internal.conviction_alerts.evaluate import (
     run_conviction_evaluation,
 )
 from internal.signals.alerts import AlertEngine
+from tests.fail_closed_testutil import LIVE_SOURCE, valid_pick
 
 
 @pytest.fixture
@@ -42,11 +43,12 @@ def test_conviction_creates_alert_when_enabled(engine, tmp_path, monkeypatch):
             [
                 {
                     "date": "2099-01-01",
-                    "pick": {
-                        "final_confidence": 0.82,
-                        "action": "long",
-                        "subnet": {"netuid": 8, "name": "Proprietary"},
-                    },
+                    "action": "long",
+                    "feed_source": LIVE_SOURCE,
+                    "pick": valid_pick(
+                        final_confidence=0.82,
+                        subnet={"netuid": 8, "name": "Proprietary"},
+                    ),
                 }
             ]
         ),
@@ -70,10 +72,12 @@ def test_conviction_dedupes_second_run(engine, tmp_path, monkeypatch):
             [
                 {
                     "date": "2099-01-01",
-                    "pick": {
-                        "final_confidence": 80,
-                        "subnet": {"netuid": 3, "name": "Test"},
-                    },
+                    "action": "long",
+                    "feed_source": LIVE_SOURCE,
+                    "pick": valid_pick(
+                        final_confidence=80,
+                        subnet={"netuid": 3, "name": "Test"},
+                    ),
                 }
             ]
         ),

@@ -37,6 +37,7 @@ _FIXTURE_PICK_RECORD = {
     "date": _TODAY,
     "status": "ok",
     "action": "long",
+    "feed_source": "taomarketcap",
     "pick": {
         "subnet": {"netuid": 42, "name": "MockNet", "symbol": "MOCK"},
         "score": 88.5,
@@ -44,13 +45,13 @@ _FIXTURE_PICK_RECORD = {
         "final_confidence": 0.82,
         "expert_contributions": {},
         "scenario_tags": [],
-        "audit": {"adjusted_confidence": 0.82, "concerns": []},
+        "audit": {"approved": True, "adjusted_confidence": 0.82, "concerns": []},
         "action": "long",
         "tie_break": None,
-        "prediction": {},
+        "prediction": {"reference_price": 1.0},
         "reasons": [],
         "impact": None,
-        "signal_impact": {},
+        "signal_impact": {"net_direction": "bullish", "net_predicted_pct": 2.0},
         "signal_contributions": {},
         "active_signals": [],
         "judge_scores_at_creation": [{"judge": "mock", "score": 0.8}],
@@ -88,7 +89,7 @@ _FIXTURE_AUDIT = {"adjusted_confidence": 0.82, "concerns": []}
 # Fixture subnet row — survives tradable_subnets filter (integer netuid > 0).
 _FIXTURE_SUBNET = {"netuid": 42, "name": "MockNet", "symbol": "MOCK", "price": 1.0}
 
-# Fixture get_or_create_today_pick result — SN42 is the published pick.
+# Fixture get_today_pick_readonly result — SN42 is the published pick.
 # Carries the sentinel calibration on the pick sub-object so the fix can
 # return the persisted value instead of the live re-score (_LIVE_SCORE_CAL).
 _FIXTURE_TODAY_PICK_STATE = {
@@ -191,7 +192,7 @@ def test_pick_explain_calibration_field_contract():
         patch("internal.council.pick_explain.score_subnet_for_day", return_value=_FIXTURE_SCORE),
         patch("internal.council.pick_explain.audit_daily_pick", return_value=_FIXTURE_AUDIT),
         patch(
-            "internal.council.daily_pick_engine.get_or_create_today_pick",
+            "internal.council.daily_pick_engine.get_today_pick_readonly",
             return_value=_FIXTURE_TODAY_PICK_STATE,
         ),
     ):
@@ -256,7 +257,7 @@ def test_calibration_field_consistent_across_endpoints():
         patch("internal.council.pick_explain.score_subnet_for_day", return_value=_FIXTURE_SCORE),
         patch("internal.council.pick_explain.audit_daily_pick", return_value=_FIXTURE_AUDIT),
         patch(
-            "internal.council.daily_pick_engine.get_or_create_today_pick",
+            "internal.council.daily_pick_engine.get_today_pick_readonly",
             return_value=_FIXTURE_TODAY_PICK_STATE,
         ),
     ):
@@ -324,7 +325,7 @@ def test_pick_explain_calibration_source_live_when_persisted_record_lacks_field(
         patch("internal.council.pick_explain.score_subnet_for_day", return_value=_FIXTURE_SCORE),
         patch("internal.council.pick_explain.audit_daily_pick", return_value=_FIXTURE_AUDIT),
         patch(
-            "internal.council.daily_pick_engine.get_or_create_today_pick",
+            "internal.council.daily_pick_engine.get_today_pick_readonly",
             return_value=_FIXTURE_TODAY_PICK_NO_CAL,
         ),
     ):
@@ -393,7 +394,7 @@ def test_pick_explain_gated_candidate_calibration_from_live_score():
         patch("internal.council.pick_explain.score_subnet_for_day", return_value=_FIXTURE_SCORE),
         patch("internal.council.pick_explain.audit_daily_pick", return_value=_FIXTURE_AUDIT),
         patch(
-            "internal.council.daily_pick_engine.get_or_create_today_pick",
+            "internal.council.daily_pick_engine.get_today_pick_readonly",
             return_value=_FIXTURE_TODAY_PICK_GATED_CANDIDATE,
         ),
     ):
@@ -433,7 +434,7 @@ def test_pick_explain_not_today_pick_calibration_from_live_score():
         patch("internal.council.pick_explain.score_subnet_for_day", return_value=_FIXTURE_SCORE),
         patch("internal.council.pick_explain.audit_daily_pick", return_value=_FIXTURE_AUDIT),
         patch(
-            "internal.council.daily_pick_engine.get_or_create_today_pick",
+            "internal.council.daily_pick_engine.get_today_pick_readonly",
             return_value=_FIXTURE_TODAY_PICK_OTHER_PUBLISHED,
         ),
     ):

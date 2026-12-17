@@ -19,19 +19,23 @@ from internal.investigation import service as investigation_service
 from internal.judges import council_routes
 from internal.simivision import chat_service
 from server import add_cors_headers, app, health
+from tests.fail_closed_testutil import install_daily_picks, published_row, valid_pick
 
 
-def test_chat_context_uses_today_daily_pick(monkeypatch):
+def test_chat_context_uses_today_daily_pick(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_service, "_CHAT_CONTEXT_CACHE", {"at": 0.0, "ctx": None})
     today = _today_str()
-    records = [
-        {"date": "2020-01-01", "netuid": 1, "pick": "oldest"},
-        {"date": today, "netuid": 82, "pick": "today"},
-        {"date": "2099-01-01", "netuid": 99, "pick": "newer-than-today"},
-    ]
-    monkeypatch.setattr(chat_service, "_safe_load_json", lambda *_a, **_k: records)
+    install_daily_picks(
+        tmp_path,
+        monkeypatch,
+        [
+            published_row(date="2020-01-01"),
+            published_row(valid_pick(subnet={"netuid": 82, "name": "Eighty", "symbol": "SN82"})),
+            published_row(date="2099-01-01"),
+        ],
+    )
     ctx = chat_service.build_chat_context()
-    assert ctx["daily_pick"]["pick"] == "today"
+    assert ctx["daily_pick"]["pick"]["subnet"]["netuid"] == 82
     assert ctx["daily_pick"]["date"] == today
 
 
@@ -66,17 +70,6 @@ def test_post_under_council_is_not_public_cached():
     assert response.status_code == 200
     cc = (response.headers.get("cache-control") or "").lower()
     assert "public" not in cc
-
-
-def test_chat_context_falls_back_to_last_record(monkeypatch):
-    monkeypatch.setattr(chat_service, "_CHAT_CONTEXT_CACHE", {"at": 0.0, "ctx": None})
-    records = [
-        {"date": "2020-01-01", "pick": "oldest"},
-        {"date": "2021-06-01", "pick": "last"},
-    ]
-    monkeypatch.setattr(chat_service, "_safe_load_json", lambda *_a, **_k: records)
-    ctx = chat_service.build_chat_context()
-    assert ctx["daily_pick"]["pick"] == "last"
 
 
 def test_investigate_ask_invalid_body_is_422():

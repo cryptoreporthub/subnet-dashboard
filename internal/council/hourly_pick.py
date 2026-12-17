@@ -19,9 +19,9 @@ from internal.council.state_vector import (
 )
 from internal.council.red_team import audit_daily_pick
 from internal.council.publish_gate import (
-    directional_publish_guard,
-    publish_gate_fraction,
-    publish_gate_label,
+    hold_kind_for,
+    hold_reason_for,
+    publish_blockers,
 )
 from internal.subnets.tradable import tradable_subnets
 
@@ -54,6 +54,7 @@ def _weights_for_context(market_context: Dict[str, Any]) -> Dict[str, float]:
 def select_hourly_pick(
     subnets: List[Dict[str, Any]],
     market_context: Optional[Dict[str, Any]] = None,
+    feed_source: Optional[str] = None,
 ) -> Dict[str, Any]:
     market_context = dict(market_context or {})
     market_context.setdefault("weights", _weights_for_context(market_context))
@@ -61,7 +62,7 @@ def select_hourly_pick(
 
     from internal.council.score_cache import universe_cache_key
 
-    cache_key = universe_cache_key(subnets, market_context)
+    cache_key = (universe_cache_key(subnets, market_context), str(feed_source or "").strip().lower())
     now = time.time()
     if (
         _PICK_CACHE["key"] == cache_key
@@ -115,6 +116,25 @@ def select_hourly_pick(
                 candidate = runner_up["subnet"]
                 score_payload = runner_up["score"]
 
+    result = build_audited_hour_pick(
+        candidate, score_payload, subnets, feed_source=feed_source, tie_break=tie_break, now=now
+    )
+    _PICK_CACHE.update(key=cache_key, ts=now, payload=copy.deepcopy(result))
+    return result
+
+
+def build_audited_hour_pick(
+    candidate: Dict[str, Any],
+    score_payload: Dict[str, Any],
+    subnets: List[Dict[str, Any]],
+    *,
+    feed_source: Optional[str],
+    tie_break: Optional[Dict[str, Any]] = None,
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Red-team audit one scored subnet and gate it: ``action`` is "long" only when
+    ``publish_blockers`` is empty, else "HOLD". Every hourly rank goes through here."""
+    now = time.time() if now is None else now
     audit_candidate = {**candidate, "confidence": score_payload["confidence"]}
     audit = audit_daily_pick(audit_candidate, subnets)
     final_confidence = audit["adjusted_confidence"]
@@ -130,20 +150,6 @@ def select_hourly_pick(
         impact = None
     reasons = pick_reasons(candidate, learning["signal_impact"])
 
-    gate = publish_gate_fraction()
-    hold_reason = None
-    directional_gate = directional_publish_guard(
-        {**prediction, "signal_impact": learning["signal_impact"]}
-    )
-    if final_confidence < gate or not directional_gate["approved"]:
-        action = "HOLD"
-        hold_reason = directional_gate["reason"] if not directional_gate["approved"] else (
-            f"Confidence {final_confidence:.0%} below {publish_gate_label()} — "
-            "no long call published"
-        )
-    else:
-        action = "long"
-
     result = {
         "subnet": {
             "netuid": candidate.get("netuid"),
@@ -156,8 +162,8 @@ def select_hourly_pick(
         "scenario_tags": score_payload["scenario_tags"],
         "audit": audit,
         "final_confidence": final_confidence,
-        "action": action,
-        "hold_reason": hold_reason,
+        "action": "long",
+        "hold_reason": None,
         "tie_break": tie_break,
         "impact": impact,
         "reasons": reasons,
@@ -167,7 +173,11 @@ def select_hourly_pick(
         "active_signals": learning["active_signals"],
         "generated_at": datetime.fromtimestamp(now, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
     }
-    _PICK_CACHE.update(key=cache_key, ts=now, payload=copy.deepcopy(result))
+    blockers = publish_blockers(result, feed_source=feed_source)
+    if blockers:
+        result["action"] = "HOLD"
+        result["hold_reason"] = hold_reason_for(result, blockers)
+        result["hold_kind"] = hold_kind_for(blockers)
     return result
 
 
