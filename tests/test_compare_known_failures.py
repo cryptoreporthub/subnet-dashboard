@@ -271,6 +271,31 @@ def test_partial_report_fails_completeness(tmp_path):
     assert "incomplete JUnit report" in (proc.stderr + summary)
 
 
+def test_extra_testcase_for_same_id_still_reports_new_failure(tmp_path):
+    """Call failure plus teardown error duplicates testcase count but not collection count."""
+    junit = tmp_path / "pytest.xml"
+    junit.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<testsuites name="pytest tests">'
+        '<testsuite name="pytest" tests="2" failures="1" errors="1" skipped="0" time="1">'
+        '<testcase classname="tests.test_a" name="test_new" time="0.01">'
+        '<failure message="boom">boom</failure></testcase>'
+        '<testcase classname="tests.test_a" name="test_new" time="0.01">'
+        '<error message="teardown">teardown</error></testcase>'
+        "</testsuite></testsuites>",
+        encoding="utf-8",
+    )
+    known = _known(tmp_path / "known.txt", [])
+    _count(tmp_path / "collected.count", 1)
+    proc, summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
+    assert proc.returncode == 1
+    assert "tests.test_a::test_new" in proc.stdout
+    assert "incomplete JUnit report" not in (proc.stderr + summary)
+
+
 def test_duplicate_id_fail_then_pass_counts_as_fail(tmp_path):
     cases = [
         ("tests.test_a", "test_dup", "fail"),

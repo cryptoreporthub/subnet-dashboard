@@ -92,7 +92,7 @@ def read_expected_count(path: Path) -> int:
 
 def assert_report_complete(root: ET.Element, expected: int) -> None:
     actual = count_testcases(root)
-    if actual != expected:
+    if actual < expected:
         raise ValueError(
             f"incomplete JUnit report: {actual} testcase(s) in report, "
             f"pytest collected {expected}"
