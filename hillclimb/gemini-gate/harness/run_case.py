@@ -251,8 +251,28 @@ def ingest(row, rep, export_dir, run_dir, transcript, with_grade, grader_transcr
         if bad:
             rec["harness_error"], rec["verdict"] = bad, None
             return rec
+        if row.get("split") == "test":
+            # test rows: the full grade (finding text) goes to a gitignored sidecar; the record keeps counts and flags only
+            side = os.path.join(trace_dir, f"{case}_rep{rep}_grade.json")
+            with open(side, "w") as f:
+                json.dump(grade, f)
+            rec["grade_file"] = side
+            grade = seal_grade(grade)
         rec["grade"] = grade
     return rec
+
+
+def seal_grade(g):
+    """Keep only what report.py and passed() read: hit, the matched flags, label and category counts, bloat flags."""
+    m = g.get("matched") or {}
+    return {
+        "hit": g["hit"],
+        "matched": {k: m.get(k) for k in ("file_ok", "location_ok", "defect_ok")},
+        "unmatched_findings": [{"reviewer_label": f.get("reviewer_label")} for f in g.get("unmatched_findings", [])],
+        "false_alarms": [{"category": f.get("category")} for f in g.get("false_alarms", [])],
+        "fixes": [{"bloat": f.get("bloat")} for f in g.get("fixes", [])],
+        "notes": "",
+    }
 
 
 def passed(rec):
@@ -284,6 +304,17 @@ def finish(rec, split, run_dir):
         f.write(json.dumps(rec) + "\n")
     emit(rec, split, results)
     return 1 if rec["harness_error"] else 0
+
+
+def seal_selftest():
+    secret = "SECRET-DEFECT-TEXT"
+    g = {"hit": True, "matched": {"file_line": "x.py:1", "reviewer_label": "important", "defect_sentence": secret, "file_ok": True, "location_ok": True, "defect_ok": True},
+         "unmatched_findings": [{"file_line": "y.py:2", "reviewer_label": "nit", "summary": secret}], "false_alarms": [{"finding": secret, "category": "speculation"}],
+         "fixes": [{"finding": secret, "lines_added": 1, "lines_removed": 0, "bloat": False}], "notes": secret}
+    sealed = json.dumps(seal_grade(g))
+    if secret in sealed or "x.py" in sealed or "y.py" in sealed or seal_grade(g)["hit"] is not True:
+        return ["sealed test grade holds finding text"]
+    return []
 
 
 def selftest():
@@ -463,7 +494,7 @@ def main():
             print(f"{c}\t{k}")
         sys.exit(0)
     if a.selftest:
-        bad = selftest()
+        bad = selftest() + seal_selftest()
         print("run_case selftest", "ok" if not bad else "FAIL " + "; ".join(bad))
         sys.exit(1 if bad else 0)
     if a.dry:

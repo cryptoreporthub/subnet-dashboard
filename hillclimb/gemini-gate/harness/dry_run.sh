@@ -39,6 +39,7 @@ ov=$(cd "$HERE" && python3 overlap.py --check | tail -1)
 step "seed/positive file overlap" "$(cd "$HERE" && python3 overlap.py --check >/dev/null && echo ok || echo "FAIL $ov")"
 (cd "$HERE" && sha256sum -c --quiet RUBRIC.sha256 2>&1) && step "rubric sha256" ok || step "rubric sha256" FAIL
 (cd "$HERE" && sha256sum -c --quiet REVIEWER_PROMPT.sha256 2>&1) && step "reviewer prompt sha256" ok || step "reviewer prompt sha256" FAIL
+(cd "$HERE" && sha256sum -c --quiet GRADER_LAUNCH.sha256 2>&1) && step "grader launch sha256" ok || step "grader launch sha256" FAIL
 step "scanner selftest" "$(python3 "$HERE/scan_transcripts.py" --selftest | awk '{print $2}')"
 
 t=ok
