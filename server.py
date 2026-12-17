@@ -1367,13 +1367,10 @@ def _simivision_weighing_rows_cached(max_age_s: float = 120.0) -> List[Dict[str,
 
 def _subnets_for_spotlight_lite() -> List[Dict[str, Any]]:
     """Hydrated subnets for hero/weighing parity; registry fallback when feed is cold."""
-    import os
-
     from internal.learning.dpick_spotlight import _registry_subnets_for_spotlight
 
     try:
-        hydrate_timeout = float(os.environ.get("SPOTLIGHT_SUBNETS_TIMEOUT_SECONDS", "2.5"))
-        subnets, _ = _get_subnets_with_source(timeout=hydrate_timeout)
+        subnets, _ = _display_subnets()
         if subnets:
             return subnets
     except Exception as exc:

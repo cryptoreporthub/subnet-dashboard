@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List
 
@@ -18,7 +19,7 @@ async def api_oracle():
     try:
         from server import _display_subnets
 
-        subnets, source = _display_subnets()
+        subnets, source = await asyncio.to_thread(_display_subnets)
         snapshot: List[Dict[str, Any]] = [
             {
                 "netuid": s.get("netuid"),
