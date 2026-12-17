@@ -202,11 +202,12 @@ class PumpLadderScheduler:
             self._schedule(self.refresh_minutes)
 
     def _tick(self) -> Dict[str, Any]:
-        from internal.heavy_job_gate import heavy_job_slot
+        from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
 
         with heavy_job_slot("pump_ladder") as acquired:
             if not acquired:
-                result = {"ok": False, "run_at": _now_iso(), "skipped": "heavy_job_busy"}
+                skip_reason = last_reject_reason()
+                result = {"ok": False, "run_at": _now_iso(), "skipped": skip_reason}
                 record_ladder_scan_run(result, sched=self)
                 self._schedule_next(result)
                 return result
@@ -237,12 +238,20 @@ class PumpLadderScheduler:
                     )
                 done.set()
 
-        threading.Thread(target=_body, daemon=True, name="pump-ladder-body").start()
+        body_thread = threading.Thread(target=_body, daemon=True, name="pump-ladder-body")
+        body_thread.start()
         if done.wait(timeout=PUMP_LADDER_BODY_STALL_SECONDS):
             if "exc" in outcome:
                 raise outcome["exc"]
             return outcome["result"]
         body_meta["stalled"] = True
+        from internal.heavy_job_gate import register_abandoned_work
+
+        register_abandoned_work(
+            "pump_ladder",
+            is_alive=body_thread.is_alive,
+            lease_seconds=PUMP_LADDER_BODY_STALL_SECONDS,
+        )
         log_heavy_job_rss("pump_ladder_stall_release", "milestone")
         logger.warning(
             "pump ladder tick body stalled >%.0fs; releasing heavy_job_slot",

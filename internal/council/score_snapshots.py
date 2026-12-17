@@ -1572,7 +1572,7 @@ class ScoreSnapshotScheduler:
         )
 
     def _tick(self, reschedule: bool = True, *, gate_on_arm: bool = False) -> Dict[str, Any]:
-        from internal.heavy_job_gate import heavy_job_slot
+        from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
 
         if gate_on_arm and not self._arm_still_valid():
             return {"ok": False, "run_at": _now_iso(), "skipped": "stopped_during_arm"}
@@ -1589,7 +1589,8 @@ class ScoreSnapshotScheduler:
 
         with heavy_job_slot("score_snapshot") as acquired:
             if not acquired:
-                skipped = {"ok": False, "run_at": _now_iso(), "skipped": "heavy_job_busy"}
+                skip_reason = last_reject_reason()
+                skipped = {"ok": False, "run_at": _now_iso(), "skipped": skip_reason}
                 self._persist_cycle_summary(skipped)
                 self._record_liveness(skipped)
                 if reschedule:

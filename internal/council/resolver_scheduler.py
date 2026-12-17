@@ -637,6 +637,7 @@ class PredictionResolverScheduler:
         # Serializes lock ownership changes (set / abandon / release / revive
         # check). Lock order: ``_scheduler_lock`` then ``_release_guard``.
         self._release_guard = threading.RLock()
+        self._abandoned_futures: list[Any] = []
         self._abandoned_live = 0
         self._revive_use_full_budget = False
         # Control-flow flag only (start/stop); health reporting goes through
@@ -867,7 +868,7 @@ class PredictionResolverScheduler:
                         "expired_now": 0,
                         "pending": 0,
                     }
-        from internal.heavy_job_gate import heavy_job_slot
+        from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
 
         tick_started = time.perf_counter()
         with self._lock:
@@ -879,25 +880,27 @@ class PredictionResolverScheduler:
         logger.info("resolver lifecycle event=tick_start first=%s", first_tick)
         with heavy_job_slot("prediction_resolver") as acquired:
             if not acquired:
+                skip_reason = last_reject_reason()
                 skipped = {
                     "run_at": _now_iso(),
-                    "skipped": "heavy_job_busy",
+                    "skipped": skip_reason,
                     "resolved_now": 0,
                     "expired_now": 0,
                     "pending": 0,
                 }
                 self._persist_cycle_summary(skipped)
                 # Skips are recorded honestly; they never produce ok (spec §2).
-                self.liveness.record_skip(reason="heavy_job_busy")
+                self.liveness.record_skip(reason=skip_reason)
                 with self._lock:
                     self._last_run_error = None
                     first_tick_marked_busy = self._mark_first_tick(skipped)
                 if first_tick_marked_busy:
                     self._persist_lifecycle_state()
                 logger.info(
-                    "resolver lifecycle event=skip first=%s duration_ms=%.1f reason=heavy_job_busy",
+                    "resolver lifecycle event=skip first=%s duration_ms=%.1f reason=%s",
                     first_tick,
                     (time.perf_counter() - tick_started) * 1000,
+                    skip_reason,
                 )
                 if self._active:
                     # Retry sooner so pending_past_grace doesn't rot behind long snapshots.
@@ -1118,10 +1121,26 @@ class PredictionResolverScheduler:
             extra={"event": "abandon"},
         )
 
-    def _get_abandoned_live(self) -> int:
-        """Return the count of cycles abandoned by the timeout boundary."""
+    def _prune_abandoned_futures_locked(self) -> int:
+        alive = []
+        for fut in self._abandoned_futures:
+            try:
+                if not fut.done():
+                    alive.append(fut)
+            except Exception:
+                continue
+        self._abandoned_futures = alive
+        self._abandoned_live = len(alive)
+        return self._abandoned_live
+
+    def _on_abandoned_future_done(self, _fut: Any) -> None:
         with self._lock:
-            return self._abandoned_live
+            self._prune_abandoned_futures_locked()
+
+    def _get_abandoned_live(self) -> int:
+        """Return the count of abandoned cycles whose worker future is still running."""
+        with self._lock:
+            return self._prune_abandoned_futures_locked()
 
     def _ensure_cycle_generation_seeded(self) -> None:
         if self._cycle_generation_seeded:
@@ -1295,8 +1314,16 @@ class PredictionResolverScheduler:
                     submitted_gen=gen, resolver_cycle_id=cycle_id
                 )
                 with self._lock:
-                    self._abandoned_live += 1
-                    abandoned_live = self._abandoned_live
+                    self._abandoned_futures.append(fut)
+                    abandoned_live = self._prune_abandoned_futures_locked()
+                fut.add_done_callback(self._on_abandoned_future_done)
+                from internal.heavy_job_gate import register_abandoned_work
+
+                register_abandoned_work(
+                    "prediction_resolver",
+                    is_alive=fut.running,
+                    lease_seconds=timeout,
+                )
                 timing.set_abandoned_live(abandoned_live)
                 timing.mark_abandoned()
                 result = {
