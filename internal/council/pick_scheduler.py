@@ -201,13 +201,14 @@ def _record_hour_pick(pick: Dict[str, Any], subnets: Any, market_context: Dict[s
                 subnet_row.setdefault("netuid", netuid)
 
         if str(pick.get("action") or "").upper() == "HOLD":
+            data_hold = pick.get("hold_kind") == "data"
             record_hold_decision(
-                candidate=pick,
+                candidate=None if data_hold else pick,
                 reason=pick.get("hold_reason") or pick.get("reason"),
                 horizon_type="hour",
                 subnet=subnet_row or None,
                 market_context=market_context,
-                record_shadow=pick.get("hold_kind") != "data",
+                record_shadow=not data_hold,
             )
             return
 

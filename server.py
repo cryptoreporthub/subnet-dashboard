@@ -2861,13 +2861,14 @@ def _record_pick_in_learning_loop(
         try:
             from internal.learning.prediction_loop import record_hold_decision
 
+            data_hold = pick.get("hold_kind") == "data"
             record_hold_decision(
-                candidate=pick,
+                candidate=None if data_hold else pick,
                 reason=pick.get("hold_reason") or pick.get("reason"),
                 horizon_type=horizon_type,
                 subnet=_subnet_for_pick(subnets, pick) or None,
                 market_context=market_context,
-                record_shadow=pick.get("hold_kind") != "data",
+                record_shadow=not data_hold,
             )
         except Exception as exc:
             logger.warning("HOLD learning record failed (%s): %s", horizon_type, exc)

@@ -116,6 +116,7 @@ def test_empty_hourly_hold_record_shadow_false(monkeypatch):
     pick = select_hourly_pick([])
     _record_hour_pick(pick, [], {})
     assert called.get("record_shadow") is False
+    assert called.get("candidate") is None
 
 
 def test_get_subnets_with_source_root_only_is_none(monkeypatch):
