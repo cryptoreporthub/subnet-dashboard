@@ -144,7 +144,11 @@ def load_subnets_source(timeout: float | None = None) -> List[Dict[str, Any]]:
         return snapshot_rows
     limit = SUBNETS_LOAD_TIMEOUT if timeout is None else timeout
     if limit <= 0:
-        return _load_subnets_inner()
+        try:
+            return _load_subnets_inner()
+        except Exception as exc:
+            logger.warning("subnet feed load failed: %s; using registry fallback", exc)
+            return _registry_fallback_rows()
     if _on_pool_thread():
         result: list[List[Dict[str, Any]]] = []
         exc_holder: list[BaseException] = []
@@ -308,7 +312,11 @@ def load_subnets_for_display(timeout: float = 4.0) -> List[Dict[str, Any]]:
     """TMC/live enriched rows for pump desk + hydrate; registry fallback when feeds timeout."""
     from internal.subnet_names import enrich_subnet_rows
 
-    rows = load_subnets_source(timeout=timeout)
+    try:
+        rows = load_subnets_source(timeout=timeout)
+    except Exception as exc:
+        logger.warning("display subnet load failed: %s; using registry fallback", exc)
+        rows = []
     if rows:
         return rows
     return enrich_subnet_rows(registry_subnet_rows())
@@ -318,7 +326,11 @@ def load_pick_subnets() -> List[Dict[str, Any]]:
     """Display/learning rows: TMC/live then registry. Publish uses get_council_subnet_feed."""
     from internal.subnet_names import enrich_subnet_rows
 
-    rows = load_subnets_source()
+    try:
+        rows = load_subnets_source()
+    except Exception as exc:
+        logger.warning("pick subnet load failed: %s; using registry fallback", exc)
+        rows = []
     if rows:
         return rows
     return enrich_subnet_rows(registry_subnet_rows())

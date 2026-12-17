@@ -39,7 +39,9 @@ def test_get_subnets_with_source_does_not_use_static_fallback(monkeypatch):
 def test_hold_does_not_store_fake_candidate(monkeypatch, tmp_path):
     from internal.council import daily_pick_engine
 
-    daily_pick_engine.DAILY_PICKS_PATH = str(tmp_path / "daily_picks.json")
+    monkeypatch.setattr(
+        daily_pick_engine, "DAILY_PICKS_PATH", str(tmp_path / "daily_picks.json")
+    )
     stub_daily_engine(monkeypatch, valid_pick())
     out = daily_pick_engine.get_or_create_today_pick(
         [{"netuid": 29, "name": "Coldint", "price": 28.50, "volume": 1}],
@@ -76,7 +78,9 @@ def test_data_hold_trail_gate_is_data_blocker(monkeypatch, tmp_path):
 def test_empty_daily_hold_passes_record_shadow_false(monkeypatch, tmp_path):
     from internal.council import daily_pick_engine
 
-    daily_pick_engine.DAILY_PICKS_PATH = str(tmp_path / "daily_picks.json")
+    monkeypatch.setattr(
+        daily_pick_engine, "DAILY_PICKS_PATH", str(tmp_path / "daily_picks.json")
+    )
     called = {}
 
     def _fake_hold(**kwargs):
@@ -132,3 +136,23 @@ def test_get_subnets_with_source_root_only_is_none(monkeypatch):
     rows, source = _get_subnets_with_source()
     assert rows == []
     assert source == "none"
+
+
+def test_display_timeout_zero_falls_back_when_source_raises(monkeypatch):
+    from internal.subnets import feed as feed_mod
+    from internal.subnets.feed import load_pick_subnets, load_subnets_for_display
+
+    def _boom(timeout=None):
+        raise RuntimeError("live failed")
+
+    monkeypatch.setattr(feed_mod, "load_subnets_source", _boom)
+    monkeypatch.setattr(
+        feed_mod,
+        "registry_subnet_rows",
+        lambda: [{"netuid": 8, "name": "Reg", "source": "registry"}],
+    )
+    monkeypatch.setattr("internal.subnet_names.enrich_subnet_rows", lambda rows: list(rows))
+    display = load_subnets_for_display(timeout=0)
+    assert display and display[0]["netuid"] == 8
+    pick_rows = load_pick_subnets()
+    assert pick_rows and pick_rows[0]["netuid"] == 8
