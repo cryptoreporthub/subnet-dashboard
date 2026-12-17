@@ -1,5 +1,11 @@
 # PR #1731 pstack disclosures
 
+## Combined fix round 7 (revised — board on e9e8b0db)
+
+In scope only: `feed.py` `_read_snapshot_rows` preserves degraded on empty/emergency_registry so fallback rows label `registry`; `generator.py` `_summarize_pick` sets JSON `action=HOLD` when `published=False`. Roadmap: cockpit 60s cache, Ditto timeout budget, snapshot feed-on-hit.
+
+Pre-push: pstack self-review `cursor-grok-4.6-medium`; OCR CLI if available.
+
 ## Combined fix round 6 (board on 08b928d1)
 
 Replit/Gemini/Ditto F3: `_summarize_pick` `published` requires dict `pick`, LONG/BUY action, and `_row_is_servable(row)`; daily recap markdown parenthetical is `hold/candidate` when not published. `api_daily_pick_weighed` reads `get_today_pick_readonly()` (pending → empty shortlist). Out of scope: `feed.py`, F1 hour HOLD shadow, F2 record-before-fill, F4 cache at rest.

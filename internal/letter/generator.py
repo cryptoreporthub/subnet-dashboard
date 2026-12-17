@@ -250,6 +250,13 @@ def _summarize_pick(row: Dict[str, Any]) -> Dict[str, Any]:
     action = row.get("action")
     if isinstance(pick, dict) and pick.get("action"):
         action = action or pick.get("action")
+    published = (
+        isinstance(pick, dict)
+        and _action_is_published(row.get("action"))
+        and _row_is_servable(row)
+    )
+    if not published:
+        action = "HOLD"
     summary = f"SN{netuid} {name}" if netuid is not None and name else (name or "pick")
     return {
         "summary": summary,
@@ -257,11 +264,7 @@ def _summarize_pick(row: Dict[str, Any]) -> Dict[str, Any]:
         "name": name,
         "action": action,
         "reason": row.get("reason"),
-        "published": (
-            isinstance(pick, dict)
-            and _action_is_published(row.get("action"))
-            and _row_is_servable(row)
-        ),
+        "published": published,
         "timestamp_utc": row.get("timestamp_utc"),
     }
 

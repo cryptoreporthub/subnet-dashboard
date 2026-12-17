@@ -49,3 +49,50 @@ def test_degraded_universe_snapshot_is_not_tagged_live(status, degraded, monkeyp
     monkeypatch.setattr(universe, "get_snapshot", lambda: _snapshot(status, degraded, age_hours=40))
     _rows, source = get_council_subnet_feed(timeout=0)
     assert source not in LIVE_SOURCES
+
+
+def test_empty_degraded_snapshot_fallback_is_labelled_registry(monkeypatch):
+    """Gemini/Replit: no rows but degraded flag must tag load_subnets_source fallback as registry."""
+    snap = universe.UniverseSnapshot(
+        netuids=(),
+        rows=(),
+        resolved_at="",
+        status="degraded",
+        degraded=True,
+    )
+    monkeypatch.setattr(universe, "get_snapshot", lambda: snap)
+    tmc_row = {
+        "netuid": 1,
+        "name": "One",
+        "price": 1.0,
+        "volume": 1.0,
+        "source": "taomarketcap",
+    }
+    monkeypatch.setattr("fetchers.taomarketcap.get_all_subnets", lambda *a, **k: [dict(tmc_row)])
+    rows, source = get_council_subnet_feed(timeout=0)
+    assert len(rows) == 1
+    assert rows[0].get("source") == "taomarketcap"
+    assert source == "registry"
+
+
+@pytest.mark.parametrize("status", ["degraded", "emergency_registry"])
+def test_empty_snapshot_preserves_degraded_fallback_registry(status, monkeypatch):
+    snap = universe.UniverseSnapshot(
+        netuids=(),
+        rows=(),
+        resolved_at="",
+        status=status,
+        degraded=True,
+    )
+    monkeypatch.setattr(universe, "get_snapshot", lambda: snap)
+    tmc_row = {
+        "netuid": 2,
+        "name": "Two",
+        "price": 2.0,
+        "volume": 2.0,
+        "source": "taomarketcap",
+    }
+    monkeypatch.setattr("fetchers.taomarketcap.get_all_subnets", lambda *a, **k: [dict(tmc_row)])
+    rows, source = get_council_subnet_feed(timeout=0)
+    assert rows
+    assert source == "registry"

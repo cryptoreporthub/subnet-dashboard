@@ -425,6 +425,15 @@ def test_daily_recap_summarize_pick_unservable_long_not_published():
 
     summary = _summarize_pick(_unservable_registry_long())
     assert summary["published"] is False
+    assert str(summary["action"]).upper() == "HOLD"
+
+
+def test_daily_recap_summarize_pick_servable_long_stays_published():
+    from internal.letter.generator import _summarize_pick
+
+    summary = _summarize_pick(published_row())
+    assert summary["published"] is True
+    assert str(summary["action"]).upper() == "LONG"
 
 
 def test_daily_recap_markdown_does_not_label_unservable_long_published(tmp_path, monkeypatch):
@@ -447,6 +456,7 @@ def test_daily_recap_markdown_does_not_label_unservable_long_published(tmp_path,
     picks_path.write_text(json.dumps([_unservable_registry_long()]), encoding="utf-8")
     letter = build_daily_letter(date="2026-07-14", daily_picks_path=str(picks_path))
     assert letter["picks"][0]["published"] is False
+    assert str(letter["picks"][0]["action"]).upper() == "HOLD"
     assert "hold/candidate" in letter["markdown"]
 
 
