@@ -160,6 +160,10 @@ def test_daily_pick_calibration_survives_enrichment():
     with (
         patch("internal.council.daily_pick_engine._load", return_value=[_FIXTURE_PICK_RECORD]),
         patch("internal.council.daily_pick_engine._find_today", return_value=_FIXTURE_PICK_RECORD),
+        patch(
+            "internal.subnets.feed.get_council_subnet_feed",
+            return_value=([_FIXTURE_SUBNET], "taomarketcap"),
+        ),
     ):
         resp = client.get("/api/daily-pick")
 
@@ -231,6 +235,10 @@ def test_calibration_field_consistent_across_endpoints():
     with (
         patch("internal.council.daily_pick_engine._load", return_value=[_FIXTURE_PICK_RECORD]),
         patch("internal.council.daily_pick_engine._find_today", return_value=_FIXTURE_PICK_RECORD),
+        patch(
+            "internal.subnets.feed.get_council_subnet_feed",
+            return_value=([_FIXTURE_SUBNET], "taomarketcap"),
+        ),
     ):
         daily_resp = client.get("/api/daily-pick")
 

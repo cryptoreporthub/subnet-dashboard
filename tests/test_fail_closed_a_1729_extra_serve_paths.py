@@ -11,6 +11,7 @@ from tests.fail_closed_testutil import (
     install_daily_picks,
     is_long,
     published_row,
+    stub_ok_council_publish_feed,
     valid_pick,
 )
 
@@ -44,6 +45,7 @@ def test_chat_serves_hold_for_an_unapproved_long_today(tmp_path, monkeypatch):
 
 
 def test_chat_still_serves_a_valid_long_today(tmp_path, monkeypatch):
+    stub_ok_council_publish_feed(monkeypatch)
     daily = _chat_daily_pick(tmp_path, monkeypatch, [published_row()])
     assert is_long(daily)
 
@@ -97,6 +99,7 @@ def test_board_does_not_serve_a_cached_long_from_a_previous_day(tmp_path, monkey
 
 
 def test_board_still_serves_a_cached_valid_long_today(tmp_path, monkeypatch):
+    stub_ok_council_publish_feed(monkeypatch)
     board = _board_with_cache(tmp_path, monkeypatch, published_row())
     assert is_long(board)
 
@@ -120,5 +123,6 @@ def test_stored_ungated_daily_pick_is_not_served_by_board(tmp_path, monkeypatch)
 
 
 def test_stored_valid_daily_pick_is_served_by_board(tmp_path, monkeypatch):
+    stub_ok_council_publish_feed(monkeypatch)
     board = _store_then_read_board(tmp_path, monkeypatch, published_row())
     assert is_long(board)

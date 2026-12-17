@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi.testclient import TestClient
 
 from server import app
+from tests.fail_closed_testutil import clear_homepage_html_cache
 
 client = TestClient(app)
 
@@ -25,6 +26,7 @@ def test_hud_unsticks_before_telegram():
 def test_summers_desk_first_class_on_home():
     import server as srv
 
+    clear_homepage_html_cache()
     srv._prime_emergency_home_html()
     html = client.get("/").text
     assert 'id="section-message-intel"' in html

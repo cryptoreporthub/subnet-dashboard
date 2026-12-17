@@ -13,6 +13,7 @@ from starlette.requests import Request
 
 from internal.investigation import service as inv
 from server import add_cors_headers, app
+from tests.fail_closed_testutil import stub_ok_council_publish_feed
 
 TODAY = datetime.now(timezone.utc).date().isoformat()
 MARK = "ENVMARK"
@@ -87,7 +88,9 @@ def test_1675_brain_letter_reads_env_path(tmp_path, monkeypatch):
 
 def test_1675_chat_context_reads_env_path(tmp_path, monkeypatch):
     from internal.simivision import chat_service as c
+
     _picks_file(tmp_path, monkeypatch, chdir=False)
+    stub_ok_council_publish_feed(monkeypatch)
     monkeypatch.setitem(c._CHAT_CONTEXT_CACHE, "ctx", None)
     monkeypatch.setitem(c._CHAT_CONTEXT_CACHE, "at", 0)
     ctx = c.build_chat_context()

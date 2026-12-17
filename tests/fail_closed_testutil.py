@@ -91,6 +91,22 @@ def hold_row(candidate: Dict[str, Any] | None = None, **extra: Any) -> Dict[str,
     return row
 
 
+def priced_council_rows(n: int = 120) -> List[Dict[str, Any]]:
+    """Enough priced live rows for signal-pipeline tests that need a full universe."""
+    return [
+        {
+            "netuid": i,
+            "name": f"SN{i}",
+            "symbol": f"S{i}",
+            "price": 1.0,
+            "price_change_24h": 1.0,
+            "volume": 1000.0,
+            "emission": 1.0,
+        }
+        for i in range(1, n + 1)
+    ]
+
+
 def stub_ok_council_publish_feed(
     monkeypatch, rows: List[Dict[str, Any]] | None = None, source: str = LIVE_SOURCE
 ) -> None:
@@ -101,6 +117,14 @@ def stub_ok_council_publish_feed(
         return data, source
 
     monkeypatch.setattr("internal.subnets.feed.get_council_subnet_feed", _feed)
+
+
+def clear_homepage_html_cache() -> None:
+    """Drop leftover GET / shell HTML so later tests are not served a prior fixture page."""
+    import server as srv
+
+    srv._HOMEPAGE_HTML_CACHE["html"] = None
+    srv._HOMEPAGE_HTML_CACHE["at"] = 0.0
 
 
 def install_daily_picks(tmp_path, monkeypatch, rows: List[Dict[str, Any]] | None = None):
