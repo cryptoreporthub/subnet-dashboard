@@ -71,3 +71,63 @@ def test_data_hold_trail_gate_is_data_blocker(monkeypatch, tmp_path):
         record_shadow=False,
     )
     assert events[0]["evidence"]["gate"] == "data_blocker"
+
+
+def test_empty_daily_hold_passes_record_shadow_false(monkeypatch, tmp_path):
+    from internal.council import daily_pick_engine
+
+    daily_pick_engine.DAILY_PICKS_PATH = str(tmp_path / "daily_picks.json")
+    called = {}
+
+    def _fake_hold(**kwargs):
+        called.update(kwargs)
+
+    monkeypatch.setattr(
+        "internal.learning.prediction_loop.record_hold_decision", _fake_hold
+    )
+    out = daily_pick_engine.get_or_create_today_pick([], {}, feed_source="taomarketcap")
+    assert out["action"] == "HOLD"
+    assert out.get("hold_kind") == "data"
+    assert called.get("record_shadow") is False
+
+
+def test_empty_hourly_hold_kind_is_data():
+    from internal.council.hourly_pick import clear_hourly_pick_cache, select_hourly_pick
+
+    clear_hourly_pick_cache()
+    out = select_hourly_pick([])
+    assert out["action"] == "HOLD"
+    assert out.get("hold_kind") == "data"
+
+
+def test_empty_hourly_hold_record_shadow_false(monkeypatch):
+    from internal.council.hourly_pick import clear_hourly_pick_cache, select_hourly_pick
+    from internal.council.pick_scheduler import _record_hour_pick
+
+    called = {}
+
+    def _fake_hold(**kwargs):
+        called.update(kwargs)
+
+    monkeypatch.setattr(
+        "internal.learning.prediction_loop.record_hold_decision", _fake_hold
+    )
+    clear_hourly_pick_cache()
+    pick = select_hourly_pick([])
+    _record_hour_pick(pick, [], {})
+    assert called.get("record_shadow") is False
+
+
+def test_get_subnets_with_source_root_only_is_none(monkeypatch):
+    monkeypatch.setattr(
+        "internal.subnets.feed.get_council_subnet_feed",
+        lambda timeout=None: (
+            [{"netuid": 0, "name": "Root", "price": 1.0, "source": "taomarketcap"}],
+            "taomarketcap",
+        ),
+    )
+    from server import _get_subnets_with_source
+
+    rows, source = _get_subnets_with_source()
+    assert rows == []
+    assert source == "none"
