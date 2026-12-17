@@ -251,7 +251,7 @@ def ingest(row, rep, export_dir, run_dir, transcript, with_grade, grader_transcr
         if bad:
             rec["harness_error"], rec["verdict"] = bad, None
             return rec
-        if row.get("split") == "test":
+        if row["split"] != "train":  # anything but train is sealed: a missing or misspelled split seals
             # test rows: the full grade (finding text) goes to a gitignored sidecar; the record keeps counts and flags only
             side = os.path.join(trace_dir, f"{case}_rep{rep}_grade.json")
             with open(side, "w") as f:
@@ -322,7 +322,7 @@ def selftest():
     bad = []
     pin = "a" * 40
     mark_r, mark_g, mark_n = "SECRET_REVIEW_BODY_7c1", "SECRET_GRADE_NOTE_9d2", "SECRET_FINDING_4e3"
-    row = {"case": "SYNTH", "pin": pin}
+    row = {"case": "SYNTH", "pin": pin, "split": "train"}
     asst = lambda c: json.dumps({"type": "assistant", "message": {"model": "synthetic", "content": c}}) + "\n"
     with tempfile.TemporaryDirectory() as tmp:
         exp = os.path.join(tmp, "c-synthetic")
@@ -351,9 +351,22 @@ def selftest():
             setup()
             run_dir = os.path.join(tmp, "run_" + split)
             os.makedirs(run_dir)
-            rec = ingest(row, 0, exp, run_dir, tr, True, gtr)
+            rec = ingest(dict(row, split=split), 0, exp, run_dir, tr, True, gtr)
             if rec["harness_error"] or rec["verdict"] != "BLOCK" or rec["grade"] is None:
                 bad.append(f"{split}: ingest gave {rec['harness_error'] or rec['verdict']}")
+            elif split == "test":
+                side = rec.get("grade_file")
+                ignored = subprocess.run(["git", "-C", GATE, "check-ignore", "-q", os.path.join(GATE, "baseline", "traces", "x_grade.json")]).returncode == 0
+                if not side or not os.path.isfile(side):
+                    bad.append("test: no sidecar grade file")
+                elif "defect_sentence" in json.dumps(rec["grade"]) or "summary" in json.dumps(rec["grade"]):
+                    bad.append("test: sealed record holds finding text")
+                elif json.load(open(side)).get("hit") != rec["grade"]["hit"]:
+                    bad.append("test: sealed hit differs from the sidecar")
+                elif not ignored:
+                    bad.append("test: sidecar location is not gitignored")
+            elif rec.get("grade_file") is not None:
+                bad.append("train: grade sealed when it should be kept")
             if os.path.exists(os.path.join(exp, "REVIEW.md")) or not os.path.isfile(os.path.join(gd, "REVIEW.md")):
                 bad.append(f"{split}: REVIEW.md not moved out of the export")
             buf = io.StringIO()

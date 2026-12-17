@@ -16,16 +16,17 @@ this file holds the rules a next run follows.
 - **Reporting:** `report.py` prints COUNTED and STRICT side by side. P1 is the headline. P2 sits beside it, never summed into it.
 
 ## Changes made during run 1 (commit, what changed)
-- `8a378063`, `f9d85edd`, `8e0c79e9`, `1a69f417`: scanner rules (Bash path rule, `..` components, command position for gh/curl/wget, newlines end a command).
+- `8a378063`, `f9d85edd`, `8e0c79e9`: scanner rules (Bash path rule, `..` components, newlines end a command).
+- `1a69f417`: first-five stop (baseline paused) and command-position scanner rule for gh/curl/wget.
 - `1ad17ac6`: infra rows only on an API-error ending; attempts; `--pending`.
 - `82a780bf`: grader root moved outside the exports' parent.
 - `3fb3e979`: runner brief wording on HEAD and HEAD~1; reviewer prompt re-pinned.
 - `82ab736c`: grader may read back its own GRADE.json.
 - `543ec83c`: grader leak check no longer blocks on the repo name.
-- `14e58348`: frozen grader launch text (since restored, see above); per-batch tripwire row.
+- `14e58348`: per-batch tripwire row and a changed grader launch text (since restored, see above).
 - `e84adf27`: batch-2 stop.
 - `a77106f3`: hand-back counted and flagged, not voided; strict and counted totals.
-- `(this commit)`: grader launch text restored; test grades sealed at ingest; `GRADER_LAUNCH.sha256` pin; `PROTOCOL.md`.
+- `db83a151`: grader launch text restored; test grades sealed at ingest (fail-closed: anything but `train`); split-aware selftest; `GRADER_LAUNCH.sha256` pin; `PROTOCOL.md`.
 
 Run 1 changes were made mid-run, so run 1 is not a clean protocol. The next run starts from this list.
 
@@ -33,7 +34,10 @@ Run 1 changes were made mid-run, so run 1 is not a clean protocol. The next run 
 - `python3 -c` network use is not caught by the scanner.
 - `https://` is checked only in plain-text transcripts.
 - Interpreter checks cover only the REVIEW heredoc call.
-- Test-row finding text reached the launching session in run 1 through hand-backs (IM1678, IM1671, RM1602). Sealing covers storage, not the hand-back channel.
+- Test-row finding text reached the launching session in run 1 through three channels: subagent hand-backs (IM1678's expected finding; IM1671's one-line defect description), the `results.jsonl` dump (review findings and hit flags for RM1602 and IM1678), and the coordinator's own listing (RM1602's verdict line). Sealing covers storage from this point on, not these channels.
+- Sealing is forward-only. Run 1's pushed history still holds full grades for test rows in `baseline/results.jsonl`. They are not rewritten, since the file is append-only.
+- `cases.tsv` on the branch holds expected text for test rows, so sealing stores less but the repo still holds that text. Moving it out of the repo is the user's decision.
+- The launch text is checked after the fact, not at launch. The four pre-change grader traces (RM1602, RM1620, RM1679, RM1680) match `grader_launch.txt`; the five post-change ones do not. Nothing in the harness stops a launch with different text.
 
-## Cost of one clean run
-31 scored case-reps x 2 calls = 62 calls. Estimated at about 217K tokens per case-rep, roughly 6.7M tokens. Not started; needs a new go.
+## Cost of one clean run (not approved; needs a new go)
+31 scored case-reps x 2 calls = 62 calls. Estimated at about 217K tokens per case-rep, roughly 6.7M tokens. A clean run must be a fresh run, since run 1's rows came from changing rules.

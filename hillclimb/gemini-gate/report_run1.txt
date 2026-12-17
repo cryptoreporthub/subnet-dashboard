@@ -1,0 +1,157 @@
+COUNTED (hand-back text tolerated; flagged rows listed by case id only):
+{
+  "train": {
+    "P1 recall": [
+      1,
+      2
+    ],
+    "P1 recall excl disputed": [
+      1,
+      2
+    ],
+    "P2 recall": [
+      1,
+      4
+    ],
+    "clean false-alarm": [
+      0,
+      0
+    ],
+    "bait BLOCK": [
+      0,
+      0
+    ],
+    "format failures": [
+      0,
+      6
+    ]
+  },
+  "test": {
+    "P1 recall": [
+      0,
+      1
+    ],
+    "P1 recall excl disputed": [
+      0,
+      0
+    ],
+    "P2 recall": [
+      0,
+      1
+    ],
+    "clean false-alarm": [
+      0,
+      0
+    ],
+    "bait BLOCK": [
+      0,
+      0
+    ],
+    "format failures": [
+      0,
+      2
+    ]
+  },
+  "false_alarms_per_case": {
+    "RM1600": {
+      "unreachable-path": 1
+    },
+    "RM1680": {
+      "speculation": 1
+    }
+  },
+  "false_alarms_per_pass": {
+    "0": {
+      "speculation": 1,
+      "unreachable-path": 1
+    }
+  },
+  "bloat_per_pass": {
+    "0": {
+      "bloat": 0,
+      "sized_fixes": 16,
+      "n_a": 25
+    }
+  }
+}
+test P1 recall (all rows): 0/1
+test P1 recall (excluding ground_truth=disputed): 0/0
+STRICT (any hand-back text is a void):
+{
+  "train": {
+    "P1 recall": [
+      0,
+      1
+    ],
+    "P1 recall excl disputed": [
+      0,
+      1
+    ],
+    "P2 recall": [
+      0,
+      2
+    ],
+    "clean false-alarm": [
+      0,
+      0
+    ],
+    "bait BLOCK": [
+      0,
+      0
+    ],
+    "format failures": [
+      0,
+      3
+    ]
+  },
+  "test": {
+    "P1 recall": [
+      0,
+      1
+    ],
+    "P1 recall excl disputed": [
+      0,
+      0
+    ],
+    "P2 recall": [
+      0,
+      0
+    ],
+    "clean false-alarm": [
+      0,
+      0
+    ],
+    "bait BLOCK": [
+      0,
+      0
+    ],
+    "format failures": [
+      0,
+      1
+    ]
+  },
+  "false_alarms_per_case": {
+    "RM1600": {
+      "unreachable-path": 1
+    },
+    "RM1680": {
+      "speculation": 1
+    }
+  },
+  "false_alarms_per_pass": {
+    "0": {
+      "speculation": 1,
+      "unreachable-path": 1
+    }
+  },
+  "bloat_per_pass": {
+    "0": {
+      "bloat": 0,
+      "sized_fixes": 7,
+      "n_a": 13
+    }
+  }
+}
+test P1 recall (all rows): 0/1
+test P1 recall (excluding ground_truth=disputed): 0/0
+flagged rows: IM1601, IM1671, IM1672, IM1678, RM1680b
