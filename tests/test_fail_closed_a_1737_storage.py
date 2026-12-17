@@ -18,7 +18,7 @@ def test_ab_benchmark_skips_non_live_feed(monkeypatch):
         [{"netuid": 29, "price": 28.50}],
         {},
         "daily-pick-scheduler",
-        feed_source="none",
+        "none",
     )
     assert out is None
     assert called == []

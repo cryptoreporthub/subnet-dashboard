@@ -19,9 +19,9 @@ indicators_router = APIRouter(tags=["indicators"])
 async def api_indicators_convergence():
     """Return multi-indicator oversold/overbought convergence for top subnets."""
     try:
-        from server import _get_subnets_with_source
+        from server import _get_subnets_hydrate
 
-        subnets, _ = _get_subnets_with_source()
+        subnets, _ = _get_subnets_hydrate()
         return build_indicators_convergence(subnets)
     except Exception as exc:
         logger.error("Error fetching indicators convergence: %s", exc)

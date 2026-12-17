@@ -228,7 +228,6 @@ def _record_ab_benchmark(
     subnets: Any,
     market_context: Dict[str, Any],
     source: str,
-    *,
     feed_source: Any = None,
 ) -> Optional[str]:
     """Capture one dynamic-ranking observation without making it request-driven."""
@@ -411,7 +410,7 @@ class DailyPickScheduler:
                     result["netuid"] = pick.get("netuid") or sn.get("netuid")
                 with _rss_bookend("daily_pick_scheduler:ab_benchmark"):
                     result["ab_benchmark"] = _record_ab_benchmark(
-                        subnets, ctx, "daily-pick-scheduler", feed_source=feed_source
+                        subnets, ctx, "daily-pick-scheduler", feed_source
                     )
                 today_ready = _today_pick_ready()
             else:
@@ -544,7 +543,7 @@ class HourPickScheduler:
                 subnets, feed_source = _load_subnets_with_source()
                 ctx = _market_context(subnets)
                 result["ab_benchmark"] = _record_ab_benchmark(
-                    subnets, ctx, "hour-pick-scheduler", feed_source=feed_source
+                    subnets, ctx, "hour-pick-scheduler", feed_source
                 )
                 pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
                 _reconcile_judge_positions_for_tick(result)
