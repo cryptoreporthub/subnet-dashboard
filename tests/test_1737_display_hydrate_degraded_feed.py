@@ -11,6 +11,7 @@ import internal.subnet_universe as universe
 import internal.subnets.feed as feed
 from internal.analytics.market_drivers import build_driver_card_for_netuid
 from internal.analytics.report import build_subnet_report
+from internal.council.daily_pick_engine import is_servable_today_pick
 from internal.subnets.feed import get_council_subnet_feed
 from server import _build_index_context, _read_shell_daily_pick, app
 from tests.fail_closed_testutil import install_daily_picks, published_row
@@ -167,9 +168,10 @@ def test_stored_daily_long_hidden_when_publish_feed_none(
     assert body.get("pick") is None
 
 
-def test_get_or_create_keeps_disk_long_when_publish_feed_none(
+def test_get_or_create_keeps_stored_long_when_feed_unusable(
     degraded_publish_live_display, tmp_path, monkeypatch
 ):
+    import json
     from datetime import datetime, timezone
 
     from internal.council.daily_pick_engine import get_or_create_today_pick
@@ -179,9 +181,22 @@ def test_get_or_create_keeps_disk_long_when_publish_feed_none(
     row["build_started_at"] = morning
     path = install_daily_picks(tmp_path, monkeypatch, [row])
     before = path.read_bytes()
-    out = get_or_create_today_pick([], {}, feed_source="none")
-    assert str(out.get("action", "")).upper() == "LONG"
+    get_or_create_today_pick([], {}, feed_source="none")
     assert path.read_bytes() == before
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert str(stored[0].get("action", "")).upper() == "LONG"
+    assert stored[0].get("pick", {}).get("subnet", {}).get("netuid") == 7
+
+
+def test_is_servable_today_pick_false_when_publish_feed_none(
+    degraded_publish_live_display,
+):
+    assert is_servable_today_pick(published_row()) is False
+
+
+def test_is_servable_today_pick_true_when_publish_snapshot_ok(monkeypatch):
+    monkeypatch.setattr(universe, "get_snapshot", _ok_publish_snapshot)
+    assert is_servable_today_pick(published_row()) is True
 
 
 def test_stored_daily_long_served_when_publish_snapshot_ok(tmp_path, monkeypatch):

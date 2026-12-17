@@ -268,15 +268,17 @@ def _row_blockers(payload: Dict[str, Any]) -> List[str]:
 
 
 def _row_is_servable(row: Dict[str, Any]) -> bool:
-    """True when a stored LONG still passes today's publish gate for serve paths."""
-    if str(row.get("action", "")).upper() in ("LONG", "BUY") and _strict_publish_feed_unusable():
-        return False
+    """True when a stored LONG still passes today's publish gate."""
     return not _published_pick_fails_gate(row)
 
 
 def is_servable_today_pick(payload: Dict[str, Any]) -> bool:
-    """True when ``payload`` is today's row and still passes the publish gate."""
-    return payload.get("date") == _today_str() and _row_is_servable(payload)
+    """True when ``payload`` is today's row, gated, and the publish feed is live."""
+    return (
+        payload.get("date") == _today_str()
+        and _row_is_servable(payload)
+        and not _strict_publish_feed_unusable()
+    )
 
 
 def _payload_uses_root(payload: Dict[str, Any]) -> bool:
@@ -558,6 +560,24 @@ def get_today_pick_readonly() -> Dict[str, Any]:
     as a non-persisted HOLD.
     """
     row = _find_today(_load())
+    if (
+        row is not None
+        and _row_is_servable(row)
+        and str(row.get("action", "")).upper() in ("LONG", "BUY")
+        and _strict_publish_feed_unusable()
+    ):
+        return {
+            "status": "ok",
+            "date": _today_str(),
+            "timestamp_utc": _now_stamp(),
+            "action": "HOLD",
+            "reason": "publish feed unavailable",
+            "hold_kind": "data",
+            "pick": None,
+            "candidate": None,
+            "persisted": False,
+            "pending": False,
+        }
     if row is not None and _row_is_servable(row):
         return strip_nested_pick_unless_published_action(row)
     blockers = _row_blockers(row) if row is not None else []
