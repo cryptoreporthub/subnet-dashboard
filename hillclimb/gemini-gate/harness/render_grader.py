@@ -55,7 +55,10 @@ def render_to_export(case_id, export_dir):
         os.unlink(out_path)
     review_path = os.path.join(export_dir, "REVIEW.md")
     if not os.path.isfile(review_path):
-        raise SystemExit("REVIEW.md missing in the export")
+        # ingest moves REVIEW.md into the grader dir; render reads it from there
+        review_path = os.path.join(gdir, "REVIEW.md")
+    if not os.path.isfile(review_path):
+        raise SystemExit("REVIEW.md missing in the export and in the grader dir")
     text = render(case_id, open(review_path, errors="replace").read())
     with open(out_path, "w") as f:
         f.write(text)
