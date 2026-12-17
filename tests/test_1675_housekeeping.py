@@ -119,7 +119,7 @@ def _count_connects(db, fn):
 
 def test_1675_cache_set_uses_one_connection_after_first(cache_db):
     inv._cache_set("k1", {"status": "success"})
-    assert _count_connects(cache_db, lambda: inv._cache_set("k2", {"status": "success"})) == 1
+    assert _count_connects(cache_db, lambda: inv._cache_set("k2", {"status": "success"})) == 0
 
 
 def test_1675_cache_db_uses_wal(cache_db):

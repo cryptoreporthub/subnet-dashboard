@@ -31,6 +31,7 @@ from internal import build_cost
 from internal.rpc_deadline import stream_post
 from internal.metrics import CHAIN_RPC_REQUESTS_TOTAL
 
+from fetchers._sqlite import db_conn, ensure_schema, write_conn
 from internal.chain_rpc_errors import (
     ChainRpcError,
     PinnedBlockMismatch,
@@ -134,32 +135,33 @@ def _clear_rate_limit_step(endpoint: str) -> None:
         _RL_STEP.pop(ep, None)
 
 
+_VOLUME_SCHEMA = """
+CREATE TABLE IF NOT EXISTS pool_snapshots (
+    netuid INTEGER,
+    timestamp TEXT,
+    tao_reserve REAL,
+    alpha_reserve REAL,
+    PRIMARY KEY (netuid, timestamp)
+);
+CREATE TABLE IF NOT EXISTS swap_volume (
+    netuid INTEGER,
+    timestamp TEXT,
+    buys INTEGER DEFAULT 0,
+    sells INTEGER DEFAULT 0,
+    buy_volume_tao REAL DEFAULT 0.0,
+    sell_volume_tao REAL DEFAULT 0.0,
+    PRIMARY KEY (netuid, timestamp)
+);
+"""
+
+
+def _apply_volume_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(_VOLUME_SCHEMA)
+
+
 def _init_volume_db():
-    os.makedirs(os.path.dirname(VOLUME_DB_PATH), exist_ok=True)
-    conn = sqlite3.connect(VOLUME_DB_PATH)
-    c = conn.cursor()
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS pool_snapshots (
-            netuid INTEGER,
-            timestamp TEXT,
-            tao_reserve REAL,
-            alpha_reserve REAL,
-            PRIMARY KEY (netuid, timestamp)
-        )
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS swap_volume (
-            netuid INTEGER,
-            timestamp TEXT,
-            buys INTEGER DEFAULT 0,
-            sells INTEGER DEFAULT 0,
-            buy_volume_tao REAL DEFAULT 0.0,
-            sell_volume_tao REAL DEFAULT 0.0,
-            PRIMARY KEY (netuid, timestamp)
-        )
-    """)
-    conn.commit()
-    conn.close()
+    os.makedirs(os.path.dirname(VOLUME_DB_PATH) or ".", exist_ok=True)
+    ensure_schema(VOLUME_DB_PATH, _apply_volume_schema)
 
 
 def _decode_scale_compact(raw):
@@ -793,52 +795,44 @@ class ChainClient:
 
     def _store_pool_snapshot(self, netuid, tao_reserve, alpha_reserve):
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        conn = sqlite3.connect(VOLUME_DB_PATH)
-        c = conn.cursor()
-        c.execute("""
-            INSERT OR REPLACE INTO pool_snapshots (netuid, timestamp, tao_reserve, alpha_reserve)
-            VALUES (?, ?, ?, ?)
-        """, (netuid, now, tao_reserve, alpha_reserve))
-        conn.commit()
-        conn.close()
+        _init_volume_db()
+        with write_conn(VOLUME_DB_PATH) as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO pool_snapshots (netuid, timestamp, tao_reserve, alpha_reserve)
+                VALUES (?, ?, ?, ?)
+            """, (netuid, now, tao_reserve, alpha_reserve))
 
     def _get_last_pool_snapshot(self, netuid):
-        conn = sqlite3.connect(VOLUME_DB_PATH)
-        c = conn.cursor()
-        c.execute("""
-            SELECT timestamp, tao_reserve, alpha_reserve
-            FROM pool_snapshots WHERE netuid = ?
-            ORDER BY timestamp DESC LIMIT 1
-        """, (netuid,))
-        row = c.fetchone()
-        conn.close()
+        _init_volume_db()
+        with db_conn(VOLUME_DB_PATH) as conn:
+            row = conn.execute("""
+                SELECT timestamp, tao_reserve, alpha_reserve
+                FROM pool_snapshots WHERE netuid = ?
+                ORDER BY timestamp DESC LIMIT 1
+            """, (netuid,)).fetchone()
         if row:
             return {"timestamp": row[0], "tao_reserve": row[1], "alpha_reserve": row[2]}
         return None
 
     def _store_volume(self, netuid, buys, sells, buy_vol, sell_vol):
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        conn = sqlite3.connect(VOLUME_DB_PATH)
-        c = conn.cursor()
-        c.execute("""
-            INSERT OR REPLACE INTO swap_volume
-            (netuid, timestamp, buys, sells, buy_volume_tao, sell_volume_tao)
-            VALUES (?, ?, ?, ?, ?, ?)
-        """, (netuid, now, buys, sells, buy_vol, sell_vol))
-        conn.commit()
-        conn.close()
+        _init_volume_db()
+        with write_conn(VOLUME_DB_PATH) as conn:
+            conn.execute("""
+                INSERT OR REPLACE INTO swap_volume
+                (netuid, timestamp, buys, sells, buy_volume_tao, sell_volume_tao)
+                VALUES (?, ?, ?, ?, ?, ?)
+            """, (netuid, now, buys, sells, buy_vol, sell_vol))
 
     def _get_cumulative_volume_24h(self, netuid):
         cutoff = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 86400))
-        conn = sqlite3.connect(VOLUME_DB_PATH)
-        c = conn.cursor()
-        c.execute("""
-            SELECT COALESCE(SUM(buys), 0), COALESCE(SUM(sells), 0),
-                   COALESCE(SUM(buy_volume_tao), 0), COALESCE(SUM(sell_volume_tao), 0)
-            FROM swap_volume WHERE netuid = ? AND timestamp >= ?
-        """, (netuid, cutoff))
-        row = c.fetchone()
-        conn.close()
+        _init_volume_db()
+        with db_conn(VOLUME_DB_PATH) as conn:
+            row = conn.execute("""
+                SELECT COALESCE(SUM(buys), 0), COALESCE(SUM(sells), 0),
+                       COALESCE(SUM(buy_volume_tao), 0), COALESCE(SUM(sell_volume_tao), 0)
+                FROM swap_volume WHERE netuid = ? AND timestamp >= ?
+            """, (netuid, cutoff)).fetchone()
         if row:
             return {"buys_24h": row[0], "sells_24h": row[1],
                     "buy_volume_24h": row[2], "sell_volume_24h": row[3]}

@@ -15,7 +15,7 @@ from internal.chain_price.config import (
     RETENTION_FULL_DAYS,
     ROW_CAP,
 )
-from internal.store.db import db_conn, ensure_db_dir
+from internal.store.db import db_conn, ensure_db_dir, write_conn
 
 logger = logging.getLogger(__name__)
 
@@ -224,7 +224,7 @@ def insert_block_row(
     n_subnets: int,
     path: Optional[str] = None,
 ) -> None:
-    with db_conn(path or CHAIN_PRICE_DB_PATH) as conn:
+    with write_conn(path or CHAIN_PRICE_DB_PATH) as conn:
         conn.execute(
             """
             INSERT OR IGNORE INTO chain_blocks
@@ -233,14 +233,13 @@ def insert_block_row(
             """,
             (provider, block, block_hash, ts_ms, bucket_ts, kind, n_subnets, _utc_now_iso()),
         )
-        conn.commit()
 
 
 def insert_sample_rows(rows: Iterable[Dict[str, Any]], path: Optional[str] = None) -> int:
     payload = list(rows)
     if not payload:
         return 0
-    with db_conn(path or CHAIN_PRICE_DB_PATH) as conn:
+    with write_conn(path or CHAIN_PRICE_DB_PATH) as conn:
         before = conn.total_changes
         conn.executemany(
             """
@@ -269,7 +268,6 @@ def insert_sample_rows(rows: Iterable[Dict[str, Any]], path: Optional[str] = Non
                 for r in payload
             ],
         )
-        conn.commit()
         return conn.total_changes - before
 
 
