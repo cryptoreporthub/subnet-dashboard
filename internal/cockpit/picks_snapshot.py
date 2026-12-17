@@ -176,6 +176,7 @@ def build_picks_snapshot() -> Dict[str, Any]:
     ):
         out = dict(cached)
         out["emitted_at"] = _emitted_at_z()
+        out["day"] = _load_day_snapshot()
         return out
 
     emitted_at = _emitted_at_z()
