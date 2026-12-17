@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Compare a pytest JUnit report to tests/known_failures.txt.
 
-Prints NEW FAILURES, FIXED, and STILL FAILING. Writes the same text to
-$GITHUB_STEP_SUMMARY when that env var is set.
+Prints plain-words blocking reasons first, then NEW FAILURES / FIXED / ABSENT /
+STILL FAILING. Writes the same text to $GITHUB_STEP_SUMMARY when set.
 
-Exit 2 if the JUnit file is missing, empty, unreadable, or has no testcases.
-Exit 1 if any failing test is not on the known list (after --rerun overlay).
-Exit 0 otherwise. FIXED tests never fail the job.
+Exit 2 if the JUnit file is missing, empty, unreadable, incomplete vs expected
+collection count, or has no testcases.
+Exit 1 if any failing test is not on the known list, or the PR added IDs to the list.
+Exit 0 otherwise. FIXED and ABSENT listed tests never fail the job.
 """
 
 from __future__ import annotations
@@ -32,18 +33,32 @@ def _outcome(case: ET.Element) -> str:
     return "pass"
 
 
-def load_outcomes(path: Path) -> dict[str, str]:
+def _parse_junit_root(path: Path) -> ET.Element:
     if not path.is_file():
         raise FileNotFoundError(f"missing JUnit file: {path}")
     if path.stat().st_size == 0:
         raise ValueError(f"empty JUnit file: {path}")
     try:
-        root = ET.parse(path).getroot()
+        return ET.parse(path).getroot()
     except ET.ParseError as exc:
         raise ValueError(f"cannot read {path}: {exc}") from exc
+
+
+def count_testcases(root: ET.Element) -> int:
+    return sum(1 for _ in root.iter("testcase"))
+
+
+def load_outcomes(path: Path) -> dict[str, str]:
+    root = _parse_junit_root(path)
     outcomes: dict[str, str] = {}
     for case in root.iter("testcase"):
-        outcomes[_case_id(case)] = _outcome(case)
+        tid = _case_id(case)
+        state = _outcome(case)
+        prev = outcomes.get(tid)
+        if prev == "fail" or state == "fail":
+            outcomes[tid] = "fail"
+        elif prev is None:
+            outcomes[tid] = state
     if not outcomes:
         raise ValueError(f"no <testcase> in {path}")
     return outcomes
@@ -58,6 +73,28 @@ def load_known(path: Path) -> set[str]:
         if text and not text.startswith("#"):
             ids.add(text)
     return ids
+
+
+def read_expected_count(path: Path) -> int:
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        raise ValueError(f"empty expected count file: {path}")
+    try:
+        value = int(text)
+    except ValueError as exc:
+        raise ValueError(f"invalid expected count in {path}: {text!r}") from exc
+    if value < 1:
+        raise ValueError(f"expected count must be positive, got {value}")
+    return value
+
+
+def assert_report_complete(root: ET.Element, expected: int) -> None:
+    actual = count_testcases(root)
+    if actual != expected:
+        raise ValueError(
+            f"incomplete JUnit report: {actual} testcase(s) in report, "
+            f"pytest collected {expected}"
+        )
 
 
 def junit_id_to_nodeid(tid: str) -> str:
@@ -78,16 +115,30 @@ def junit_id_to_nodeid(tid: str) -> str:
     return "::".join([rel, *class_parts, name])
 
 
-def classify(outcomes: dict[str, str], known: set[str]) -> tuple[list[str], list[str], list[str]]:
+def classify(
+    outcomes: dict[str, str], known: set[str]
+) -> tuple[list[str], list[str], list[str], list[str]]:
     failed = {tid for tid, state in outcomes.items() if state == "fail"}
     passed = {tid for tid, state in outcomes.items() if state == "pass"}
     new_failures = sorted(failed - known)
     still_failing = sorted(failed & known)
     fixed = sorted(tid for tid in known if tid in passed)
-    return new_failures, fixed, still_failing
+    absent = sorted(tid for tid in known if tid not in outcomes)
+    return new_failures, fixed, still_failing, absent
 
 
-def format_report(new_failures: list[str], fixed: list[str], still_failing: list[str]) -> str:
+def list_additions(pr_known: Path, base_known: Path) -> list[str]:
+    pr_ids = load_known(pr_known)
+    base_ids = load_known(base_known)
+    return sorted(pr_ids - base_ids)
+
+
+def format_report(
+    new_failures: list[str],
+    fixed: list[str],
+    still_failing: list[str],
+    absent: list[str],
+) -> str:
     lines = [
         f"NEW FAILURES ({len(new_failures)})",
         *new_failures,
@@ -97,20 +148,127 @@ def format_report(new_failures: list[str], fixed: list[str], still_failing: list
     ]
     if fixed:
         lines.append(
-            "Remove each FIXED id from tests/known_failures.txt. "
+            "Remove each FIXED id from tests/known_failures.txt when ready. "
             "A fixed test does not fail this job."
+        )
+    lines.extend(
+        [
+            "",
+            f"ABSENT FROM REPORT ({len(absent)})",
+            *absent,
+        ]
+    )
+    if absent:
+        lines.append(
+            "Listed tests missing from the JUnit report are warnings only; "
+            "remove stale ids when confirmed."
         )
     lines.extend(["", f"STILL FAILING ({len(still_failing)})", *still_failing])
     return "\n".join(lines).rstrip() + "\n"
 
 
-def overlay(base: dict[str, str], rerun: dict[str, str]) -> dict[str, str]:
-    merged = dict(base)
-    for tid, state in rerun.items():
-        if state == "skip" and base.get(tid) == "fail":
-            continue
-        merged[tid] = state
-    return merged
+def _github_escape(value: str) -> str:
+    return (
+        value.replace("%", "%25")
+        .replace("\r", "%0D")
+        .replace("\n", "%0A")
+        .replace(":", "%3A")
+        .replace(",", "%2C")
+    )
+
+
+def emit_workflow_commands(kind: str, title: str, message: str) -> None:
+    safe_title = _github_escape(title)
+    safe_message = _github_escape(message)
+    print(f"::{kind} title={safe_title}::{safe_message}", file=sys.stderr)
+
+
+def plain_words_header(
+    *,
+    new_failures: list[str],
+    list_additions: list[str],
+    report_error: str | None,
+) -> str:
+    if report_error:
+        return (
+            "## full-suite failed: the full suite did not produce a complete report\n\n"
+            f"{report_error}\n"
+        )
+    if list_additions:
+        lines = [
+            "## full-suite failed: tests/known_failures.txt gained ids versus base",
+            "",
+            f"{len(list_additions)} id(s) were added on this branch (not allowed):",
+            *list_additions,
+            "",
+        ]
+        return "\n".join(lines)
+    if new_failures:
+        n = len(new_failures)
+        noun = "test" if n == 1 else "tests"
+        lines = [
+            f"## full-suite failed: {n} new failing {noun} blocked this check",
+            "",
+            "Each listed test failed and is not on the base known-failures list:",
+            *new_failures,
+            "",
+            "There is no automatic rerun; fix the test or refresh the baseline on main in a separate change.",
+            "",
+        ]
+        return "\n".join(lines)
+    return ""
+
+
+def announce_blockers(
+    *,
+    new_failures: list[str],
+    list_additions: list[str],
+    report_error: str | None,
+) -> None:
+    if report_error:
+        emit_workflow_commands(
+            "error",
+            "full-suite blocked",
+            f"The full suite did not produce a complete report: {report_error}",
+        )
+        return
+    if list_additions:
+        emit_workflow_commands(
+            "error",
+            "full-suite blocked",
+            "tests/known_failures.txt must not grow on a PR: "
+            + ", ".join(list_additions[:10])
+            + (f" (+{len(list_additions) - 10} more)" if len(list_additions) > 10 else ""),
+        )
+        return
+    for tid in new_failures[:10]:
+        node = junit_id_to_nodeid(tid)
+        emit_workflow_commands(
+            "error",
+            "full-suite blocked",
+            f"New failing test: {node} (not on base known_failures.txt)",
+        )
+    if len(new_failures) > 10:
+        emit_workflow_commands(
+            "error",
+            "full-suite blocked",
+            f"{len(new_failures) - 10} more new failing tests; see job summary for the full list.",
+        )
+
+
+def warn_fixed_and_absent(fixed: list[str], absent: list[str]) -> None:
+    for tid in fixed:
+        emit_workflow_commands(
+            "warning",
+            "full-suite fixed known failure",
+            f"Known failure now passes: {junit_id_to_nodeid(tid)} — consider removing from tests/known_failures.txt",
+        )
+    for tid in absent:
+        emit_workflow_commands(
+            "warning",
+            "full-suite absent known failure",
+            f"Listed known failure missing from JUnit report: {junit_id_to_nodeid(tid)}",
+        )
 
 
 def _write_summary(text: str) -> None:
@@ -124,34 +282,83 @@ def _write_summary(text: str) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--junit", default="pytest.xml")
-    parser.add_argument("--known", default="tests/known_failures.txt")
-    parser.add_argument("--rerun", default="")
-    parser.add_argument("--write-new-nodeids", default="")
-    parser.add_argument("--no-fail-on-new", action="store_true")
+    parser.add_argument(
+        "--known",
+        default="tests/known_failures.txt",
+        help="Known-failure ids for comparison (use base commit file on PRs).",
+    )
+    parser.add_argument(
+        "--pr-known",
+        default="",
+        help="PR tests/known_failures.txt path; compared to --base-known when set.",
+    )
+    parser.add_argument(
+        "--base-known",
+        default="",
+        help="Base branch tests/known_failures.txt; fail if --pr-known adds ids.",
+    )
+    parser.add_argument(
+        "--expected-count",
+        type=int,
+        default=0,
+        help="Number of tests pytest collected (must match JUnit testcase count).",
+    )
+    parser.add_argument(
+        "--expected-count-file",
+        default="",
+        help="File containing the collected test count from pytest --collect-only.",
+    )
     parser.add_argument("--quiet", action="store_true")
     args = parser.parse_args(argv)
+
+    report_error: str | None = None
     try:
-        outcomes = load_outcomes(Path(args.junit))
+        junit_path = Path(args.junit)
+        root = _parse_junit_root(junit_path)
+        expected = args.expected_count
+        if args.expected_count_file:
+            expected = read_expected_count(Path(args.expected_count_file))
+        if expected:
+            assert_report_complete(root, expected)
+        outcomes = load_outcomes(junit_path)
         known = load_known(Path(args.known))
     except (OSError, ValueError) as exc:
+        report_error = str(exc)
         print(f"compare_known_failures FAILED: {exc}", file=sys.stderr)
+        header = plain_words_header(new_failures=[], list_additions=[], report_error=report_error)
+        if header and not args.quiet:
+            _write_summary(header)
+            announce_blockers(new_failures=[], list_additions=[], report_error=report_error)
         return 2
-    if args.rerun:
+
+    added_ids: list[str] = []
+    if args.pr_known and args.base_known:
         try:
-            outcomes = overlay(outcomes, load_outcomes(Path(args.rerun)))
-        except (OSError, ValueError) as exc:
-            print(f"compare_known_failures: rerun XML ignored ({exc})", file=sys.stderr)
-    new_failures, fixed, still_failing = classify(outcomes, known)
-    if args.write_new_nodeids:
-        Path(args.write_new_nodeids).write_text(
-            "".join(junit_id_to_nodeid(tid) + "\n" for tid in new_failures),
-            encoding="utf-8",
-        )
-    text = format_report(new_failures, fixed, still_failing)
+            added_ids = list_additions(Path(args.pr_known), Path(args.base_known))
+        except OSError as exc:
+            print(f"compare_known_failures FAILED: {exc}", file=sys.stderr)
+            return 2
+
+    new_failures, fixed, still_failing, absent = classify(outcomes, known)
+    header = plain_words_header(
+        new_failures=new_failures,
+        list_additions=added_ids,
+        report_error=None,
+    )
+    body = format_report(new_failures, fixed, still_failing, absent)
+    combined = (header + "\n" + body) if header else body
     if not args.quiet:
-        sys.stdout.write(text)
-        _write_summary(text)
-    if new_failures and not args.no_fail_on_new:
+        sys.stdout.write(combined)
+        _write_summary(combined)
+        warn_fixed_and_absent(fixed, absent)
+    block = bool(new_failures) or bool(added_ids)
+    if block and not args.quiet:
+        announce_blockers(
+            new_failures=new_failures,
+            list_additions=added_ids,
+            report_error=None,
+        )
+    if added_ids or new_failures:
         return 1
     return 0
 

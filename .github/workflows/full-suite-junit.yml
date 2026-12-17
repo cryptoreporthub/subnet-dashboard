@@ -1,8 +1,8 @@
 # Full-repo pytest run plus a known-failure gate. It is NOT a required check
 # and never gates a merge or deploy: the required gate stays "smoke" in
 # ci-smoke.yml. This job uploads the "pytest-junit" artifact for reviewers
-# and fails only when a test that is not on tests/known_failures.txt still
-# fails after one rerun. Fixed listed tests do not fail the job.
+# and fails when a test that is not on the base known-failures list fails.
+# There is no automatic rerun. Fixed or absent listed tests warn only.
 name: Full Suite JUnit
 
 on:
@@ -36,6 +36,28 @@ jobs:
         run: |
           pip install -r requirements.txt
           pip install pytest httpx
+      - name: Record collected test count
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          proc = subprocess.run(
+              [sys.executable, "-m", "pytest", "tests", "--collect-only", "-q"],
+              capture_output=True,
+              text=True,
+          )
+          blob = proc.stdout + proc.stderr
+          match = re.search(r"(\d+)\s+tests?\s+collected", blob)
+          if not match:
+              sys.stderr.write("Could not parse pytest collection count\n")
+              sys.stderr.write(blob[-4000:])
+              sys.exit(1)
+          Path("pytest-collected.count").write_text(match.group(1) + "\n", encoding="utf-8")
+          PY
       - name: Run full suite
         continue-on-error: true
         env:
@@ -52,25 +74,20 @@ jobs:
       - name: Gate against known failures
         if: always()
         env:
-          DISABLE_BACKGROUND_SCANS: "1"
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+          KNOWN_FILE="tests/known_failures.txt"
+          GATE_EXTRA=()
+          if [ -n "${BASE_SHA:-}" ]; then
+            if git cat-file -e "${BASE_SHA}:tests/known_failures.txt" 2>/dev/null; then
+              git show "${BASE_SHA}:tests/known_failures.txt" > /tmp/base_known_failures.txt
+              KNOWN_FILE="/tmp/base_known_failures.txt"
+              GATE_EXTRA+=(--pr-known tests/known_failures.txt --base-known /tmp/base_known_failures.txt)
+            fi
+          fi
           python scripts/compare_known_failures.py \
             --junit pytest.xml \
-            --known tests/known_failures.txt \
-            --write-new-nodeids new_nodeids.txt \
-            --no-fail-on-new \
-            --quiet
-          if [ -s new_nodeids.txt ]; then
-            mapfile -t new_ids < new_nodeids.txt
-            python -m pytest -q -p no:cacheprovider --junitxml=pytest-rerun.xml \
-              "${new_ids[@]}" || true
-            python scripts/compare_known_failures.py \
-              --junit pytest.xml \
-              --known tests/known_failures.txt \
-              --rerun pytest-rerun.xml
-          else
-            python scripts/compare_known_failures.py \
-              --junit pytest.xml \
-              --known tests/known_failures.txt
-          fi
+            --known "${KNOWN_FILE}" \
+            --expected-count-file pytest-collected.count \
+            "${GATE_EXTRA[@]}"

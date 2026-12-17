@@ -44,6 +44,11 @@ def _known(path: Path, ids: list[str]) -> Path:
     return path
 
 
+def _count(path: Path, n: int) -> Path:
+    path.write_text(f"{n}\n", encoding="utf-8")
+    return path
+
+
 def _run(tmp_path: Path, args: list[str], env_extra: dict[str, str] | None = None):
     env = dict(**{k: v for k, v in os.environ.items()})
     summary = tmp_path / "summary.md"
@@ -64,7 +69,11 @@ def _run(tmp_path: Path, args: list[str], env_extra: dict[str, str] | None = Non
 def test_error_child_is_a_new_failure(tmp_path):
     junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_new", "error")])
     known = _known(tmp_path / "known.txt", [])
-    proc, _summary = _run(tmp_path, ["--junit", str(junit), "--known", str(known)])
+    _count(tmp_path / "collected.count", 1)
+    proc, _summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
     assert proc.returncode == 1
     assert "NEW FAILURES (1)" in proc.stdout
     assert "tests.test_a::test_new" in proc.stdout
@@ -73,69 +82,82 @@ def test_error_child_is_a_new_failure(tmp_path):
 def test_new_failure_fails(tmp_path):
     junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_new", "fail")])
     known = _known(tmp_path / "known.txt", ["tests.test_b::test_old"])
-    proc, summary = _run(tmp_path, ["--junit", str(junit), "--known", str(known)])
+    _count(tmp_path / "collected.count", 1)
+    proc, summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
     assert proc.returncode == 1
     assert "tests.test_a::test_new" in proc.stdout
-    assert "NEW FAILURES" in proc.stdout
+    assert "full-suite failed" in summary
     assert "tests.test_a::test_new" in summary
+    assert "full-suite blocked" in proc.stderr
 
 
 def test_listed_failure_passes_the_job(tmp_path):
     junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_old", "fail")])
     known = _known(tmp_path / "known.txt", ["tests.test_a::test_old"])
-    proc, summary = _run(tmp_path, ["--junit", str(junit), "--known", str(known)])
-    assert proc.returncode == 0
-    assert "tests.test_a::test_old" in proc.stdout
-    assert "STILL FAILING" in proc.stdout
-    assert "NEW FAILURES (0)" in proc.stdout
-    assert "tests.test_a::test_old" in summary
-
-
-def test_fixed_test_passes_with_remove_note(tmp_path):
-    junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_old", "pass")])
-    known = _known(tmp_path / "known.txt", ["tests.test_a::test_old"])
-    proc, summary = _run(tmp_path, ["--junit", str(junit), "--known", str(known)])
-    assert proc.returncode == 0
-    assert "tests.test_a::test_old" in proc.stdout
-    assert "FIXED" in proc.stdout
-    assert "remove" in proc.stdout.lower()
-    assert "tests/known_failures.txt" in proc.stdout
-    assert "remove" in summary.lower()
-
-
-def test_flaky_test_that_passes_on_rerun_passes(tmp_path):
-    junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_flake", "fail")])
-    rerun = _xml(tmp_path / "pytest-rerun.xml", [("tests.test_a", "test_flake", "pass")])
-    known = _known(tmp_path / "known.txt", [])
-    proc, _summary = _run(
+    _count(tmp_path / "collected.count", 1)
+    proc, summary = _run(
         tmp_path,
-        ["--junit", str(junit), "--known", str(known), "--rerun", str(rerun)],
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
     )
     assert proc.returncode == 0
+    assert "STILL FAILING" in proc.stdout
     assert "NEW FAILURES (0)" in proc.stdout
+    assert "full-suite failed" not in summary
+
+
+def test_fixed_test_warns_but_passes(tmp_path):
+    junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_old", "pass")])
+    known = _known(tmp_path / "known.txt", ["tests.test_a::test_old"])
+    _count(tmp_path / "collected.count", 1)
+    proc, summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
+    assert proc.returncode == 0
+    assert "FIXED" in proc.stdout
+    assert "warning" in proc.stderr.lower()
+    assert "FIXED" in summary
+
+
+def test_absent_listed_id_warns_but_passes(tmp_path):
+    junit = _xml(tmp_path / "pytest.xml", [("tests.test_x", "test_other", "pass")])
+    known = _known(tmp_path / "known.txt", ["tests.test_a::test_missing"])
+    _count(tmp_path / "collected.count", 1)
+    proc, summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
+    assert proc.returncode == 0
+    assert "ABSENT FROM REPORT" in proc.stdout
+    assert "tests.test_a::test_missing" in proc.stdout
+    assert "warning" in proc.stderr.lower()
 
 
 def test_missing_pytest_xml_fails_loudly(tmp_path):
     known = _known(tmp_path / "known.txt", [])
-    proc, _summary = _run(
+    _count(tmp_path / "collected.count", 1)
+    proc, summary = _run(
         tmp_path,
-        ["--junit", str(tmp_path / "pytest.xml"), "--known", str(known)],
+        ["--junit", str(tmp_path / "pytest.xml"), "--known", str(known), "--expected-count-file", "collected.count"],
     )
     assert proc.returncode == 2
-    assert proc.returncode != 0
-    err = proc.stdout + proc.stderr
-    assert "pytest.xml" in err
-    assert "NEW FAILURES (0)" not in proc.stdout
+    assert "did not produce a complete report" in summary
+    assert "full-suite blocked" in proc.stderr
 
 
 def test_empty_pytest_xml_fails_loudly(tmp_path):
     junit = tmp_path / "pytest.xml"
     junit.write_text("", encoding="utf-8")
     known = _known(tmp_path / "known.txt", [])
-    proc, _summary = _run(tmp_path, ["--junit", str(junit), "--known", str(known)])
+    _count(tmp_path / "collected.count", 1)
+    proc, _summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
     assert proc.returncode == 2
-    err = proc.stdout + proc.stderr
-    assert "empty" in err.lower() or "cannot read" in err.lower() or "no <testcase>" in err.lower()
 
 
 def test_zero_testcases_fails_loudly(tmp_path):
@@ -145,96 +167,122 @@ def test_zero_testcases_fails_loudly(tmp_path):
         encoding="utf-8",
     )
     known = _known(tmp_path / "known.txt", [])
-    proc, _summary = _run(tmp_path, ["--junit", str(junit), "--known", str(known)])
+    _count(tmp_path / "collected.count", 5)
+    proc, _summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
     assert proc.returncode == 2
-    err = proc.stdout + proc.stderr
-    assert "no <testcase>" in err.lower() or "0 test" in err.lower()
 
 
-def test_rerun_still_failing_fails(tmp_path):
-    junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_new", "fail")])
-    rerun = _xml(tmp_path / "pytest-rerun.xml", [("tests.test_a", "test_new", "fail")])
-    known = _known(tmp_path / "known.txt", [])
-    proc, _summary = _run(
-        tmp_path,
-        ["--junit", str(junit), "--known", str(known), "--rerun", str(rerun)],
-    )
-    assert proc.returncode == 1
-    assert "tests.test_a::test_new" in proc.stdout
-    assert "NEW FAILURES (1)" in proc.stdout
-
-
-def test_rerun_skip_does_not_clear_new_failure(tmp_path):
-    junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_new", "fail")])
-    rerun = _xml(tmp_path / "pytest-rerun.xml", [("tests.test_a", "test_new", "skip")])
-    known = _known(tmp_path / "known.txt", [])
-    proc, _summary = _run(
-        tmp_path,
-        ["--junit", str(junit), "--known", str(known), "--rerun", str(rerun)],
-    )
-    assert proc.returncode == 1
-    assert "NEW FAILURES (1)" in proc.stdout
-
-
-def test_missing_rerun_xml_keeps_new_failure(tmp_path):
-    junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_new", "fail")])
-    known = _known(tmp_path / "known.txt", [])
-    proc, _summary = _run(
-        tmp_path,
-        [
-            "--junit",
-            str(junit),
-            "--known",
-            str(known),
-            "--rerun",
-            str(tmp_path / "pytest-rerun.xml"),
-        ],
-    )
-    assert proc.returncode == 1
-    assert "NEW FAILURES (1)" in proc.stdout
-    assert "rerun XML ignored" in proc.stderr
-
-
-def test_class_nodeid_for_rerun_list(tmp_path):
+def test_partial_report_fails_completeness(tmp_path):
     junit = _xml(
         tmp_path / "pytest.xml",
-        [("tests.test_a.TestFoo", "test_bar", "fail")],
+        [("tests.test_a", "test_one", "pass"), ("tests.test_a", "test_two", "pass")],
     )
     known = _known(tmp_path / "known.txt", [])
-    out = tmp_path / "new_nodeids.txt"
+    _count(tmp_path / "collected.count", 5)
+    proc, summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
+    assert proc.returncode == 2
+    assert "incomplete JUnit report" in (proc.stderr + summary)
+
+
+def test_duplicate_id_fail_then_pass_counts_as_fail(tmp_path):
+    cases = [
+        ("tests.test_a", "test_dup", "fail"),
+        ("tests.test_a", "test_dup", "pass"),
+        ("tests.test_a", "test_other", "pass"),
+    ]
+    junit = _xml(tmp_path / "pytest.xml", cases)
+    known = _known(tmp_path / "known.txt", [])
+    _count(tmp_path / "collected.count", 3)
     proc, _summary = _run(
+        tmp_path,
+        ["--junit", str(junit), "--known", str(known), "--expected-count-file", "collected.count"],
+    )
+    assert proc.returncode == 1
+    assert "tests.test_a::test_dup" in proc.stdout
+
+
+def test_pr_adding_known_ids_fails(tmp_path):
+    junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_ok", "pass")])
+    base = _known(tmp_path / "base_known.txt", ["tests.test_a::test_old"])
+    pr = _known(tmp_path / "pr_known.txt", ["tests.test_a::test_old", "tests.test_z::test_extra"])
+    _count(tmp_path / "collected.count", 1)
+    proc, summary = _run(
         tmp_path,
         [
             "--junit",
             str(junit),
             "--known",
-            str(known),
-            "--write-new-nodeids",
-            str(out),
-            "--no-fail-on-new",
-            "--quiet",
+            str(base),
+            "--pr-known",
+            str(pr),
+            "--base-known",
+            str(base),
+            "--expected-count-file",
+            "collected.count",
         ],
     )
-    assert proc.returncode == 0
-    assert out.read_text(encoding="utf-8").strip() == "tests/test_a.py::TestFoo::test_bar"
+    assert proc.returncode == 1
+    assert "tests.test_z::test_extra" in proc.stdout
+    assert "gained ids" in summary
 
 
-def test_write_new_nodeids_does_not_fail_when_no_fail_on_new(tmp_path):
+def test_gate_uses_base_known_not_pr_tamper(tmp_path):
+    """Classify against base list even if PR known file would forgive a failure."""
     junit = _xml(tmp_path / "pytest.xml", [("tests.test_a", "test_new", "fail")])
-    known = _known(tmp_path / "known.txt", [])
-    out = tmp_path / "new_nodeids.txt"
+    base = _known(tmp_path / "base_known.txt", [])
+    pr = _known(tmp_path / "pr_known.txt", ["tests.test_a::test_new"])
+    _count(tmp_path / "collected.count", 1)
     proc, _summary = _run(
         tmp_path,
         [
             "--junit",
             str(junit),
             "--known",
-            str(known),
-            "--write-new-nodeids",
-            str(out),
-            "--no-fail-on-new",
-            "--quiet",
+            str(base),
+            "--pr-known",
+            str(pr),
+            "--base-known",
+            str(base),
+            "--expected-count-file",
+            "collected.count",
         ],
     )
-    assert proc.returncode == 0
-    assert out.read_text(encoding="utf-8").strip() == "tests/test_a.py::test_new"
+    assert proc.returncode == 1
+    assert "NEW FAILURES (1)" in proc.stdout
+
+
+def _junit_id_to_nodeid(tid: str) -> str:
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("compare_known_failures", SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.junit_id_to_nodeid(tid)
+
+
+def test_class_nodeid_for_single_segment_module():
+    assert _junit_id_to_nodeid("tests.test_a::test_bar") == "tests/test_a.py::test_bar"
+
+
+def test_class_nodeid_for_test_class():
+    assert (
+        _junit_id_to_nodeid("tests.test_a.TestFoo::test_bar")
+        == "tests/test_a.py::TestFoo::test_bar"
+    )
+
+
+def test_class_nodeid_empty_classname_passthrough():
+    assert _junit_id_to_nodeid("collection_error") == "collection_error"
+
+
+def test_repo_known_failures_count_matches_bcea3084_baseline():
+    path = REPO / "tests" / "known_failures.txt"
+    lines = [ln.strip() for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    assert len(lines) == 109
