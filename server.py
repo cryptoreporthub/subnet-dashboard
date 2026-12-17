@@ -1723,6 +1723,7 @@ def _minimal_index_context(request: Request) -> Dict[str, Any]:
 
 def _build_index_context(request: Request) -> Dict[str, Any]:
     subnets, source = _display_subnets()
+    publish_subnets, publish_source = _get_subnets_with_source()
     market_context = {"tao_change_24h": _market_mood_proxy(subnets)}
 
     # --- Agent A slice 12a: learning/council/freshness dashboard context ---
@@ -1734,7 +1735,11 @@ def _build_index_context(request: Request) -> Dict[str, Any]:
         )
 
         learning_ctx = build_learning_dashboard_context(
-            subnets, market_context, feed_source=source
+            subnets,
+            market_context,
+            feed_source=source,
+            hour_pick_subnets=publish_subnets,
+            hour_pick_feed_source=publish_source,
         )
     except Exception as exc:
         logger.warning("slice 12a learning dashboard context failed: %s", exc)

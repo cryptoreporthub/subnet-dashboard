@@ -92,13 +92,58 @@ def test_pick_explain_not_not_found(degraded_publish_live_display):
 
 def test_index_context_keeps_display_subnets(degraded_publish_live_display, monkeypatch):
     monkeypatch.setattr(
-        "internal.learning.dashboard_context.build_learning_dashboard_context",
-        lambda *a, **k: {},
+        "internal.learning.dashboard_context.default_learning_dashboard_context",
+        lambda: {"hour_picks": [], "day_picks": [], "daily_pick": {}},
     )
     monkeypatch.setattr(
-        "internal.learning.dashboard_context.default_learning_dashboard_context",
+        "internal.learning.dashboard_context._mindmap_summary",
         lambda: {},
+    )
+    monkeypatch.setattr(
+        "internal.learning.dashboard_context._learning_stats",
+        lambda: {},
+    )
+    monkeypatch.setattr(
+        "internal.learning.dashboard_context._learning_metrics",
+        lambda: {},
+    )
+    monkeypatch.setattr(
+        "internal.learning.dashboard_context._predictions_panel",
+        lambda: {},
+    )
+    monkeypatch.setattr(
+        "internal.learning.dashboard_context._rotation_panel",
+        lambda _s: {"patterns": []},
     )
     ctx = _build_index_context(None)  # type: ignore[arg-type]
     netuids = [s.get("netuid") for s in ctx.get("subnets") or []]
     assert 7 in netuids
+
+
+def test_homepage_hour_picks_empty_when_publish_feed_none(degraded_publish_live_display, monkeypatch):
+    import server as srv
+
+    monkeypatch.setattr(srv, "_PICKS_ENGINE", True)
+    recorded = []
+    monkeypatch.setattr(
+        srv,
+        "_record_pick_in_learning_loop",
+        lambda *a, **k: recorded.append(1),
+    )
+    from internal.learning.dashboard_context import build_learning_dashboard_context
+
+    display, dsrc = srv._display_subnets()
+    publish, psrc = srv._get_subnets_with_source()
+    assert publish == []
+    assert psrc == "none"
+    assert display
+    mc = {"tao_change_24h": srv._market_mood_proxy(display)}
+    ctx = build_learning_dashboard_context(
+        display,
+        mc,
+        feed_source=dsrc,
+        hour_pick_subnets=publish,
+        hour_pick_feed_source=psrc,
+    )
+    assert ctx.get("hour_picks") == []
+    assert recorded == []
