@@ -106,7 +106,7 @@ def test_missing_feed_meta_source_is_none(monkeypatch):
     monkeypatch.setattr(universe, "get_snapshot", lambda: _snapshot("ok", False))
     monkeypatch.setattr(feed, "subnet_feed_meta", lambda _rows: {})
     rows, source = get_council_subnet_feed(timeout=0)
-    assert len(rows) == 3
+    assert [r["netuid"] for r in rows] == [3, 4, 5]
     assert source == "none"
     assert source not in LIVE_SOURCES
 
