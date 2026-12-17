@@ -1,9 +1,8 @@
-# Full-repo pytest run that only records results. It is NOT a required check
+# Full-repo pytest run plus a known-failure gate. It is NOT a required check
 # and never gates a merge or deploy: the required gate stays "smoke" in
-# ci-smoke.yml. This job exists so the review gate bot has a complete JUnit
-# report per commit to compare base against head ("pytest-junit" artifact).
-# The suite has known failures, so the test step may fail; the report is
-# uploaded regardless and the job result is not a signal.
+# ci-smoke.yml. This job uploads the "pytest-junit" artifact for reviewers
+# and fails only when a test that is not on tests/known_failures.txt still
+# fails after one rerun. Fixed listed tests do not fail the job.
 name: Full Suite JUnit
 
 on:
@@ -21,7 +20,7 @@ permissions:
 
 jobs:
   full-suite:
-    name: full-suite (report only)
+    name: full-suite
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -50,3 +49,28 @@ jobs:
           path: pytest.xml
           retention-days: 30
           if-no-files-found: error
+      - name: Gate against known failures
+        if: always()
+        env:
+          DISABLE_BACKGROUND_SCANS: "1"
+        run: |
+          set -euo pipefail
+          python scripts/compare_known_failures.py \
+            --junit pytest.xml \
+            --known tests/known_failures.txt \
+            --write-new-nodeids new_nodeids.txt \
+            --no-fail-on-new \
+            --quiet
+          if [ -s new_nodeids.txt ]; then
+            mapfile -t new_ids < new_nodeids.txt
+            python -m pytest -q -p no:cacheprovider --junitxml=pytest-rerun.xml \
+              "${new_ids[@]}" || true
+            python scripts/compare_known_failures.py \
+              --junit pytest.xml \
+              --known tests/known_failures.txt \
+              --rerun pytest-rerun.xml
+          else
+            python scripts/compare_known_failures.py \
+              --junit pytest.xml \
+              --known tests/known_failures.txt
+          fi
