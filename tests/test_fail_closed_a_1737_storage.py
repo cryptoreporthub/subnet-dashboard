@@ -156,3 +156,21 @@ def test_display_timeout_zero_falls_back_when_source_raises(monkeypatch):
     assert display and display[0]["netuid"] == 8
     pick_rows = load_pick_subnets()
     assert pick_rows and pick_rows[0]["netuid"] == 8
+
+
+def test_load_subnets_source_timeout_zero_inner_error_uses_registry(monkeypatch):
+    from internal.subnets import feed as feed_mod
+
+    monkeypatch.setattr(feed_mod, "load_subnets_snapshot_rows", lambda: [])
+
+    def _boom():
+        raise RuntimeError("live failed")
+
+    monkeypatch.setattr(feed_mod, "_load_subnets_inner", _boom)
+    monkeypatch.setattr(
+        feed_mod,
+        "_registry_fallback_rows",
+        lambda: [{"netuid": 8, "source": "registry"}],
+    )
+    rows = feed_mod.load_subnets_source(timeout=0)
+    assert rows and rows[0]["netuid"] == 8
