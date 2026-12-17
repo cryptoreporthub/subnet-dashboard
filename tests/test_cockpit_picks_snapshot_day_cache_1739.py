@@ -26,7 +26,11 @@ def picks_snapshot(monkeypatch):
 
     monkeypatch.setattr(ps, "_hour_inputs", lambda: _stable_hour_inputs())
     monkeypatch.setattr(ps, "_load_hour_picks", lambda inputs=None: [])
-    ps._SNAPSHOT_CACHE.update(at=0.0, payload=None, fingerprint=None)
+    monkeypatch.setattr(
+        ps,
+        "_SNAPSHOT_CACHE",
+        {"at": 0.0, "payload": None, "fingerprint": None},
+    )
     return ps
 
 
@@ -47,6 +51,7 @@ def test_probe_c_cockpit_stale_day_long_to_hold_within_ttl(
     assert str(second["day"]["action"]).upper() == "HOLD"
     assert second["day"]["published"] is False
     assert second["day"]["pick"] is None
+    assert second["hour"] is first["hour"]
 
 
 def test_picks_snapshot_utc_midnight_rollover_refreshes_day_block(
@@ -119,3 +124,4 @@ def test_picks_snapshot_utc_midnight_rollover_refreshes_day_block(
     assert out["day"]["date"] == today_str
     assert str(out["day"]["action"]).upper() == "HOLD"
     assert out["day"]["published"] is False
+    assert out["day"]["reason"] == "held"
