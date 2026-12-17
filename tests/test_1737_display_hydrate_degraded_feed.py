@@ -167,6 +167,23 @@ def test_stored_daily_long_hidden_when_publish_feed_none(
     assert body.get("pick") is None
 
 
+def test_get_or_create_keeps_disk_long_when_publish_feed_none(
+    degraded_publish_live_display, tmp_path, monkeypatch
+):
+    from datetime import datetime, timezone
+
+    from internal.council.daily_pick_engine import get_or_create_today_pick
+
+    morning = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    row = published_row()
+    row["build_started_at"] = morning
+    path = install_daily_picks(tmp_path, monkeypatch, [row])
+    before = path.read_bytes()
+    out = get_or_create_today_pick([], {}, feed_source="none")
+    assert str(out.get("action", "")).upper() == "LONG"
+    assert path.read_bytes() == before
+
+
 def test_stored_daily_long_served_when_publish_snapshot_ok(tmp_path, monkeypatch):
     from internal.council.daily_pick_engine import get_today_pick_readonly
 

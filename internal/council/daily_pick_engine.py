@@ -25,6 +25,7 @@ from internal.council.publish_gate import (
     is_live_feed,
     publish_blockers,
 )
+import internal.subnets.feed as subnet_feed
 from internal.subnets.tradable import is_tradable_subnet, subnet_netuid, subnet_volume, tradable_subnets
 
 logger = logging.getLogger(__name__)
@@ -245,9 +246,7 @@ def _hold_from_stale_boot_data(
 def _strict_publish_feed_unusable() -> bool:
     """True when the council publish feed cannot justify serving a stored LONG now."""
     try:
-        from internal.subnets.feed import get_council_subnet_feed
-
-        rows, source = get_council_subnet_feed()
+        rows, source = subnet_feed.get_council_subnet_feed()
     except Exception:
         return True
     if not is_live_feed(source):
@@ -259,8 +258,6 @@ def _published_pick_fails_gate(payload: Dict[str, Any]) -> bool:
     """True when a cached LONG would not pass today's publish or directional gates."""
     if str(payload.get("action", "")).upper() not in ("LONG", "BUY"):
         return False
-    if _strict_publish_feed_unusable():
-        return True
     return bool(_row_blockers(payload))
 
 
@@ -271,7 +268,9 @@ def _row_blockers(payload: Dict[str, Any]) -> List[str]:
 
 
 def _row_is_servable(row: Dict[str, Any]) -> bool:
-    """True when a stored LONG still passes today's publish gate."""
+    """True when a stored LONG still passes today's publish gate for serve paths."""
+    if str(row.get("action", "")).upper() in ("LONG", "BUY") and _strict_publish_feed_unusable():
+        return False
     return not _published_pick_fails_gate(row)
 
 

@@ -22,9 +22,15 @@ from tests.fail_closed_testutil import (
     install_daily_picks,
     published_row,
     stub_daily_engine,
+    stub_ok_council_publish_feed,
     today,
     valid_pick,
 )
+
+
+@pytest.fixture(autouse=True)
+def _ok_council_publish_feed(monkeypatch):
+    stub_ok_council_publish_feed(monkeypatch)
 
 LONGISH = ("LONG", "BUY")
 
@@ -454,6 +460,10 @@ def test_cockpit_snapshot_does_not_serve_expired_cached_long(hour_model, monkeyp
     from internal.cockpit import picks_snapshot
     from internal.council.hourly_pick import _PICK_CACHE, _PICK_CACHE_TTL
 
+    monkeypatch.setattr(
+        "internal.subnets.feed.get_council_subnet_feed",
+        lambda timeout=None: ([], "none"),
+    )
     monkeypatch.setitem(picks_snapshot._SNAPSHOT_CACHE, "payload", None)
     monkeypatch.setitem(picks_snapshot._SNAPSHOT_CACHE, "at", 0.0)
     monkeypatch.setattr(picks_snapshot, "_registry_subnets_for_hour", _good_rows)
