@@ -125,7 +125,7 @@ def _read_snapshot_rows() -> Tuple[List[Dict[str, Any]], bool]:
 
         snap = get_snapshot()
         if snap.status == "emergency_registry" or not snap.rows:
-            return [], (snap.status != "ok" or bool(snap.degraded))
+            return [], False
         return [dict(row) for row in snap.rows], snap.status != "ok" or bool(snap.degraded)
     except Exception as exc:
         logger.debug("universe snapshot unavailable: %s", exc)

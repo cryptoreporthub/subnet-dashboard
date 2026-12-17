@@ -2,9 +2,9 @@
 
 ## Combined fix round 7 (revised — board on e9e8b0db)
 
-In scope only: `feed.py` `_read_snapshot_rows` preserves degraded on empty/emergency_registry so fallback rows label `registry`; `generator.py` `_summarize_pick` sets JSON `action=HOLD` when `published=False`. Roadmap: cockpit 60s cache, Ditto timeout budget, snapshot feed-on-hit.
+**Shipped on branch after Joshua GO:** `generator.py` recap JSON `action=HOLD` when `published=False` (+ serve_paths tests). **`feed.py` registry-label one-liner reverted** — tracked in [#1737](https://github.com/cryptoreporthub/subnet-dashboard/issues/1737), not this PR.
 
-Pre-push: pstack self-review `cursor-grok-4.6-medium`; OCR CLI if available.
+Roadmap: cockpit 60s cache, Ditto timeout budget, snapshot feed-on-hit, leftover recap identity.
 
 ## Combined fix round 6 (board on 08b928d1)
 
