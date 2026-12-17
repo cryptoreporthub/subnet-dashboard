@@ -40,6 +40,13 @@ def test_probe_c_cockpit_stale_day_long_to_hold_within_ttl(
     """LONG on disk at first build; HOLD before TTL expires → second call serves HOLD."""
     ps = picks_snapshot
     monkeypatch.setattr(ps, "_SNAPSHOT_TTL", 60)
+    hour_builds: list[int] = []
+
+    def _hour_once(inputs=None):
+        hour_builds.append(1)
+        return []
+
+    monkeypatch.setattr(ps, "_load_hour_picks", _hour_once)
 
     install_daily_picks(tmp_path, monkeypatch, [published_row()])
     first = ps.build_picks_snapshot()
@@ -51,7 +58,8 @@ def test_probe_c_cockpit_stale_day_long_to_hold_within_ttl(
     assert str(second["day"]["action"]).upper() == "HOLD"
     assert second["day"]["published"] is False
     assert second["day"]["pick"] is None
-    assert second["hour"] is first["hour"]
+    assert hour_builds == [1]
+    assert second["hour"] == first["hour"]
 
 
 def test_picks_snapshot_utc_midnight_rollover_refreshes_day_block(
