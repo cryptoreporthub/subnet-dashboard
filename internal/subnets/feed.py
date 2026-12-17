@@ -23,7 +23,7 @@ def subnet_feed_meta(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         for r in rows
         if r.get("live") or str(r.get("source") or "").lower() == "blockmachine"
     )
-    if live_bm > 0:
+    if live_bm > len(rows) // 2:
         sources = ["blockmachine"]
         if any(
             isinstance(r.get("sources"), list) and "taostats" in r["sources"] for r in rows
@@ -285,30 +285,26 @@ def probe_feed_layers() -> Dict[str, Any]:
 
 
 def get_council_subnet_feed(timeout: float | None = None) -> Tuple[List[Dict[str, Any]], str]:
-    """Return enriched subnets + source label for pick and judge paths."""
+    """Publish-path feed: ok universe snapshot only. Display uses load_subnets_source."""
     try:
-        rows, degraded = _read_snapshot_rows()
-        if not rows:
-            rows = load_subnets_source(timeout=timeout)
-        if rows and degraded:
-            return rows, "registry"
-        if rows:
-            meta = subnet_feed_meta(rows)
-            return rows, str(meta.get("source") or "taomarketcap")
+        from internal.subnet_universe import get_snapshot
+
+        snap = get_snapshot()
+        if snap.status != "ok" or bool(snap.degraded) or not snap.rows:
+            return [], "none"
+        rows = [dict(row) for row in snap.rows]
+        meta = subnet_feed_meta(rows)
+        return rows, str(meta.get("source") or "taomarketcap")
     except Exception as exc:
         logger.debug("council feed unavailable: %s", exc)
-
-    rows = _registry_fallback_rows()
-    if rows:
-        return rows, "registry"
-    return [], "none"
+        return [], "none"
 
 
 def load_subnets_for_display(timeout: float = 4.0) -> List[Dict[str, Any]]:
     """TMC/live enriched rows for pump desk + hydrate; registry fallback when feeds timeout."""
     from internal.subnet_names import enrich_subnet_rows
 
-    rows, _src = get_council_subnet_feed(timeout=timeout)
+    rows = load_subnets_source(timeout=timeout)
     if rows:
         return rows
     return enrich_subnet_rows(registry_subnet_rows())
@@ -316,8 +312,12 @@ def load_subnets_for_display(timeout: float = 4.0) -> List[Dict[str, Any]]:
 
 def load_pick_subnets() -> List[Dict[str, Any]]:
     """Subnet rows for daily pick / story paths (§29-7)."""
-    rows, _source = get_council_subnet_feed()
-    return rows
+    from internal.subnet_names import enrich_subnet_rows
+
+    rows = load_subnets_source()
+    if rows:
+        return rows
+    return enrich_subnet_rows(registry_subnet_rows())
 
 
 def warm_subnet_feed() -> None:

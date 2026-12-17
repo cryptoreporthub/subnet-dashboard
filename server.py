@@ -2765,10 +2765,11 @@ def _get_subnets_with_source(*, timeout: float | None = None):
         tradable = tradable_subnets(subnets)
         if tradable:
             return tradable, src
+        return [], str(src or "none")
     except Exception as exc:
         logger.warning("council subnet feed failed: %s", exc)
 
-    return tradable_subnets([dict(s) for s in _STATIC_SUBNETS]), "static-fallback"
+    return [], "none"
 
 
 def _get_subnets_hydrate():

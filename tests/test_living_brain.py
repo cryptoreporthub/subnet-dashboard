@@ -135,11 +135,28 @@ def test_feedback_nudges_with_trail(tmp_path, monkeypatch):
 
 
 def test_council_subnet_feed_returns_rows(monkeypatch):
+    from datetime import datetime, timezone
+
+    import internal.subnet_universe as universe
     from internal.subnets.feed import get_council_subnet_feed
 
+    row = {
+        "netuid": 1,
+        "name": "Alpha",
+        "price": 1.0,
+        "price_change_24h": 2.0,
+        "source": "taomarketcap",
+    }
     monkeypatch.setattr(
-        "internal.subnets.feed.load_subnets_source",
-        lambda timeout=None: [{"netuid": 1, "name": "Alpha", "price": 1.0, "price_change_24h": 2.0, "source": "taomarketcap"}],
+        universe,
+        "get_snapshot",
+        lambda: universe.UniverseSnapshot(
+            netuids=(1,),
+            rows=(row,),
+            resolved_at=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+            status="ok",
+            degraded=False,
+        ),
     )
     rows, source = get_council_subnet_feed()
     assert source == "taomarketcap"

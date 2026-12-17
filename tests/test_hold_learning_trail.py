@@ -64,6 +64,7 @@ def test_daily_engine_hold_calls_record(monkeypatch, tmp_path):
     out = daily_pick_engine.get_or_create_today_pick(
         [{"netuid": 9, "name": "Low", "price": 1.0}],
         {},
+        feed_source="taomarketcap",
     )
     assert out["action"] == "HOLD"
     assert called.get("horizon_type") == "day"
