@@ -408,3 +408,63 @@ def test_letter_does_not_present_today_long_without_feed_source(tmp_path):
     top = build_weekly_letter(daily_picks_path=str(path))["top_pick"]
     assert top["available"] is False
     assert top["summary"] is None
+
+
+# ---- 18: daily recap _summarize_pick and weighed shortlist use serve gates ---------
+
+def _unservable_registry_long(*, letter_date: str = "2026-07-14"):
+    return published_row(
+        _unapproved_pick(),
+        feed_source=LIVE_SOURCE,
+        date=letter_date,
+    )
+
+
+def test_daily_recap_summarize_pick_unservable_long_not_published():
+    from internal.letter.generator import _summarize_pick
+
+    summary = _summarize_pick(_unservable_registry_long())
+    assert summary["published"] is False
+
+
+def test_daily_recap_markdown_does_not_label_unservable_long_published(tmp_path, monkeypatch):
+    from internal.letter.generator import build_daily_letter
+
+    preds = tmp_path / "predictions.json"
+    preds.write_text(json.dumps({"predictions": [], "resolved": []}), encoding="utf-8")
+    import internal.learning.predictions_store as ps
+
+    monkeypatch.setattr(ps, "PREDICTIONS_PATH", str(preds))
+    monkeypatch.setattr(
+        "internal.council.scenario_memory.get_memory_snapshot",
+        lambda: {"scenarios": []},
+    )
+    alerts_path = tmp_path / "alerts.json"
+    alerts_path.write_text(json.dumps({"alerts": []}), encoding="utf-8")
+    monkeypatch.setattr("internal.letter.generator.ALERTS_PATH", str(alerts_path))
+
+    picks_path = tmp_path / "daily_picks.json"
+    picks_path.write_text(json.dumps([_unservable_registry_long()]), encoding="utf-8")
+    letter = build_daily_letter(date="2026-07-14", daily_picks_path=str(picks_path))
+    assert letter["picks"][0]["published"] is False
+    assert "hold/candidate" in letter["markdown"]
+
+
+def test_weighed_shortlist_reads_gated_today_pick_not_raw_store(tmp_path, monkeypatch):
+    install_daily_picks(tmp_path, monkeypatch, [_unservable_registry_long(letter_date=today())])
+    seen: list[dict] = []
+
+    def capture_shortlist(payload):
+        seen.append(dict(payload))
+        return [{"netuid": 1, "score": 0.5}]
+
+    monkeypatch.setattr(srv, "_daily_pick_weighed_shortlist", capture_shortlist)
+
+    client = TestClient(srv.app)
+    resp = client.get("/api/daily-pick/weighed")
+    assert resp.status_code == 200
+    assert resp.json().get("shortlist")
+    assert seen, "weighed builder must call shortlist with the gated payload"
+    gated = seen[0]
+    assert gated.get("pick") is None
+    assert str(gated.get("action", "")).upper() == "HOLD"

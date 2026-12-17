@@ -257,7 +257,11 @@ def _summarize_pick(row: Dict[str, Any]) -> Dict[str, Any]:
         "name": name,
         "action": action,
         "reason": row.get("reason"),
-        "published": _action_is_published(row.get("action")),
+        "published": (
+            isinstance(pick, dict)
+            and _action_is_published(row.get("action"))
+            and _row_is_servable(row)
+        ),
         "timestamp_utc": row.get("timestamp_utc"),
     }
 
@@ -372,8 +376,11 @@ def _render_daily_markdown(
         lines.append("- No council picks recorded for this day.")
     else:
         for p in picks:
-            pub = "published" if p.get("published") else "hold/candidate"
-            lines.append(f"- **{p.get('summary')}** ({p.get('action') or pub})")
+            if p.get("published"):
+                label = p.get("action") or "published"
+            else:
+                label = "hold/candidate"
+            lines.append(f"- **{p.get('summary')}** ({label})")
             if p.get("reason"):
                 lines.append(f"  - {p['reason']}")
     lines.append("")

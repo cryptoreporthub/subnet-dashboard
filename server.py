@@ -3342,10 +3342,10 @@ async def api_daily_pick_weighed():
     """Deferred hydrate read — shortlist only, scored on live-priced subnets."""
 
     def _build():
-        from internal.council.daily_pick_engine import _find_today, _load
+        from internal.council.daily_pick_engine import get_today_pick_readonly
 
-        existing = _find_today(_load())
-        if existing is None:
+        existing = get_today_pick_readonly()
+        if existing.get("pending"):
             return {"shortlist": []}
         return {"shortlist": _daily_pick_weighed_shortlist(existing)}
 

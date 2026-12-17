@@ -108,7 +108,10 @@ def test_daily_pick_weighed_endpoint_returns_shortlist(monkeypatch):
         {"netuid": 2, "name": "Beta", "conviction": 38, "role": "volume thin"},
     ]
 
-    monkeypatch.setattr("internal.council.daily_pick_engine._find_today", lambda _rows: stored)
+    monkeypatch.setattr(
+        "internal.council.daily_pick_engine.get_today_pick_readonly",
+        lambda: stored,
+    )
     monkeypatch.setattr(srv, "_daily_pick_weighed_shortlist", lambda _payload: fake_shortlist)
 
     client = TestClient(srv.app)

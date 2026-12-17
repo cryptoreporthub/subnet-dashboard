@@ -1,10 +1,16 @@
 # PR #1731 pstack disclosures
 
+## Combined fix round 6 (board on 08b928d1)
+
+Replit/Gemini/Ditto F3: `_summarize_pick` `published` requires dict `pick`, LONG/BUY action, and `_row_is_servable(row)`; daily recap markdown parenthetical is `hold/candidate` when not published. `api_daily_pick_weighed` reads `get_today_pick_readonly()` (pending → empty shortlist). Out of scope: `feed.py`, F1 hour HOLD shadow, F2 record-before-fill, F4 cache at rest.
+
+Pre-push: pstack self-review `cursor-grok-4.6-medium` APPROVE (`internal/1731-fix-round-6-pstack-self-review.md`). OCR CLI not on VM (`which ocr` empty).
+
 ## Combined fix round 5 (board on 8622b6ee)
 
 Replit/Gemini: `strip_nested_pick_unless_published_action` shared with readonly; applied in `worker_proxy._cached_payload_response` and `server._today_daily_pick_for_board`. Conviction scan skips any action ∉ {LONG,BUY}. Out of scope: `feed.py`, Ditto cockpit Mediums, letter nits.
 
-Pre-push: pstack self-review + OCR (pending).
+Pre-push: pstack self-review `cursor-grok-4.6-medium` APPROVE (`internal/1731-fix-round-5-pstack-self-review.md`). OCR CLI not on VM (`ocr` missing).
 
 ## Combined fix round 4 (board on f5c79c2d)
 
