@@ -275,7 +275,7 @@ test("check_gate_state reads the PR's live head, so the model never names one", 
   const result = (await run(checkGateState)({}, toolContext(pr({ head: HEAD, base: BASE })))) as Record<string, unknown>;
   assert.equal(result.headSha, HEAD);
   assert.equal(result.baseSha, BASE);
-  assert.equal(result.next, "review");
+  assert.equal(result.next, "await_cursor_ditto");
   assert.equal(result.mc, "missing");
   assert.equal(result.source, "github");
 });

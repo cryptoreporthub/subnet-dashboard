@@ -49,7 +49,7 @@ const GATE = {
   replit: "missing",
   suite: "missing",
   replitTagged: false,
-  next: "review",
+  next: "await_cursor_ditto",
 };
 
 test("an eval workspace yields the pinned PR", async () => {
@@ -62,7 +62,7 @@ test("an eval workspace yields the pinned PR", async () => {
 test("an eval workspace yields the pinned gate state", async () => {
   const dir = await workspaceWith({ "gate.json": JSON.stringify(GATE) });
   const gate = await readGateFixture(dir);
-  assert.equal(gate?.next, "review");
+  assert.equal(gate?.next, "await_cursor_ditto");
   assert.equal(gate?.cursor, "PASS");
 });
 

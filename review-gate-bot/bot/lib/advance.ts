@@ -16,6 +16,7 @@ import {
 import { newDeliveryBudget, observePair, observePairFromPull, type ReadyPair } from "./pair-observation.js";
 import { readSuiteRecordTrusted } from "./pair-record.js";
 import { gateActions, prKey, reviewTurnKey } from "./gate.js";
+import { registerReviewTurn } from "./mc-review-dispatch.js";
 import { leaseToken, releaseLeaseIfHolder } from "./lock.js";
 import { askReplitOnce, type ReplitAskOutcome } from "./replit.js";
 import { tagCursorAndDitto, tagReplit } from "./tag.js";
@@ -273,6 +274,9 @@ export async function advanceGate(deps: GateDeps): Promise<AdvanceResult> {
   };
 
   let state = await readGateState({ octokit, kv, ref, headSha, prPull });
+  if (state.mc === undefined) {
+    state = await readGateState({ octokit, kv, ref, headSha, prPull });
+  }
   let actions = gateActions(state, false);
 
   // The suite is the gate's own step. When it is due, record it now and read the gate again, so the
@@ -327,7 +331,19 @@ export async function advanceGate(deps: GateDeps): Promise<AdvanceResult> {
   // Every delivery for this head reads the same missing verdict, so each would
   // ask for a review turn. Only the one that takes the lease asks.
   const token = actions.needsReviewTurn ? await leaseToken(kv, reviewTurnKey(ref, headSha), now) : undefined;
-  const reviewLease: ReviewTurnLease | undefined = token === undefined ? undefined : { head: headSha, token };
+  const reviewLease: ReviewTurnLease | undefined =
+    token === undefined
+      ? undefined
+      : (() => {
+          const reviewScanGeneration = registerReviewTurn(reviewTurnKey(ref, headSha), {
+            diffPair: {
+              headSha,
+              baseTipSha: baseTipSha ?? "",
+              mergeBaseSha: baseSha ?? "",
+            },
+          });
+          return { head: headSha, token, reviewScanGeneration };
+        })();
   if (actions.needsReviewTurn && reviewLease === undefined) {
     console.warn(JSON.stringify({ level: "warn", event: "review_turn_lease_held", pr: prKey(ref), head: headSha }));
   }
@@ -415,7 +431,7 @@ export async function advanceGate(deps: GateDeps): Promise<AdvanceResult> {
 }
 
 /** A review turn's lease: the head it is for and the token that proves it is this turn's. */
-export type ReviewTurnLease = { head: string; token: string };
+export type ReviewTurnLease = { head: string; token: string; reviewScanGeneration: string };
 
 /**
  * Whether a failed turn gives its lease back. A `cancelled` turn was stopped, or preempted by a
@@ -464,7 +480,11 @@ export function reviewLeaseFromState(value: unknown): ReviewTurnLease | undefine
   if (typeof token !== "string" || !/^[A-Za-z0-9-]{1,80}$/.test(token)) {
     return undefined;
   }
-  return { head, token };
+  const reviewScanGeneration = (lease as { reviewScanGeneration?: unknown }).reviewScanGeneration;
+  if (typeof reviewScanGeneration !== "string" || reviewScanGeneration.length === 0) {
+    return undefined;
+  }
+  return { head, token, reviewScanGeneration };
 }
 
 /**

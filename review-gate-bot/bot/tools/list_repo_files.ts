@@ -4,6 +4,7 @@ import { z } from "zod";
 import { readPr } from "../lib/gh.js";
 import { readPrFixture, readRepoFixture } from "../lib/fixtures.js";
 import { capListing, listRepoFiles } from "../lib/repo.js";
+import { deliverListing, withMcReviewRead } from "../lib/mc-review-dispatch.js";
 
 /**
  * Which files exist, at the PR's head or its base. Lets the reviewer find the
@@ -38,11 +39,34 @@ export default defineTool({
       throw new Error("list_repo_files needs a GitHub pull request session");
     }
     const octokit = await ctx.host.github.getOctokit();
-    const pr = await readPr(octokit, ref);
-    if (at === "base" && (pr.baseSha === undefined || pr.baseSha === "")) {
-      return { ok: false, reason: "base not available" };
+    if (at === "base") {
+      const pr = await readPr(octokit, ref);
+      if (pr.baseSha === undefined || pr.baseSha === "") {
+        return { ok: false, reason: "base not available" };
+      }
+      return { ok: true, ...(await listRepoFiles(octokit, ref, pr.baseSha, { prefix: input.prefix })), source: "github" };
     }
-    const sha = at === "head" ? pr.headSha : (pr.baseSha as string);
-    return { ok: true, ...(await listRepoFiles(octokit, ref, sha, { prefix: input.prefix })), source: "github" };
+    const wrapped = await withMcReviewRead(ctx, async (bucket, pr, refInner) => {
+      const prefix = input.prefix ?? "";
+      const listed = await listRepoFiles(octokit, refInner, pr.headSha, { prefix: input.prefix });
+      const delivered = deliverListing(bucket, pr.headSha, prefix, {
+        paths: listed.paths,
+        truncated: listed.truncated,
+      });
+      if (!delivered.ok) return delivered;
+      return {
+        ok: true as const,
+        sha: pr.headSha,
+        paths: delivered.paths,
+        truncated: delivered.truncated,
+        alreadyListed: delivered.alreadyListed,
+        priorPathCount: delivered.priorPathCount,
+        source: "github" as const,
+      };
+    });
+    if (typeof wrapped === "object" && wrapped !== null && "ok" in wrapped && wrapped.ok === false && "reason" in wrapped) {
+      return wrapped;
+    }
+    return wrapped;
   },
 });

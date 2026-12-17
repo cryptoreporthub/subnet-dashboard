@@ -1,9 +1,10 @@
 import { defineTool } from "@grok/agent-sdk/tools";
 import { parseGitHubPrContinuationKey } from "@grok/agent-sdk/channels/github";
 import { z } from "zod";
-import { PrHeadMovedDuringReadError, readPr, staleHeadCurrentFromReadError } from "../lib/gh.js";
+import { readPr } from "../lib/gh.js";
 import { readDiffFixture, readPrFixture } from "../lib/fixtures.js";
 import { readDiff } from "../lib/repo.js";
+import { READ_CAP, assertDiffPairFresh, chargeAndStripDiff, withMcReviewRead } from "../lib/mc-review-dispatch.js";
 
 /**
  * The change itself: each file's patch, for the head the review is about.
@@ -44,22 +45,39 @@ export default defineTool({
       throw new Error("get_pr_diff needs a GitHub pull request session");
     }
     const octokit = await ctx.host.github.getOctokit();
-    let pr;
-    try {
-      pr = await readPr(octokit, ref);
-    } catch (error) {
-      if (error instanceof PrHeadMovedDuringReadError) {
-        return { ok: false, reason: "stale-head", current: staleHeadCurrentFromReadError(error) };
+    const wrapped = await withMcReviewRead(ctx, async (bucket, pr, refInner) => {
+      if (pr.headSha !== input.headSha) {
+        return { ok: false as const, reason: "stale-head" as const, current: pr.headSha };
       }
-      throw error;
+      if (pr.baseSha === undefined || pr.baseSha === "") {
+        return { ok: false as const, reason: "base not available" as const };
+      }
+      const freshPair = assertDiffPairFresh(bucket, pr);
+      if (!freshPair.ok) {
+        return { ok: false as const, reason: "stale-diff-pair" as const };
+      }
+      if (bucket.unitsUsed >= READ_CAP) {
+        return { ok: false as const, reason: "read-budget-exhausted" as const };
+      }
+      const reserve = READ_CAP - bucket.unitsUsed;
+      if (reserve === 0) {
+        return { ok: false as const, reason: "read-budget-exhausted" as const };
+      }
+      const diff = await readDiff(octokit, refInner, { head: pr.headSha, base: pr.baseSha, paths: input.paths });
+      if (!diff.ok) return diff;
+      const stripped = chargeAndStripDiff(bucket, pr, diff);
+      return {
+        ok: true as const,
+        head: pr.headSha,
+        base: pr.baseSha,
+        files: stripped.files,
+        source: "github" as const,
+      };
+    });
+    if (typeof wrapped === "object" && wrapped !== null && "reason" in wrapped && wrapped.ok === false) {
+      if (wrapped.reason === "stale-head" && "current" in wrapped) return wrapped;
+      return wrapped;
     }
-    if (pr.headSha !== input.headSha) {
-      return { ok: false, reason: "stale-head", current: pr.headSha };
-    }
-    if (pr.baseSha === undefined || pr.baseSha === "") {
-      return { ok: false, reason: "base not available" };
-    }
-    const diff = await readDiff(octokit, ref, { head: pr.headSha, base: pr.baseSha, paths: input.paths });
-    return diff.ok ? { ...diff, source: "github" } : diff;
+    return wrapped;
   },
 });

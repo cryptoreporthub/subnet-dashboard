@@ -17,8 +17,8 @@ import { supportsKvCas } from "@grok/agent-sdk";
  *   runtime (measured against the SDK's `createHostKvApi`). A claim record with
  *   a lease narrows the window, and the system of record closes it for replays:
  *   every comment carries a marker, and the gate reads the latest one. A genuine
- *   simultaneous race between two processes can still post twice, with the same
- *   content and the same marker.
+ *   simultaneous race between two processes can still post twice; divergent bodies
+ *   are possible and the gate reads the latest marker comment.
  * - **A dead owner does not block for ever.** A claim older than `LEASE_MS` is
  *   taken over. With compare-and-swap the takeover is conditional on the version
  *   that was read, so two takers cannot both win.

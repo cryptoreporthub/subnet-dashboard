@@ -31,7 +31,7 @@ test("a review turn that completes without a verdict releases its own lease at o
   await store.put(reviewTurnKey(REF, HEAD), { state: "claimed", nonce: TOKEN, at: Date.now() });
   const ctx = {
     session: { purpose: "live", continuationKey: KEY },
-    channelState: { reviewLease: { head: HEAD, token: TOKEN } },
+    channelState: { reviewLease: { head: HEAD, token: TOKEN, reviewScanGeneration: "gen-test" } },
     host: { kv: store },
   };
   await (hook as unknown as { events: Events }).events["turn.completed"]!({ data: {} }, ctx);
@@ -43,7 +43,7 @@ test("a completed turn does not release a lease that belongs to another turn", a
   await store.put(reviewTurnKey(REF, HEAD), { state: "claimed", nonce: "someone-else", at: Date.now() });
   const ctx = {
     session: { purpose: "live", continuationKey: KEY },
-    channelState: { reviewLease: { head: HEAD, token: TOKEN } },
+    channelState: { reviewLease: { head: HEAD, token: TOKEN, reviewScanGeneration: "gen-test" } },
     host: { kv: store },
   };
   await (hook as unknown as { events: Events }).events["turn.completed"]!({ data: {} }, ctx);

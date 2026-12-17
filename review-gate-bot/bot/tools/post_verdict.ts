@@ -4,6 +4,8 @@ import { z } from "zod";
 import { PrHeadMovedDuringReadError, readPr, staleHeadCurrentFromReadError } from "../lib/gh.js";
 import { redactSecrets } from "../lib/redact.js";
 import { postVerdictComment } from "../lib/tag.js";
+import { assertDiffPairFresh, resolveReviewScan } from "../lib/mc-review-dispatch.js";
+import { filterWarningsForBucket, renderScanFooter, type McWarning } from "../lib/mc-post-verdict.js";
 
 const Sha = z.string().regex(/^[0-9a-f]{40}$/, "a full 40-character head SHA");
 
@@ -68,25 +70,38 @@ function withoutMarkers(text: string): string {
     .replace(/<!--/g, "&lt;!--");
 }
 
+function renderWarnings(warnings: McWarning[]): string {
+  if (warnings.length === 0) return "";
+  const lines = warnings.map((w) => `- hop ${w.hop} \`${w.path}\` (${w.severity})`);
+  return ["### Warnings", "", ...lines, ""].join("\n");
+}
+
 export function composeVerdictBody(input: {
   verdict: "PASS" | "MODIFY" | "FAIL";
   headSha: string;
   body: string;
   skills: { skill: string; used: boolean; note: string }[];
+  warnings?: McWarning[];
+  scanFooter?: string;
 }): string {
   return [
     `MC: **${input.verdict}** at \`${input.headSha}\``,
     "",
     withoutMarkers(input.body),
     "",
+    renderWarnings(input.warnings ?? []),
     "### Skills",
     "",
     renderTable(input.skills.map((s) => ({ ...s, skill: withoutMarkers(s.skill), note: withoutMarkers(s.note) }))),
     "",
+    input.scanFooter ?? "",
+    input.scanFooter ? "" : undefined,
     "---",
     "",
     "_Posted by the subnet-dashboard review gate. Review only: this bot never merges, deploys, restarts, sets secrets or labels._",
-  ].join("\n");
+  ]
+    .filter((line) => line !== undefined)
+    .join("\n");
 }
 
 /**
@@ -107,6 +122,20 @@ export const verdictToolInputSchema = z.object({
     .describe(
       "Every finding that makes rows never expire (`never-expires`), lets a value overflow to inf or NaN (`overflow`), lets a cycle or a later row abort (`aborts-cycle`), or writes bad state that later cycles read back (`poisons-later-row`). Declare each one whatever its severity. PASS is refused while any is declared. Pass an empty array when none apply.",
     ),
+  warnings: z
+    .array(
+      z.object({
+        hop: z.union([z.literal(0), z.literal(1), z.literal(2)]),
+        severity: z.string().min(1),
+        path: z.string().min(1),
+        line: z.number().int().min(1).optional(),
+        token: z.string().optional(),
+        chain: z.array(z.string()).optional(),
+        measured: z.string().optional(),
+      }),
+    )
+    .optional()
+    .default([]),
 });
 
 export default defineTool({
@@ -150,12 +179,28 @@ export default defineTool({
       return { posted: false, reason: "stale-head", current: pr.headSha };
     }
 
+    const scan = await resolveReviewScan(ctx);
+    let warnings: McWarning[] = input.warnings ?? [];
+    let scanFooter = "Scan: scan-bucket-missing";
+    if (scan.ok) {
+      const pair = assertDiffPairFresh(scan.bucket, pr);
+      if (!pair.ok) {
+        return { posted: false, reason: "stale-diff-pair", verdict: input.verdict };
+      }
+      warnings = filterWarningsForBucket(scan.bucket, input.headSha, warnings);
+      scanFooter = renderScanFooter(scan.bucket);
+    } else {
+      warnings = warnings.filter((w) => w.hop === 0);
+    }
+
     const { text, redactedNames } = redactSecrets(
       composeVerdictBody({
         verdict: input.verdict,
         headSha: input.headSha,
         body: input.body,
         skills: input.skills,
+        warnings,
+        scanFooter,
       }),
     );
 

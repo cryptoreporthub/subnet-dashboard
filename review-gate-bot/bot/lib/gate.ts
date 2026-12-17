@@ -106,11 +106,9 @@ export function verdictAt(
   return last.verdict;
 }
 
-/** Any FAIL anywhere short-circuits the gate to `blocked`. */
-function anyFail(state: { mc: unknown; cursor: unknown; ditto: unknown; replit: unknown }): boolean {
-  return (
-    state.mc === "FAIL" || state.cursor === "FAIL" || state.ditto === "FAIL" || state.replit === "FAIL"
-  );
+/** Any FAIL from formal reviewers short-circuits the gate to `blocked`. MC is advisory-only (§0). */
+function anyFail(state: { cursor: unknown; ditto: unknown; replit: unknown }): boolean {
+  return state.cursor === "FAIL" || state.ditto === "FAIL" || state.replit === "FAIL";
 }
 
 /**
@@ -129,9 +127,8 @@ function replitCounts(v: PinnedVerdict, tagAt: string | undefined): boolean {
 }
 
 /**
- * The gate order:
- * MC pass at head -> Cursor pass at head -> Ditto pass at head ->
- * clean full-suite comparison -> @replit tagged -> Replit pass -> mergeable.
+ * Merge progression (MC advisory-only): Cursor pass -> Ditto pass ->
+ * clean/carried suite -> @replit tagged -> Replit pass -> mergeable.
  */
 export function computeGate(input: GateInput): GateState {
   const replitTagged = input.replitTaggedForSha === input.headSha;
@@ -153,13 +150,8 @@ export function computeGate(input: GateInput): GateState {
     next: "review",
   };
 
-  if (anyFail({ mc, cursor, ditto, replit })) {
+  if (anyFail({ cursor, ditto, replit })) {
     return { ...base, next: "blocked" };
-  }
-
-  if (mc !== "PASS") {
-    // No MC verdict at this head yet: the gate's own review is the next step.
-    return { ...base, next: "review" };
   }
 
   if (cursor !== "PASS" || ditto !== "PASS") {
@@ -200,7 +192,7 @@ export function computeGate(input: GateInput): GateState {
  * (`post_verdict` is at-most-once) while burning a turn on every later comment.
  */
 export function needsReviewTurn(state: GateState): boolean {
-  return state.next === "review" && state.mc === "missing";
+  return state.mc === "missing";
 }
 
 /** What the channel should do for one delivery. Decided here, delivered there. */
@@ -253,8 +245,9 @@ export function cursorDittoTagBody(headSha: string): string {
 }
 
 /** The single comment body that tags Replit, posted once per head. */
-export function replitTagBody(headSha: string): string {
-  return `@replit review\n\nHead under review: \`${headSha}\`. MC and Cursor and Ditto all passed this head and the full-suite comparison is clean. Requested automatically by the review gate.`;
+export function replitTagBody(headSha: string, suite: "clean" | "carried"): string {
+  const suiteLine = suite === "clean" ? "clean" : "carried (pre-existing failures only)";
+  return `@replit review\n\nHead under review: \`${headSha}\`. Cursor and Ditto passed this head; full-suite comparison is ${suiteLine}. Requested automatically by the review gate.`;
 }
 
 /**

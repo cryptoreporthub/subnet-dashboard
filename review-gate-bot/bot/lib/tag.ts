@@ -181,8 +181,8 @@ export async function tagCursorAndDitto(input: {
 }
 
 /**
- * Post `@replit review` once for this head, and only when the gate allows it:
- * MC, Cursor and Ditto all PASS at this head and the suite is clean or carried.
+ * Post `@replit review` once for this head when `next === tag_replit`:
+ * Cursor and Ditto PASS at this head and the suite is clean or carried (MC not required).
  *
  * The gate is re-read here: this is the one tag whose precondition is the whole
  * gate, so the caller's earlier state is not the authority.
@@ -210,7 +210,7 @@ export async function tagReplit(input: {
     headSha,
     slot: "replit",
     key: replitTagKey(ref, headSha),
-    body: replitTagBody(headSha),
+    body: replitTagBody(headSha, state.suite === "carried" ? "carried" : "clean"),
     stillReady: async () => (await readGateState({ octokit, kv, ref, headSha })).next === "tag_replit",
   });
   return tagOutcome(posted, state.next);

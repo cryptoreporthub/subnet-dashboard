@@ -2,6 +2,8 @@ import { parseGitHubPrContinuationKey } from "@grok/agent-sdk/channels/github";
 import type { HostKvApi } from "@grok/agent-sdk/kv";
 import { defineHook } from "@grok/agent-sdk/hooks";
 import { failureReleasesLease, releaseReviewTurnIfHolder, reviewLeaseFromState } from "../lib/advance.js";
+import { deleteReviewTurnBucket } from "../lib/mc-review-dispatch.js";
+import { reviewTurnKey } from "../lib/gate.js";
 
 /**
  * A review turn that fails gives its own lease back, and no other.
@@ -32,6 +34,7 @@ async function releaseOwnLease(ctx: {
     return;
   }
   await releaseReviewTurnIfHolder(ctx.host.kv, ref, lease);
+  deleteReviewTurnBucket(reviewTurnKey(ref, lease.head), lease.reviewScanGeneration);
 }
 
 export default defineHook({

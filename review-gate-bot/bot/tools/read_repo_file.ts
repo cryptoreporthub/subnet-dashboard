@@ -4,6 +4,8 @@ import { z } from "zod";
 import { readPr } from "../lib/gh.js";
 import { readPrFixture, readRepoFixture } from "../lib/fixtures.js";
 import { readRepoFile, validRepoPath, windowText } from "../lib/repo.js";
+import { chargeReadFile, readFileCacheKey, withMcReviewRead } from "../lib/mc-review-dispatch.js";
+import { isPythonPath, recordParsedPython } from "../lib/call-graph.js";
 
 /**
  * One file's text, at the PR's head or its base, optionally a line range.
@@ -47,11 +49,51 @@ export default defineTool({
       throw new Error("read_repo_file needs a GitHub pull request session");
     }
     const octokit = await ctx.host.github.getOctokit();
-    const pr = await readPr(octokit, ref);
-    if (at === "base" && (pr.baseSha === undefined || pr.baseSha === "")) {
-      return { ok: false, path: input.path, reason: "base not available" };
+    if (at === "base") {
+      const pr = await readPr(octokit, ref);
+      if (pr.baseSha === undefined || pr.baseSha === "") {
+        return { ok: false, path: input.path, reason: "base not available" };
+      }
+      return { ...(await readRepoFile(octokit, ref, pr.baseSha, input.path, input)), source: "github" };
     }
-    const sha = at === "head" ? pr.headSha : (pr.baseSha as string);
-    return { ...(await readRepoFile(octokit, ref, sha, input.path, input)), source: "github" };
+    const wrapped = await withMcReviewRead(ctx, async (bucket, pr, refInner) => {
+      const sha = pr.headSha;
+      const startLine = input.startLine ?? 1;
+      const endLine = input.endLine ?? 1_000_000;
+      const cacheKey = readFileCacheKey({ path: input.path, at: "head", sha, startLine, endLine });
+      const cached = bucket.deliveryCache.get(cacheKey) as { text: string; meta: Record<string, unknown> } | undefined;
+      if (cached !== undefined) {
+        return {
+          ok: true as const,
+          path: input.path,
+          sha,
+          text: "",
+          alreadyRead: true,
+          priorUnitCharged: true,
+          hint: "same range already returned this turn; cite prior tool output",
+          source: "github" as const,
+          ...cached.meta,
+        };
+      }
+      const charged = chargeReadFile(bucket, pr, cacheKey, true, {
+        path: input.path,
+        at: "head",
+        evidenceSha: sha,
+      });
+      if ("ok" in charged && charged.ok === false) {
+        return charged;
+      }
+      const read = await readRepoFile(octokit, refInner, sha, input.path, input);
+      if (!read.ok) return read;
+      bucket.deliveryCache.set(cacheKey, { text: read.text, meta: { startLine: read.startLine, endLine: read.endLine, totalLines: read.totalLines, truncated: read.truncated } });
+      if (isPythonPath(input.path)) {
+        recordParsedPython(bucket, input.path, read.text);
+      }
+      return { ...read, source: "github" as const };
+    });
+  if (typeof wrapped === "object" && wrapped !== null && "reason" in wrapped && wrapped.ok === false) {
+      return wrapped;
+    }
+    return wrapped;
   },
 });

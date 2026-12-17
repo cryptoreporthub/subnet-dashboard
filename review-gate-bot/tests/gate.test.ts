@@ -10,6 +10,7 @@ import {
   needsReviewTurn,
   prKey,
   replitAskKey,
+  replitTagBody,
   replitTagKey,
   verdictAt,
   type GateInput,
@@ -41,8 +42,10 @@ function said(verdict: PinnedVerdict, at: string): PinnedVerdict {
   return { ...verdict, at };
 }
 
-test("a head with no MC verdict asks for the review", () => {
-  assert.equal(computeGate(input()).next, "review");
+test("a head with no MC verdict waits on Cursor and Ditto but still needs an MC turn", () => {
+  const gate = computeGate(input());
+  assert.equal(gate.next, "await_cursor_ditto");
+  assert.equal(needsReviewTurn(gate), true);
 });
 
 test("MC PASS alone waits for Cursor and Ditto, never tags Replit", () => {
@@ -231,7 +234,7 @@ test("a new head resets every verdict", () => {
   assert.equal(gate.cursor, "missing");
   assert.equal(gate.ditto, "missing");
   assert.equal(gate.replit, "missing");
-  assert.equal(gate.next, "review");
+  assert.equal(gate.next, "await_cursor_ditto");
 });
 
 test("any FAIL blocks, whatever else passed", () => {
@@ -242,6 +245,28 @@ test("any FAIL blocks, whatever else passed", () => {
     }),
   );
   assert.equal(gate.next, "blocked");
+});
+
+test("T-merge-conclusion-invariant: MC variant does not change mergeable next", () => {
+  const common = {
+    suite: "clean" as const,
+    replitTaggedForSha: HEAD,
+    replitTaggedAt: TAG_AT,
+    verdicts: [said(v("replit", "PASS"), AFTER_TAG), v("cursor", "PASS"), v("ditto", "PASS")],
+  };
+  for (const mc of ["missing", "PASS", "MODIFY", "FAIL"] as const) {
+    const verdicts = mc === "missing" ? common.verdicts : [v("mc", mc), ...common.verdicts];
+    const gate = computeGate(input({ ...common, verdicts }));
+    assert.equal(gate.next, "mergeable", `mc=${mc}`);
+  }
+});
+
+test("T-replit-tag-no-false-mc: replit tag copy never claims MC passed", () => {
+  for (const suite of ["clean", "carried"] as const) {
+    const text = replitTagBody(HEAD, suite);
+    assert.doesNotMatch(text, /\bMC\b/);
+    assert.match(text, /Cursor and Ditto passed/);
+  }
 });
 
 test("MODIFY from a reviewer holds the gate at the awaiting step, not blocked", () => {

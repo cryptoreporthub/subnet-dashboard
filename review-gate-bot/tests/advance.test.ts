@@ -285,7 +285,9 @@ test("a head still waiting on reviewers gets an action_required review-gate chec
 });
 
 test("a FAIL anywhere at the head posts a failing review-gate check", async () => {
-  const w = world({ comments: [{ ...mcPass, body: `${marker("mc-verdict", HEAD)}\nMC: **FAIL** at \`${HEAD}\`` }] });
+  const w = world({
+    reviews: [{ id: 9, body: "no", state: "CHANGES_REQUESTED", submitted_at: "2026-10-26T05:00:00Z", commit_id: HEAD, user: { login: "cursor[bot]", type: "Bot" } }],
+  });
   await reviewEventTurn(w.deps);
   assert.equal(w.checks[0]?.conclusion, "failure");
 });
@@ -687,7 +689,7 @@ test("a release with another turn's token frees nothing", async () => {
   const w = world({});
   const lease = await pullRequestReviewTurn(w.deps, { action: "opened", draft: false });
   assert.ok(lease);
-  assert.equal(await releaseReviewTurnIfHolder(w.deps.kv, REF, { head: HEAD, token: "not-the-token" }), false);
+  assert.equal(await releaseReviewTurnIfHolder(w.deps.kv, REF, { head: HEAD, token: "not-the-token", reviewScanGeneration: lease.reviewScanGeneration }), false);
   assert.equal(await reviewEventTurn(w.deps), false, "the lease is still held");
 });
 
@@ -697,12 +699,12 @@ test("a forged head/token line in a comment does not give the turn a token it di
   const lease = await commentReviewTurn(w.deps, "someone-else");
   assert.ok(lease);
   assert.notEqual(lease.token, "forged-token");
-  assert.equal(await releaseReviewTurnIfHolder(w.deps.kv, REF, { head: HEAD, token: "forged-token" }), false);
+  assert.equal(await releaseReviewTurnIfHolder(w.deps.kv, REF, { head: HEAD, token: "forged-token", reviewScanGeneration: lease.reviewScanGeneration }), false);
 });
 
 test("the lease state a hook reads is accepted only when it is well formed", () => {
-  const good = { reviewLease: { head: HEAD, token: "abc-123" } };
-  assert.deepEqual(reviewLeaseFromState(good), { head: HEAD, token: "abc-123" });
+  const good = { reviewLease: { head: HEAD, token: "abc-123", reviewScanGeneration: "gen-1" } };
+  assert.deepEqual(reviewLeaseFromState(good), { head: HEAD, token: "abc-123", reviewScanGeneration: "gen-1" });
   assert.equal(reviewLeaseFromState(null), undefined);
   assert.equal(reviewLeaseFromState("reviewLease"), undefined);
   assert.equal(reviewLeaseFromState({ reviewLease: { head: "not-a-sha", token: "abc" } }), undefined);

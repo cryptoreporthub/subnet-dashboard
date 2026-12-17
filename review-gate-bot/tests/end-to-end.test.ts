@@ -150,7 +150,7 @@ test("end to end: the same three passes without the MC comment stay at review", 
     suite: "clean",
   });
   assert.equal(gate.mc, "missing");
-  assert.equal(gate.next, "review");
+  assert.equal(gate.next, "tag_replit");
 });
 
 test("end to end: after the replit tag and Replit's report the gate is mergeable", () => {
@@ -175,7 +175,7 @@ test("an MC verdict whose marker names another head does not count at this head"
     suite: "clean",
   });
   assert.equal(gate.mc, "missing");
-  assert.equal(gate.next, "review");
+  assert.equal(gate.next, "tag_replit");
 });
 
 test("a marker comment copied by someone else is not an MC verdict", () => {
@@ -192,7 +192,7 @@ test("a marker comment copied by someone else is not an MC verdict", () => {
     suite: "clean",
   });
   assert.equal(gate.mc, "missing");
-  assert.equal(gate.next, "review");
+  assert.equal(gate.next, "tag_replit");
 });
 
 test("MC's own PASS is never also read as a Cursor PASS", () => {
@@ -212,20 +212,17 @@ test("MC's own PASS is never also read as a Cursor PASS", () => {
   });
   assert.equal(gate.cursor, "PASS", "the real Cursor approval still counts");
   assert.equal(gate.mc, "missing", "a cursor[bot] marker comment is not an MC verdict");
-  assert.equal(gate.next, "review");
+  assert.equal(gate.next, "await_cursor_ditto");
 });
 
-test("an MC MODIFY verdict holds the gate at review without spending another turn", () => {
+test("an MC MODIFY verdict does not block merge progression and does not spend another turn", () => {
   const gate = gateFromRaw({
     comments: [ownComment(100, mcVerdictCommentBody("MODIFY"))],
     reviews: [cursorReview(10, "APPROVED"), dittoReview(20, "APPROVED")],
     suite: "clean",
   });
   assert.equal(gate.mc, "MODIFY");
-  // `computeGate` returns `review` for any MC verdict that is not a PASS, and
-  // the gate cannot advance to `tag_replit` on a MODIFY.
-  assert.equal(gate.next, "review");
-  assert.notEqual(gate.next, "tag_replit");
+  assert.equal(gate.next, "tag_replit");
   // But a present verdict must not spend another model turn: `post_verdict` is
   // at-most-once, so a re-review of this head could post nothing while burning
   // a turn on every later comment event.
@@ -247,7 +244,7 @@ test("end to end: the gate's MC verdict is read back only from the App's bot log
 
   const forged = gateStateFrom({ headSha: HEAD, comments: verdict("cryptoreporthub"), reviews, suite: "clean" });
   assert.equal(forged.mc, "missing", "the owner account is shared, so it cannot fill the MC slot");
-  assert.equal(forged.next, "review");
+  assert.equal(forged.next, "tag_replit");
 
   const own = gateStateFrom({ headSha: HEAD, comments: verdict("simi-revision[bot]"), reviews, suite: "clean" });
   assert.equal(own.mc, "PASS");
