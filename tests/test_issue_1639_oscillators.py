@@ -131,7 +131,7 @@ def test_build_indicators_convergence_matches_root_and_api(client, monkeypatch):
     import server
 
     subnets = [{"netuid": 9, "name": "SN9", "emission": 2.0}]
-    monkeypatch.setattr(server, "_get_subnets_with_source", lambda: (subnets, "registry"))
+    monkeypatch.setattr(server, "_get_subnets_hydrate", lambda: (subnets, "registry"))
     monkeypatch.setattr(
         conv,
         "_compute_technical_indicators",
@@ -289,7 +289,7 @@ def test_api_indicators_convergence_survives_nan_close(client, monkeypatch):
     import server
 
     subnets = [{"netuid": 1, "name": "SN1", "emission": 1.0}]
-    monkeypatch.setattr(server, "_get_subnets_with_source", lambda: (subnets, "registry"))
+    monkeypatch.setattr(server, "_get_subnets_hydrate", lambda: (subnets, "registry"))
     monkeypatch.setattr(
         conv,
         "_get_price_history",
@@ -312,7 +312,7 @@ def test_api_indicators_convergence_error_has_no_store(client, monkeypatch):
     import internal.indicators.convergence as conv
     import server
 
-    monkeypatch.setattr(server, "_get_subnets_with_source", lambda: (_ for _ in ()).throw(RuntimeError("simulated")))
+    monkeypatch.setattr(server, "_get_subnets_hydrate", lambda: (_ for _ in ()).throw(RuntimeError("simulated")))
     monkeypatch.setattr(conv, "build_indicators_convergence", lambda subnets: (_ for _ in ()).throw(RuntimeError("simulated")))
     resp = client.get("/api/indicators-convergence")
     assert resp.status_code == 200
