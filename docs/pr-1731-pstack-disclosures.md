@@ -1,5 +1,13 @@
 # PR #1731 pstack disclosures
 
+## Combined fix round 4 (board on f5c79c2d)
+
+Gemini/Replit/Auto: `get_today_pick_readonly` strips nested `pick` unless parent `action` is `LONG`/`BUY` (all non-published actions, not HOLD-only). JUnit NEW: `test_home_hero_and_pick_sections_do_not_call_engine` expects `day_picks == []` after HOLD strip.
+
+Out of scope: `feed.py` degraded snapshot (roadmap). Other Ditto Mediums unchanged.
+
+Pre-push: pstack self-review subagent `cursor-grok-4.6-medium` APPROVE (`internal/1731-fix-round-4-pstack-self-review.md`). OCR CLI unset.
+
 ## Combined fix round 3 (board on 48933b70)
 
 Replit HIGH + related readers: `get_today_pick_readonly` strips nested `pick` on stored HOLD (file unchanged). Replit/Ditto MEDIUM: no-subnets HOLD writes `hold_kind: data`. Ditto hour-cache Medium: `_hour_pick_cache_get` matches fingerprint + TTL without live-feed-only gate. Ditto generator `:87`: `published` requires dict `pick` and LONG/BUY.

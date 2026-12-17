@@ -18,6 +18,7 @@ from tests.fail_closed_testutil import (
     live_feed_kwargs,
     published_row,
     stub_hourly_scoring,
+    today,
     valid_pick,
 )
 
@@ -61,6 +62,28 @@ def top_pick_day(tmp_path, monkeypatch):
 
 def test_top_pick_day_never_serves_hold_leftover_pick_as_long(top_pick_day):
     picks = top_pick_day([hold_row(pick=valid_pick())])
+    assert not [p for p in picks if is_long(p)]
+
+
+def _leftover_unapproved_row(action):
+    pick = valid_pick(audit={"approved": False, "concerns": ["x"], "adjusted_confidence": 0.0})
+    row = hold_row(pick=pick, feed_source=LIVE_SOURCE)
+    row["date"] = today()
+    row["action"] = action
+    return row
+
+
+@pytest.mark.parametrize(
+    "action",
+    [
+        pytest.param(None, id="action-missing"),
+        pytest.param("", id="action-empty"),
+        pytest.param("SHORT", id="action-short"),
+        pytest.param("unknown", id="action-unknown"),
+    ],
+)
+def test_top_pick_day_never_serves_non_long_action_leftover_pick(action, top_pick_day):
+    picks = top_pick_day([_leftover_unapproved_row(action)])
     assert not [p for p in picks if is_long(p)]
 
 

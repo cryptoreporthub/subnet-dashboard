@@ -570,4 +570,4 @@ def test_home_hero_and_pick_sections_do_not_call_engine(monkeypatch):
     assert hero["daily_pick_stage"].get("action") == "HOLD"
     with patch("server._ordered_hour_picks", return_value=[]):
         picks = _pick_sections([], {})
-    assert picks["day_picks"][0]["netuid"] == 4
+    assert picks["day_picks"] == []

@@ -236,6 +236,30 @@ def test_get_today_pick_readonly_no_row_returns_unpersisted_hold(tmp_path, monke
     assert not path.exists()
 
 
+@pytest.mark.parametrize(
+    "action",
+    [
+        pytest.param("HOLD", id="hold"),
+        pytest.param(None, id="action-missing"),
+        pytest.param("", id="action-empty"),
+        pytest.param("SHORT", id="short"),
+        pytest.param("unknown", id="unknown"),
+    ],
+)
+def test_get_today_pick_readonly_strips_pick_unless_long_or_buy(
+    action, tmp_path, monkeypatch
+):
+    from internal.council.daily_pick_engine import get_today_pick_readonly
+
+    row = hold_row(pick=valid_pick(), feed_source=LIVE_SOURCE)
+    row["action"] = action
+    path = install_daily_picks(tmp_path, monkeypatch, [row])
+    before = path.read_bytes()
+    out = get_today_pick_readonly()
+    assert out.get("pick") is None
+    assert path.read_bytes() == before
+
+
 def test_get_today_pick_readonly_keeps_hold_kind_when_row_has_pick_without_live_source(
     tmp_path, monkeypatch
 ):

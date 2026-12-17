@@ -533,11 +533,10 @@ def get_today_pick_readonly() -> Dict[str, Any]:
     """
     row = _find_today(_load())
     if row is not None and _row_is_servable(row):
-        if str(row.get("action", "")).upper() == "HOLD":
-            out = dict(row)
+        out = dict(row)
+        if str(row.get("action", "")).upper() not in ("LONG", "BUY"):
             out["pick"] = None
-            return out
-        return row
+        return out
     blockers = _row_blockers(row) if row is not None else []
     return {
         "status": "ok",
