@@ -273,12 +273,16 @@ def _row_is_servable(row: Dict[str, Any]) -> bool:
 
 
 def is_servable_today_pick(payload: Dict[str, Any]) -> bool:
-    """True when ``payload`` is today's row, gated, and the publish feed is live."""
-    return (
-        payload.get("date") == _today_str()
-        and _row_is_servable(payload)
-        and not _strict_publish_feed_unusable()
-    )
+    """True when ``payload`` is today's row and still passes the publish gate.
+
+    A stored LONG also needs a live council feed. HOLD last-good cache stays
+    servable during a snapshot outage so worker degraded responses keep a HOLD.
+    """
+    if payload.get("date") != _today_str() or not _row_is_servable(payload):
+        return False
+    if str(payload.get("action", "")).upper() in ("LONG", "BUY") and _strict_publish_feed_unusable():
+        return False
+    return True
 
 
 def _payload_uses_root(payload: Dict[str, Any]) -> bool:
