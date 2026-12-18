@@ -19,7 +19,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from internal.store.soul_map_io import (
     WriteOutcome,
     read_soul_map,
-    write_soul_map,
     write_soul_map_committed,
     try_write_soul_map,
 )
@@ -291,12 +290,10 @@ class MindmapBridge:
                     self.soul_map_state[field] = committed_state[field]
                 else:
                     self.soul_map_state.pop(field, None)
-        elif result.outcome is WriteOutcome.DECLINED:
-            _drop_pending_through(key, flushed["through"])
         else:
-            # The disk write failed. Keep this row in memory; the returned blob is the
-            # pre-append snapshot and would drop it. Earlier failed rows are already in
-            # memory from their own attempts, so only this row is added here.
+            # The disk write was declined (lock busy) or failed. Keep this row
+            # buffered in memory rather than dropping it (P2 on #1748): a held
+            # soul-map lock must not silently discard the pending trail row.
             _replay_trail_rows(self.soul_map_state, [(entry, resolved_prediction_id)])
             _through, rows, _resolved = _snapshot_pending(key)
             return TrailAppend(

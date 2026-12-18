@@ -124,9 +124,11 @@ def _day_ledger_present(
     else:
         payload = load_predictions(path=predictions_path)
     # P2 on #1748: normalize to the date-only day key that _day_pick_date() uses,
-    # so a caller passing a full ISO timestamp matches the row.
+    # so a caller passing a full ISO timestamp matches the row. Empty/whitespace
+    # falls back to None (the conservative match-any-day-row path) rather than
+    # the "" sentinel, so presence isn't falsely gated off (matches B4a).
     if isinstance(pick_date, str):
-        pick_date = pick_date[:10]
+        pick_date = (pick_date[:10] if pick_date.strip() else None)
     for bucket in ("predictions", "resolved"):
         for row in payload.get(bucket) or []:
             if not isinstance(row, dict):

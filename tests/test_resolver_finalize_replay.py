@@ -291,7 +291,7 @@ def test_trail_write_exception_is_logged_and_row_stays_buffered(tmp_path, monkey
     def _boom(*_args, **_kwargs):
         raise PermissionError("lock file unwritable")
 
-    monkeypatch.setattr(mindmap_bridge, "write_soul_map", _boom)
+    monkeypatch.setattr(mindmap_bridge, "try_write_soul_map", _boom)
     with caplog.at_level("WARNING", logger=mindmap_bridge.logger.name):
         result = bridge.append_learning_trail({"event_type": "prediction_resolved", "evidence": {"seq": 1}})
 
@@ -421,7 +421,7 @@ def test_row_committed_by_another_bridge_during_save_is_written_once(tmp_path, m
     soul_path.write_text(json.dumps({"soul_map_state": {}}), encoding="utf-8")
     first = MindmapBridge(persistence_path=str(soul_path))
     second = MindmapBridge(persistence_path=str(soul_path))
-    real_write = mindmap_bridge.write_soul_map
+    real_write = mindmap_bridge.try_write_soul_map
     interleaved = []
 
     def _write_after_second_commits(mutator, path, **kwargs):
@@ -433,7 +433,7 @@ def test_row_committed_by_another_bridge_during_save_is_written_once(tmp_path, m
             )
         return real_write(mutator, path, **kwargs)
 
-    monkeypatch.setattr(mindmap_bridge, "write_soul_map", _write_after_second_commits)
+    monkeypatch.setattr(mindmap_bridge, "try_write_soul_map", _write_after_second_commits)
     first.append_learning_trail(
         {"event_type": "prediction_resolved", "evidence": {"prediction_id": "p-first"}},
         resolved_prediction_id="p-first",
@@ -472,7 +472,7 @@ def test_row_already_committed_is_not_replayed_twice_by_a_later_write(tmp_path, 
 
     # append_learning_trail writes through write_soul_map; the later append runs right after that
     # call returns, which is the window the test is about.
-    real_write = mindmap_bridge.write_soul_map
+    real_write = mindmap_bridge.try_write_soul_map
     injected = []
 
     def _write_then_later_appends(mutator, path, **kwargs):
@@ -482,7 +482,7 @@ def test_row_already_committed_is_not_replayed_twice_by_a_later_write(tmp_path, 
             later.append_learning_trail(_timed_row("p-y"), resolved_prediction_id="p-y")
         return result
 
-    monkeypatch.setattr(mindmap_bridge, "write_soul_map", _write_then_later_appends)
+    monkeypatch.setattr(mindmap_bridge, "try_write_soul_map", _write_then_later_appends)
     bridge.append_learning_trail(_timed_row("p-z"), resolved_prediction_id="p-z")
 
     assert injected, "the later append never ran, so the window was not exercised"

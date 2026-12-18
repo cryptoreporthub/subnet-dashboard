@@ -16,7 +16,9 @@ from internal.council.mindmap_bridge import (
 from internal.store import soul_map_io as smio
 
 
-def test_declined_write_drops_pending_rows(tmp_path, monkeypatch):
+def test_declined_write_buffers_pending_rows(tmp_path, monkeypatch):
+    """P2 on #1748: a declined (lock-busy) trail write must keep the pending row
+    buffered in memory, not silently drop it."""
     soul = tmp_path / "soul_map.json"
     soul.write_text(
         json.dumps({"soul_map_state": {"learning_trail": []}}),
@@ -35,7 +37,8 @@ def test_declined_write_drops_pending_rows(tmp_path, monkeypatch):
     bridge = MindmapBridge(persistence_path=str(soul))
     bridge.append_learning_trail({"event_type": "pick", "time": "T1"})
     _through, rows, _resolved = _snapshot_pending(key)
-    assert rows == []
+    # The declined write must NOT drop the pending row — it stays buffered.
+    assert len(rows) == 1, "a declined (lock-busy) write must not drop pending"
 
 
 def test_failed_write_keeps_pending_rows(tmp_path, monkeypatch):
