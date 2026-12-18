@@ -13,6 +13,9 @@ from datetime import datetime as _dt, timedelta as _td, timezone as _tz
 from typing import Any, Dict, List, Optional
 
 from internal.indicators.price_fetcher import gecko_cache_entry_usable
+# Hoisted (not swallowed at the call site) so F8 never fail-opens on a missing
+# import; resolver/weights already import it top-level, so no cycle.
+from internal.learning.freeze import learning_frozen
 
 
 # ---------------------------------------------------------------------------
@@ -1583,8 +1586,13 @@ def _resolver_hit_rate(min_n: int = 30) -> Optional[float]:
 
     ponytail: cache by predictions file mtime+size — ``_compute_confidence`` runs
     once per subnet in a scoring pass (~30–40 JSON reads per pick without this).
+
+    LEDGER-0 F8: while ``learning_frozen()`` the hit rate returns ``None`` (the
+    existing no-history path), so frozen exposure does not move with live grades.
     """
     global _HIT_RATE_CACHE
+    if learning_frozen():
+        return None
     try:
         from internal.council.resolver import PREDICTIONS_PATH
 
@@ -1604,10 +1612,9 @@ def _resolver_hit_rate(min_n: int = 30) -> Optional[float]:
         return None
 
     resolved = data.get("resolved", [])
-    graded = [
-        p for p in resolved
-        if isinstance(p, dict) and p.get("correct") is not None
-    ]
+    from internal.council.resolver import is_grade_eligible
+
+    graded = [p for p in resolved if is_grade_eligible(p)]
     if len(graded) < min_n:
         result: Optional[float] = None
     else:

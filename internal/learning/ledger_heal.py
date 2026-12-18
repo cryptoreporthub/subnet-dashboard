@@ -126,10 +126,14 @@ def heal_daily_pick_ledger(
     else:
         pred_data = {"predictions": [], "resolved": [], "stats": {}}
 
-    if _day_ledger_present(netuid, pred_data):
+    today_rec = _today_record(picks_path)
+    today_date = today_rec.get("date") if isinstance(today_rec, dict) else None
+    if today_date is None and isinstance(daily, dict):
+        today_date = daily.get("date")
+
+    if _day_ledger_present(netuid, pred_data, pick_date=today_date):
         return {"ok": True, "healed": False, "reason": "ledger_present", "netuid": netuid}
 
-    today_rec = _today_record(picks_path)
     stored_pick = today_rec.get("pick") if isinstance(today_rec, dict) else None
     if not isinstance(stored_pick, dict):
         return {"ok": False, "healed": False, "reason": "missing_pick_payload", "netuid": netuid}
@@ -158,6 +162,7 @@ def heal_daily_pick_ledger(
             horizon_type="day",
             market_context=market_context if isinstance(market_context, dict) else {},
             predictions_path=pred_path,
+            pick_date=today_date,
         )
     except PredictionsLedgerUnreadable as exc:
         return {
@@ -179,7 +184,7 @@ def heal_daily_pick_ledger(
     if stored.kind == "indeterminate":
         return {"ok": False, "healed": False, "reason": "record_indeterminate"}
 
-    if _day_ledger_present(netuid, predictions_path=pred_path):
+    if _day_ledger_present(netuid, predictions_path=pred_path, pick_date=today_date):
         return {"ok": True, "healed": False, "reason": "duplicate_skipped", "netuid": netuid}
 
     return {"ok": False, "healed": False, "reason": "record_failed", "netuid": netuid}

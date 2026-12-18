@@ -43,3 +43,30 @@ def test_mark_duplicates_in_resolved_tags_second_row():
     tagged = mark_duplicates_in_resolved(rows)
     assert tagged[0].get("outcome") != "duplicate"
     assert tagged[1]["outcome"] == "duplicate"
+
+
+def test_resolved_duplicate_does_not_erase_real_graded_day_row():
+    """B1 on #1748: a T=0 duplicate (outcome='duplicate') in resolved must not
+    erase the real graded day row on the same (netuid, shadow, pick_date) that
+    resolves 24h later and appends after it (resolver.py:2296-2297)."""
+    def day_row(netuid, pkdate, *, outcome):
+        return {
+            "id": f"{netuid}-{pkdate}",
+            "netuid": netuid,
+            "horizon_type": "day",
+            "pick_date": pkdate,
+            "created_at": f"{pkdate}T12:00:00Z",
+            "status": outcome,
+            "outcome": outcome,
+            "correct": None if outcome == "duplicate" else True,
+        }
+    dup = day_row(7, "2026-12-16", outcome="duplicate")
+    real = day_row(7, "2026-12-16", outcome="resolved")
+    real["correct"] = True
+    tagged = mark_duplicates_in_resolved([dup, real])
+    assert tagged[0].get("outcome") == "duplicate"
+    assert tagged[1].get("outcome") != "duplicate", (
+        "the real graded day row must survive; pre-fix it was erased to duplicate"
+    )
+    assert tagged[1].get("correct") is True
+    assert tagged[1].get("id") == f"7-2026-12-16"

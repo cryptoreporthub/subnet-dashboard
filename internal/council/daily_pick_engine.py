@@ -436,6 +436,7 @@ def get_or_create_today_pick(
                 reason="No subnets available",
                 horizon_type="day",
                 record_shadow=False,
+                pick_date=op_date,
             )
         except Exception as exc:
             logger.warning("record_hold_decision failed (no subnets): %s", exc)
@@ -484,18 +485,39 @@ def get_or_create_today_pick(
 
     if stored_pick is not None:
         try:
-            from internal.learning.prediction_loop import record_pick_prediction
-
             sn = stored_pick.get("subnet") if isinstance(stored_pick.get("subnet"), dict) else {}
             netuid = sn.get("netuid")
             subnet_row = next((s for s in subnets if s.get("netuid") == netuid), None)
             if subnet_row and float(subnet_row.get("price", 0) or 0) > 0:
                 with stage("record_prediction"):
-                    record_pick_prediction(
+                    from internal.learning.prediction_loop import record_pick_prediction as _record_pick
+
+                    pick_record = _record_pick(
                         stored_pick,
                         subnet_row,
                         horizon_type="day",
                         market_context=market_context,
+                        # P2 on #1748: pass the operation date explicitly instead of
+                        # relying on record_pick's UTC-today default (matches
+                        # ledger_heal.py:165 and _save's target_date).
+                        pick_date=op_date,
+                        return_record=True,
+                    )
+                if isinstance(pick_record, dict):
+                    # Stub/fixture compatibility: some tests replace
+                    # record_pick_prediction with a plain-dict lambda.
+                    uncommitted = False
+                else:
+                    uncommitted = pick_record is None or not pick_record.ledger_committed
+                # F5 / 0b: a published LONG whose ledger write is skipped or
+                # uncommitted must be visible. The PickRecord used to be
+                # discarded silently here (ledger-0 draft:5).
+                if uncommitted:
+                    logger.warning(
+                        "daily_pick.prediction_missing netuid=%s reason=%s",
+                        (stored_pick.get("subnet") or {}).get("netuid")
+                        if isinstance(stored_pick, dict) else None,
+                        (pick_record.reason if not isinstance(pick_record, dict) and pick_record is not None else "uncommitted"),
                     )
         except Exception as exc:
             logger.warning(
@@ -522,6 +544,7 @@ def get_or_create_today_pick(
                     subnet=subnet_row,
                     market_context=market_context,
                     record_shadow=hold_kind != "data",
+                    pick_date=op_date,
                 )
         except Exception as exc:
             logger.warning("record_hold_decision failed: %s", exc)
