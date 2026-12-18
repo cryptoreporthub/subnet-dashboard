@@ -87,10 +87,21 @@ WHERE status = 'pending' AND horizon_type != 'day';
 
 CREATE TABLE IF NOT EXISTS scored_rows (
   build_id TEXT NOT NULL REFERENCES builds (build_id),
-  netuid INTEGER NOT NULL,
+  netuid INTEGER NOT NULL CHECK (netuid > 0),
   is_tradable INTEGER NOT NULL DEFAULT 1,
+  expert_hype REAL,
+  expert_flow REAL,
+  expert_technical REAL,
+  expert_social REAL,
+  value_boost REAL,
+  flow_boost REAL,
+  size_tilt REAL,
+  memory_adj REAL,
+  pump_overlay_delta REAL,
+  recovery_adj REAL,
   total_score REAL,
   net_direction TEXT,
+  price_age_s REAL,
   volume_24h REAL,
   PRIMARY KEY (build_id, netuid)
 ) STRICT;

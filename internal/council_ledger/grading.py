@@ -18,6 +18,11 @@ _DERIVED_CACHE_SOURCES = frozenset(
 
 _UNGRADEABLE_OUTCOMES = frozenset({"duplicate", "expired", "ungradeable"})
 _ROW_KIND_EXCLUDED = frozenset({"hold_shadow", "pump_desk", "retracted_long"})
+_PUMP_SOURCES = frozenset({"pump_lead", "pump_combined_exp"})
+# internal/council/grading.py PRICE_UNIT_RATIO_CEILING and phantom VWAP window
+_PRICE_UNIT_RATIO_CEILING = 20.0
+_PHANTOM_VWAP_START = datetime(2026, 8, 7, tzinfo=timezone.utc)
+_PHANTOM_VWAP_END = datetime(2026, 8, 18, tzinfo=timezone.utc)
 
 
 def _parse_ts(value: str) -> datetime:
@@ -165,13 +170,55 @@ def _is_primary(row: Mapping[str, Any]) -> bool:
     return not bool(row.get("shadow") or row.get("counterfactual"))
 
 
+def _parse_row_timestamp(raw: Any) -> Optional[datetime]:
+    if not raw:
+        return None
+    try:
+        text = str(raw).replace("Z", "+00:00")
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_price_unit_mismatch(reference_price: Any, resolved_price: Any) -> bool:
+    try:
+        reference = float(reference_price)
+        resolved = float(resolved_price)
+    except (TypeError, ValueError):
+        return False
+    if reference <= 0 or resolved <= 0:
+        return False
+    ratio = max(reference, resolved) / min(reference, resolved)
+    return ratio >= _PRICE_UNIT_RATIO_CEILING
+
+
+def _is_phantom_vwap_quarantine(row: Mapping[str, Any]) -> bool:
+    if str(row.get("price_source") or "").lower() != "vwap":
+        return False
+    created = _parse_row_timestamp(row.get("created_at") or row.get("resolved_at"))
+    if created is None:
+        return False
+    return _PHANTOM_VWAP_START <= created < _PHANTOM_VWAP_END
+
+
+def _excluded_from_learning_eval(row: Mapping[str, Any]) -> bool:
+    if _is_phantom_vwap_quarantine(row):
+        return True
+    if row.get("retirement_reason") == "price_unit_mismatch":
+        return True
+    return _is_price_unit_mismatch(row.get("reference_price"), row.get("resolved_price"))
+
+
 def _legacy_grade_eligible(row: Mapping[str, Any]) -> bool:
     if not isinstance(row, dict):
         return False
     row_kind = row.get("row_kind")
     if row_kind in _ROW_KIND_EXCLUDED:
         return False
-    if str(row.get("pick_source") or "").lower() in {"pump_lead", "pump_combined_exp"}:
+    if str(row.get("pick_source") or "").lower() in _PUMP_SOURCES:
         return False
     if row.get("outcome") in _UNGRADEABLE_OUTCOMES:
         return False
@@ -180,6 +227,8 @@ def _legacy_grade_eligible(row: Mapping[str, Any]) -> bool:
     if row.get("shadow") or row.get("counterfactual"):
         return False
     if row.get("retirement_reason") == "price_unit_mismatch":
+        return False
+    if _excluded_from_learning_eval(row):
         return False
     return True
 

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal, Optional, Union
+from typing import Any, Literal, Optional
 
 DecisionKind = Literal[
     "published_long",
@@ -36,14 +36,6 @@ class DailyDecisionRow:
     netuid: Optional[int]
     decision_id: str
     retracted_at: Optional[str] = None
-
-
-PublishedLong = DailyDecisionRow
-ModelHold = DailyDecisionRow
-DataHold = DailyDecisionRow
-SchedulerHold = DailyDecisionRow
-
-DailyDecision = Union[PublishedLong, ModelHold, DataHold, SchedulerHold]
 
 
 @dataclass(frozen=True)

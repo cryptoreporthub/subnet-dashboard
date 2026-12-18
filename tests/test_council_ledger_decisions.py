@@ -114,12 +114,11 @@ def test_retraction_rollback_on_successor_fail(ledger_db, monkeypatch):
         prediction_id="pred-rb1",
     )
     real_sql = w._sql
-    build_inserts = {"n": 0}
 
     def _fail_successor_build(sql: str, *args, **kwargs):
-        if "INSERT INTO builds" in sql:
-            build_inserts["n"] += 1
-            if build_inserts["n"] >= 2:
+        if "INSERT INTO builds" in sql and args:
+            params = args[0]
+            if len(params) > 1 and params[1] == "pub2":
                 raise sqlite3.OperationalError("successor_fail")
         return real_sql(sql, *args, **kwargs)
 
@@ -135,9 +134,8 @@ def test_retraction_rollback_on_successor_fail(ledger_db, monkeypatch):
         )
     conn = sqlite3.connect(ledger_db)
     assert conn.execute(
-        "SELECT retracted_at FROM daily_decisions WHERE kind='published_long' AND seq=1",
-        (),
-    ).fetchone()[0] is None
+        "SELECT COUNT(*) FROM daily_decisions WHERE kind='published_long' AND retracted_at IS NULL"
+    ).fetchone()[0] == 1
     assert conn.execute(
         "SELECT COUNT(*) FROM daily_decisions WHERE kind='retraction'"
     ).fetchone()[0] == 0

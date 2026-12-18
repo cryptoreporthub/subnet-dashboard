@@ -222,14 +222,14 @@ def test_writer_refuses_open_transaction(ledger_db):
 
 def test_attempt_started_row_survives_crash(ledger_db, monkeypatch):
     w = _writer(ledger_db)
-    real_execute = w._conn.execute
+    real_sql = w._sql
 
     def _fail_on_build(sql: str, *args, **kwargs):
         if "INSERT INTO builds" in sql:
             raise sqlite3.OperationalError("simulated_build_fail")
-        return real_execute(sql, *args, **kwargs)
+        return real_sql(sql, *args, **kwargs)
 
-    monkeypatch.setattr(w._conn, "execute", _fail_on_build)
+    monkeypatch.setattr(w, "_sql", _fail_on_build)
     with pytest.raises(sqlite3.OperationalError):
         w.commit_published_long(
             attempt_id="crash1",

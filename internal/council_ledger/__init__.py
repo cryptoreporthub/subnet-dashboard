@@ -9,10 +9,9 @@ from internal.council_ledger.grading import (
     validate_entry_price,
 )
 from internal.council_ledger.store import CouncilLedgerReader, CouncilLedgerWriter, migrate
-from internal.council_ledger.types import CleanStats, DailyDecisionRow, ExpertIC
+from internal.council_ledger.types import DailyDecisionRow, ExpertIC
 
 __all__ = [
-    "CleanStats",
     "CouncilLedgerReader",
     "CouncilLedgerWriter",
     "DailyDecisionRow",
