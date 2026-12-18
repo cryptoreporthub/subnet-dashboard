@@ -66,6 +66,26 @@ def test_published_long_terminal(ledger_db):
     w.close()
 
 
+def test_terminal_refuses_non_retraction(ledger_db):
+    day = "2026-12-15"
+    w = _w(ledger_db)
+    w.commit_published_long(
+        attempt_id="t1",
+        pick_date_utc=day,
+        as_of="2026-12-15T00:15:00Z",
+        netuid=42,
+        prediction_id="pred-t1",
+    )
+    r = w.commit_model_hold(
+        attempt_id="t2", pick_date_utc=day, as_of="2026-12-15T00:30:00Z"
+    )
+    assert r.ok is False
+    assert r.outcome == "refused_terminal"
+    served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
+    assert served and served.kind == "published_long"
+    w.close()
+
+
 def test_data_hold_retriable(ledger_db):
     day = "2026-12-07"
     w = _w(ledger_db)
@@ -80,6 +100,81 @@ def test_data_hold_retriable(ledger_db):
     assert pub.ok is True
     served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
     assert served and served.kind == "published_long"
+    w.close()
+
+
+def test_retraction_rollback_on_successor_fail(ledger_db, monkeypatch):
+    day = "2026-12-16"
+    w = _w(ledger_db)
+    w.commit_published_long(
+        attempt_id="rb1",
+        pick_date_utc=day,
+        as_of="2026-12-16T00:15:00Z",
+        netuid=5,
+        prediction_id="pred-rb1",
+    )
+    real_sql = w._sql
+    build_inserts = {"n": 0}
+
+    def _fail_successor_build(sql: str, *args, **kwargs):
+        if "INSERT INTO builds" in sql:
+            build_inserts["n"] += 1
+            if build_inserts["n"] >= 2:
+                raise sqlite3.OperationalError("successor_fail")
+        return real_sql(sql, *args, **kwargs)
+
+    monkeypatch.setattr(w, "_sql", _fail_successor_build)
+    with pytest.raises(sqlite3.OperationalError):
+        w.retract_gate_recheck(
+            pick_date_utc=day,
+            successor_kind="published_long",
+            successor_netuid=6,
+            successor_attempt_id="pub2",
+            successor_prediction_id="pred-rb2",
+            as_of="2026-12-16T01:00:00Z",
+        )
+    conn = sqlite3.connect(ledger_db)
+    assert conn.execute(
+        "SELECT retracted_at FROM daily_decisions WHERE kind='published_long' AND seq=1",
+        (),
+    ).fetchone()[0] is None
+    assert conn.execute(
+        "SELECT COUNT(*) FROM daily_decisions WHERE kind='retraction'"
+    ).fetchone()[0] == 0
+    w.close()
+
+
+def test_retraction_successor_scored_rows(ledger_db):
+    day = "2026-12-17"
+    w = _w(ledger_db)
+    w.commit_published_long(
+        attempt_id="sr1",
+        pick_date_utc=day,
+        as_of="2026-12-17T00:15:00Z",
+        netuid=1,
+        prediction_id="pred-sr1",
+        scored_rows=[{"netuid": 1, "total_score": 1.0}],
+    )
+    rows = [
+        {"netuid": 2, "is_tradable": True, "total_score": 9.0, "net_direction": "long"},
+        {"netuid": 3, "is_tradable": True, "total_score": 8.0, "net_direction": "hold"},
+    ]
+    succ = w.retract_gate_recheck(
+        pick_date_utc=day,
+        successor_kind="published_long",
+        successor_netuid=2,
+        successor_attempt_id="sr2",
+        successor_prediction_id="pred-sr2",
+        as_of="2026-12-17T01:00:00Z",
+        successor_scored_rows=rows,
+    )
+    assert succ.ok is True
+    build_id = succ.decision.build_id
+    got = sqlite3.connect(ledger_db).execute(
+        "SELECT netuid, total_score, net_direction FROM scored_rows WHERE build_id=? ORDER BY netuid",
+        (build_id,),
+    ).fetchall()
+    assert got == [(2, 9.0, "long"), (3, 8.0, "hold")]
     w.close()
 
 

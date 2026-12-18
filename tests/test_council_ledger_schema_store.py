@@ -172,6 +172,12 @@ def test_writer_refuses_without_owner(ledger_db, monkeypatch):
             CouncilLedgerWriter(ledger_db)
 
 
+def test_reader_missing_db_does_not_create(tmp_path):
+    missing = str(tmp_path / "nope.db")
+    with pytest.raises(FileNotFoundError):
+        CouncilLedgerReader(missing)
+
+
 def test_reader_is_read_only(ledger_db):
     migrate(ledger_db)
     reader = CouncilLedgerReader(ledger_db)
@@ -214,12 +220,27 @@ def test_writer_refuses_open_transaction(ledger_db):
     w.close()
 
 
-def test_attempt_started_row_survives_crash(ledger_db):
+def test_attempt_started_row_survives_crash(ledger_db, monkeypatch):
     w = _writer(ledger_db)
-    w.leave_attempt_started_then_fail("crash1", "2026-12-04")
+    real_execute = w._conn.execute
+
+    def _fail_on_build(sql: str, *args, **kwargs):
+        if "INSERT INTO builds" in sql:
+            raise sqlite3.OperationalError("simulated_build_fail")
+        return real_execute(sql, *args, **kwargs)
+
+    monkeypatch.setattr(w._conn, "execute", _fail_on_build)
+    with pytest.raises(sqlite3.OperationalError):
+        w.commit_published_long(
+            attempt_id="crash1",
+            pick_date_utc="2026-12-04",
+            as_of="2026-12-04T00:15:00Z",
+            netuid=1,
+            prediction_id="pred-crash",
+        )
     row = sqlite3.connect(ledger_db).execute(
         "SELECT outcome, error FROM build_attempts WHERE attempt_id='crash1'"
     ).fetchone()
     assert row[0] == "error"
-    assert row[1] == "simulated_crash"
+    assert "simulated_build_fail" in row[1]
     w.close()

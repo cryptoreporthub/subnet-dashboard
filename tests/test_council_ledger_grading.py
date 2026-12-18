@@ -87,6 +87,29 @@ def test_clean_stats_legacy_keys_match_update_stats():
         else:
             row["outcome"] = "hit" if row["correct"] else "miss"
         data["resolved"].append(row)
+    data["resolved"].append(
+        {
+            "netuid": 9001,
+            "correct": True,
+            "outcome": "hit",
+            "pick_source": "council",
+            "price_source": "vwap",
+            "created_at": "2026-08-10T12:00:00Z",
+            "reference_price": 0.01,
+            "resolved_price": 0.012,
+        }
+    )
+    data["resolved"].append(
+        {
+            "netuid": 9002,
+            "correct": True,
+            "outcome": "hit",
+            "pick_source": "council",
+            "reference_price": 0.003,
+            "resolved_price": 0.63,
+            "retirement_reason": "price_unit_mismatch",
+        }
+    )
     legacy = copy.deepcopy(data)
     update_stats(legacy)
     stats = compute_clean_stats(data)
@@ -94,6 +117,9 @@ def test_clean_stats_legacy_keys_match_update_stats():
         assert stats[key] == legacy["stats"][key]
     assert stats["clean_correct"] <= stats["correct"]
     assert stats["ungradeable_pick_days"] >= 1
+    legacy_eligible = stats["correct"] + stats["wrong"]
+    clean_eligible = stats["clean_correct"] + stats["clean_wrong"]
+    assert clean_eligible < legacy_eligible
 
 
 def test_expert_rank_ic_spearman():
