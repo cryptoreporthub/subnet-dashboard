@@ -338,7 +338,7 @@ def test_h_full_daily_pick_hero_or_honest_empty(tmp_path, monkeypatch):
     import server as srv
 
     clear_homepage_html_cache()
-    srv._EMERGENCY_HOME_HTML = None
+    monkeypatch.setattr(srv, "_EMERGENCY_HOME_HTML", None)
     install_daily_picks(tmp_path, monkeypatch, [published_row()])
     stub_ok_council_publish_feed(monkeypatch)
     srv._prime_emergency_home_html()
