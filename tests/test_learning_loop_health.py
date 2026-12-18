@@ -6,7 +6,7 @@ import json
 import asyncio
 import time
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -729,7 +729,14 @@ def test_published_long_with_day_row_ok(tmp_path, monkeypatch):
         preds,
         {
             "predictions": [
-                {"netuid": 12, "horizon_type": "day", "status": "pending"},
+                {
+                    "netuid": 12,
+                    "horizon_type": "day",
+                    "status": "pending",
+                    # pick_date is the day-pick key (loop_health now gates by it).
+                    "pick_date": _today(),
+                    "created_at": f"{_today()}T07:00:00Z",
+                },
             ],
             "resolved": [],
             "stats": {"pending": 1},
@@ -746,6 +753,54 @@ def test_published_long_with_day_row_ok(tmp_path, monkeypatch):
     assert report["ledger"]["gap"] is False
     assert report["status"] == "ok"
     assert report["pending"] == 1
+
+
+def test_published_long_with_only_stale_row_is_gap(tmp_path, monkeypatch):
+    """MED on #1748: today's published day pick whose ledger holds only a
+    YESTERDAY day row for the netuid must report ledger.gap True (the same
+    pick_date-keyed presence ledger_heal uses), not mask the gap with the
+    stale row the way an un-keyed any-day-row check would."""
+    daily = tmp_path / "daily_picks.json"
+    preds = tmp_path / "predictions.json"
+    _write_json(
+        daily,
+        [
+            {
+                "date": _today(),
+                "action": "BUY",
+                "pick": {"subnet": {"netuid": 12, "name": "SN12"}},
+            }
+        ],
+    )
+    stale_date = (
+        datetime.now(timezone.utc) - timedelta(days=1)
+    ).date().isoformat()
+    _write_json(
+        preds,
+        {
+            "predictions": [
+                {
+                    "netuid": 12,
+                    "horizon_type": "day",
+                    "status": "pending",
+                    "pick_date": stale_date,
+                    "created_at": f"{stale_date}T07:00:00Z",
+                },
+            ],
+            "resolved": [],
+            "stats": {"pending": 1},
+        },
+    )
+    _seed_resolver_liveness(monkeypatch)
+    report = build_learning_loop_health(
+        daily_picks_path=str(daily),
+        predictions_path=str(preds),
+        soul_path=str(tmp_path / "missing_soul.json"),
+    )
+    assert report["ledger"]["required"] is True
+    assert report["ledger"]["present"] is False
+    assert report["ledger"]["gap"] is True
+    assert report["status"] == "stalled"
 
 
 def test_inline_worker_alive_shows_resolver_status_ok(tmp_path, monkeypatch):

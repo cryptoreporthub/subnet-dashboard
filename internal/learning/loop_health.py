@@ -581,7 +581,12 @@ def build_learning_loop_health(
         and action not in ("HOLD", "NONE", "")
     )
     present = (
-        _day_ledger_present(daily.get("pick_netuid"), pred_data)
+        # MED on #1748: key the presence check by today's pick date so a stale
+        # pending/resolved day row for the netuid does not mask today's gap the
+        # way ledger_heal already does (pick_date=today_date at ledger_heal.py:134).
+        _day_ledger_present(
+            daily.get("pick_netuid"), pred_data, pick_date=daily.get("date")
+        )
         if is_published_long
         else False
     )
