@@ -803,6 +803,29 @@ def test_published_long_with_only_stale_row_is_gap(tmp_path, monkeypatch):
     assert report["status"] == "stalled"
 
 
+def test_day_ledger_present_normalizes_iso_pick_date():
+    """P2 on #1748: _day_ledger_present treats a full ISO timestamp pick_date
+    the same as the date-only day key (pick_date[:10]), so a caller forwarding
+    created_at's timestamp still matches today's row."""
+    data = {
+        "predictions": [
+            {
+                "netuid": 12,
+                "horizon_type": "day",
+                "status": "pending",
+                "pick_date": _today(),
+                "created_at": f"{_today()}T07:00:00Z",
+            }
+        ],
+        "resolved": [],
+    }
+    from internal.learning.loop_health import _day_ledger_present
+
+    assert _day_ledger_present(12, data, pick_date=f"{_today()}T12:34:56Z") is True
+    stale = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
+    assert _day_ledger_present(12, data, pick_date=f"{stale}T07:00:00Z") is False
+
+
 def test_inline_worker_alive_shows_resolver_status_ok(tmp_path, monkeypatch):
     """Web process must see fresh resolver tracker status when worker is alive."""
     monkeypatch.setenv("INLINE_WORKER", "1")

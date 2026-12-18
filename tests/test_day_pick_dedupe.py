@@ -122,6 +122,24 @@ def test_0f_same_day_day_pick_still_deduped(tmp_path, monkeypatch):
     assert recorded2.reason == "duplicate"
 
 
+def test_0f2_has_pending_duplicate_normalizes_iso_pick_date(tmp_path, monkeypatch):
+    """P2 on #1748: has_pending_duplicate must treat a full ISO timestamp
+    pick_date the same as the date-only day key (pick_date[:10]), so a caller
+    forwarding created_at's timestamp still dedupes against the day row."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    ledger = tmp_path / "data" / "predictions.json"
+    ledger.write_text('{"predictions": [], "resolved": []}')
+    _seed_pending(str(ledger), [_older_pending_day_row("2026-12-16")])
+
+    assert predictions_store.has_pending_duplicate(
+        135, "day", path=str(ledger), pick_date="2026-12-16T07:00:00Z"
+    ) is True, "ISO-timestamp pick_date must dedupe against the 2026-12-16 row"
+    assert predictions_store.has_pending_duplicate(
+        135, "day", path=str(ledger), pick_date="2026-12-15T07:00:00Z"
+    ) is False, "a different date must NOT dedupe"
+
+
 def test_0h_append_prediction_result_day_key_in_lock(tmp_path, monkeypatch):
     """append_prediction_result directly with an older pending day row commits the
     new row (proves the in-lock check, not only the pre-check)."""
