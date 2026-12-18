@@ -34,6 +34,7 @@ DAILY_PICK_SLOT_UTC_MINUTE = int(os.environ.get("DAILY_PICK_SLOT_UTC_MINUTE", "1
 # ponytail: one failed cold-start/slot tick must not wait until tomorrow 00:15.
 DAILY_PICK_RETRY_MINUTES = int(os.environ.get("DAILY_PICK_RETRY_MINUTES", "15"))
 DAILY_PICK_TICK_TIMEOUT_SECONDS = int(os.environ.get("DAILY_PICK_TICK_TIMEOUT_SECONDS", "90"))
+HOUR_PICK_TICK_TIMEOUT_SECONDS = int(os.environ.get("HOUR_PICK_TICK_TIMEOUT_SECONDS", "90"))
 PICK_SCHEDULER_STATE_PATH = os.environ.get(
     "PICK_SCHEDULER_STATE_PATH", os.path.join("data", "pick_scheduler_state.json")
 )
@@ -366,18 +367,12 @@ class DailyPickScheduler:
         try:
             from internal.council.daily_pick_engine import get_or_create_today_pick
 
-            _reconcile_judge_positions_for_tick(result)
-
-            with _rss_bookend("daily_pick_scheduler:load_subnets"):
-                subnets, feed_source = _load_subnets_with_source()
-            with _rss_bookend("daily_pick_scheduler:market_context"):
-                ctx = _market_context(subnets)
             timeout = max(5, min(DAILY_PICK_TICK_TIMEOUT_SECONDS, 600))
-            payload = None
+            work_output: Optional[Dict[str, Any]] = None
             with self._work_lock:
                 self._work_generation += 1
 
-            def _run_pick() -> Optional[Dict[str, Any]]:
+            def _run_pick() -> Dict[str, Any]:
                 import contextlib
 
                 scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
@@ -390,13 +385,30 @@ class DailyPickScheduler:
                 with scope:
                     with self._work_lock:
                         tick_gen = self._work_generation
-                    return get_or_create_today_pick(
+                    work_meta: Dict[str, Any] = {}
+                    _reconcile_judge_positions_for_tick(work_meta)
+                    with _rss_bookend("daily_pick_scheduler:load_subnets"):
+                        subnets, feed_source = _load_subnets_with_source()
+                    with _rss_bookend("daily_pick_scheduler:market_context"):
+                        ctx = _market_context(subnets)
+                    pick_payload = get_or_create_today_pick(
                         subnets,
                         ctx,
                         False,
                         is_cancelled=lambda: self._work_generation != tick_gen,
                         feed_source=feed_source,
                     )
+                    ab_benchmark = None
+                    if isinstance(pick_payload, dict):
+                        with _rss_bookend("daily_pick_scheduler:ab_benchmark"):
+                            ab_benchmark = _record_ab_benchmark(
+                                subnets, ctx, "daily-pick-scheduler"
+                            )
+                    return {
+                        "payload": pick_payload,
+                        "meta": work_meta,
+                        "ab_benchmark": ab_benchmark,
+                    }
 
             with self._submit_lock:
                 inflight = self._inflight_future
@@ -408,7 +420,7 @@ class DailyPickScheduler:
                 self._inflight_future = fut
 
             try:
-                payload = fut.result(timeout=timeout)
+                work_output = fut.result(timeout=timeout)
             except FuturesTimeoutError:
                 with self._work_lock:
                     self._work_generation += 1
@@ -425,6 +437,10 @@ class DailyPickScheduler:
             finally:
                 pool.shutdown(wait=False, cancel_futures=True)
             result["stages"] = trace.report()
+            payload = work_output.get("payload") if isinstance(work_output, dict) else None
+            if isinstance(work_output, dict):
+                for k, v in (work_output.get("meta") or {}).items():
+                    result[k] = v
             tick_succeeded = isinstance(payload, dict)
             if tick_succeeded:
                 result["ok"] = True
@@ -434,10 +450,9 @@ class DailyPickScheduler:
                 if isinstance(pick, dict):
                     sn = pick.get("subnet") if isinstance(pick.get("subnet"), dict) else {}
                     result["netuid"] = pick.get("netuid") or sn.get("netuid")
-                with _rss_bookend("daily_pick_scheduler:ab_benchmark"):
-                    result["ab_benchmark"] = _record_ab_benchmark(
-                        subnets, ctx, "daily-pick-scheduler"
-                    )
+                result["ab_benchmark"] = (
+                    work_output.get("ab_benchmark") if isinstance(work_output, dict) else None
+                )
                 today_ready = _today_pick_ready()
             else:
                 # ponytail: timeout/error ticks must retry soon — abandoned worker
@@ -508,6 +523,8 @@ class HourPickScheduler:
     def __init__(self, refresh_minutes: int = HOUR_PICK_REFRESH_MINUTES) -> None:
         self.refresh_minutes = max(15, min(int(refresh_minutes), 24 * 60))
         self._last_result: Dict[str, Any] = {}
+        self._submit_lock = threading.Lock()
+        self._inflight_future: Optional[Any] = None
         self.liveness = LivenessTracker(
             name=HOUR_PICK_TRACKER_NAME,
             interval_seconds=self.refresh_minutes * 60,
@@ -551,8 +568,31 @@ class HourPickScheduler:
     def run_once(self) -> Dict[str, Any]:
         return self._tick(reschedule=False)
 
+    def _refuse_inflight(self, reschedule: bool) -> Dict[str, Any]:
+        logger.warning("hour pick tick skipped: previous worker still running")
+        result: Dict[str, Any] = {
+            "ok": False,
+            "skipped": "previous_cycle_inflight",
+            "run_at": _now_iso(),
+            "error": None,
+        }
+        self.liveness.record_skip("previous_cycle_inflight")
+        if reschedule:
+            with _lock:
+                still_scheduled = _hour is self
+            if still_scheduled:
+                delay = min(120, self.refresh_minutes * 60)
+                schedule_in_seconds(HOUR_JOB_ID, self._tick, delay)
+                result["next_delay_seconds"] = delay
+        return result
+
     def _tick(self, reschedule: bool = True) -> Dict[str, Any]:
         from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
+
+        with self._submit_lock:
+            inflight = self._inflight_future
+            if inflight is not None and not inflight.done():
+                return self._refuse_inflight(reschedule)
 
         with heavy_job_slot("hour_pick") as acquired:
             if not acquired:
@@ -575,31 +615,70 @@ class HourPickScheduler:
             return self._tick_body(reschedule=reschedule)
 
     def _tick_body(self, reschedule: bool = True) -> Dict[str, Any]:
-        import contextlib
-
         result: Dict[str, Any] = {"ok": False, "run_at": _now_iso(), "error": None}
-        scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
-        try:
-            from internal.process_memory import heavy_job_rss_scope
+        timeout = max(5, min(HOUR_PICK_TICK_TIMEOUT_SECONDS, 600))
 
-            scope = heavy_job_rss_scope("hour_pick_scheduler")
-        except ImportError:
-            pass
-        with scope:
+        def _run_hour_pick() -> Dict[str, Any]:
+            import contextlib
+
+            scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
             try:
+                from internal.process_memory import heavy_job_rss_scope
+
+                scope = heavy_job_rss_scope("hour_pick_scheduler")
+            except ImportError:
+                pass
+            with scope:
                 from internal.council.hourly_pick import select_hourly_pick
 
+                work_out: Dict[str, Any] = {}
                 subnets, feed_source = _load_subnets_with_source()
                 ctx = _market_context(subnets)
-                result["ab_benchmark"] = _record_ab_benchmark(
+                work_out["ab_benchmark"] = _record_ab_benchmark(
                     subnets, ctx, "hour-pick-scheduler"
                 )
                 pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
-                _reconcile_judge_positions_for_tick(result)
-                pick_outcome = _record_hour_pick(pick if isinstance(pick, dict) else {}, subnets, ctx)
-                result["pick_record_outcome"] = pick_outcome
+                _reconcile_judge_positions_for_tick(work_out)
+                pick_outcome = _record_hour_pick(
+                    pick if isinstance(pick, dict) else {}, subnets, ctx
+                )
+                work_out["pick_record_outcome"] = pick_outcome
                 if pick_outcome in ("indeterminate", "failed"):
                     raise RuntimeError(f"pick_record_{pick_outcome}")
+                work_out["pick"] = pick
+                return work_out
+
+        try:
+            with self._submit_lock:
+                inflight = self._inflight_future
+                if inflight is not None and not inflight.done():
+                    return self._refuse_inflight(reschedule)
+                pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hour-pick-work")
+                fut = pool.submit(_run_hour_pick)
+                self._inflight_future = fut
+
+            work_out: Optional[Dict[str, Any]] = None
+            try:
+                work_out = fut.result(timeout=timeout)
+            except FuturesTimeoutError:
+                from internal.heavy_job_gate import register_abandoned_work
+
+                register_abandoned_work(
+                    "hour_pick",
+                    is_alive=lambda f=fut: not f.done(),
+                    lease_seconds=float(timeout),
+                )
+                result["error"] = f"hour pick tick timed out after {timeout}s"
+                self.liveness.record_failure(error=str(result["error"]))
+                logger.warning("%s (worker abandoned)", result["error"])
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+
+            if isinstance(work_out, dict):
+                for k in ("ab_benchmark", "pick_record_outcome", "reconcile_ok", "reconcile_error"):
+                    if k in work_out:
+                        result[k] = work_out[k]
+                pick = work_out.get("pick")
                 result["ok"] = True
                 sn = (pick or {}).get("subnet") if isinstance(pick, dict) else {}
                 if isinstance(sn, dict):
@@ -612,10 +691,10 @@ class HourPickScheduler:
                 else:
                     evidence["noop"] = True
                 self.liveness.record_success(evidence=evidence)
-            except Exception as exc:
-                result["error"] = str(exc)
-                self.liveness.record_failure(error=str(exc))
-                logger.warning("hour pick scheduler tick failed: %s", exc)
+        except Exception as exc:
+            result["error"] = str(exc)
+            self.liveness.record_failure(error=str(exc))
+            logger.warning("hour pick scheduler tick failed: %s", exc)
 
         with _lock:
             self._last_result = {

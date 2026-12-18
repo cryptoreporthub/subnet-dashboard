@@ -190,6 +190,8 @@ def test_format_thread_frames_sanitizes_names_and_keeps_single_line(
     assert " " not in out
     assert "/secret/home/user" not in out
     assert out == "bad_name_with_chars_and_tabs=internal/process_memory.py:88:my_func"
+
+
 def test_format_thread_frames_prioritizes_heavy_worker_threads_above_cap(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -234,3 +236,33 @@ def test_format_thread_frames_prioritizes_heavy_worker_threads_above_cap(
         "hour-pick-tick",
     ):
         assert expected in names, f"{expected} was dropped from {sorted(names)}"
+
+
+def test_format_thread_frames_prioritizes_hour_pick_work_above_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Scheduled hour-pick-work executor thread must be prioritized ahead of the 24-thread cap."""
+    ordinary = [
+        types.SimpleNamespace(name=f"request-work_{i:02d}", ident=4000 + i)
+        for i in range(30)
+    ]
+    heavy = [
+        types.SimpleNamespace(name="hour-pick-work_0", ident=5001),
+    ]
+    all_threads = ordinary + heavy
+    fake_frames = {
+        t.ident: types.SimpleNamespace(
+            f_code=types.SimpleNamespace(
+                co_filename="/app/internal/council/pick_scheduler.py",
+                co_name="_run_hour_pick",
+            ),
+            f_lineno=600,
+        )
+        for t in all_threads
+    }
+    monkeypatch.setattr(pm.threading, "enumerate", lambda: list(all_threads))
+    monkeypatch.setattr(pm.sys, "_current_frames", lambda: dict(fake_frames))
+
+    out = pm._format_thread_frames(max_threads=24, max_chars=4000)
+    names = {p.split("=", 1)[0] for p in out.split(",") if "=" in p}
+    assert "hour-pick-work_0" in names, f"hour-pick-work_0 dropped from {sorted(names)}"

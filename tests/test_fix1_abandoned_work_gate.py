@@ -354,6 +354,8 @@ def test_pump_fast_retry_on_abandoned_work_running():
         pump_scheduler._needs_fast_retry({"ok": False, "skipped": "abandoned_work_running"})
         is True
     )
+
+
 def test_daily_pick_skips_when_abandoned_work_running(monkeypatch, isolated_paths):
     """DailyPickScheduler must acquire heavy_job_slot and skip with abandoned_work_running."""
     pick_started = False
@@ -570,3 +572,176 @@ def test_is_alive_callback_reentering_gate_does_not_deadlock():
     with heavy_job_gate.heavy_job_slot("pump_ladder") as acquired:
         assert acquired is False
         assert heavy_job_gate.last_reject_reason() == "abandoned_work_running"
+
+
+def test_hour_pick_timeout_releases_slot_registers_abandoned_work_and_uses_named_thread(
+    monkeypatch, isolated_paths
+):
+    """Timed-out HourPickScheduler must release heavy_job_slot, register abandoned work, and run on hour-pick-work."""
+    started = threading.Event()
+    release = threading.Event()
+    worker_thread_names = []
+
+    def _slow_hour_pick(*a, **k):
+        worker_thread_names.append(threading.current_thread().name)
+        started.set()
+        release.wait(timeout=15.0)
+        return {"subnet": {"netuid": 7, "name": "T"}, "final_confidence": 0.5}
+
+    monkeypatch.setattr("internal.council.hourly_pick.select_hourly_pick", _slow_hour_pick)
+    monkeypatch.setattr(pick_scheduler, "_record_hour_pick", lambda *a, **k: None)
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *a, **k: None)
+    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda *a, **k: None)
+    monkeypatch.setattr(
+        pick_scheduler,
+        "_load_subnets_with_source",
+        lambda: ([{"netuid": 7, "price": 1.0}], "taomarketcap"),
+    )
+    monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
+    monkeypatch.setattr(pick_scheduler, "HOUR_PICK_TICK_TIMEOUT_SECONDS", 5, raising=False)
+
+    sched = pick_scheduler.HourPickScheduler(refresh_minutes=60)
+    try:
+        res = sched._tick(reschedule=False)
+        assert started.is_set()
+        assert worker_thread_names and worker_thread_names[0].startswith("hour-pick-work"), worker_thread_names
+        assert res["ok"] is False
+        assert "timed out" in str(res.get("error") or "")
+        assert heavy_job_gate.current_holder() is None
+        assert heavy_job_gate.has_active_abandoned_work() is True
+
+        # Same scheduler refuses a second overlapping tick via _inflight_future fast path.
+        second = sched._tick(reschedule=False)
+        assert second["ok"] is False
+        assert second.get("skipped") == "previous_cycle_inflight"
+
+        # Competing heavy jobs skip with abandoned_work_running (not heavy_job_busy).
+        with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
+            assert acquired is False
+            assert heavy_job_gate.last_reject_reason() == "abandoned_work_running"
+    finally:
+        release.set()
+        inflight = getattr(sched, "_inflight_future", None)
+        if inflight is not None:
+            inflight.result(timeout=5.0)
+
+    assert heavy_job_gate.has_active_abandoned_work() is False
+    with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
+        assert acquired is True
+
+
+def test_daily_pick_preflight_stall_does_not_hold_slot_unboundedly(
+    monkeypatch, isolated_paths
+):
+    """A stall in DailyPickScheduler preflight (_load_subnets_with_source) must time out and release heavy_job_slot."""
+    started = threading.Event()
+    release = threading.Event()
+
+    def _stalled_load():
+        started.set()
+        release.wait(timeout=15.0)
+        return ([{"netuid": 1}], "taomarketcap")
+
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", _stalled_load)
+    monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
+    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda _r: None)
+    monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *a, **k: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+    monkeypatch.setattr(
+        "internal.council.daily_pick_engine.get_or_create_today_pick",
+        lambda *a, **k: {"action": "HOLD", "date": "2026-12-17", "pick": None},
+    )
+    monkeypatch.setattr(
+        "internal.council.daily_pick_engine.write_scheduler_hold",
+        lambda reason: {"action": "HOLD", "date": "2026-12-17"},
+    )
+    monkeypatch.setattr(pick_scheduler, "DAILY_PICK_TICK_TIMEOUT_SECONDS", 5)
+
+    sched = pick_scheduler.DailyPickScheduler()
+    try:
+        res = sched._tick(reschedule=False)
+        assert started.is_set()
+        assert res["ok"] is False
+        assert "timed out" in str(res.get("error") or "")
+        assert heavy_job_gate.current_holder() is None
+        assert heavy_job_gate.has_active_abandoned_work() is True
+
+        with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
+            assert acquired is False
+            assert heavy_job_gate.last_reject_reason() == "abandoned_work_running"
+    finally:
+        release.set()
+        if sched._inflight_future is not None:
+            sched._inflight_future.result(timeout=5.0)
+
+    assert heavy_job_gate.has_active_abandoned_work() is False
+
+
+def test_abandoned_work_unique_token_and_stale_snapshot_cannot_prune_live_entry():
+    """Unique monotonic entry_id + identity check prevent stale liveness snapshots from pruning a new live entry."""
+    alive_first = [True]
+    heavy_job_gate.register_abandoned_work(
+        "prediction_resolver", is_alive=lambda: alive_first[0], lease_seconds=60.0
+    )
+    first_entry = heavy_job_gate._abandoned_entries[0]
+    assert hasattr(first_entry, "entry_id")
+
+    # Mark first entry dead and take a stale snapshot before pruning.
+    alive_first[0] = False
+    stale_snapshot = heavy_job_gate._snapshot_liveness()
+
+    # Concurrently prune the dead entry and register a new live entry.
+    assert heavy_job_gate.has_active_abandoned_work() is False
+    heavy_job_gate.register_abandoned_work(
+        "pump_ladder", is_alive=lambda: True, lease_seconds=60.0
+    )
+    live_entry = heavy_job_gate._abandoned_entries[0]
+    assert live_entry.entry_id > first_entry.entry_id
+
+    # Consuming the stale snapshot under _state_lock must NOT prune the new live entry,
+    # even if a stale entry with a mismatched object reference existed under the same key.
+    with heavy_job_gate._state_lock:
+        blocking, _ = heavy_job_gate._prune_abandoned_locked(
+            heavy_job_gate._monotonic(), stale_snapshot
+        )
+    assert blocking is live_entry
+    assert heavy_job_gate.has_active_abandoned_work() is True
+
+    # Also verify that even if a stale snapshot entry shares the same key with a different object,
+    # the identity check refuses to prune the live entry.
+    forged_stale = {live_entry.entry_id: (first_entry, False)}
+    with heavy_job_gate._state_lock:
+        blocking2, _ = heavy_job_gate._prune_abandoned_locked(
+            heavy_job_gate._monotonic(), forged_stale
+        )
+    assert blocking2 is live_entry
+
+    with heavy_job_gate.heavy_job_slot("daily_pick") as acquired:
+        assert acquired is False
+        assert heavy_job_gate.last_reject_reason() == "abandoned_work_running"
+
+
+def test_heavy_job_slot_reads_monotonic_after_liveness_callback(monkeypatch):
+    """Lease expiry must be evaluated against _monotonic() sampled AFTER is_alive callbacks finish."""
+    clock = [100.0]
+    monkeypatch.setattr(heavy_job_gate, "_monotonic", lambda: clock[0])
+
+    first_call = [True]
+
+    def _slow_is_alive() -> bool:
+        if first_call[0]:
+            first_call[0] = False
+            return True
+        # Simulate callback running across the lease deadline (100.0 + 10.0 = 110.0).
+        clock[0] = 111.0
+        return True
+
+    heavy_job_gate.register_abandoned_work(
+        "prediction_resolver", is_alive=_slow_is_alive, lease_seconds=10.0
+    )
+
+    # Clock is before deadline when heavy_job_slot starts, but crosses deadline during is_alive.
+    clock[0] = 105.0
+    with heavy_job_gate.heavy_job_slot("pump_ladder") as acquired:
+        assert acquired is True

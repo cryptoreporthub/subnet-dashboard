@@ -93,6 +93,7 @@ _PRIORITY_THREAD_NAME_PREFIXES: tuple[str, ...] = (
     "daily-pick-work",
     "daily-pick-tick",
     "dpick-score",
+    "hour-pick-work",
     "hour-pick-tick",
     "desk-snapshot-work",
     "live-subnets-sync",

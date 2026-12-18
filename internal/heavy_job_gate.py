@@ -5,7 +5,10 @@ Covered heavy jobs serialized by ``heavy_job_slot``:
 - ``pump_ladder`` (registers abandoned body thread on stall)
 - ``score_snapshot`` (registers abandoned write future on write_timeout)
 - ``daily_pick`` (registers abandoned pick future on timeout)
-- ``hour_pick`` (runs synchronously inside the slot)
+- ``hour_pick`` (registers abandoned pick future on timeout)
+
+Out of scope for Fix 1 (not gated here): ``pump_desk_snapshot`` and
+``live_subnets_sync`` retain their own per-scheduler guards.
 
 Abandoned-work lease semantics (explicit fail-open backoff policy):
 When a heavy worker outlives its caller timeout, ``register_abandoned_work``
@@ -34,10 +37,12 @@ _state_lock = threading.Lock()
 _held: bool = False
 _holder: Optional[str] = None
 _local = threading.local()
+_next_entry_id: int = 0
 
 
 @dataclass
 class _AbandonedWork:
+    entry_id: int
     name: str
     is_alive: Callable[[], bool]
     started_monotonic: float
@@ -52,32 +57,33 @@ def _monotonic() -> float:
     return time.monotonic()
 
 
-def _is_entry_alive(entry: _AbandonedWork) -> bool:
+def _safe_is_alive(is_alive: Callable[[], bool]) -> bool:
     """Evaluate liveness outside ``_state_lock`` so callbacks can never deadlock the gate."""
     try:
-        return bool(entry.is_alive())
+        return bool(is_alive())
     except Exception:
         return False
 
 
-def _snapshot_liveness() -> Dict[int, bool]:
+def _snapshot_liveness() -> Dict[int, Tuple[_AbandonedWork, bool]]:
     if not _abandoned_entries:
         return {}
     with _state_lock:
         snapshot = list(_abandoned_entries)
-    return {id(entry): _is_entry_alive(entry) for entry in snapshot}
+    return {entry.entry_id: (entry, _safe_is_alive(entry.is_alive)) for entry in snapshot}
 
 
 def _prune_abandoned_locked(
     now: float,
-    alive_map: Dict[int, bool],
+    alive_map: Dict[int, Tuple[_AbandonedWork, bool]],
 ) -> Tuple[Optional[_AbandonedWork], List[Tuple[str, float, float]]]:
     """Prune finished/expired abandoned entries under ``_state_lock``.
 
     Liveness must be evaluated in ``alive_map`` outside ``_state_lock``; entries
-    registered concurrently (absent from ``alive_map``) are treated as alive.
-    Returns ``(blocking_entry, expired_warnings)`` where ``expired_warnings``
-    is a list of ``(name, elapsed_s, lease_s)`` tuples to log outside the lock.
+    registered concurrently (absent from ``alive_map``) or mismatched by identity
+    are treated as alive. Returns ``(blocking_entry, expired_warnings)`` where
+    ``expired_warnings`` is a list of ``(name, elapsed_s, lease_s)`` tuples to
+    log outside the lock.
     """
     global _abandoned_entries
     kept: List[_AbandonedWork] = []
@@ -85,8 +91,11 @@ def _prune_abandoned_locked(
     blocking: Optional[_AbandonedWork] = None
 
     for entry in _abandoned_entries:
-        if id(entry) in alive_map and not alive_map[id(entry)]:
-            continue
+        snap = alive_map.get(entry.entry_id)
+        if snap is not None:
+            snap_entry, snap_alive = snap
+            if snap_entry is entry and not snap_alive:
+                continue
         elapsed = now - entry.started_monotonic
         if elapsed >= entry.lease_seconds:
             expired_warnings.append((entry.name, elapsed, entry.lease_seconds))
@@ -122,6 +131,7 @@ def register_abandoned_work(
     ``is_alive`` is evaluated outside ``_state_lock`` so callbacks can never deadlock the gate.
     Non-positive or non-finite ``lease_seconds`` values are rejected with a warning.
     """
+    global _next_entry_id
     try:
         lease = float(lease_seconds)
     except (TypeError, ValueError):
@@ -137,26 +147,29 @@ def register_abandoned_work(
             pass
         return
 
-    now = _monotonic()
-    entry = _AbandonedWork(
-        name=name,
-        is_alive=is_alive,
-        started_monotonic=now,
-        lease_seconds=lease,
-    )
-    entry_alive = _is_entry_alive(entry)
+    entry_alive = _safe_is_alive(is_alive)
     alive_map = _snapshot_liveness()
+    now = _monotonic()
     with _state_lock:
         _, expired_warnings = _prune_abandoned_locked(now, alive_map)
         if entry_alive:
-            _abandoned_entries.append(entry)
+            _next_entry_id += 1
+            _abandoned_entries.append(
+                _AbandonedWork(
+                    entry_id=_next_entry_id,
+                    name=name,
+                    is_alive=is_alive,
+                    started_monotonic=now,
+                    lease_seconds=lease,
+                )
+            )
     _log_expired_warnings(expired_warnings)
 
 
 def has_active_abandoned_work() -> bool:
     """True when at least one registered abandoned heavy job is alive within its lease."""
-    now = _monotonic()
     alive_map = _snapshot_liveness()
+    now = _monotonic()
     with _state_lock:
         blocking, expired_warnings = _prune_abandoned_locked(now, alive_map)
     _log_expired_warnings(expired_warnings)
@@ -195,8 +208,8 @@ def heavy_job_slot(name: str) -> Iterator[bool]:
     expired_warnings: List[Tuple[str, float, float]] = []
     _local.last_reject_reason = None
 
-    now = _monotonic()
     alive_map = _snapshot_liveness()
+    now = _monotonic()
     with _state_lock:
         blocking, expired_warnings = _prune_abandoned_locked(now, alive_map)
         if _held:
