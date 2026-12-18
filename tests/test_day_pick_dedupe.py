@@ -244,7 +244,10 @@ def test_0e3_statement_bearing_pick_commits_with_netuid_stamped(tmp_path, monkey
         "subnet": {"netuid": 7, "name": "SN7"},
         "confidence": 0.80,
         "action": "long",
-        # Production shape: nested prediction dict WITH statement, NO netuid/id.
+        # Production shape: nested prediction dict WITH statement, NO netuid/id;
+        # the root pick MAY carry an id (P2 on #1748) and record_pick must copy
+        # it onto the clone so the committed row is the pick the caller meant.
+        "id": "rootid1234",
         "prediction": {
             "statement": "SN7 predicted to move +1.0% within 24h",
             "horizon_hours": 24,
@@ -267,6 +270,9 @@ def test_0e3_statement_bearing_pick_commits_with_netuid_stamped(tmp_path, monkey
     # The row must be a resolvable identity: an id-less row is skipped by the
     # resolver's reconcile (normalize_prediction_id id is None) — P1 on #1748.
     assert recorded.prediction.get("id"), "id must be allocated on the clone path"
+    # The root pick's id must win over a fresh allocation (P2 on #1748) so the
+    # stored row keeps its caller-visible identity.
+    assert recorded.prediction.get("id") == "rootid1234"
     # A reconcile-able pending row also carries status and created_at (P2).
     assert recorded.prediction.get("status") == "pending", recorded.prediction.get("status")
     assert recorded.prediction.get("created_at"), "created_at must be stamped on the clone path"

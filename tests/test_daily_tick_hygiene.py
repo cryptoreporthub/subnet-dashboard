@@ -238,21 +238,21 @@ def test_0h2_try_write_never_steals_a_held_reader_lock(tmp_path):
 
     # Thread A holds the reader lock (as a concurrent read_soul_map would).
     got = []
-    holder_released = threading.Event()
+    holder_ready = threading.Event()
 
     def hold_reader():
         assert reader.acquire(blocking=False)
         got.append("reader_held")
         # Let the main thread try the write, then release cleanly.
+        holder_ready.set()
         threading.Event().wait(0.3)
         reader.release()
         got.append("reader_left_without_error")
 
     t = threading.Thread(target=hold_reader)
     t.start()
-    # Give A time to hold the reader lock.
-    while not got:
-        pass
+    # Give A time to hold the reader lock (block on the event, not a spin).
+    assert holder_ready.wait(timeout=5), "reader thread never acquired the lock"
     assert "reader_held" in got
 
     def _apply(_data):
