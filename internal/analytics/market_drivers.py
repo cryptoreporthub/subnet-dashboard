@@ -454,9 +454,9 @@ def build_driver_card_for_netuid(
 ) -> Dict[str, Any]:
     if subnets is None:
         try:
-            from server import _get_subnets_with_source
+            from server import _display_subnets
 
-            subnets, source = _get_subnets_with_source()
+            subnets, source = _display_subnets()
         except Exception as exc:
             return {"status": "error", "netuid": netuid, "error": str(exc)}
     else:

@@ -85,6 +85,7 @@ def select_hourly_pick(
             },
             "final_confidence": 0.0,
             "action": "HOLD",
+            "hold_kind": "data",
             "hold_reason": "No tradable subnets available",
             "prediction": None,
             "reasons": [],

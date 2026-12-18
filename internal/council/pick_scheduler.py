@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 from internal.council import stage_trace
+from internal.council.publish_gate import is_live_feed
 from internal.job_scheduler import cancel_job, schedule_in_seconds
 from internal.liveness import LivenessTracker, get_tracker
 
@@ -200,13 +201,14 @@ def _record_hour_pick(pick: Dict[str, Any], subnets: Any, market_context: Dict[s
                 subnet_row.setdefault("netuid", netuid)
 
         if str(pick.get("action") or "").upper() == "HOLD":
+            data_hold = pick.get("hold_kind") == "data"
             record_hold_decision(
-                candidate=pick,
+                candidate=None if data_hold else pick,
                 reason=pick.get("hold_reason") or pick.get("reason"),
                 horizon_type="hour",
                 subnet=subnet_row or None,
                 market_context=market_context,
-                record_shadow=pick.get("hold_kind") != "data",
+                record_shadow=not data_hold,
             )
             return
 
@@ -224,8 +226,15 @@ def _record_hour_pick(pick: Dict[str, Any], subnets: Any, market_context: Dict[s
         return "indeterminate"
 
 
-def _record_ab_benchmark(subnets: Any, market_context: Dict[str, Any], source: str) -> Optional[str]:
+def _record_ab_benchmark(
+    subnets: Any,
+    market_context: Dict[str, Any],
+    source: str,
+    feed_source: Any = None,
+) -> Optional[str]:
     """Capture one dynamic-ranking observation without making it request-driven."""
+    if not is_live_feed(feed_source):
+        return None
     try:
         from internal.council.ab_benchmark import record_snapshot, settle_due_snapshots
 
@@ -401,7 +410,7 @@ class DailyPickScheduler:
                     result["netuid"] = pick.get("netuid") or sn.get("netuid")
                 with _rss_bookend("daily_pick_scheduler:ab_benchmark"):
                     result["ab_benchmark"] = _record_ab_benchmark(
-                        subnets, ctx, "daily-pick-scheduler"
+                        subnets, ctx, "daily-pick-scheduler", feed_source
                     )
                 today_ready = _today_pick_ready()
             else:
@@ -534,7 +543,7 @@ class HourPickScheduler:
                 subnets, feed_source = _load_subnets_with_source()
                 ctx = _market_context(subnets)
                 result["ab_benchmark"] = _record_ab_benchmark(
-                    subnets, ctx, "hour-pick-scheduler"
+                    subnets, ctx, "hour-pick-scheduler", feed_source
                 )
                 pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
                 _reconcile_judge_positions_for_tick(result)

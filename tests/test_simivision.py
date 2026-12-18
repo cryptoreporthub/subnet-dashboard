@@ -8,6 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from server import app
+from tests.fail_closed_testutil import clear_homepage_html_cache
 
 try:
     from server import _app_version
@@ -152,6 +153,7 @@ def test_api_simivision_canonical_names(client):
 
 def test_homepage_renders_simivision(client):
     """The SSR homepage renders the SimiVision title."""
+    clear_homepage_html_cache()
     response = client.get("/")
     assert response.status_code == 200
     html = response.text

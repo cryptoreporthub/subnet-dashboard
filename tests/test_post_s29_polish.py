@@ -18,11 +18,13 @@ def test_load_pick_subnets_uses_feed(monkeypatch):
     from internal.subnets.feed import load_pick_subnets
 
     monkeypatch.setattr(
-        "internal.subnets.feed.get_council_subnet_feed",
-        lambda: ([{"netuid": 3, "name": "Gamma"}], "taomarketcap"),
+        "internal.subnets.feed.load_subnets_source",
+        lambda timeout=None: [{"netuid": 3, "name": "Gamma", "source": "taomarketcap"}],
     )
+    monkeypatch.setattr("internal.subnets.feed.registry_subnet_rows", lambda: [])
     rows = load_pick_subnets()
     assert rows[0]["netuid"] == 3
+    assert rows[0]["source"] == "taomarketcap"
 
 
 def test_rugger_subnet_risk_level():

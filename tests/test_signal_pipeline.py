@@ -11,6 +11,7 @@ from internal.signals.pipeline import build_signal, generate_signals
 from internal.signals import routes
 from internal.signals.store import SignalStore
 from server import app
+from tests.fail_closed_testutil import priced_council_rows, stub_ok_council_publish_feed
 
 
 @pytest.fixture
@@ -61,7 +62,8 @@ def test_build_signal_shape():
     assert row["evidence"]
 
 
-def test_api_signals_and_summary(client):
+def test_api_signals_and_summary(client, monkeypatch):
+    stub_ok_council_publish_feed(monkeypatch, priced_council_rows(120))
     resp = client.get("/api/signals")
     assert resp.status_code == 200
     body = resp.json()

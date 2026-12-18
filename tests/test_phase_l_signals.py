@@ -21,6 +21,7 @@ from internal.signals.rules import (
 from internal.signals.store import SignalStore
 from internal.signals.ws_hub import SignalBroadcastHub
 from server import app
+from tests.fail_closed_testutil import priced_council_rows, stub_ok_council_publish_feed
 
 
 @pytest.fixture
@@ -380,7 +381,8 @@ def test_build_signal_shape():
     assert row["source_expert"] in ("quant", "hype", "dark_horse", "technical")
 
 
-def test_generate_signals_returns_changed_list():
+def test_generate_signals_returns_changed_list(monkeypatch):
+    stub_ok_council_publish_feed(monkeypatch, priced_council_rows(30))
     result = generate_signals(persist=False)
     assert result["status"] == "success"
     assert isinstance(result["signals"], list)

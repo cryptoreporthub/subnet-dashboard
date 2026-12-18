@@ -40,7 +40,9 @@ def test_record_hold_decision_writes_soul_map(monkeypatch, tmp_path):
 def test_daily_engine_hold_calls_record(monkeypatch, tmp_path):
     from internal.council import daily_pick_engine
 
-    daily_pick_engine.DAILY_PICKS_PATH = str(tmp_path / "daily_picks.json")
+    monkeypatch.setattr(
+        daily_pick_engine, "DAILY_PICKS_PATH", str(tmp_path / "daily_picks.json")
+    )
     called = {}
 
     def _fake_hold(**kwargs):
@@ -64,6 +66,7 @@ def test_daily_engine_hold_calls_record(monkeypatch, tmp_path):
     out = daily_pick_engine.get_or_create_today_pick(
         [{"netuid": 9, "name": "Low", "price": 1.0}],
         {},
+        feed_source="taomarketcap",
     )
     assert out["action"] == "HOLD"
     assert called.get("horizon_type") == "day"

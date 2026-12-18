@@ -1,8 +1,11 @@
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
 from internal.judges.subnet_judges import score_all_subnets, score_subnet
 from server import app
+from tests.fail_closed_testutil import stub_ok_council_publish_feed
 
 
 @pytest.fixture
@@ -111,7 +114,17 @@ def test_api_judges_returns_200(client, monkeypatch):
             {"netuid": 3, "name": "C", "price": 3.0, "apy": 0.3, "emission": 3.0, "volume": 3000000, "price_change_24h": 15.0, "social_mentions": 30, "social_sentiment": 0.8},
         ]
 
-    monkeypatch.setattr(council_routes, "_get_subnets_for_scoring", lambda: (_fake_subnets(), "test"))
+    rows = _fake_subnets()
+    stub_ok_council_publish_feed(monkeypatch, rows)
+    monkeypatch.setattr(council_routes, "_get_subnets_for_scoring", lambda: (rows, "test"))
+    judges = council_routes._score_all_judges(rows)
+    council_routes._JUDGES_CACHE["payload"] = {
+        "success": True,
+        "judges": judges,
+        "count": len(judges),
+        "source": "test",
+    }
+    council_routes._JUDGES_CACHE["at"] = time.time()
     response = client.get("/api/judges")
     assert response.status_code == 200
     data = response.json()

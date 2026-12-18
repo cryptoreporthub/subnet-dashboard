@@ -20,7 +20,7 @@ def test_fmt_pct_bare_emdash_when_already_placeholder():
 
 
 def test_empty_report_markdown_never_renders_emdash_percent():
-    with patch("server._get_subnets_with_source", return_value=([], "test")):
+    with patch("server._display_subnets", return_value=([], "test")):
         out = build_subnet_report(999)
     assert out["status"] == "empty"
     assert "\u2014%" not in out["markdown"]

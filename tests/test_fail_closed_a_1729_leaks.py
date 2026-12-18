@@ -496,7 +496,7 @@ def test_score_universe_rescoring_after_price_change_flip_matches_fresh_score(mo
 
 # ---- 12: worker cache after a successful empty daily-pick ----------------------------
 
-def test_worker_cache_drops_long_after_successful_empty_daily_pick(worker_cache):
+def test_worker_cache_drops_long_after_successful_empty_daily_pick(worker_cache, monkeypatch):
     worker_cache._store_payload_cache("/api/daily-pick", "", _worker_payload(valid_pick(), today()))
     assert worker_cache._cached_payload_response("/api/daily-pick") is not None, (
         "precondition: a valid same-day LONG is served from cache"

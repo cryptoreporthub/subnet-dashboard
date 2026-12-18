@@ -142,11 +142,13 @@ def test_canonical_display_override_wins(monkeypatch):
 
 def test_load_subnets_for_display_uses_council_feed(monkeypatch):
     monkeypatch.setattr(
-        "internal.subnets.feed.get_council_subnet_feed",
-        lambda timeout=None: ([{"netuid": 16, "name": "BitKoop", "source": "taomarketcap"}], "taomarketcap"),
+        "internal.subnets.feed.load_subnets_source",
+        lambda timeout=None: [{"netuid": 16, "name": "BitKoop", "source": "taomarketcap"}],
     )
+    monkeypatch.setattr("internal.subnets.feed.registry_subnet_rows", lambda: [])
     rows = load_subnets_for_display()
     assert rows[0]["name"] == "BitKoop"
+    assert rows[0]["source"] == "taomarketcap"
 
 
 def test_resolve_subnet_name_uses_tmc_when_registry_unknown(monkeypatch):
@@ -166,10 +168,7 @@ def test_resolve_subnet_name_uses_tmc_when_registry_unknown(monkeypatch):
 
 
 def test_load_subnets_for_display_registry_fallback(monkeypatch):
-    monkeypatch.setattr(
-        "internal.subnets.feed.get_council_subnet_feed",
-        lambda timeout=None: ([], "none"),
-    )
+    monkeypatch.setattr("internal.subnets.feed.load_subnets_source", lambda timeout=None: [])
     with patch("internal.subnet_names.enrich_subnet_rows") as enrich:
         enrich.return_value = [{"netuid": 1, "name": "Alpha"}]
         rows = load_subnets_for_display()
