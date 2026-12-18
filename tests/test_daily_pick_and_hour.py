@@ -10,6 +10,7 @@ from internal.council import daily_pick_engine
 from internal.council.publish_gate import publish_gate_fraction
 import server
 from server import app
+from tests.fail_closed_testutil import stub_ok_council_publish_feed
 
 SUBNETS = [
     {"netuid": 0, "name": "Root", "symbol": "TAO", "price": 1.0, "volume": 1_000_000},
@@ -75,6 +76,7 @@ def isolated_daily_picks(tmp_path, monkeypatch):
     # The live versions call TaoMarketCap and write data/*.db.
     monkeypatch.setattr("internal.subnet_names.refresh_daily_pick_names", lambda payload: payload)
     monkeypatch.setattr("internal.learning.dpick_copy.attach_brief_to_daily_pick", lambda payload: payload)
+    stub_ok_council_publish_feed(monkeypatch, SUBNETS)
     published = seed_today(monkeypatch, 0.80)
     assert published["action"] != "HOLD" and published["pick"], "seed must publish a pick"
     yield

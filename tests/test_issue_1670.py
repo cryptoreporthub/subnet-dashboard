@@ -19,10 +19,16 @@ from internal.investigation import service as investigation_service
 from internal.judges import council_routes
 from internal.simivision import chat_service
 from server import add_cors_headers, app, health
-from tests.fail_closed_testutil import install_daily_picks, published_row, valid_pick
+from tests.fail_closed_testutil import (
+    install_daily_picks,
+    published_row,
+    stub_ok_council_publish_feed,
+    valid_pick,
+)
 
 
 def test_chat_context_uses_today_daily_pick(tmp_path, monkeypatch):
+    stub_ok_council_publish_feed(monkeypatch)
     monkeypatch.setattr(chat_service, "_CHAT_CONTEXT_CACHE", {"at": 0.0, "ctx": None})
     today = _today_str()
     install_daily_picks(

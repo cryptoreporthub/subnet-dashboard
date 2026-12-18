@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
 
 from internal.council import stage_trace
+from internal.council.publish_gate import is_live_feed
 from internal.job_scheduler import cancel_job, schedule_in_seconds
 from internal.liveness import LivenessTracker, get_tracker
 
@@ -201,13 +202,14 @@ def _record_hour_pick(pick: Dict[str, Any], subnets: Any, market_context: Dict[s
                 subnet_row.setdefault("netuid", netuid)
 
         if str(pick.get("action") or "").upper() == "HOLD":
+            data_hold = pick.get("hold_kind") == "data"
             record_hold_decision(
-                candidate=pick,
+                candidate=None if data_hold else pick,
                 reason=pick.get("hold_reason") or pick.get("reason"),
                 horizon_type="hour",
                 subnet=subnet_row or None,
                 market_context=market_context,
-                record_shadow=pick.get("hold_kind") != "data",
+                record_shadow=not data_hold,
             )
             return
 
@@ -225,8 +227,15 @@ def _record_hour_pick(pick: Dict[str, Any], subnets: Any, market_context: Dict[s
         return "indeterminate"
 
 
-def _record_ab_benchmark(subnets: Any, market_context: Dict[str, Any], source: str) -> Optional[str]:
+def _record_ab_benchmark(
+    subnets: Any,
+    market_context: Dict[str, Any],
+    source: str,
+    feed_source: Any = None,
+) -> Optional[str]:
     """Capture one dynamic-ranking observation without making it request-driven."""
+    if not is_live_feed(feed_source):
+        return None
     try:
         from internal.council.ab_benchmark import record_snapshot, settle_due_snapshots
 
@@ -402,7 +411,7 @@ class DailyPickScheduler:
                     if isinstance(pick_payload, dict):
                         with _rss_bookend("daily_pick_scheduler:ab_benchmark"):
                             ab_benchmark = _record_ab_benchmark(
-                                subnets, ctx, "daily-pick-scheduler"
+                                subnets, ctx, "daily-pick-scheduler", feed_source
                             )
                     return {
                         "payload": pick_payload,
@@ -635,7 +644,7 @@ class HourPickScheduler:
                 subnets, feed_source = _load_subnets_with_source()
                 ctx = _market_context(subnets)
                 work_out["ab_benchmark"] = _record_ab_benchmark(
-                    subnets, ctx, "hour-pick-scheduler"
+                    subnets, ctx, "hour-pick-scheduler", feed_source
                 )
                 pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
                 _reconcile_judge_positions_for_tick(work_out)
@@ -643,9 +652,8 @@ class HourPickScheduler:
                     pick if isinstance(pick, dict) else {}, subnets, ctx
                 )
                 work_out["pick_record_outcome"] = pick_outcome
-                if pick_outcome in ("indeterminate", "failed"):
-                    raise RuntimeError(f"pick_record_{pick_outcome}")
-                work_out["pick"] = pick
+                if pick_outcome not in ("indeterminate", "failed"):
+                    work_out["pick"] = pick
                 return work_out
 
         try:
@@ -678,19 +686,25 @@ class HourPickScheduler:
                 for k in ("ab_benchmark", "pick_record_outcome", "reconcile_ok", "reconcile_error"):
                     if k in work_out:
                         result[k] = work_out[k]
-                pick = work_out.get("pick")
-                result["ok"] = True
-                sn = (pick or {}).get("subnet") if isinstance(pick, dict) else {}
-                if isinstance(sn, dict):
-                    result["netuid"] = sn.get("netuid")
-                if isinstance(pick, dict):
-                    result["final_confidence"] = pick.get("final_confidence")
-                evidence: Dict[str, Any] = {"op": "hour_pick"}
-                if result.get("netuid") is not None:
-                    evidence["netuid"] = result["netuid"]
+                pick_outcome = work_out.get("pick_record_outcome")
+                if pick_outcome in ("indeterminate", "failed"):
+                    result["error"] = f"pick_record_{pick_outcome}"
+                    self.liveness.record_failure(error=str(result["error"]))
+                    logger.warning("hour pick scheduler tick failed: %s", result["error"])
                 else:
-                    evidence["noop"] = True
-                self.liveness.record_success(evidence=evidence)
+                    pick = work_out.get("pick")
+                    result["ok"] = True
+                    sn = (pick or {}).get("subnet") if isinstance(pick, dict) else {}
+                    if isinstance(sn, dict):
+                        result["netuid"] = sn.get("netuid")
+                    if isinstance(pick, dict):
+                        result["final_confidence"] = pick.get("final_confidence")
+                    evidence: Dict[str, Any] = {"op": "hour_pick"}
+                    if result.get("netuid") is not None:
+                        evidence["netuid"] = result["netuid"]
+                    else:
+                        evidence["noop"] = True
+                    self.liveness.record_success(evidence=evidence)
         except Exception as exc:
             result["error"] = str(exc)
             self.liveness.record_failure(error=str(exc))

@@ -767,6 +767,12 @@ def record_hold_decision(
         from internal.council.publish_gate import publish_gate_fraction
         from internal.learning.trail_events import emit_trail_event
 
+        if not record_shadow:
+            gate = "data_blocker"
+        elif cand:
+            gate = f"confidence_below_{publish_gate_fraction():.2f}"
+        else:
+            gate = "no_subnets"
         emit_trail_event(
             "conviction_update",
             subnet=name,
@@ -776,7 +782,7 @@ def record_hold_decision(
                 "reason": reason or "No long call published",
                 "conviction": conv_pct,
                 "horizon_type": horizon_type,
-                "gate": f"confidence_below_{publish_gate_fraction():.2f}" if cand else "no_subnets",
+                "gate": gate,
             },
             signal="council_hold",
             decision="HOLD",

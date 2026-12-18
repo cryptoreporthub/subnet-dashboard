@@ -1367,13 +1367,10 @@ def _simivision_weighing_rows_cached(max_age_s: float = 120.0) -> List[Dict[str,
 
 def _subnets_for_spotlight_lite() -> List[Dict[str, Any]]:
     """Hydrated subnets for hero/weighing parity; registry fallback when feed is cold."""
-    import os
-
     from internal.learning.dpick_spotlight import _registry_subnets_for_spotlight
 
     try:
-        hydrate_timeout = float(os.environ.get("SPOTLIGHT_SUBNETS_TIMEOUT_SECONDS", "2.5"))
-        subnets, _ = _get_subnets_with_source(timeout=hydrate_timeout)
+        subnets, _ = _display_subnets()
         if subnets:
             return subnets
     except Exception as exc:
@@ -1725,7 +1722,8 @@ def _minimal_index_context(request: Request) -> Dict[str, Any]:
 
 
 def _build_index_context(request: Request) -> Dict[str, Any]:
-    subnets, source = _get_subnets_with_source()
+    subnets, source = _display_subnets()
+    publish_subnets, publish_source = _get_subnets_with_source()
     market_context = {"tao_change_24h": _market_mood_proxy(subnets)}
 
     # --- Agent A slice 12a: learning/council/freshness dashboard context ---
@@ -1737,7 +1735,11 @@ def _build_index_context(request: Request) -> Dict[str, Any]:
         )
 
         learning_ctx = build_learning_dashboard_context(
-            subnets, market_context, feed_source=source
+            subnets,
+            market_context,
+            feed_source=source,
+            hour_pick_subnets=publish_subnets,
+            hour_pick_feed_source=publish_source,
         )
     except Exception as exc:
         logger.warning("slice 12a learning dashboard context failed: %s", exc)
@@ -2765,10 +2767,11 @@ def _get_subnets_with_source(*, timeout: float | None = None):
         tradable = tradable_subnets(subnets)
         if tradable:
             return tradable, src
+        return [], "none"
     except Exception as exc:
         logger.warning("council subnet feed failed: %s", exc)
 
-    return tradable_subnets([dict(s) for s in _STATIC_SUBNETS]), "static-fallback"
+    return [], "none"
 
 
 def _get_subnets_hydrate():
@@ -2787,6 +2790,10 @@ def _get_subnets_hydrate():
         return tradable, meta_source
     return tradable_subnets([dict(s) for s in _STATIC_SUBNETS]), "static-fallback"
 
+
+def _display_subnets():
+    """Read/display paths: TMC + registry hydrate, not strict publish feed."""
+    return _get_subnets_hydrate()
 
 
 def _market_mood_proxy(subnets: List[Dict[str, Any]]) -> float:
@@ -2860,13 +2867,14 @@ def _record_pick_in_learning_loop(
         try:
             from internal.learning.prediction_loop import record_hold_decision
 
+            data_hold = pick.get("hold_kind") == "data"
             record_hold_decision(
-                candidate=pick,
+                candidate=None if data_hold else pick,
                 reason=pick.get("hold_reason") or pick.get("reason"),
                 horizon_type=horizon_type,
                 subnet=_subnet_for_pick(subnets, pick) or None,
                 market_context=market_context,
-                record_shadow=pick.get("hold_kind") != "data",
+                record_shadow=not data_hold,
             )
         except Exception as exc:
             logger.warning("HOLD learning record failed (%s): %s", horizon_type, exc)
@@ -2928,7 +2936,7 @@ def _safe_simivision_payload(
     )
 
     if subnets is None:
-        subnets, source = _get_subnets_with_source()
+        subnets, source = _display_subnets()
     source = source or "unknown"
     if market_context is None:
         market_context = _market_context_with_weights(subnets)
@@ -3488,7 +3496,7 @@ async def api_daily_pick(full: bool = False):
 def api_pick_explain(netuid: int):
     """§32 — why this subnet was or was not today's council pick."""
     try:
-        subnets, _ = _get_subnets_with_source()
+        subnets, _ = _display_subnets()
         market_context = _market_context_with_weights(subnets)
         from internal.council.pick_explain import explain_subnet
 

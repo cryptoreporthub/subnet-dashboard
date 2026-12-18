@@ -35,7 +35,9 @@ def test_home_hero_context_does_not_call_get_or_create_today_pick(monkeypatch):
 
 def test_pick_sections_does_not_call_get_or_create_today_pick(monkeypatch):
     import server as srv
-    from tests.fail_closed_testutil import valid_pick
+    from tests.fail_closed_testutil import stub_ok_council_publish_feed, valid_pick
+
+    stub_ok_council_publish_feed(monkeypatch)
 
     def _boom(*_a, **_k):
         raise AssertionError("get_or_create_today_pick must not run on pick_sections")
