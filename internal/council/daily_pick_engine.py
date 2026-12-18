@@ -496,6 +496,10 @@ def get_or_create_today_pick(
                         subnet_row,
                         horizon_type="day",
                         market_context=market_context,
+                        # P2 on #1748: pass the operation date explicitly instead of
+                        # relying on record_pick's UTC-today default (matches
+                        # ledger_heal.py:165 and _save's target_date).
+                        pick_date=op_date,
                         return_record=True,
                     )
                 if isinstance(pick_record, dict):

@@ -14,7 +14,7 @@ from internal.council.resolver_scheduler import RESOLVER_REFRESH_MINUTES
 from internal.council.scheduler_cycle_state import read_last_cycle
 from internal.council.watchdog import check_resolver_watchdog
 from internal.council.weights import SOUL_MAP_PATH
-from internal.learning.predictions_store import PREDICTIONS_PATH, load_predictions
+from internal.learning.predictions_store import PREDICTIONS_PATH, _day_pick_date, load_predictions
 from internal.run_mode import inline_worker_expected, is_worker_mode, split_worker_v2_enabled
 
 logger = logging.getLogger(__name__)
@@ -123,6 +123,10 @@ def _day_ledger_present(
         payload = data
     else:
         payload = load_predictions(path=predictions_path)
+    # P2 on #1748: normalize to the date-only day key that _day_pick_date() uses,
+    # so a caller passing a full ISO timestamp matches the row.
+    if isinstance(pick_date, str):
+        pick_date = pick_date[:10]
     for bucket in ("predictions", "resolved"):
         for row in payload.get(bucket) or []:
             if not isinstance(row, dict):
@@ -139,8 +143,6 @@ def _day_ledger_present(
             if prediction_id and row.get("id") == prediction_id:
                 return True
             if pick_date is not None:
-                from internal.learning.predictions_store import _day_pick_date
-
                 if _day_pick_date(row) == pick_date:
                     return True
                 continue

@@ -597,6 +597,11 @@ def has_pending_duplicate(
     an older pending day row for the subnet must not hide today's published pick.
     Hour rows keep today's key exactly (netuid + horizon + shadow).
     """
+    # P2 on #1748: normalize to the same date-only key that _day_pick_date()/the
+    # write path use (pick_date[:10]), so a caller passing a full ISO timestamp
+    # dedupes against the row instead of silently missing it.
+    if isinstance(pick_date, str):
+        pick_date = pick_date[:10]
     if netuid is None:
         return False
     want_shadow = bool(shadow)
