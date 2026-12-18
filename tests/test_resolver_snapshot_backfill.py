@@ -26,6 +26,16 @@ def test_lookup_subnet_row_ignores_degraded_snapshot_not_load_subnets_source(mon
 
     assert resolver._lookup_subnet_row(42) is None
 
+    class _OkSnap:
+        status = "ok"
+        degraded = False
+        rows = [{"netuid": 42, "name": "Live", "price": 5.0}]
+
+    monkeypatch.setattr("internal.subnet_universe.get_snapshot", lambda: _OkSnap())
+    live = resolver._lookup_subnet_row(42)
+    assert live is not None
+    assert live["name"] == "Live"
+
 
 def test_ensure_subnet_snapshot_backfills_from_feed(monkeypatch):
     subnet = {
