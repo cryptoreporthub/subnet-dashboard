@@ -1,0 +1,305 @@
+"""PR-A council ledger decision transitions (tests 5-7, 14d-14f, 14j-14m, 14l)."""
+
+from __future__ import annotations
+
+import sqlite3
+import threading
+from unittest import mock
+
+import pytest
+
+import internal.owner_guard as og
+from internal.council_ledger.store import (
+    CouncilLedgerReader,
+    CouncilLedgerWriter,
+    RetractionError,
+    TransitionRefused,
+)
+
+
+@pytest.fixture
+def ledger_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    og.reset_owner_guard_for_tests()
+    ok, _ = og.try_acquire_write_owner_lock()
+    assert ok
+    db = tmp_path / "council.db"
+    yield str(db)
+    og.reset_owner_guard_for_tests()
+
+
+def _w(db: str) -> CouncilLedgerWriter:
+    return CouncilLedgerWriter(db)
+
+
+def test_scheduler_hold_cannot_override_model_hold(ledger_db):
+    day = "2026-12-05"
+    w = _w(ledger_db)
+    w.commit_model_hold(attempt_id="m1", pick_date_utc=day, as_of="2026-12-05T00:15:00Z")
+    res = w.record_scheduler_hold(pick_date_utc=day)
+    assert res.recorded is False
+    assert res.decision and res.decision.kind == "model_hold"
+    w.close()
+
+
+def test_published_long_terminal(ledger_db):
+    day = "2026-12-06"
+    w = _w(ledger_db)
+    w.commit_published_long(
+        attempt_id="p1",
+        pick_date_utc=day,
+        as_of="2026-12-06T00:15:00Z",
+        netuid=7,
+        prediction_id="pred-a",
+    )
+    second = w.commit_published_long(
+        attempt_id="p2",
+        pick_date_utc=day,
+        as_of="2026-12-06T00:30:00Z",
+        netuid=8,
+        prediction_id="pred-b",
+    )
+    assert second.ok is False
+    assert second.outcome == "refused_terminal"
+    row = sqlite3.connect(ledger_db).execute(
+        "SELECT COUNT(*) FROM build_attempts WHERE outcome='refused_terminal'"
+    ).fetchone()[0]
+    assert row >= 1
+    w.close()
+
+
+def test_data_hold_retriable(ledger_db):
+    day = "2026-12-07"
+    w = _w(ledger_db)
+    w.commit_data_hold(attempt_id="d1", pick_date_utc=day, as_of="2026-12-07T00:10:00Z")
+    pub = w.commit_published_long(
+        attempt_id="d2",
+        pick_date_utc=day,
+        as_of="2026-12-07T00:20:00Z",
+        netuid=9,
+        prediction_id="pred-d7",
+    )
+    assert pub.ok is True
+    served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
+    assert served and served.kind == "published_long"
+    w.close()
+
+
+def test_gate_recheck_retraction_allows_new_canonical(ledger_db):
+    day = "2026-12-08"
+    w = _w(ledger_db)
+    first = w.commit_published_long(
+        attempt_id="pub1",
+        pick_date_utc=day,
+        as_of="2026-12-08T00:15:00Z",
+        netuid=11,
+        prediction_id="pred-first",
+    )
+    succ = w.retract_gate_recheck(
+        pick_date_utc=day,
+        successor_kind="published_long",
+        successor_netuid=12,
+        successor_attempt_id="pub2",
+        successor_prediction_id="pred-second",
+        as_of="2026-12-08T01:00:00Z",
+    )
+    assert succ.ok is True
+    conn = sqlite3.connect(ledger_db)
+    retr = conn.execute(
+        "SELECT COUNT(*) FROM predictions WHERE retracted_at IS NOT NULL"
+    ).fetchone()[0]
+    assert retr == 1
+    w.insert_outcome(
+        build_id=succ.decision.build_id,
+        pick_date_utc=day,
+        netuid=12,
+        horizon_days=1,
+        rule_version=1,
+        row_kind="published",
+        grade_status="hit",
+        return_pct=1.0,
+        universe_median_low=0.0,
+        universe_median_high=0.0,
+    )
+    served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
+    assert served and served.netuid == 12
+    w.close()
+
+
+def test_gate_recheck_successor_model_hold_no_prediction(ledger_db):
+    day = "2026-12-09"
+    w = _w(ledger_db)
+    w.commit_published_long(
+        attempt_id="x1",
+        pick_date_utc=day,
+        as_of="2026-12-09T00:15:00Z",
+        netuid=20,
+        prediction_id="pred-x1",
+    )
+    w.retract_gate_recheck(
+        pick_date_utc=day,
+        successor_kind="model_hold",
+        successor_netuid=None,
+        successor_attempt_id="x2",
+        successor_prediction_id=None,
+        as_of="2026-12-09T01:00:00Z",
+    )
+    cnt = sqlite3.connect(ledger_db).execute(
+        "SELECT COUNT(*) FROM predictions WHERE pick_date_utc=? AND retracted_at IS NULL",
+        (day,),
+    ).fetchone()[0]
+    assert cnt == 0
+    w.close()
+
+
+def test_one_terminal_decision_per_date(ledger_db):
+    day = "2026-12-10"
+    w = _w(ledger_db)
+    w.commit_model_hold(attempt_id="mh1", pick_date_utc=day, as_of="2026-12-10T00:15:00Z")
+    r2 = w.commit_model_hold(
+        attempt_id="mh2", pick_date_utc=day, as_of="2026-12-10T00:30:00Z"
+    )
+    assert r2.outcome == "refused_terminal"
+    w.commit_published_long(
+        attempt_id="dup-attempt",
+        pick_date_utc=day,
+        as_of="2026-12-10T00:40:00Z",
+        netuid=2,
+        prediction_id="pred-dup",
+    )
+    conn = sqlite3.connect(ledger_db)
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(
+            """
+            INSERT INTO daily_decisions(
+              pick_date_utc, seq, decision_id, kind, netuid, row_kind
+            ) VALUES (?, 99, 'force', 'published_long', 2, 'published')
+            """,
+            (day,),
+        )
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO build_attempts(
+          attempt_id, pick_date_utc, started_at, finished_at, outcome
+        ) VALUES ('same-twice', ?, 't', 't', 'refused_terminal')
+        """,
+        (day,),
+    )
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO build_attempts(
+          attempt_id, pick_date_utc, started_at, finished_at, outcome
+        ) VALUES ('same-twice', ?, 't2', 't2', 'refused_terminal')
+        """,
+        (day,),
+    )
+    once = conn.execute(
+        "SELECT COUNT(*) FROM build_attempts WHERE attempt_id='same-twice'"
+    ).fetchone()[0]
+    assert once == 1
+    w.close()
+
+
+def test_scheduler_hold_day_is_served(ledger_db):
+    day = "2026-12-11"
+    w = _w(ledger_db)
+    w.record_scheduler_hold(pick_date_utc=day)
+    served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
+    assert served and served.kind == "scheduler_hold"
+    days = list(CouncilLedgerReader(ledger_db).iter_canonical_days(day, day))
+    assert days == []
+    w.commit_published_long(
+        attempt_id="pl1",
+        pick_date_utc=day,
+        as_of="2026-12-11T00:30:00Z",
+        netuid=3,
+        prediction_id="pred-pl",
+    )
+    hold_res = w.record_scheduler_hold(pick_date_utc=day)
+    assert hold_res.recorded is False
+    assert hold_res.decision and hold_res.decision.kind == "published_long"
+    w.close()
+
+
+def test_retraction_asserts_one_row(ledger_db):
+    day = "2026-12-12"
+    w = _w(ledger_db)
+    w.commit_published_long(
+        attempt_id="r1",
+        pick_date_utc=day,
+        as_of="2026-12-12T00:15:00Z",
+        netuid=4,
+        prediction_id="pred-r1",
+    )
+    w.retract_gate_recheck(
+        pick_date_utc=day,
+        successor_kind="model_hold",
+        successor_netuid=None,
+        successor_attempt_id="r2",
+        successor_prediction_id=None,
+        as_of="2026-12-12T01:00:00Z",
+    )
+    with pytest.raises(RetractionError):
+        w.retract_gate_recheck(
+            pick_date_utc=day,
+            successor_kind="published_long",
+            successor_netuid=6,
+            successor_attempt_id="r3",
+            successor_prediction_id="pred-r3",
+            as_of="2026-12-12T02:00:00Z",
+        )
+    w.close()
+
+
+def test_stale_boot_hold_is_data_hold(ledger_db):
+    w = _w(ledger_db)
+    res = w.mark_stale_boot_hold(
+        pick_date_utc="2026-12-13",
+        as_of="2026-12-13T00:05:00Z",
+        attempt_id="stale1",
+    )
+    assert res.decision and res.decision.kind == "data_hold"
+    w.close()
+
+
+def test_one_canonical_build_under_stale_generation(ledger_db):
+    day = "2026-12-14"
+    barrier = threading.Barrier(2)
+    cancelled = {"v": False}
+
+    def worker(attempt_id: str, prediction_id: str, cancel: bool):
+        barrier.wait()
+        if cancel:
+            cancelled["v"] = True
+
+        def is_cancelled() -> bool:
+            return cancelled["v"] and attempt_id == "lose"
+
+        w = _w(ledger_db)
+        return w.commit_published_long(
+            attempt_id=attempt_id,
+            pick_date_utc=day,
+            as_of="2026-12-14T00:15:00Z",
+            netuid=10,
+            prediction_id=prediction_id,
+            is_cancelled=is_cancelled,
+        )
+
+    t1 = threading.Thread(target=worker, args=("win", "pred-win", False))
+    t2 = threading.Thread(target=worker, args=("lose", "pred-lose", True))
+    t1.start()
+    t2.start()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    committed = sqlite3.connect(ledger_db).execute(
+        "SELECT COUNT(*) FROM daily_decisions WHERE pick_date_utc=? AND kind='published_long'",
+        (day,),
+    ).fetchone()[0]
+    assert committed == 1
+    outcomes = sqlite3.connect(ledger_db).execute(
+        "SELECT outcome FROM build_attempts WHERE pick_date_utc=?", (day,)
+    ).fetchall()
+    kinds = {o[0] for o in outcomes}
+    assert "committed" in kinds
+    assert kinds & {"cancelled", "refused_terminal"}
