@@ -368,20 +368,21 @@ class DailyPickScheduler:
                         schedule_in_seconds(DAILY_JOB_ID, self._tick, delay)
                         result["next_delay_seconds"] = delay
                 return result
-            return self._tick_body(reschedule=reschedule)
+            exec_state = self._daily_tick_exec(reschedule)
+            if exec_state.get("return_now") is not None:
+                return exec_state["return_now"]
+        return self._daily_tick_after_slot(exec_state, reschedule)
 
-    def _tick_body(self, reschedule: bool = True) -> Dict[str, Any]:
+    def _daily_tick_exec(self, reschedule: bool) -> Dict[str, Any]:
         result: Dict[str, Any] = {"ok": False, "run_at": _now_iso(), "error": None}
-        today_ready = False
-        try:
-            from internal.council.daily_pick_engine import get_or_create_today_pick
+        from internal.council.daily_pick_engine import get_or_create_today_pick
 
-            timeout = max(5, min(DAILY_PICK_TICK_TIMEOUT_SECONDS, 600))
-            work_output: Optional[Dict[str, Any]] = None
-            with self._work_lock:
-                self._work_generation += 1
+        timeout = max(5, min(DAILY_PICK_TICK_TIMEOUT_SECONDS, 600))
+        work_output: Optional[Dict[str, Any]] = None
+        with self._work_lock:
+            self._work_generation += 1
 
-            def _run_pick() -> Dict[str, Any]:
+        def _run_pick() -> Dict[str, Any]:
                 import contextlib
 
                 scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
@@ -419,33 +420,48 @@ class DailyPickScheduler:
                         "ab_benchmark": ab_benchmark,
                     }
 
-            with self._submit_lock:
-                inflight = self._inflight_future
-                if inflight is not None and not inflight.done():
-                    return self._refuse_inflight(reschedule)
-                trace = stage_trace.begin()
-                pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="daily-pick-work")
-                fut = pool.submit(_run_pick)
-                self._inflight_future = fut
+        with self._submit_lock:
+            inflight = self._inflight_future
+            if inflight is not None and not inflight.done():
+                return {"return_now": self._refuse_inflight(reschedule)}
+            trace = stage_trace.begin()
+            pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="daily-pick-work")
+            fut = pool.submit(_run_pick)
+            self._inflight_future = fut
 
-            try:
-                work_output = fut.result(timeout=timeout)
-            except FuturesTimeoutError:
-                with self._work_lock:
-                    self._work_generation += 1
-                from internal.heavy_job_gate import register_abandoned_work
+        try:
+            work_output = fut.result(timeout=timeout)
+        except FuturesTimeoutError:
+            with self._work_lock:
+                self._work_generation += 1
+            from internal.heavy_job_gate import register_abandoned_work
 
-                register_abandoned_work(
-                    "daily_pick",
-                    is_alive=lambda f=fut: not f.done(),
-                    lease_seconds=float(timeout),
-                )
-                result["error"] = f"daily pick tick timed out after {timeout}s"
-                result["stall"] = stage_trace.describe_stall(trace)
-                logger.warning("%s (worker abandoned)", result["error"])
-            finally:
-                pool.shutdown(wait=False, cancel_futures=True)
-            result["stages"] = trace.report()
+            register_abandoned_work(
+                "daily_pick",
+                is_alive=lambda f=fut: not f.done(),
+                lease_seconds=float(timeout),
+            )
+            result["error"] = f"daily pick tick timed out after {timeout}s"
+            result["stall"] = stage_trace.describe_stall(trace)
+            logger.warning("%s (worker abandoned)", result["error"])
+        except Exception as exc:
+            result["error"] = str(exc)
+            logger.warning("daily pick scheduler tick failed: %s", exc)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        result["stages"] = trace.report()
+        return {
+            "return_now": None,
+            "result": result,
+            "work_output": work_output,
+            "reschedule": reschedule,
+        }
+
+    def _daily_tick_after_slot(self, exec_state: Dict[str, Any], reschedule: bool) -> Dict[str, Any]:
+        result = exec_state["result"]
+        work_output = exec_state["work_output"]
+        today_ready = False
+        try:
             payload = work_output.get("payload") if isinstance(work_output, dict) else None
             if isinstance(work_output, dict):
                 for k, v in (work_output.get("meta") or {}).items():
@@ -519,7 +535,7 @@ class DailyPickScheduler:
             }
             still_scheduled = _daily is self
 
-        if still_scheduled:
+        if still_scheduled and (reschedule or tick_ok):
             delay = _seconds_until_next_daily_tick(today_ready=today_ready)
             schedule_in_seconds(DAILY_JOB_ID, self._tick, delay)
             result["next_delay_seconds"] = delay
@@ -533,6 +549,8 @@ class HourPickScheduler:
         self.refresh_minutes = max(15, min(int(refresh_minutes), 24 * 60))
         self._last_result: Dict[str, Any] = {}
         self._submit_lock = threading.Lock()
+        self._work_lock = threading.Lock()
+        self._work_generation = 0
         self._inflight_future: Optional[Any] = None
         self.liveness = LivenessTracker(
             name=HOUR_PICK_TRACKER_NAME,
@@ -621,11 +639,16 @@ class HourPickScheduler:
                         schedule_in_seconds(HOUR_JOB_ID, self._tick, delay)
                         result["next_delay_seconds"] = delay
                 return result
-            return self._tick_body(reschedule=reschedule)
+            exec_state = self._hour_tick_exec(reschedule)
+            if exec_state.get("return_now") is not None:
+                return exec_state["return_now"]
+        return self._hour_tick_after_slot(exec_state, reschedule)
 
-    def _tick_body(self, reschedule: bool = True) -> Dict[str, Any]:
+    def _hour_tick_exec(self, reschedule: bool) -> Dict[str, Any]:
         result: Dict[str, Any] = {"ok": False, "run_at": _now_iso(), "error": None}
         timeout = max(5, min(HOUR_PICK_TICK_TIMEOUT_SECONDS, 600))
+        with self._work_lock:
+            self._work_generation += 1
 
         def _run_hour_pick() -> Dict[str, Any]:
             import contextlib
@@ -640,6 +663,8 @@ class HourPickScheduler:
             with scope:
                 from internal.council.hourly_pick import select_hourly_pick
 
+                with self._work_lock:
+                    tick_gen = self._work_generation
                 work_out: Dict[str, Any] = {}
                 subnets, feed_source = _load_subnets_with_source()
                 ctx = _market_context(subnets)
@@ -648,6 +673,11 @@ class HourPickScheduler:
                 )
                 pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
                 _reconcile_judge_positions_for_tick(work_out)
+                with self._work_lock:
+                    cancelled = self._work_generation != tick_gen
+                if cancelled:
+                    work_out["pick_record_outcome"] = "cancelled"
+                    return work_out
                 pick_outcome = _record_hour_pick(
                     pick if isinstance(pick, dict) else {}, subnets, ctx
                 )
@@ -656,42 +686,57 @@ class HourPickScheduler:
                     work_out["pick"] = pick
                 return work_out
 
+        with self._submit_lock:
+            inflight = self._inflight_future
+            if inflight is not None and not inflight.done():
+                return {"return_now": self._refuse_inflight(reschedule)}
+            pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hour-pick-work")
+            fut = pool.submit(_run_hour_pick)
+            self._inflight_future = fut
+
+        work_out: Optional[Dict[str, Any]] = None
         try:
-            with self._submit_lock:
-                inflight = self._inflight_future
-                if inflight is not None and not inflight.done():
-                    return self._refuse_inflight(reschedule)
-                pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hour-pick-work")
-                fut = pool.submit(_run_hour_pick)
-                self._inflight_future = fut
+            work_out = fut.result(timeout=timeout)
+        except FuturesTimeoutError:
+            with self._work_lock:
+                self._work_generation += 1
+            from internal.heavy_job_gate import register_abandoned_work
 
-            work_out: Optional[Dict[str, Any]] = None
-            try:
-                work_out = fut.result(timeout=timeout)
-            except FuturesTimeoutError:
-                from internal.heavy_job_gate import register_abandoned_work
+            register_abandoned_work(
+                "hour_pick",
+                is_alive=lambda f=fut: not f.done(),
+                lease_seconds=float(timeout),
+            )
+            result["error"] = f"hour pick tick timed out after {timeout}s"
+            logger.warning("%s (worker abandoned)", result["error"])
+        except Exception as exc:
+            result["error"] = str(exc)
+            logger.warning("hour pick scheduler tick failed: %s", exc)
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return {
+            "return_now": None,
+            "result": result,
+            "work_out": work_out,
+            "reschedule": reschedule,
+        }
 
-                register_abandoned_work(
-                    "hour_pick",
-                    is_alive=lambda f=fut: not f.done(),
-                    lease_seconds=float(timeout),
-                )
-                result["error"] = f"hour pick tick timed out after {timeout}s"
-                self.liveness.record_failure(error=str(result["error"]))
-                logger.warning("%s (worker abandoned)", result["error"])
-            finally:
-                pool.shutdown(wait=False, cancel_futures=True)
-
+    def _hour_tick_after_slot(self, exec_state: Dict[str, Any], reschedule: bool) -> Dict[str, Any]:
+        result = exec_state["result"]
+        work_out = exec_state["work_out"]
+        try:
             if isinstance(work_out, dict):
                 for k in ("ab_benchmark", "pick_record_outcome", "reconcile_ok", "reconcile_error"):
                     if k in work_out:
                         result[k] = work_out[k]
                 pick_outcome = work_out.get("pick_record_outcome")
-                if pick_outcome in ("indeterminate", "failed"):
+                if pick_outcome == "cancelled":
+                    pass
+                elif pick_outcome in ("indeterminate", "failed"):
                     result["error"] = f"pick_record_{pick_outcome}"
                     self.liveness.record_failure(error=str(result["error"]))
                     logger.warning("hour pick scheduler tick failed: %s", result["error"])
-                else:
+                elif not result.get("error"):
                     pick = work_out.get("pick")
                     result["ok"] = True
                     sn = (pick or {}).get("subnet") if isinstance(pick, dict) else {}
@@ -710,13 +755,17 @@ class HourPickScheduler:
             self.liveness.record_failure(error=str(exc))
             logger.warning("hour pick scheduler tick failed: %s", exc)
 
+        tick_ok = bool(result.get("ok"))
+        if not tick_ok and result.get("error") and not result.get("skipped"):
+            self.liveness.record_failure(error=str(result["error"]))
+
         with _lock:
             self._last_result = {
                 k: result.get(k) for k in ("netuid", "final_confidence") if k in result
             }
             still_scheduled = _hour is self
 
-        if still_scheduled:
+        if still_scheduled and (reschedule or tick_ok):
             schedule_in_seconds(HOUR_JOB_ID, self._tick, self.refresh_minutes * 60)
         return result
 
