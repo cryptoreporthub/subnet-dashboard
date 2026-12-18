@@ -8,6 +8,7 @@ loop_health.py, ledger_heal.py, daily_pick_engine.py, resolver.py, state_vector.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -219,6 +220,12 @@ def test_0e2_production_call_without_pick_date_still_commits(tmp_path, monkeypat
     assert recorded.kind is not prediction_loop.PickRecordKind.SKIPPED, recorded.reason
     assert recorded.prediction is not None
     assert recorded.prediction.get("horizon_type") == "day"
+    # P2 on #1748: with neither a nested nor a root id, the clone path must
+    # allocate a fresh 10-hex id rather than commit an id-less resolver-orphan
+    # row. Keep the copy-pin (root id wins) in 0e3.
+    assert re.fullmatch(r"[0-9a-f]{10}", recorded.prediction.get("id") or ""), (
+        recorded.prediction.get("id")
+    )
     today = datetime.now(timezone.utc).date().isoformat()
     assert recorded.prediction.get("pick_date") == today, recorded.prediction.get("pick_date")
 
