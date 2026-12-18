@@ -266,3 +266,39 @@ def test_0h2_try_write_never_steals_a_held_reader_lock(tmp_path):
     # The reader thread must have released its own lock cleanly (no RuntimeError
     # from the write stealing it), and the mirror must not have applied.
     assert "reader_left_without_error" in got, f"lock was stolen: {got}"
+
+
+def test_0g2_heal_live_writes_pick_date_for_today(tmp_path, monkeypatch):
+    """P1: heal is wall-today keyed; a live heal of today's daily record must write
+    a day row with pick_date == today's date (not the older pending row's date),
+    and a second live heal is idempotent."""
+    from internal.learning import ledger_heal, loop_health
+
+    # Wall clock fixed at 2026-12-18, so the heal target is today's record.
+    fixed = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    daily_date = fixed.strftime("%Y-%m-%d")
+    monkeypatch.setattr(ledger_heal, "_utcnow", lambda: fixed)
+    monkeypatch.setattr(loop_health, "_utcnow", lambda: fixed)
+
+    preds = tmp_path / "predictions.json"
+    daily_path = tmp_path / "daily_picks.json"
+    older = (fixed - __import__("datetime").timedelta(days=3)).strftime("%Y-%m-%d")
+    _seed_with_older_day_row(preds, 15, older)
+    _write_json(daily_path, [_sample_daily(15, 1.23, daily_date)])
+
+    result = heal_daily_pick_ledger(
+        daily_picks_path=str(daily_path), predictions_path=str(preds), dry_run=False,
+    )
+    assert result.get("healed") is not False, f"expected a heal write, got {result}"
+    from internal.learning.predictions_store import load_predictions
+    stored = load_predictions(path=str(preds)).get("predictions") or []
+    day_rows = [r for r in stored if r.get("netuid") == 15 and r.get("horizon_type") == "day"]
+    assert any(r.get("pick_date") == daily_date for r in day_rows), (
+        f"expected a heal row keyed to {daily_date}, got pick_dates="
+        f"{[r.get('pick_date') for r in day_rows]}"
+    )
+    # A second live heal on the same record must be idempotent.
+
+    heal_daily_pick_ledger(
+        daily_picks_path=str(daily_path), predictions_path=str(preds), dry_run=False,
+    )

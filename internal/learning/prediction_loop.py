@@ -345,13 +345,18 @@ def record_pick(
     # prediction cloned from the pick (daily_pick_engine) often carries no netuid
     # or id; without netuid, append_prediction_result APPLIED with empty commits
     # and record_pick treated the published pick as a silent duplicate (P0 on
-    # #1748). Stamp both so the committed row has a key.
+    # #1748). Stamp netuid (the validated subnet) and allocate an id when the
+    # nested statement dict has none, so the row is fully resolvable later.
     if prediction.get("netuid") is None:
         prediction["netuid"] = netuid
     if prediction.get("id") is None:
         prediction["id"] = existing_pred.get("id") if isinstance(existing_pred, dict) else None
         if prediction.get("id") is None and "id" not in pick and isinstance(pick, dict):
             prediction["id"] = pick.get("id")
+    if prediction.get("id") is None:
+        import uuid
+
+        prediction["id"] = uuid.uuid4().hex[:10]
     prediction["pick_source"] = "council_shadow" if shadow else "council"
     prediction["pick_score"] = pick.get("score")
     prediction["pick_confidence"] = pick.get("confidence", pick.get("final_confidence"))

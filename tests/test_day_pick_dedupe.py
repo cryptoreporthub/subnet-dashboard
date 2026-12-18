@@ -264,8 +264,12 @@ def test_0e3_statement_bearing_pick_commits_with_netuid_stamped(tmp_path, monkey
     assert recorded.prediction.get("netuid") == 7, recorded.prediction.get("netuid")
     assert recorded.prediction.get("statement"), "statement must survive"
     assert recorded.prediction.get("horizon_type") == "day"
+    # The row must be a resolvable identity: an id-less row is skipped by the
+    # resolver's reconcile (normalize_prediction_id id is None) — P1 on #1748.
+    assert recorded.prediction.get("id"), "id must be allocated on the clone path"
 
     stored = load_predictions(path=str(ledger)).get("predictions") or []
     row = [r for r in stored if r.get("netuid") == 7 and r.get("horizon_type") == "day"]
     assert row, "a pending day row for SN7 must exist"
     assert row[0].get("statement"), "the committed row must keep the statement"
+    assert row[0].get("id") == recorded.prediction["id"], "committed id must match"

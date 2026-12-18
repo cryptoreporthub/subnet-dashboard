@@ -162,6 +162,7 @@ def heal_daily_pick_ledger(
             horizon_type="day",
             market_context=market_context if isinstance(market_context, dict) else {},
             predictions_path=pred_path,
+            pick_date=today_date,
         )
     except PredictionsLedgerUnreadable as exc:
         return {
