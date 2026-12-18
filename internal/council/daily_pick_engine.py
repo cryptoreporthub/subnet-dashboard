@@ -436,6 +436,7 @@ def get_or_create_today_pick(
                 reason="No subnets available",
                 horizon_type="day",
                 record_shadow=False,
+                pick_date=op_date,
             )
         except Exception as exc:
             logger.warning("record_hold_decision failed (no subnets): %s", exc)
@@ -543,6 +544,7 @@ def get_or_create_today_pick(
                     subnet=subnet_row,
                     market_context=market_context,
                     record_shadow=hold_kind != "data",
+                    pick_date=op_date,
                 )
         except Exception as exc:
             logger.warning("record_hold_decision failed: %s", exc)

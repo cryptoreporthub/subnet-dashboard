@@ -865,7 +865,7 @@ def record_hold_decision(
         logger.warning("HOLD trail emit failed: %s", exc)
 
     try:
-        from internal.council.weights import SOUL_MAP_PATH, _mutate_raw
+        from internal.council.weights import SOUL_MAP_PATH
 
         def _apply(data):
             sms = data.setdefault("soul_map_state", {})

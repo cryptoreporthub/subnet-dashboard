@@ -138,6 +138,14 @@ def test_0f2_has_pending_duplicate_normalizes_iso_pick_date(tmp_path, monkeypatc
     assert predictions_store.has_pending_duplicate(
         135, "day", path=str(ledger), pick_date="2026-12-15T07:00:00Z"
     ) is False, "a different date must NOT dedupe"
+    # B4a on #1748: empty/whitespace pick_date must not bypass the conservative
+    # None sentinel (which takes the match-pending-day-row path).
+    assert predictions_store.has_pending_duplicate(
+        135, "day", path=str(ledger), pick_date=""
+    ) is True, "empty pick_date must fall back to the None conservative path"
+    assert predictions_store.has_pending_duplicate(
+        135, "day", path=str(ledger), pick_date="   "
+    ) is True, "whitespace pick_date must fall back to the None conservative path"
 
 
 def test_0h_append_prediction_result_day_key_in_lock(tmp_path, monkeypatch):
