@@ -1,9 +1,8 @@
-# Full-repo pytest run that only records results. It is NOT a required check
+# Full-repo pytest run plus a known-failure gate. It is NOT a required check
 # and never gates a merge or deploy: the required gate stays "smoke" in
-# ci-smoke.yml. This job exists so the review gate bot has a complete JUnit
-# report per commit to compare base against head ("pytest-junit" artifact).
-# The suite has known failures, so the test step may fail; the report is
-# uploaded regardless and the job result is not a signal.
+# ci-smoke.yml. This job uploads the "pytest-junit" artifact for reviewers
+# and fails when a test that is not on the base known-failures list fails.
+# There is no automatic rerun. Fixed or absent listed tests warn only.
 name: Full Suite JUnit
 
 on:
@@ -21,7 +20,7 @@ permissions:
 
 jobs:
   full-suite:
-    name: full-suite (report only)
+    name: full-suite
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -37,6 +36,95 @@ jobs:
         run: |
           pip install -r requirements.txt
           pip install pytest httpx
+      - name: Prepare trusted baseline
+        id: baseline
+        env:
+          HEAD_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          TRUST_DIR="${RUNNER_TEMP}/known-failures-gate"
+          mkdir -p "${TRUST_DIR}"
+          cp scripts/compare_known_failures.py "${TRUST_DIR}/compare_known_failures.py"
+          echo "gate_script=${TRUST_DIR}/compare_known_failures.py" >> "${GITHUB_OUTPUT}"
+          echo "count_file=${RUNNER_TEMP}/pytest-collected.count" >> "${GITHUB_OUTPUT}"
+          echo "ids_file=${RUNNER_TEMP}/pytest-collected.ids" >> "${GITHUB_OUTPUT}"
+          echo "compare_list_growth=0" >> "${GITHUB_OUTPUT}"
+
+          if [ "${EVENT_NAME}" = "push" ]; then
+            if ! git cat-file -e "${HEAD_SHA}:tests/known_failures.txt" 2>/dev/null; then
+              echo "no_trusted_baseline=1" >> "${GITHUB_OUTPUT}"
+              echo "baseline_sha=${HEAD_SHA}" >> "${GITHUB_OUTPUT}"
+              exit 0
+            fi
+            git show "${HEAD_SHA}:tests/known_failures.txt" > "${TRUST_DIR}/known_failures.txt"
+            echo "known_file=${TRUST_DIR}/known_failures.txt" >> "${GITHUB_OUTPUT}"
+            echo "no_trusted_baseline=0" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+
+          BASE_SHA="$(git rev-parse "${HEAD_SHA}^1")"
+          if ! git cat-file -e "${BASE_SHA}:tests/known_failures.txt" 2>/dev/null; then
+            echo "no_trusted_baseline=1" >> "${GITHUB_OUTPUT}"
+            echo "baseline_sha=${BASE_SHA}" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if ! git cat-file -e "${HEAD_SHA}:tests/known_failures.txt" 2>/dev/null; then
+            echo "::error title=full-suite baseline::PR head is missing tests/known_failures.txt"
+            exit 1
+          fi
+          git show "${BASE_SHA}:tests/known_failures.txt" > "${TRUST_DIR}/base_known_failures.txt"
+          git show "${HEAD_SHA}:tests/known_failures.txt" > "${TRUST_DIR}/head_known_failures.txt"
+          echo "known_file=${TRUST_DIR}/base_known_failures.txt" >> "${GITHUB_OUTPUT}"
+          echo "pr_known_file=${TRUST_DIR}/head_known_failures.txt" >> "${GITHUB_OUTPUT}"
+          echo "base_known_file=${TRUST_DIR}/base_known_failures.txt" >> "${GITHUB_OUTPUT}"
+          echo "compare_list_growth=1" >> "${GITHUB_OUTPUT}"
+          echo "no_trusted_baseline=0" >> "${GITHUB_OUTPUT}"
+          echo "baseline_sha=${BASE_SHA}" >> "${GITHUB_OUTPUT}"
+      - name: Record collected test count
+        env:
+          DISABLE_BACKGROUND_SCANS: "1"
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          runner_temp = Path(os.environ["RUNNER_TEMP"])
+          count_out = runner_temp / "pytest-collected.count"
+          ids_out = runner_temp / "pytest-collected.ids"
+          proc = subprocess.run(
+              [sys.executable, "-m", "pytest", "tests", "--collect-only", "-q"],
+              capture_output=True,
+              text=True,
+              env=os.environ.copy(),
+          )
+          blob = proc.stdout + proc.stderr
+          if proc.returncode not in (0, 5):
+              sys.stderr.write(blob)
+              sys.exit(proc.returncode or 1)
+          match = re.search(r"(\d+)\s+tests?\s+collected", blob)
+          if not match:
+              sys.stderr.write("Could not parse pytest collection count\n")
+              sys.stderr.write(blob[-4000:])
+              sys.exit(1)
+          nodeids = [
+              ln.strip()
+              for ln in blob.splitlines()
+              if ".py::" in ln and not ln.strip().startswith("=")
+          ]
+          expected_n = int(match.group(1))
+          if len(nodeids) != expected_n:
+              sys.stderr.write(
+                  f"Collected ID count {len(nodeids)} != pytest summary {expected_n}\n"
+              )
+              sys.exit(1)
+          count_out.write_text(f"{expected_n}\n", encoding="utf-8")
+          ids_out.write_text("\n".join(nodeids) + "\n", encoding="utf-8")
+          PY
       - name: Run full suite
         continue-on-error: true
         env:
@@ -50,3 +138,35 @@ jobs:
           path: pytest.xml
           retention-days: 30
           if-no-files-found: error
+      - name: Gate against known failures
+        if: always()
+        run: |
+          set -euo pipefail
+          if [ "${{ steps.baseline.conclusion }}" = "skipped" ]; then
+            echo "::error title=full-suite blocked::Prepare trusted baseline was skipped; comparison gate not run"
+            exit 2
+          fi
+          GATE_PY="${{ steps.baseline.outputs.gate_script }}"
+          if [ -z "${GATE_PY}" ] || [ ! -f "${GATE_PY}" ]; then
+            echo "::error title=full-suite blocked::Gate script missing from trusted baseline step"
+            exit 2
+          fi
+          if [ "${{ steps.baseline.outputs.no_trusted_baseline }}" = "1" ]; then
+            exec python "${GATE_PY}" \
+              --no-trusted-baseline "${{ steps.baseline.outputs.baseline_sha }}"
+          fi
+          if [ "${{ steps.baseline.conclusion }}" != "success" ]; then
+            exec python "${GATE_PY}" \
+              --gate-setup-error "Prepare trusted baseline step did not succeed (conclusion=${{ steps.baseline.conclusion }}). The comparison gate was not run."
+          fi
+          EXTRA=()
+          if [ "${{ steps.baseline.outputs.compare_list_growth }}" = "1" ]; then
+            EXTRA+=(--pr-known "${{ steps.baseline.outputs.pr_known_file }}")
+            EXTRA+=(--base-known "${{ steps.baseline.outputs.base_known_file }}")
+          fi
+          exec python "${GATE_PY}" \
+            --junit pytest.xml \
+            --known "${{ steps.baseline.outputs.known_file }}" \
+            --expected-count-file "${{ steps.baseline.outputs.count_file }}" \
+            --expected-ids-file "${{ steps.baseline.outputs.ids_file }}" \
+            "${EXTRA[@]}"
