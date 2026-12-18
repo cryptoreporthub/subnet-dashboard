@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from unittest import mock
-
 import pytest
 
 import internal.owner_guard as og
@@ -13,7 +11,6 @@ from internal.council_ledger.store import (
     CouncilLedgerReader,
     CouncilLedgerWriter,
     RetractionError,
-    TransitionRefused,
 )
 
 
