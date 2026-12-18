@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Tuple
 
+from internal.learning.predictions_store import _day_pick_date
+
 
 DEDUPE_WINDOW_SECONDS = 5 * 60
 
@@ -43,8 +45,6 @@ def dedupe_predictions(
 
     Returns ``(kept, duplicates)`` so callers can move duplicates to resolved.
     """
-    from internal.learning.predictions_store import _day_pick_date
-
     seen: set[Tuple[Any, float, int]] = set()
     seen_day: set[Tuple[Any, str]] = set()
     kept: List[Dict[str, Any]] = []
@@ -53,10 +53,12 @@ def dedupe_predictions(
         if not isinstance(pred, dict):
             continue
         if str(pred.get("horizon_type") or "hour") == "day":
-            # Day rows are keyed by pick date, not by the 5-minute bucket
-            # (LEDGER-0): a second pending day row for the same netuid on the
-            # SAME pick date is a true duplicate; distinct dates both survive.
-            dkey = (pred.get("netuid"), _day_pick_date(pred))
+            # Day rows are keyed by (netuid, shadow, pick date), matching the
+            # write path's uniqueness (LEDGER-0 / D15). A second pending day row
+            # for the same subnet + shadow + pick date is a true duplicate;
+            # distinct dates or shadow-ness both survive — a same-day HOLD shadow
+            # and a published LONG are different keys and must NOT collapse.
+            dkey = (pred.get("netuid"), bool(pred.get("shadow") or pred.get("counterfactual")), _day_pick_date(pred))
             if dkey in seen_day:
                 duplicates.append(_mark_duplicate(pred))
                 continue
@@ -74,8 +76,6 @@ def dedupe_predictions(
 
 def mark_duplicates_in_resolved(resolved: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """When rebuilding stats, tag duplicate rows without deleting history."""
-    from internal.learning.predictions_store import _day_pick_date
-
     seen: set[Tuple[Any, float, int]] = set()
     seen_day: set[Tuple[Any, str]] = set()
     out: List[Dict[str, Any]] = []
@@ -84,9 +84,10 @@ def mark_duplicates_in_resolved(resolved: List[Dict[str, Any]]) -> List[Dict[str
             continue
         row = dict(pred)
         if str(pred.get("horizon_type") or "hour") == "day":
-            # Day rows are keyed by pick date; two rows on the SAME pick date
-            # are duplicates, distinct dates are not.
-            dkey = (pred.get("netuid"), _day_pick_date(pred))
+            # Day rows are keyed by (netuid, shadow, pick date); two rows on the
+            # SAME pick date and SAME shadow-ness are duplicates, distinct
+            # shadow-ness is not (a HOLD shadow and a published LONG coexist).
+            dkey = (pred.get("netuid"), bool(pred.get("shadow") or pred.get("counterfactual")), _day_pick_date(pred))
             if dkey in seen_day:
                 row = _mark_duplicate(row)
             else:

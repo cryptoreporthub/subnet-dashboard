@@ -270,6 +270,8 @@ def test_0e3_statement_bearing_pick_commits_with_netuid_stamped(tmp_path, monkey
     # A reconcile-able pending row also carries status and created_at (P2).
     assert recorded.prediction.get("status") == "pending", recorded.prediction.get("status")
     assert recorded.prediction.get("created_at"), "created_at must be stamped on the clone path"
+    assert recorded.prediction.get("resolve_at"), "resolve_at must be derived on the clone path"
+    assert recorded.prediction.get("name") == "SN7", recorded.prediction.get("name")
 
     stored = load_predictions(path=str(ledger)).get("predictions") or []
     row = [r for r in stored if r.get("netuid") == 7 and r.get("horizon_type") == "day"]
@@ -279,24 +281,51 @@ def test_0e3_statement_bearing_pick_commits_with_netuid_stamped(tmp_path, monkey
 
 
 def test_0k_same_pick_date_day_rows_collapse_but_distinct_dates_survive():
-    """P2 #3: dedupe_predictions collapses two day rows with the SAME pick_date
-    (true duplicates) but keeps distinct pick dates both alive."""
+    """P2 #3: dedupe_predictions collapses two day rows with the SAME
+    (netuid, shadow, pick_date) key (true duplicates) but keeps distinct dates
+    AND distinct shadow-ness both alive — a same-day HOLD shadow must not park
+    the published LONG (F1 resolve-path, #1748)."""
     from internal.council.deduplication import dedupe_predictions
 
-    def day_row(netuid, pick_date, pid):
-        return {
+    def day_row(netuid, pick_date, pid, shadow=False):
+        row = {
             "netuid": netuid, "horizon_type": "day", "id": pid,
             "pick_date": pick_date, "created_at": f"{pick_date}T07:00:00Z",
         }
+        if shadow:
+            row["shadow"] = True
+        return row
 
     rows = [
         day_row(135, "2026-12-16", "a"),
-        day_row(135, "2026-12-16", "b"),  # same netuid + same pick_date -> dup
-        day_row(135, "2026-12-15", "c"),  # distinct date -> survives
-        day_row(9, "2026-12-16", "d"),    # distinct netuid -> survives
+        day_row(135, "2026-12-16", "b"),      # same netuid/shadow/date -> dup
+        day_row(135, "2026-12-16", "s", shadow=True),  # same-day HOLD shadow — NOT a dup of live a
+        day_row(135, "2026-12-15", "c"),      # distinct date -> survives
+        day_row(9, "2026-12-16", "d"),        # distinct netuid -> survives
     ]
     kept, duplicates = dedupe_predictions(rows)
     kept_ids = {r["id"] for r in kept}
     dup_ids = {r["id"] for r in duplicates}
-    assert kept_ids == {"a", "c", "d"}, f"kept={kept_ids}"
+    assert kept_ids == {"a", "c", "d", "s"}, f"kept={kept_ids}"
     assert dup_ids == {"b"}, f"duplicates={dup_ids}"
+
+
+def test_0k2_dedupe_day_key_matches_write_path_shadow():
+    """Lint-pin from #1748 review: dedupe_predictions' day key must include the
+    shadow bit, matching has_pending_duplicate's (netuid, shadow, pick_date), so
+    a same-day HOLD shadow never parks the published LONG on the resolve path."""
+    from internal.council.deduplication import dedupe_predictions
+    from internal.learning.predictions_store import _day_pick_date
+
+    def key(pred):
+        return (pred["netuid"], bool(pred.get("shadow") or pred.get("counterfactual")), _day_pick_date(pred))
+
+    # Same as test_0k: a live and a shadow on the same date are DIFFERENT keys.
+    live = {"netuid": 135, "horizon_type": "day", "id": "l", "pick_date": "2026-12-16",
+            "created_at": "2026-12-16T07:00:00Z", "status": "pending"}
+    shadow = {"netuid": 135, "horizon_type": "day", "id": "s", "pick_date": "2026-12-16",
+              "created_at": "2026-12-16T07:05:00Z", "status": "pending", "shadow": True}
+    assert key(live) != key(shadow), "write-path keys must differ by shadow bit"
+    kept, dups = dedupe_predictions([shadow, live])
+    assert {r["id"] for r in kept} == {"l", "s"}, f"kept={ {r['id'] for r in kept} }"
+    assert dups == [], f"dups={ [r['id'] for r in dups] }"

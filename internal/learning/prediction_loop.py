@@ -357,11 +357,26 @@ def record_pick(
     if prediction.get("id") is None:
         prediction["id"] = uuid.uuid4().hex[:10]
     # The clone path may carry neither created_at nor status; reconcile skips a
-    # row whose creation time is invalid, so stamp both (P2 on #1748).
+    # row whose creation time is invalid, so stamp both (P2 on #1748). A
+    # truncated clone also lacks resolve_at (resolver expires unparsed
+    # resolve_at) and name; derive them so the row resolves like a normal row.
     if prediction.get("status") is None:
         prediction["status"] = "pending"
     if prediction.get("created_at") is None:
         prediction["created_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    if prediction.get("resolve_at") is None:
+        try:
+            created_ts = datetime.fromisoformat(str(prediction["created_at"]).replace("Z", "+00:00"))
+            if created_ts.tzinfo is None:
+                created_ts = created_ts.replace(tzinfo=timezone.utc)
+            resolution = (created_ts + timedelta(hours=horizon_hours)).isoformat().replace("+00:00", "Z")
+            prediction["resolve_at"] = resolution
+        except (TypeError, ValueError):
+            prediction["resolve_at"] = None
+    if prediction.get("name") is None:
+        sn_name = subnet.get("name") if isinstance(subnet, dict) else None
+        if sn_name:
+            prediction["name"] = sn_name
     prediction["pick_source"] = "council_shadow" if shadow else "council"
     prediction["pick_score"] = pick.get("score")
     prediction["pick_confidence"] = pick.get("confidence", pick.get("final_confidence"))
