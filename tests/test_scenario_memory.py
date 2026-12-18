@@ -9,12 +9,27 @@ from fastapi.testclient import TestClient
 
 import internal.council.scenario_memory as scenario_memory
 import internal.learning.predictions_store as predictions_store
+import internal.learning.routes as routes
+import internal.snapshot_guard as guard
 from internal.learning.prediction_loop import record_pick_prediction
 from internal.learning.scenario_outcomes import (
     backfill_scenario_outcomes_from_predictions,
     scenario_outcome_stats,
 )
 from server import app
+
+
+def _reset_learning_caches():
+    routes._learning_snapshot_cache["at"] = 0.0
+    routes._learning_snapshot_cache["data"] = None
+    guard._LAST_GOOD.update(at=0.0, data=None, cold=True)
+
+
+@pytest.fixture(autouse=True)
+def _restore_learning_caches():
+    _reset_learning_caches()
+    yield
+    _reset_learning_caches()
 
 
 @pytest.fixture
