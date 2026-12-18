@@ -190,3 +190,73 @@ def test_0b_published_pick_skip_is_logged(tmp_path, monkeypatch, caplog):
     match = [m for m in caplog.messages if "daily_pick.prediction_missing" in m]
     assert match, "expected daily_pick.prediction_missing log"
     assert any("reason=duplicate" in m for m in match), f"missing reason in {match}"
+
+
+def _sm_path_fixture(tmp_path, monkeypatch):
+    """Point resolver predictions to a temp file, clear the hit-rate cache."""
+    pred_path = str(tmp_path / "predictions.json")
+    monkeypatch.setattr("internal.council.resolver.PREDICTIONS_PATH", pred_path)
+    from internal.council import state_vector as sv
+
+    sv.clear_resolver_hit_rate_cache()
+    return pred_path, sv
+
+
+def test_0c_hit_rate_uses_grade_eligible_predicate(tmp_path, monkeypatch):
+    """0c: shadow, pump-desk, expired, duplicate, excluded, and missing-correct
+    rows are NOT counted in the resolver hit rate; grade-eligible rows are."""
+    import json
+
+    monkeypatch.setenv("LEARNING_FREEZE", "off")
+    pred_path, sv = _sm_path_fixture(tmp_path, monkeypatch)
+
+    def row(outcome="resolved", correct=True, **kw):
+        base = {
+            "outcome": outcome, "correct": correct, "name": "SN", "netuid": 1,
+            "scoring_purpose": "self",
+        }
+        base.update(kw)
+        return base
+
+    resolved = [
+        # --- grade-eligible: 3 hits, 1 miss ---
+        row(outcome="resolved", correct=True),                   # hit
+        row(outcome="resolved", correct=True),                   # hit
+        row(outcome="resolved", correct=True),                   # hit
+        row(outcome="resolved", correct=False),                  # miss
+        # --- excluded kinds, must not count ---
+        row(correct=True, shadow=True),                          # shadow
+        row(correct=True, counterfactual=True),                  # counterfactual
+        row(correct=True, pick_source="pump_lead"),              # pump-desk claim
+        row(outcome="expired", correct=True),                    # expired
+        row(outcome="duplicate", correct=True),                  # duplicate
+        row(outcome="ungradeable", correct=True),                # ungradeable
+        row(correct=True, reference_price=0.05, resolved_price=50),  # price-unit mismatch
+        row(correct=None),                                       # not graded
+    ]
+    with open(pred_path, "w") as f:
+        json.dump({"predictions": [], "resolved": resolved}, f)
+
+    rate = sv._resolver_hit_rate(min_n=1)
+    # Only the 4 grade-eligible count → 3/4 = 0.75
+    assert rate == pytest.approx(0.75), f"got {rate}"
+
+
+def test_0d_hit_rate_frozen_returns_none(tmp_path, monkeypatch):
+    """0d: while learning is frozen, the resolver hit rate is None (no-history
+    path), even with enough grade-eligible outcomes."""
+    import json
+
+    # Frozen: unset env (fail-closed) → learning_frozen() True.
+    monkeypatch.delenv("LEARNING_FREEZE", raising=False)
+    pred_path, sv = _sm_path_fixture(tmp_path, monkeypatch)
+
+    resolved = [
+        {"outcome": "resolved", "correct": True, "name": "SN", "netuid": 1,
+         "scoring_purpose": "self", "pump_desk": False}
+        for _ in range(40)
+    ]
+    with open(pred_path, "w") as f:
+        json.dump({"predictions": [], "resolved": resolved}, f)
+
+    assert sv._resolver_hit_rate(min_n=30) is None, "frozen hit rate must be None"
