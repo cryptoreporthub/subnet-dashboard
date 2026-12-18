@@ -148,3 +148,16 @@ def test_hour_pick_timeout_bumps_work_generation_and_cancels_late_record(monkeyp
     sched._inflight_future.result(timeout=5)
 
   assert record_calls["n"] == 0
+
+
+def test_hour_pick_single_record_failure_on_failed_write(liveness_real_soul_map, monkeypatch):
+  pick_scheduler.stop_pick_schedulers()
+  monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
+  sched = pick_scheduler.HourPickScheduler(refresh_minutes=60)
+  exec_state = {
+    "result": {"ok": False, "error": None},
+    "work_out": {"pick_record_outcome": "failed"},
+  }
+  out = sched._hour_tick_after_slot(exec_state, reschedule=False)
+  assert out.get("error") == "pick_record_failed"
+  assert sched.liveness.snapshot()["consecutive_failures"] == 1
