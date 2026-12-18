@@ -35,16 +35,19 @@ access are required to run it locally.
   route the app must serve returns non-5xx / 200. Add a route to `CONTRACT` when you
   add one the app must keep serving. `NOT_YET_PORTED` is empty: the port is complete.
   The Fly **Deploy Guard** runs this test and blocks any deploy that regresses it.
-- Known **pre-existing** failures (do not assume the full suite is green): the pre-#1678
-  baseline (`8bd4c22e`) had 129 failing tests of 5,610, in 68 modules with failures.
-  Main at `defd7653` (the merge of #1678) had 130 of 5,679, in 69 modules. The
-  `full-suite-junit.yml` workflow is report-only (`continue-on-error: true` on the test
-  step), so its green check says nothing about test failures. To judge a change,
-  download its `pytest-junit` artifact and diff the failing test IDs against the same
-  artifact from main. Some tests are sensitive to the run context (for example one in
-  `test_stall_guard_missing_receipt_wedge.py` failed in the full suite but passed
-  alone), so investigate every test ID that differs from main instead of assuming it is
-  flaky.
+- Known **pre-existing** failures (do not assume the full suite is green): after this gate lands,
+  `tests/known_failures.txt` on main pins 109 node IDs from the full-suite JUnit run at `bcea3084`
+  (GitHub Actions run 49999460261). The optional `full-suite-junit.yml` job (check name
+  **`full-suite`**, not required for merge) runs the full `tests/` tree, uploads `pytest-junit`,
+  and **fails** when a test not on the **base branch** list still **fails** in JUnit. There is no
+  automatic rerun. A PR must not add IDs to `tests/known_failures.txt`; fixed or absent listed IDs
+  warn only. **Scope limits (by design):** deleting a broken test or newly skipping/xfailing it can
+  keep the job green because the gate only compares failing testcase IDs; unlisted skips are not
+  reported. The workflow and gate script come from the **PR head** (a PR could edit them; the check
+  is advisory until branch protection makes `full-suite` required). Known lists and the gate script
+  copy are snapshotted into `$RUNNER_TEMP` before tests run. The pytest step still uses
+  `continue-on-error: true`; the gate step sets the job result. Required merge gate remains
+  **`smoke`** (`ci-smoke.yml`).
 - The required PR check is `smoke` (`ci-smoke.yml`). GitHub reads a PR's workflow from
   its merge with the base branch, so a PR gets `smoke` only if that merge contains
   main's current `ci-smoke.yml`. Branches cut before the `branches: [main]` filter was
