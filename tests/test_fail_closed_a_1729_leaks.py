@@ -22,7 +22,6 @@ from tests.fail_closed_testutil import (
     install_daily_picks,
     published_row,
     stub_daily_engine,
-    stub_ok_council_publish_feed,
     today,
     valid_pick,
 )
@@ -281,7 +280,6 @@ def test_worker_proxy_degraded_daily_pick_never_serves_cached_ungated_long(worke
 # ---- 6: board fallback over a local HOLD ----------------------------------------------
 
 def test_board_worker_cache_strips_hold_with_nested_unapproved_pick(worker_cache, monkeypatch):
-    stub_ok_council_publish_feed(monkeypatch)
     monkeypatch.setattr(srv, "_read_shell_daily_pick", lambda: {})
     row = hold_row(
         pick=valid_pick(audit={"approved": False, "concerns": ["x"], "adjusted_confidence": 0.0}),
@@ -499,7 +497,6 @@ def test_score_universe_rescoring_after_price_change_flip_matches_fresh_score(mo
 # ---- 12: worker cache after a successful empty daily-pick ----------------------------
 
 def test_worker_cache_drops_long_after_successful_empty_daily_pick(worker_cache, monkeypatch):
-    stub_ok_council_publish_feed(monkeypatch)
     worker_cache._store_payload_cache("/api/daily-pick", "", _worker_payload(valid_pick(), today()))
     assert worker_cache._cached_payload_response("/api/daily-pick") is not None, (
         "precondition: a valid same-day LONG is served from cache"
@@ -662,7 +659,6 @@ def test_cockpit_stale_on_timeout_does_not_serve_long_after_live_rows_flip_beari
 # ---- 18: worker cache, empty daily-pick, both readers of the bare daily-pick key ------
 
 def test_worker_cache_empty_daily_pick_removes_long_from_degraded_response_and_board(worker_cache, monkeypatch):
-    stub_ok_council_publish_feed(monkeypatch)
     monkeypatch.setattr(srv, "_read_shell_daily_pick", lambda: {})
     worker_cache._store_payload_cache("/api/daily-pick", "", _worker_payload(valid_pick(), today()))
     degraded = json.loads(worker_cache._proxy_degraded_response("/api/daily-pick").body)

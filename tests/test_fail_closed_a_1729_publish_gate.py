@@ -17,7 +17,6 @@ from tests.fail_closed_testutil import (
     live_feed_kwargs,
     published_row,
     stub_daily_engine,
-    stub_ok_council_publish_feed,
     valid_pick,
 )
 
@@ -204,7 +203,6 @@ def test_published_pick_fails_gate_ignores_hold_rows():
 def test_get_today_pick_readonly_valid_row_returned_unchanged(tmp_path, monkeypatch):
     from internal.council.daily_pick_engine import get_today_pick_readonly
 
-    stub_ok_council_publish_feed(monkeypatch)
     path = install_daily_picks(tmp_path, monkeypatch, [published_row()])
     before = path.read_bytes()
     out = get_today_pick_readonly()

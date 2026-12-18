@@ -11,13 +11,12 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from internal.cockpit import routes
-from tests.fail_closed_testutil import install_daily_picks, published_row, stub_ok_council_publish_feed
+from tests.fail_closed_testutil import install_daily_picks, published_row
 
 
 @pytest.fixture
 def valid_daily_long(tmp_path, monkeypatch):
     install_daily_picks(tmp_path, monkeypatch, [published_row()])
-    stub_ok_council_publish_feed(monkeypatch)
     monkeypatch.setattr(routes, "_PICKS_BUILD_TIMEOUT", 0.05)
 
 

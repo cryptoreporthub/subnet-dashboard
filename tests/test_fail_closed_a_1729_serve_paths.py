@@ -18,7 +18,6 @@ from tests.fail_closed_testutil import (
     live_feed_kwargs,
     published_row,
     stub_hourly_scoring,
-    stub_ok_council_publish_feed,
     today,
     valid_pick,
 )
@@ -101,8 +100,7 @@ def test_top_pick_day_never_serves_ungated_long(make_row, top_pick_day):
     assert not [p for p in picks if is_long(p)]
 
 
-def test_top_pick_day_serves_valid_published_pick(top_pick_day, monkeypatch):
-    stub_ok_council_publish_feed(monkeypatch)
+def test_top_pick_day_serves_valid_published_pick(top_pick_day):
     picks = top_pick_day([published_row(feed_source=LIVE_SOURCE)])
     assert [p["subnet"]["netuid"] for p in picks] == [7]
 
@@ -209,7 +207,6 @@ def test_every_daily_pick_reader_coerces_bad_cached_long_to_hold(
 def test_every_daily_pick_reader_still_serves_valid_legacy_long(
     read, tmp_path, monkeypatch, isolated_readers
 ):
-    stub_ok_council_publish_feed(monkeypatch)
     install_daily_picks(tmp_path, monkeypatch, [published_row()])
     assert is_long(read())
 
@@ -316,7 +313,6 @@ def test_picks_snapshot_day_respects_gate(make_row, snapshot, tmp_path, monkeypa
 
 
 def test_picks_snapshot_day_publishes_valid_legacy_row(snapshot, tmp_path, monkeypatch):
-    stub_ok_council_publish_feed(monkeypatch)
     install_daily_picks(tmp_path, monkeypatch, [published_row()])
     day = snapshot._load_day_snapshot()
     assert day["published"] is True

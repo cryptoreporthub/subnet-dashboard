@@ -149,7 +149,7 @@ def test_homepage_hour_picks_empty_when_publish_feed_none(degraded_publish_live_
     assert recorded == []
 
 
-def test_stored_daily_long_hidden_when_publish_feed_none(
+def test_stored_daily_long_served_when_publish_feed_none(
     degraded_publish_live_display, tmp_path, monkeypatch
 ):
     from internal.council.daily_pick_engine import get_today_pick_readonly
@@ -158,18 +158,14 @@ def test_stored_daily_long_hidden_when_publish_feed_none(
     rows, source = get_council_subnet_feed()
     assert rows == [] and source == "none"
     out = get_today_pick_readonly()
-    assert str(out.get("action", "")).upper() == "HOLD"
-    assert out.get("pick") is None
-    assert out.get("candidate") is None
-    assert out.get("reason") == "publish feed unavailable"
-    assert out.get("hold_kind") == "data"
-    assert out.get("persisted") is False
+    assert str(out.get("action", "")).upper() == "LONG"
+    assert out.get("pick", {}).get("subnet", {}).get("netuid") == 7
     hero = _read_shell_daily_pick()
-    assert not hero or str(hero.get("action", "")).upper() == "HOLD"
+    assert hero and str(hero.get("action", "")).upper() == "LONG"
     with TestClient(app) as client:
         body = client.get("/api/daily-pick").json()
-    assert str(body.get("action", "")).upper() == "HOLD"
-    assert body.get("pick") is None
+    assert str(body.get("action", "")).upper() == "LONG"
+    assert body.get("pick", {}).get("subnet", {}).get("netuid") == 7
 
 
 def test_get_or_create_keeps_stored_long_when_feed_unusable(
@@ -192,14 +188,9 @@ def test_get_or_create_keeps_stored_long_when_feed_unusable(
     assert stored[0].get("pick", {}).get("subnet", {}).get("netuid") == 7
 
 
-def test_is_servable_today_pick_false_when_publish_feed_none(
+def test_is_servable_today_pick_uses_row_gate_not_live_feed(
     degraded_publish_live_display,
 ):
-    assert is_servable_today_pick(published_row()) is False
-
-
-def test_is_servable_today_pick_true_when_publish_snapshot_ok(monkeypatch):
-    monkeypatch.setattr(universe, "get_snapshot", _ok_publish_snapshot)
     assert is_servable_today_pick(published_row()) is True
 
 

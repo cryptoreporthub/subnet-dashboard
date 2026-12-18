@@ -25,7 +25,6 @@ from internal.council.publish_gate import (
     is_live_feed,
     publish_blockers,
 )
-import internal.subnets.feed as subnet_feed
 from internal.subnets.tradable import is_tradable_subnet, subnet_netuid, subnet_volume, tradable_subnets
 
 logger = logging.getLogger(__name__)
@@ -243,17 +242,6 @@ def _hold_from_stale_boot_data(
     return False
 
 
-def _strict_publish_feed_unusable() -> bool:
-    """True when the council publish feed cannot justify serving a stored LONG now."""
-    try:
-        rows, source = subnet_feed.get_council_subnet_feed()
-    except Exception:
-        return True
-    if not is_live_feed(source):
-        return True
-    return not rows
-
-
 def _published_pick_fails_gate(payload: Dict[str, Any]) -> bool:
     """True when a cached LONG would not pass today's publish or directional gates."""
     if str(payload.get("action", "")).upper() not in ("LONG", "BUY"):
@@ -273,16 +261,8 @@ def _row_is_servable(row: Dict[str, Any]) -> bool:
 
 
 def is_servable_today_pick(payload: Dict[str, Any]) -> bool:
-    """True when ``payload`` is today's row and still passes the publish gate.
-
-    A stored LONG also needs a live council feed. HOLD last-good cache stays
-    servable during a snapshot outage so worker degraded responses keep a HOLD.
-    """
-    if payload.get("date") != _today_str() or not _row_is_servable(payload):
-        return False
-    if str(payload.get("action", "")).upper() in ("LONG", "BUY") and _strict_publish_feed_unusable():
-        return False
-    return True
+    """True when ``payload`` is today's row and still passes the publish gate."""
+    return payload.get("date") == _today_str() and _row_is_servable(payload)
 
 
 def _payload_uses_root(payload: Dict[str, Any]) -> bool:
@@ -564,24 +544,6 @@ def get_today_pick_readonly() -> Dict[str, Any]:
     as a non-persisted HOLD.
     """
     row = _find_today(_load())
-    if (
-        row is not None
-        and _row_is_servable(row)
-        and str(row.get("action", "")).upper() in ("LONG", "BUY")
-        and _strict_publish_feed_unusable()
-    ):
-        return {
-            "status": "ok",
-            "date": _today_str(),
-            "timestamp_utc": _now_stamp(),
-            "action": "HOLD",
-            "reason": "publish feed unavailable",
-            "hold_kind": "data",
-            "pick": None,
-            "candidate": None,
-            "persisted": False,
-            "pending": False,
-        }
     if row is not None and _row_is_servable(row):
         return strip_nested_pick_unless_published_action(row)
     blockers = _row_blockers(row) if row is not None else []
