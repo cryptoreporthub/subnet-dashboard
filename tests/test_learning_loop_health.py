@@ -824,6 +824,11 @@ def test_day_ledger_present_normalizes_iso_pick_date():
     assert _day_ledger_present(12, data, pick_date=f"{_today()}T12:34:56Z") is True
     stale = (datetime.now(timezone.utc) - timedelta(days=1)).date().isoformat()
     assert _day_ledger_present(12, data, pick_date=f"{stale}T07:00:00Z") is False
+    # B4b on #1748: empty/whitespace pick_date must fall back to the None
+    # conservative path (a today row satisfies presence), not the "" sentinel
+    # that would gate today's presence off.
+    assert _day_ledger_present(12, data, pick_date="") is True
+    assert _day_ledger_present(12, data, pick_date="   ") is True
 
 
 def test_day_ledger_present_ignores_duplicate_rows_in_resolved():

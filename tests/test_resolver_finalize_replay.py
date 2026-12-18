@@ -470,7 +470,7 @@ def test_row_already_committed_is_not_replayed_twice_by_a_later_write(tmp_path, 
     _fail_first_replace(monkeypatch)
     bridge.append_learning_trail(_timed_row("p-x"), resolved_prediction_id="p-x")
 
-    # append_learning_trail writes through write_soul_map; the later append runs right after that
+    # append_learning_trail writes through try_write_soul_map; the later append runs right after that
     # call returns, which is the window the test is about.
     real_write = mindmap_bridge.try_write_soul_map
     injected = []

@@ -1,4 +1,4 @@
-"""Pending mindmap trail rows drop on declined soul_map writes."""
+"""Pending mindmap trail rows are buffered (kept) when a soul_map write is declined or fails."""
 
 from __future__ import annotations
 
