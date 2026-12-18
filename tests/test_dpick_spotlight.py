@@ -399,10 +399,6 @@ def test_enrich_web_spotlight_uses_warm_cache_and_kicks_refresh_when_cold(monkey
         def _kick_simivision_background_refresh():
             kicks.append(1)
 
-        @staticmethod
-        def _subnets_for_spotlight_lite():
-            raise AssertionError("request path must not hydrate subnets for spotlight")
-
     monkeypatch.setitem(__import__("sys").modules, "server", _FakeSrv)
     cold = enrich_daily_pick_spotlight_for_web(payload)
     assert cold.get("hero_spotlight_pending") is True
