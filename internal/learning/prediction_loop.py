@@ -239,7 +239,10 @@ def record_pick(
     research but excluded from RF-2 trust stats and council weight nudges.
 
     ``pick_date`` (UTC ``YYYY-MM-DD``) is stamped on new day rows so a regen on
-    the same day keeps the same day key; the daily engine passes its ``op_date``.
+    the same day keeps the same day key. A ``horizon_type="day"`` call with no
+    ``pick_date`` defaults to today's UTC date, so a caller that forgets the key
+    (daily engine, heal, server) still gets the day-keyed row instead of being
+    skipped by an older pending day row.
 
     Returns the stored prediction dict, or None when skipped (duplicate / invalid).
     """
@@ -263,6 +266,12 @@ def record_pick(
     except Exception:
         if int(netuid) <= 0:
             return PickRecord(PickRecordKind.SKIPPED, reason="untradable")
+
+    # LEDGER-0: a day row with no explicit pick_date is today's day row. Default
+    # it here (not at call sites) so the daily engine, heal, and server all get
+    # the day-keyed row instead of being skipped by an older pending day row.
+    if horizon_type == "day" and pick_date is None:
+        pick_date = datetime.now(timezone.utc).date().isoformat()
 
     if has_pending_duplicate(
         netuid, horizon_type, shadow=shadow, path=predictions_path, pick_date=pick_date

@@ -191,3 +191,41 @@ def test_0j_hour_duplicate_key_unchanged():
     assert len(kept) == 1
     assert len(duplicates) == 1
     assert duplicates[0]["outcome"] == "duplicate"
+
+
+def test_0e2_production_call_without_pick_date_still_commits(tmp_path, monkeypatch):
+    """Production call shape: record_pick(horizon_type='day') WITHOUT pick_date,
+    with an older pending day row present, must COMMIT — the F1 machinery must
+    not rely on the caller supplying pick_date (daily engine/heal omit it)."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    ledger = tmp_path / "data" / "predictions.json"
+    ledger.write_text('{"predictions": [], "resolved": []}')
+
+    older = _older_pending_day_row("2026-12-13")
+    _seed_pending(str(ledger), [older])
+
+    pick = {
+        "subnet": {"netuid": 135, "name": "SN135"},
+        "confidence": 0.62,
+        "expert_contributions": {"quant": 0.55},
+        "action": "long",
+    }
+    subnet = {"netuid": 135, "name": "SN135", "price": 8.0}
+
+    recorded = prediction_loop.record_pick(
+        pick, subnet, horizon_type="day", predictions_path=str(ledger),
+    )  # NOTE: no pick_date — production daily_pick_engine/ledger_heal shape.
+    assert recorded.kind is not prediction_loop.PickRecordKind.SKIPPED, recorded.reason
+    assert recorded.prediction is not None
+    assert recorded.prediction.get("horizon_type") == "day"
+    today = datetime.now(timezone.utc).date().isoformat()
+    assert recorded.prediction.get("pick_date") == today, recorded.prediction.get("pick_date")
+
+    stored = load_predictions(path=str(ledger)).get("predictions") or []
+    same_day_new_rows = [
+        r for r in stored
+        if r.get("netuid") == 135 and r.get("horizon_type") == "day"
+        and r.get("id") == recorded.prediction["id"] and r.get("status") == "pending"
+    ]
+    assert same_day_new_rows, "the published pick row must be present and pending"

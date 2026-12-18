@@ -473,35 +473,44 @@ def try_write_soul_map(
     lock or the flock is held, so a low-value mirror never delays the caller
     (LEDGER-0 0a, "a held soul-map lock does not delay the tick result").
 
-    Delegates the actual persist to ``write_soul_map`` once we hold the flock
-    probe (it then acquires the store locks immediately), so persistence,
-    caching, and corruption handling stay in exactly one place.
+    Unlike ``write_soul_map`` (bounded wait up to ``_SOUL_MAP_LOCK_DEADLINE``),
+    every acquisition here is ``blocking=False`` / ``LOCK_NB``; the instant any
+    of writer, reader, or the flock is busy, this returns ``WriteOutcome.DECLINED``
+    without waiting. When all three are free it persists in place, holding the
+    same writer/reader/flock set through ``_mutate_and_persist`` that the blocking
+    path uses, and releases only what this call acquired (the reader is the last
+    one dropped, mirroring ``_acquire_write_locks``).
     """
     resolved = _resolve_path(path)
     writer = _lock_for(resolved + ".writers")
     reader = _lock_for(resolved)
-    if not writer.acquire(blocking=False):
-        return WriteResult(WriteOutcome.DECLINED, None, detail="writers_busy")
     lock_path = resolved + ".lock"
     os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
     lock_file = open(lock_path, "a+", encoding="utf-8")
+    writers_acquired = reader_acquired = False
     try:
+        if not writer.acquire(blocking=False):
+            return WriteResult(WriteOutcome.DECLINED, None, detail="writers_busy")
+        writers_acquired = True
         if not reader.acquire(blocking=False):
             return WriteResult(WriteOutcome.DECLINED, None, detail="reader_busy")
+        reader_acquired = True
         try:
-            try:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                return WriteResult(WriteOutcome.DECLINED, None, detail="flock_busy")
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return WriteResult(WriteOutcome.DECLINED, None, detail="flock_busy")
+        # All three held; persist without re-acquiring (delegating to the
+        # blocking path would deadlock on the locks already held here).
+        try:
+            return _mutate_and_persist(resolved, mutator)
         finally:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-        # Locks for this path are held; mutate + persist directly instead of
-        # delegating (which would re-acquire the same locks and deadlock).
-        return _mutate_and_persist(resolved, mutator)
     finally:
         lock_file.close()
-        reader.release()
-        writer.release()
+        if reader_acquired:
+            reader.release()
+        if writers_acquired:
+            writer.release()
 
 
 def write_soul_map_committed(

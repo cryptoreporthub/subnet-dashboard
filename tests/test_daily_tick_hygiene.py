@@ -85,44 +85,6 @@ def test_0g_heal_detects_missing_row_despite_older_row(tmp_path, monkeypatch):
 
 
 def test_0a_held_soul_map_lock_does_not_delay_mirror(tmp_path, monkeypatch):
-    """A held soul-map flock returns the mirror promptly (0a), never waits out the
-    5s deadline, and never raises."""
-    import threading
-    import time
-
-    from internal.learning import prediction_loop
-    from internal.council.weights import SOUL_MAP_PATH
-    from internal.store.soul_map_io import _lock_for
-
-    # Route soul-map writes to a temp path so we don't touch real data/.
-    sm_path = tmp_path / "soul_map.json"
-
-    # Hold the process-level writer lock, simulating contention.
-    writer = _lock_for(str(sm_path) + ".writers")
-    assert writer.acquire(blocking=False)
-
-    def _apply(_data):
-        raise AssertionError("mirror should not persist under lock contention")
-
-    pick = {"action": "long", "scenario_tags": {}}
-    prediction = {"id": "p-0a", "name": "SN1", "netuid": 1, "created_at": "2026-12-16T00:00:00Z"}
-
-    start = time.monotonic()
-    try:
-        # Must NOT block ~5s waiting for the deadline, and must not raise.
-        prediction_loop._mirror_pick_to_soul_map_str(
-            pick, prediction, "day"
-        ) if hasattr(prediction_loop, "_mirror_pick_to_soul_map_str") else None
-        # call the real one
-        prediction_loop._mirror_pick_to_soul_map(pick, prediction, "day")
-    finally:
-        writer.release()
-
-    elapsed = time.monotonic() - start
-    assert elapsed < 2.0, f"mirror blocked {elapsed:.2f}s under held lock"
-
-
-def test_0a_held_soul_map_lock_does_not_delay_mirror(tmp_path, monkeypatch):
     """A held soul-map writer lock returns the mirror promptly (0a), never waits
     out the 5s deadline, and never raises."""
     import time
@@ -260,3 +222,47 @@ def test_0d_hit_rate_frozen_returns_none(tmp_path, monkeypatch):
         json.dump({"predictions": [], "resolved": resolved}, f)
 
     assert sv._resolver_hit_rate(min_n=30) is None, "frozen hit rate must be None"
+
+
+def test_0h2_try_write_never_steals_a_held_reader_lock(tmp_path):
+    """Regression for the lock-steal P0: when the reader lock is already held,
+    try_write_soul_map returns DECLINED (reader_busy) and must NOT release the
+    other thread's lock (which raised RuntimeError / corrupted concurrency)."""
+    import threading
+
+    from internal.store.soul_map_io import _lock_for, try_write_soul_map
+    from internal.store.soul_map_io import WriteOutcome
+
+    sm_path = str(tmp_path / "soul_map.json")
+    reader = _lock_for(sm_path)
+
+    # Thread A holds the reader lock (as a concurrent read_soul_map would).
+    got = []
+    holder_released = threading.Event()
+
+    def hold_reader():
+        assert reader.acquire(blocking=False)
+        got.append("reader_held")
+        # Let the main thread try the write, then release cleanly.
+        threading.Event().wait(0.3)
+        reader.release()
+        got.append("reader_left_without_error")
+
+    t = threading.Thread(target=hold_reader)
+    t.start()
+    # Give A time to hold the reader lock.
+    while not got:
+        pass
+    assert "reader_held" in got
+
+    def _apply(_data):
+        raise AssertionError("must not persist when reader is busy")
+
+    result = try_write_soul_map(_apply, sm_path)
+    t.join()
+
+    assert result.outcome is WriteOutcome.DECLINED, f"expected DECLINED, got {result.outcome}"
+    assert result.detail == "reader_busy", f"detail={result.detail}"
+    # The reader thread must have released its own lock cleanly (no RuntimeError
+    # from the write stealing it), and the mirror must not have applied.
+    assert "reader_left_without_error" in got, f"lock was stolen: {got}"
