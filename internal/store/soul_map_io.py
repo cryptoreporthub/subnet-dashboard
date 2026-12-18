@@ -451,6 +451,43 @@ def write_soul_map_best_effort(
     return outcome
 
 
+def try_write_soul_map(
+    mutator: Callable[[Dict[str, Any]], None],
+    path: Optional[str] = None,
+) -> WriteResult:
+    """One non-blocking write: returns DECLINED immediately if the writer/reader
+    lock or the flock is held, so a low-value mirror never delays the caller
+    (LEDGER-0 0a, "a held soul-map lock does not delay the tick result").
+
+    Delegates the actual persist to ``write_soul_map`` once we hold the flock
+    probe (it then acquires the store locks immediately), so persistence,
+    caching, and corruption handling stay in exactly one place.
+    """
+    resolved = _resolve_path(path)
+    writer = _lock_for(resolved + ".writers")
+    reader = _lock_for(resolved)
+    if not writer.acquire(blocking=False):
+        return WriteResult(WriteOutcome.DECLINED, None, detail="writers_busy")
+    lock_path = resolved + ".lock"
+    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+    lock_file = open(lock_path, "a+", encoding="utf-8")
+    try:
+        if not reader.acquire(blocking=False):
+            return WriteResult(WriteOutcome.DECLINED, None, detail="reader_busy")
+        try:
+            try:
+                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return WriteResult(WriteOutcome.DECLINED, None, detail="flock_busy")
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+        return write_soul_map_best_effort(mutator, path)
+    finally:
+        lock_file.close()
+        reader.release()
+        writer.release()
+
+
 def write_soul_map_committed(
     mutator: Callable[[Dict[str, Any]], None],
     path: Optional[str] = None,

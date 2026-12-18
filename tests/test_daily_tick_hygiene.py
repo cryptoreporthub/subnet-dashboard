@@ -82,3 +82,111 @@ def test_0g_heal_detects_missing_row_despite_older_row(tmp_path, monkeypatch):
     # Dry-run must say it WOULD heal (the older row must not look like enough).
     assert result.get("dry_run") is True
     assert result.get("reason") == "no_reference_price" or result.get("would_record") == 15
+
+
+def test_0a_held_soul_map_lock_does_not_delay_mirror(tmp_path, monkeypatch):
+    """A held soul-map flock returns the mirror promptly (0a), never waits out the
+    5s deadline, and never raises."""
+    import threading
+    import time
+
+    from internal.learning import prediction_loop
+    from internal.council.weights import SOUL_MAP_PATH
+    from internal.store.soul_map_io import _lock_for
+
+    # Route soul-map writes to a temp path so we don't touch real data/.
+    sm_path = tmp_path / "soul_map.json"
+
+    # Hold the process-level writer lock, simulating contention.
+    writer = _lock_for(str(sm_path) + ".writers")
+    assert writer.acquire(blocking=False)
+
+    def _apply(_data):
+        raise AssertionError("mirror should not persist under lock contention")
+
+    pick = {"action": "long", "scenario_tags": {}}
+    prediction = {"id": "p-0a", "name": "SN1", "netuid": 1, "created_at": "2026-12-16T00:00:00Z"}
+
+    start = time.monotonic()
+    try:
+        # Must NOT block ~5s waiting for the deadline, and must not raise.
+        prediction_loop._mirror_pick_to_soul_map_str(
+            pick, prediction, "day"
+        ) if hasattr(prediction_loop, "_mirror_pick_to_soul_map_str") else None
+        # call the real one
+        prediction_loop._mirror_pick_to_soul_map(pick, prediction, "day")
+    finally:
+        writer.release()
+
+    elapsed = time.monotonic() - start
+    assert elapsed < 2.0, f"mirror blocked {elapsed:.2f}s under held lock"
+
+
+def test_0a_held_soul_map_lock_does_not_delay_mirror(tmp_path, monkeypatch):
+    """A held soul-map writer lock returns the mirror promptly (0a), never waits
+    out the 5s deadline, and never raises."""
+    import time
+
+    from internal.learning import prediction_loop
+    from internal.store.soul_map_io import _lock_for
+
+    sm_path = str(tmp_path / "soul_map.json")
+    writer = _lock_for(sm_path + ".writers")
+    assert writer.acquire(blocking=False)
+
+    pick = {"action": "long", "scenario_tags": {}}
+    prediction = {"id": "p-0a", "name": "SN1", "netuid": 1, "created_at": "2026-12-16T00:00:00Z"}
+
+    start = time.monotonic()
+    try:
+        prediction_loop._mirror_pick_to_soul_map(
+            pick, prediction, "day", soul_map_path=sm_path
+        )
+    finally:
+        writer.release()
+    elapsed = time.monotonic() - start
+    assert elapsed < 2.0, f"mirror blocked {elapsed:.2f}s under held lock"
+
+
+def test_0b_published_pick_skip_is_logged(tmp_path, monkeypatch, caplog):
+    """A published LONG whose ledger write is skipped logs
+    `daily_pick.prediction_missing` with the reason (0b, F5)."""
+    import logging
+
+    from internal.council import daily_pick_engine
+    from internal.learning import prediction_loop as pl
+
+    monkeypatch.setattr(daily_pick_engine, "DAILY_PICKS_PATH", str(tmp_path / "daily_picks.json"))
+    # Mirror test_daily_pick_and_hour._stub_recorders for the companion recorder.
+    monkeypatch.setattr("internal.learning.prediction_loop.record_hold_decision", lambda *a, **k: None)
+
+    def _scored_pick(_subnets, _ctx, **_kw):
+        return {
+            "subnet": {"netuid": 1, "name": "Apex", "symbol": "APEX"},
+            "score": 70.0,
+            "confidence": 0.80,
+            "final_confidence": 0.80,
+            "action": "long",
+            "expert_contributions": {},
+            "scenario_tags": {},
+            "audit": {"approved": True, "concerns": []},
+            "signal_impact": {"net_direction": "bullish", "net_predicted_pct": 1.0},
+            "prediction": {
+                "statement": "predicted to move +1.0% within 24 hours",
+                "horizon_hours": 24,
+                "reference_price": 0.05,
+            },
+        }
+    monkeypatch.setattr(daily_pick_engine, "select_daily_pick", _scored_pick)
+    # Simulate an uncommitted write: record_pick returns SKIPPED duplicate.
+    def _skipped(*_a, **_k):
+        return pl.PickRecord(pl.PickRecordKind.SKIPPED, None, reason="duplicate")
+    monkeypatch.setattr("internal.learning.prediction_loop.record_pick", _skipped)
+
+    subnets = [{"netuid": 1, "name": "Apex", "symbol": "APEX", "price": 0.05, "volume": 500_000}]
+    with caplog.at_level(logging.WARNING, logger="internal.council.daily_pick_engine"):
+        daily_pick_engine.get_or_create_today_pick(subnets, {}, force=True, feed_source="taomarketcap")
+
+    match = [m for m in caplog.messages if "daily_pick.prediction_missing" in m]
+    assert match, "expected daily_pick.prediction_missing log"
+    assert any("reason=duplicate" in m for m in match), f"missing reason in {match}"

@@ -721,10 +721,19 @@ def _mirror_pick_to_soul_map(
     pick: Dict[str, Any],
     prediction: Dict[str, Any],
     horizon_type: str,
+    *,
+    soul_map_path: Optional[str] = None,
 ) -> None:
-    """Keep soul_map_state.last_pick in sync for dashboard / rotation readers."""
+    """Keep soul_map_state.last_pick in sync for dashboard / rotation readers.
+
+    Non-blocking: a held soul-map lock skips the mirror instead of delaying the
+    caller (LEDGER-0 0a). Idempotent by prediction id, so a re-run converges.
+    """
     try:
-        from internal.council.weights import SOUL_MAP_PATH, _mutate_raw
+        from internal.council.weights import SOUL_MAP_PATH
+        from internal.store.soul_map_io import try_write_soul_map
+
+        target = soul_map_path or SOUL_MAP_PATH
 
         def _apply(data):
             sms = data.setdefault("soul_map_state", {})
@@ -737,8 +746,9 @@ def _mirror_pick_to_soul_map(
                 "updated_at": prediction.get("created_at"),
             }
 
-        if not _mutate_raw(_apply, SOUL_MAP_PATH):
-            logger.warning("Soul-map pick mirror refused write")
+        result = try_write_soul_map(_apply, target)
+        if result.outcome.name not in ("APPLIED", "DECLINED"):
+            logger.warning("Soul-map pick mirror not applied: %s", result.detail)
     except Exception as exc:
         logger.warning("Soul-map pick mirror failed: %s", exc)
 
