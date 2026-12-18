@@ -37,6 +37,45 @@ def test_lookup_subnet_row_ignores_degraded_snapshot_not_load_subnets_source(mon
     assert live["name"] == "Live"
 
 
+def test_ensure_subnet_snapshot_wires_lookup_through_council_feed(monkeypatch):
+    """Consumer path: _ensure_subnet_snapshot must use publish feed lookup, not display."""
+    registry_row = {
+        "netuid": 42,
+        "name": "RegistryOnly",
+        "price": 1.0,
+        "price_change_24h": 1.0,
+        "price_change_7d": 1.0,
+        "apy": 0.1,
+        "emission": 1.0,
+        "volume": 1.0,
+    }
+    monkeypatch.setattr(
+        "internal.subnets.feed.load_subnets_source",
+        lambda timeout=None: [registry_row],
+    )
+
+    class _DegradedSnap:
+        status = "ok"
+        degraded = True
+        rows = [{"netuid": 42, "name": "DegradedSnap", "price": 99.0}]
+
+    monkeypatch.setattr("internal.subnet_universe.get_snapshot", lambda: _DegradedSnap())
+    blocked = {"netuid": 42}
+    assert resolver._ensure_subnet_snapshot(blocked) is False
+    assert "subnet_snapshot" not in blocked
+
+    class _OkSnap:
+        status = "ok"
+        degraded = False
+        rows = [{"netuid": 42, "name": "Live", "price": 5.0, "price_change_24h": 1.0, "price_change_7d": 2.0}]
+
+    monkeypatch.setattr("internal.subnet_universe.get_snapshot", lambda: _OkSnap())
+    filled = {"netuid": 42}
+    assert resolver._ensure_subnet_snapshot(filled) is True
+    assert filled["subnet_snapshot"]["name"] == "Live"
+    assert filled.get("subnet_snapshot_source") == "resolve_backfill"
+
+
 def test_ensure_subnet_snapshot_backfills_from_feed(monkeypatch):
     subnet = {
         "netuid": 42,
