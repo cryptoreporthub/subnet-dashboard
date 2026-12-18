@@ -197,7 +197,12 @@ def test_0j_hour_duplicate_key_unchanged():
 def test_0e2_production_call_without_pick_date_still_commits(tmp_path, monkeypatch):
     """Production call shape: record_pick(horizon_type='day') WITHOUT pick_date,
     with an older pending day row present, must COMMIT — the F1 machinery must
-    not rely on the caller supplying pick_date (daily engine/heal omit it)."""
+    not rely on the caller supplying pick_date (daily engine/heal omit it).
+
+    Uses the daily_pick_engine statement-clone shape WITHOUT a root id, so the
+    fresh-10-hex fallback at prediction_loop.py:357-358 is what is pinned:
+    a statement clone with no nested netuid/id and no root id must not commit
+    an id-less resolver-orphan row."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "data").mkdir()
     ledger = tmp_path / "data" / "predictions.json"
@@ -211,6 +216,14 @@ def test_0e2_production_call_without_pick_date_still_commits(tmp_path, monkeypat
         "confidence": 0.62,
         "expert_contributions": {"quant": 0.55},
         "action": "long",
+        # Production day-pick shape: nested prediction WITH statement but no
+        # netuid/id, and NO root id — the clone uuid fallback must allocate.
+        "prediction": {
+            "statement": "SN135 predicted to move +0.5% within 24h",
+            "horizon_hours": 24,
+            "reference_price": 8.0,
+            "predicted_pct": 0.5,
+        },
     }
     subnet = {"netuid": 135, "name": "SN135", "price": 8.0}
 
@@ -220,12 +233,14 @@ def test_0e2_production_call_without_pick_date_still_commits(tmp_path, monkeypat
     assert recorded.kind is not prediction_loop.PickRecordKind.SKIPPED, recorded.reason
     assert recorded.prediction is not None
     assert recorded.prediction.get("horizon_type") == "day"
-    # P2 on #1748: with neither a nested nor a root id, the clone path must
-    # allocate a fresh 10-hex id rather than commit an id-less resolver-orphan
-    # row. Keep the copy-pin (root id wins) in 0e3.
+    # P2 on #1748: a statement clone with neither a nested nor a root id must
+    # get a fresh 10-hex id rather than commit an id-less resolver-orphan row.
+    # (Deleting prediction_loop.py:357-358 must fail this test.)
     assert re.fullmatch(r"[0-9a-f]{10}", recorded.prediction.get("id") or ""), (
         recorded.prediction.get("id")
     )
+    assert recorded.prediction.get("netuid") == 135, recorded.prediction.get("netuid")
+    assert recorded.prediction.get("statement"), "statement must survive the clone"
     today = datetime.now(timezone.utc).date().isoformat()
     assert recorded.prediction.get("pick_date") == today, recorded.prediction.get("pick_date")
 
