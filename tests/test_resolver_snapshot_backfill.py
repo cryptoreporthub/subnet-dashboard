@@ -9,6 +9,24 @@ import internal.council.weights as weights
 from internal.learning import predictions_store
 
 
+def test_lookup_subnet_row_ignores_degraded_snapshot_not_load_subnets_source(monkeypatch):
+    """Degraded universe snapshots must not backfill resolve rows via load_subnets_source."""
+    registry_row = {"netuid": 42, "name": "RegistryOnly", "price": 1.0}
+    monkeypatch.setattr(
+        "internal.subnets.feed.load_subnets_source",
+        lambda timeout=None: [registry_row],
+    )
+
+    class _Snap:
+        status = "ok"
+        degraded = True
+        rows = [{"netuid": 42, "name": "DegradedSnap", "price": 99.0}]
+
+    monkeypatch.setattr("internal.subnet_universe.get_snapshot", lambda: _Snap())
+
+    assert resolver._lookup_subnet_row(42) is None
+
+
 def test_ensure_subnet_snapshot_backfills_from_feed(monkeypatch):
     subnet = {
         "netuid": 42,

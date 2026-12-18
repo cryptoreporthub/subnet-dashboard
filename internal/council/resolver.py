@@ -1461,9 +1461,9 @@ def _lookup_subnet_row(netuid: Any) -> Optional[Dict[str, Any]]:
     if netuid is None:
         return None
     try:
-        from internal.subnets.feed import load_subnets_source
+        from internal.subnets.feed import get_council_subnet_feed
 
-        rows = load_subnets_source() or []
+        rows, _source = get_council_subnet_feed()
         for row in rows:
             if not isinstance(row, dict):
                 continue

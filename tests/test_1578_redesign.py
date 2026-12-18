@@ -246,6 +246,20 @@ def test_recovery_refused_persist_does_not_nudge_and_applied_keeps_stamps(tmp_pa
         lambda *args, **kwargs: ("ok", 110.0, {"price_source": "hourly"}),
     )
     monkeypatch.setattr(resolver, "_skip_council_learning", lambda *args, **kwargs: False)
+    council_row = {
+        "netuid": 7,
+        "name": "Seven",
+        "price": 105.0,
+        "price_change_24h": 1.0,
+        "price_change_7d": 2.0,
+        "apy": 0.1,
+        "emission": 1.0,
+        "volume": 1.0,
+    }
+    monkeypatch.setattr(
+        "internal.subnets.feed.get_council_subnet_feed",
+        lambda timeout=None: ([council_row], "taomarketcap"),
+    )
 
     counts = {"weights": 0, "impact": 0, "scenario": 0, "signal": 0}
     real_weights = resolver._nudge_weights
