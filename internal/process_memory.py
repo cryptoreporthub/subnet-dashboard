@@ -140,10 +140,14 @@ def _compact_frame_filename(path: object) -> str:
 
 
 def _format_thread_frames(
-    max_threads: int = _MAX_HEARTBEAT_THREADS,
-    max_chars: int = _MAX_HEARTBEAT_THREAD_FRAMES_CHARS,
+    max_threads: Optional[int] = None,
+    max_chars: Optional[int] = None,
 ) -> str:
     """Format live thread names and top frames for rss-heartbeat without raising."""
+    if max_threads is None:
+        max_threads = _MAX_HEARTBEAT_THREADS
+    if max_chars is None:
+        max_chars = _MAX_HEARTBEAT_THREAD_FRAMES_CHARS
     frames = None
     try:
         threads = list(threading.enumerate())

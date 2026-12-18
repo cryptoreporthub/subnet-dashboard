@@ -135,6 +135,68 @@ def test_log_memory_snapshot_survives_current_frames_exception_and_unknown_rss(
     assert "thread_frames=unavailable" in msg
 
 
+def test_format_thread_frames_resolves_module_caps_at_call_time(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Runtime rebind of module cap constants must affect no-arg ``_format_thread_frames``."""
+    fake_threads = [
+        types.SimpleNamespace(name=f"worker-{i}", ident=4000 + i) for i in range(20)
+    ]
+    fake_frames = {
+        4000 + i: types.SimpleNamespace(
+            f_code=types.SimpleNamespace(
+                co_filename="/app/internal/foo.py",
+                co_name="bar",
+            ),
+            f_lineno=1,
+        )
+        for i in range(20)
+    }
+    monkeypatch.setattr(pm.threading, "enumerate", lambda: fake_threads)
+    monkeypatch.setattr(pm.sys, "_current_frames", lambda: dict(fake_frames))
+    monkeypatch.setattr(pm, "_MAX_HEARTBEAT_THREADS", 3)
+
+    out = pm._format_thread_frames()
+    listed = [p for p in out.split(",") if "=" in p]
+    assert len(listed) == 3
+    assert out.endswith(",+17_more")
+
+
+def test_log_memory_snapshot_respects_runtime_rebound_caps(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caplog.set_level(logging.INFO, logger="process_memory")
+    monkeypatch.setattr("internal.process_memory.read_rss_kb", lambda pid=None: 99)
+    monkeypatch.setattr(pm, "_MAX_HEARTBEAT_THREADS", 2)
+    monkeypatch.setattr(pm, "_MAX_HEARTBEAT_THREAD_FRAMES_CHARS", 5000)
+
+    fake_threads = [
+        types.SimpleNamespace(name=f"snap-thread-{i}", ident=5000 + i) for i in range(10)
+    ]
+    fake_frames = {
+        5000 + i: types.SimpleNamespace(
+            f_code=types.SimpleNamespace(
+                co_filename="/app/internal/process_memory.py",
+                co_name="worker",
+            ),
+            f_lineno=10 + i,
+        )
+        for i in range(10)
+    }
+    monkeypatch.setattr(pm.threading, "enumerate", lambda: fake_threads)
+    monkeypatch.setattr(pm.threading, "active_count", lambda: len(fake_threads))
+    monkeypatch.setattr(pm.sys, "_current_frames", lambda: dict(fake_frames))
+
+    pm.log_memory_snapshot("rss-heartbeat run_mode=test")
+
+    msg = _snapshot_messages(caplog)[0]
+    frames_part = msg.split("thread_frames=", 1)[1]
+    listed = [p for p in frames_part.split(",") if "=" in p]
+    assert len(listed) == 2
+    assert "+8_more" in frames_part
+
+
 def test_format_thread_frames_bounds_thread_count_and_length(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

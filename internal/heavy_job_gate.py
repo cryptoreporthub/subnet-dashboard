@@ -58,11 +58,21 @@ def _monotonic() -> float:
 
 
 def _safe_is_alive(is_alive: Callable[[], bool]) -> bool:
-    """Evaluate liveness outside ``_state_lock`` so callbacks can never deadlock the gate."""
+    """Evaluate liveness outside ``_state_lock`` so callbacks can never deadlock the gate.
+
+    If the callback raises, liveness is unknown; treat as alive so the lease bounds admission.
+    """
     try:
         return bool(is_alive())
     except Exception:
-        return False
+        try:
+            logger.warning(
+                "heavy_job_gate is_alive callback raised; treating abandoned work as alive",
+                exc_info=True,
+            )
+        except Exception:
+            pass
+        return True
 
 
 def _snapshot_liveness() -> Dict[int, Tuple[_AbandonedWork, bool]]:

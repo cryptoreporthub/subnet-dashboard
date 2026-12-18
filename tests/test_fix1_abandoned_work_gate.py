@@ -745,3 +745,36 @@ def test_heavy_job_slot_reads_monotonic_after_liveness_callback(monkeypatch):
     clock[0] = 105.0
     with heavy_job_gate.heavy_job_slot("pump_ladder") as acquired:
         assert acquired is True
+
+
+def test_is_alive_callback_exception_keeps_abandoned_work_blocking(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unknown liveness from a raising callback must block heavy jobs until the lease expires."""
+    caplog.set_level(logging.WARNING, logger="internal.heavy_job_gate")
+    clock = [100.0]
+    monkeypatch.setattr(heavy_job_gate, "_monotonic", lambda: clock[0])
+
+    def _raising_is_alive() -> bool:
+        raise RuntimeError("probe failed")
+
+    heavy_job_gate.register_abandoned_work(
+        "resolver_x", is_alive=_raising_is_alive, lease_seconds=60.0
+    )
+    assert len(heavy_job_gate._abandoned_entries) == 1
+    assert heavy_job_gate.has_active_abandoned_work() is True
+
+    with heavy_job_gate.heavy_job_slot("daily_pick") as acquired:
+        assert acquired is False
+        assert heavy_job_gate.last_reject_reason() == "abandoned_work_running"
+
+    warn_msgs = [
+        r.message
+        for r in caplog.records
+        if r.name == "internal.heavy_job_gate" and r.levelno == logging.WARNING
+    ]
+    assert any("treating abandoned work as alive" in m for m in warn_msgs)
+
+    clock[0] = 161.0
+    with heavy_job_gate.heavy_job_slot("daily_pick") as acquired:
+        assert acquired is True
