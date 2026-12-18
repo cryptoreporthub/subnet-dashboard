@@ -46,7 +46,7 @@ def dedupe_predictions(
     Returns ``(kept, duplicates)`` so callers can move duplicates to resolved.
     """
     seen: set[Tuple[Any, float, int]] = set()
-    seen_day: set[Tuple[Any, str]] = set()
+    seen_day: set[Tuple[Any, bool, Optional[str]]] = set()
     kept: List[Dict[str, Any]] = []
     duplicates: List[Dict[str, Any]] = []
     for pred in predictions:
@@ -77,7 +77,7 @@ def dedupe_predictions(
 def mark_duplicates_in_resolved(resolved: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """When rebuilding stats, tag duplicate rows without deleting history."""
     seen: set[Tuple[Any, float, int]] = set()
-    seen_day: set[Tuple[Any, str]] = set()
+    seen_day: set[Tuple[Any, bool, Optional[str]]] = set()
     out: List[Dict[str, Any]] = []
     for pred in resolved:
         if not isinstance(pred, dict):

@@ -352,7 +352,7 @@ def record_pick(
         prediction["netuid"] = netuid
     if prediction.get("id") is None:
         prediction["id"] = existing_pred.get("id") if isinstance(existing_pred, dict) else None
-        if prediction.get("id") is None and "id" not in pick and isinstance(pick, dict):
+        if prediction.get("id") is None and isinstance(pick, dict) and pick.get("id"):
             prediction["id"] = pick.get("id")
     if prediction.get("id") is None:
         prediction["id"] = uuid.uuid4().hex[:10]
