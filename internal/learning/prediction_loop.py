@@ -341,6 +341,17 @@ def record_pick(
         # its id so the stored row is still the pick the caller meant.
         if existing_pred and existing_pred.get("id"):
             prediction["id"] = existing_pred["id"]
+    # Identity is guaranteed, whichever branch built the row. A statement-bearing
+    # prediction cloned from the pick (daily_pick_engine) often carries no netuid
+    # or id; without netuid, append_prediction_result APPLIED with empty commits
+    # and record_pick treated the published pick as a silent duplicate (P0 on
+    # #1748). Stamp both so the committed row has a key.
+    if prediction.get("netuid") is None:
+        prediction["netuid"] = netuid
+    if prediction.get("id") is None:
+        prediction["id"] = existing_pred.get("id") if isinstance(existing_pred, dict) else None
+        if prediction.get("id") is None and "id" not in pick and isinstance(pick, dict):
+            prediction["id"] = pick.get("id")
     prediction["pick_source"] = "council_shadow" if shadow else "council"
     prediction["pick_score"] = pick.get("score")
     prediction["pick_confidence"] = pick.get("confidence", pick.get("final_confidence"))
@@ -481,8 +492,16 @@ def record_pick(
     return PickRecord(PickRecordKind.COMMITTED, prediction)
 
 
-def record_pick_prediction(*args, **kwargs) -> Optional[Dict[str, Any]]:
+def record_pick_prediction(*args, **kwargs):
+    """Persist a Council pick; ``Optional[Dict]`` (the stored row) by default.
+
+    ``return_record=True`` returns the full ``PickRecord`` instead (never drops
+    a skip's reason), which the daily engine needs for F5/0b logging.
+    """
+    return_record = bool(kwargs.pop("return_record", False))
     result = record_pick(*args, **kwargs)
+    if return_record:
+        return result
     return result.prediction if result.ledger_committed else None
 
 

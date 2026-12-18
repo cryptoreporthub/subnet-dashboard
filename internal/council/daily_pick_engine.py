@@ -489,23 +489,30 @@ def get_or_create_today_pick(
             subnet_row = next((s for s in subnets if s.get("netuid") == netuid), None)
             if subnet_row and float(subnet_row.get("price", 0) or 0) > 0:
                 with stage("record_prediction"):
-                    from internal.learning.prediction_loop import record_pick as _record_pick
+                    from internal.learning.prediction_loop import record_pick_prediction as _record_pick
 
                     pick_record = _record_pick(
                         stored_pick,
                         subnet_row,
                         horizon_type="day",
                         market_context=market_context,
+                        return_record=True,
                     )
+                if isinstance(pick_record, dict):
+                    # Stub/fixture compatibility: some tests replace
+                    # record_pick_prediction with a plain-dict lambda.
+                    uncommitted = False
+                else:
+                    uncommitted = pick_record is None or not pick_record.ledger_committed
                 # F5 / 0b: a published LONG whose ledger write is skipped or
                 # uncommitted must be visible. The PickRecord used to be
                 # discarded silently here (ledger-0 draft:5).
-                if pick_record is None or not pick_record.ledger_committed:
+                if uncommitted:
                     logger.warning(
                         "daily_pick.prediction_missing netuid=%s reason=%s",
                         (stored_pick.get("subnet") or {}).get("netuid")
                         if isinstance(stored_pick, dict) else None,
-                        (pick_record.reason if pick_record is not None else "uncommitted"),
+                        (pick_record.reason if not isinstance(pick_record, dict) and pick_record is not None else "uncommitted"),
                     )
         except Exception as exc:
             logger.warning(

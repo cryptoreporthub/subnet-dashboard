@@ -229,3 +229,43 @@ def test_0e2_production_call_without_pick_date_still_commits(tmp_path, monkeypat
         and r.get("id") == recorded.prediction["id"] and r.get("status") == "pending"
     ]
     assert same_day_new_rows, "the published pick row must be present and pending"
+
+
+def test_0e3_statement_bearing_pick_commits_with_netuid_stamped(tmp_path, monkeypatch):
+    """Production pick shape (daily_pick_engine): the nested prediction.statement
+    clone carries no netuid/id. record_pick must stamp identity so
+    append_prediction_result commits a real ledger row, not APPLIED+empty."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir()
+    ledger = tmp_path / "data" / "predictions.json"
+    ledger.write_text('{"predictions": [], "resolved": []}')
+
+    pick = {
+        "subnet": {"netuid": 7, "name": "SN7"},
+        "confidence": 0.80,
+        "action": "long",
+        # Production shape: nested prediction dict WITH statement, NO netuid/id.
+        "prediction": {
+            "statement": "SN7 predicted to move +1.0% within 24h",
+            "horizon_hours": 24,
+            "reference_price": 1.0,
+            "predicted_pct": 1.0,
+        },
+    }
+    subnet = {"netuid": 7, "name": "SN7", "price": 1.0}
+
+    recorded = prediction_loop.record_pick(
+        pick, subnet, horizon_type="day", predictions_path=str(ledger),
+    )
+    assert recorded.kind is not prediction_loop.PickRecordKind.SKIPPED, (
+        f"expected commit, got {recorded.kind} reason={recorded.reason}"
+    )
+    assert recorded.prediction is not None
+    assert recorded.prediction.get("netuid") == 7, recorded.prediction.get("netuid")
+    assert recorded.prediction.get("statement"), "statement must survive"
+    assert recorded.prediction.get("horizon_type") == "day"
+
+    stored = load_predictions(path=str(ledger)).get("predictions") or []
+    row = [r for r in stored if r.get("netuid") == 7 and r.get("horizon_type") == "day"]
+    assert row, "a pending day row for SN7 must exist"
+    assert row[0].get("statement"), "the committed row must keep the statement"
