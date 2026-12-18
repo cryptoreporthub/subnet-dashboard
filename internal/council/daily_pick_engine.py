@@ -432,7 +432,11 @@ def get_or_create_today_pick(
         try:
             from internal.learning.prediction_loop import record_hold_decision
 
-            record_hold_decision(reason="No subnets available", horizon_type="day")
+            record_hold_decision(
+                reason="No subnets available",
+                horizon_type="day",
+                record_shadow=False,
+            )
         except Exception as exc:
             logger.warning("record_hold_decision failed (no subnets): %s", exc)
         return payload
@@ -446,7 +450,7 @@ def get_or_create_today_pick(
         stored_pick: Optional[Dict[str, Any]] = None
         hold_kind = hold_kind_for(blockers)
         reason = hold_reason_for(pick, blockers)
-        candidate: Optional[Dict[str, Any]] = pick
+        candidate: Optional[Dict[str, Any]] = pick if is_live_feed(feed_source) else None
     else:
         action = pick.get("action", "long")
         stored_pick = pick

@@ -160,6 +160,10 @@ def test_daily_pick_calibration_survives_enrichment():
     with (
         patch("internal.council.daily_pick_engine._load", return_value=[_FIXTURE_PICK_RECORD]),
         patch("internal.council.daily_pick_engine._find_today", return_value=_FIXTURE_PICK_RECORD),
+        patch(
+            "internal.subnets.feed.get_council_subnet_feed",
+            return_value=([_FIXTURE_SUBNET], "taomarketcap"),
+        ),
     ):
         resp = client.get("/api/daily-pick")
 
@@ -187,7 +191,7 @@ def test_pick_explain_calibration_field_contract():
     status == 'ok' and deterministic calibration output without live IO.
     """
     with (
-        patch("server._get_subnets_with_source", return_value=([_FIXTURE_SUBNET], "mock")),
+        patch("server._display_subnets", return_value=([_FIXTURE_SUBNET], "mock")),
         patch("server._market_context_with_weights", return_value={"weights": {}}),
         patch("internal.council.pick_explain.score_subnet_for_day", return_value=_FIXTURE_SCORE),
         patch("internal.council.pick_explain.audit_daily_pick", return_value=_FIXTURE_AUDIT),
@@ -231,6 +235,10 @@ def test_calibration_field_consistent_across_endpoints():
     with (
         patch("internal.council.daily_pick_engine._load", return_value=[_FIXTURE_PICK_RECORD]),
         patch("internal.council.daily_pick_engine._find_today", return_value=_FIXTURE_PICK_RECORD),
+        patch(
+            "internal.subnets.feed.get_council_subnet_feed",
+            return_value=([_FIXTURE_SUBNET], "taomarketcap"),
+        ),
     ):
         daily_resp = client.get("/api/daily-pick")
 
@@ -250,7 +258,7 @@ def test_calibration_field_consistent_across_endpoints():
     )
 
     with (
-        patch("server._get_subnets_with_source", return_value=([_FIXTURE_SUBNET], "mock")),
+        patch("server._display_subnets", return_value=([_FIXTURE_SUBNET], "mock")),
         patch("server._market_context_with_weights", return_value={"weights": {}}),
         # Live scorer returns _LIVE_SCORE_CAL — pick-explain must NOT use this for
         # the published subnet; it must prefer the persisted _SENTINEL_CAL instead.
@@ -320,7 +328,7 @@ def test_pick_explain_calibration_source_live_when_persisted_record_lacks_field(
     pick-creation time.
     """
     with (
-        patch("server._get_subnets_with_source", return_value=([_FIXTURE_SUBNET], "mock")),
+        patch("server._display_subnets", return_value=([_FIXTURE_SUBNET], "mock")),
         patch("server._market_context_with_weights", return_value={"weights": {}}),
         patch("internal.council.pick_explain.score_subnet_for_day", return_value=_FIXTURE_SCORE),
         patch("internal.council.pick_explain.audit_daily_pick", return_value=_FIXTURE_AUDIT),
@@ -389,7 +397,7 @@ def test_pick_explain_gated_candidate_calibration_from_live_score():
     because the persisted-calibration optimisation only applies to the published pick.
     """
     with (
-        patch("server._get_subnets_with_source", return_value=([_FIXTURE_SUBNET], "mock")),
+        patch("server._display_subnets", return_value=([_FIXTURE_SUBNET], "mock")),
         patch("server._market_context_with_weights", return_value={"weights": {}}),
         patch("internal.council.pick_explain.score_subnet_for_day", return_value=_FIXTURE_SCORE),
         patch("internal.council.pick_explain.audit_daily_pick", return_value=_FIXTURE_AUDIT),
@@ -429,7 +437,7 @@ def test_pick_explain_not_today_pick_calibration_from_live_score():
     because the persisted-calibration optimisation only applies to the published pick.
     """
     with (
-        patch("server._get_subnets_with_source", return_value=([_FIXTURE_SUBNET], "mock")),
+        patch("server._display_subnets", return_value=([_FIXTURE_SUBNET], "mock")),
         patch("server._market_context_with_weights", return_value={"weights": {}}),
         patch("internal.council.pick_explain.score_subnet_for_day", return_value=_FIXTURE_SCORE),
         patch("internal.council.pick_explain.audit_daily_pick", return_value=_FIXTURE_AUDIT),
@@ -464,10 +472,10 @@ def test_pick_explain_not_today_pick_calibration_from_live_score():
 
 
 def test_pick_explain_handles_get_subnets_exception():
-    """Verify Patch B': if _get_subnets_with_source raises an exception,
+    """Verify Patch B': if _display_subnets raises an exception,
     api_pick_explain catches it and returns a 200 JSON error payload rather than 500.
     """
-    with patch("server._get_subnets_with_source", side_effect=RuntimeError("Subnet feed failure")):
+    with patch("server._display_subnets", side_effect=RuntimeError("Subnet feed failure")):
         resp = client.get("/api/pick-explain/42")
     assert resp.status_code == 200
     body = resp.json()
@@ -479,7 +487,7 @@ def test_pick_explain_handles_market_context_exception():
     api_pick_explain catches it and returns a 200 JSON error payload rather than 500.
     """
     with (
-        patch("server._get_subnets_with_source", return_value=([_FIXTURE_SUBNET], "mock")),
+        patch("server._display_subnets", return_value=([_FIXTURE_SUBNET], "mock")),
         patch("server._market_context_with_weights", side_effect=ValueError("Market context calc failed")),
     ):
         resp = client.get("/api/pick-explain/42")

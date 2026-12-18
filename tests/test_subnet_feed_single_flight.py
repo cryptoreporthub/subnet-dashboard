@@ -10,14 +10,14 @@ import pytest
 
 
 def test_council_feed_skips_merged_data(monkeypatch):
-    from internal.subnets.feed import get_council_subnet_feed
+    from internal.subnets.feed import get_council_subnet_feed, load_subnets_for_display
 
     monkeypatch.setattr(
         "internal.subnets.feed.load_subnets_source",
         lambda timeout=None: [],
     )
     monkeypatch.setattr(
-        "internal.subnets.feed._registry_fallback_rows",
+        "internal.subnets.feed.registry_subnet_rows",
         lambda: [{"netuid": 3, "name": "Gamma"}],
     )
 
@@ -25,10 +25,17 @@ def test_council_feed_skips_merged_data(monkeypatch):
         raise AssertionError("get_merged_subnet_data must not run on request path")
 
     monkeypatch.setattr("fetchers.merged_data.get_merged_subnet_data", _boom)
+    monkeypatch.setattr(
+        "internal.subnet_universe.get_snapshot",
+        lambda: (_ for _ in ()).throw(RuntimeError("no snapshot")),
+    )
 
     rows, source = get_council_subnet_feed()
-    assert source == "registry"
-    assert rows and rows[0]["netuid"] == 3
+    assert rows == []
+    assert source == "none"
+
+    display = load_subnets_for_display()
+    assert display and display[0]["netuid"] == 3
 
 
 def test_load_subnets_source_skips_nested_pool_on_worker_thread(monkeypatch):

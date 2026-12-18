@@ -3,6 +3,7 @@
 import time
 
 from internal.subnets.feed import load_subnets_source
+from tests.fail_closed_testutil import stub_ok_council_publish_feed
 
 
 def test_subnet_feed_timeout_does_not_block(monkeypatch):
@@ -156,6 +157,7 @@ def test_top_pick_day_does_not_invoke_pick_engine(monkeypatch):
             "pick": valid_pick(subnet={"netuid": 9, "name": "Gamma", "symbol": "SN9"}),
         },
     )
+    stub_ok_council_publish_feed(monkeypatch)
 
     client = TestClient(srv.app)
     resp = client.get("/api/top-pick/day")
