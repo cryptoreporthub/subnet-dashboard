@@ -267,9 +267,36 @@ def test_0e3_statement_bearing_pick_commits_with_netuid_stamped(tmp_path, monkey
     # The row must be a resolvable identity: an id-less row is skipped by the
     # resolver's reconcile (normalize_prediction_id id is None) — P1 on #1748.
     assert recorded.prediction.get("id"), "id must be allocated on the clone path"
+    # A reconcile-able pending row also carries status and created_at (P2).
+    assert recorded.prediction.get("status") == "pending", recorded.prediction.get("status")
+    assert recorded.prediction.get("created_at"), "created_at must be stamped on the clone path"
 
     stored = load_predictions(path=str(ledger)).get("predictions") or []
     row = [r for r in stored if r.get("netuid") == 7 and r.get("horizon_type") == "day"]
     assert row, "a pending day row for SN7 must exist"
     assert row[0].get("statement"), "the committed row must keep the statement"
     assert row[0].get("id") == recorded.prediction["id"], "committed id must match"
+
+
+def test_0k_same_pick_date_day_rows_collapse_but_distinct_dates_survive():
+    """P2 #3: dedupe_predictions collapses two day rows with the SAME pick_date
+    (true duplicates) but keeps distinct pick dates both alive."""
+    from internal.council.deduplication import dedupe_predictions
+
+    def day_row(netuid, pick_date, pid):
+        return {
+            "netuid": netuid, "horizon_type": "day", "id": pid,
+            "pick_date": pick_date, "created_at": f"{pick_date}T07:00:00Z",
+        }
+
+    rows = [
+        day_row(135, "2026-12-16", "a"),
+        day_row(135, "2026-12-16", "b"),  # same netuid + same pick_date -> dup
+        day_row(135, "2026-12-15", "c"),  # distinct date -> survives
+        day_row(9, "2026-12-16", "d"),    # distinct netuid -> survives
+    ]
+    kept, duplicates = dedupe_predictions(rows)
+    kept_ids = {r["id"] for r in kept}
+    dup_ids = {r["id"] for r in duplicates}
+    assert kept_ids == {"a", "c", "d"}, f"kept={kept_ids}"
+    assert dup_ids == {"b"}, f"duplicates={dup_ids}"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+import uuid
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Dict, Optional
@@ -354,9 +355,13 @@ def record_pick(
         if prediction.get("id") is None and "id" not in pick and isinstance(pick, dict):
             prediction["id"] = pick.get("id")
     if prediction.get("id") is None:
-        import uuid
-
         prediction["id"] = uuid.uuid4().hex[:10]
+    # The clone path may carry neither created_at nor status; reconcile skips a
+    # row whose creation time is invalid, so stamp both (P2 on #1748).
+    if prediction.get("status") is None:
+        prediction["status"] = "pending"
+    if prediction.get("created_at") is None:
+        prediction["created_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     prediction["pick_source"] = "council_shadow" if shadow else "council"
     prediction["pick_score"] = pick.get("score")
     prediction["pick_confidence"] = pick.get("confidence", pick.get("final_confidence"))

@@ -43,16 +43,24 @@ def dedupe_predictions(
 
     Returns ``(kept, duplicates)`` so callers can move duplicates to resolved.
     """
+    from internal.learning.predictions_store import _day_pick_date
+
     seen: set[Tuple[Any, float, int]] = set()
+    seen_day: set[Tuple[Any, str]] = set()
     kept: List[Dict[str, Any]] = []
     duplicates: List[Dict[str, Any]] = []
     for pred in predictions:
         if not isinstance(pred, dict):
             continue
-        # Day rows are keyed by pick date, not by the 5-minute near-duplicate
-        # bucket (LEDGER-0). Two pending day rows for the same netuid (different
-        # dates) must never collapse here; put them through untouched.
         if str(pred.get("horizon_type") or "hour") == "day":
+            # Day rows are keyed by pick date, not by the 5-minute bucket
+            # (LEDGER-0): a second pending day row for the same netuid on the
+            # SAME pick date is a true duplicate; distinct dates both survive.
+            dkey = (pred.get("netuid"), _day_pick_date(pred))
+            if dkey in seen_day:
+                duplicates.append(_mark_duplicate(pred))
+                continue
+            seen_day.add(dkey)
             kept.append(pred)
             continue
         key = _dedupe_key(pred)
@@ -66,14 +74,23 @@ def dedupe_predictions(
 
 def mark_duplicates_in_resolved(resolved: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """When rebuilding stats, tag duplicate rows without deleting history."""
+    from internal.learning.predictions_store import _day_pick_date
+
     seen: set[Tuple[Any, float, int]] = set()
+    seen_day: set[Tuple[Any, str]] = set()
     out: List[Dict[str, Any]] = []
     for pred in resolved:
         if not isinstance(pred, dict):
             continue
         row = dict(pred)
         if str(pred.get("horizon_type") or "hour") == "day":
-            # Day rows are keyed by pick date; never re-tag them by the bucket.
+            # Day rows are keyed by pick date; two rows on the SAME pick date
+            # are duplicates, distinct dates are not.
+            dkey = (pred.get("netuid"), _day_pick_date(pred))
+            if dkey in seen_day:
+                row = _mark_duplicate(row)
+            else:
+                seen_day.add(dkey)
             out.append(row)
             continue
         key = _dedupe_key(pred)

@@ -13,6 +13,9 @@ from datetime import datetime as _dt, timedelta as _td, timezone as _tz
 from typing import Any, Dict, List, Optional
 
 from internal.indicators.price_fetcher import gecko_cache_entry_usable
+# Hoisted (not swallowed at the call site) so F8 never fail-opens on a missing
+# import; resolver/weights already import it top-level, so no cycle.
+from internal.learning.freeze import learning_frozen
 
 
 # ---------------------------------------------------------------------------
@@ -1588,13 +1591,8 @@ def _resolver_hit_rate(min_n: int = 30) -> Optional[float]:
     existing no-history path), so frozen exposure does not move with live grades.
     """
     global _HIT_RATE_CACHE
-    try:
-        from internal.learning.freeze import learning_frozen
-
-        if learning_frozen():
-            return None
-    except Exception:
-        pass
+    if learning_frozen():
+        return None
     try:
         from internal.council.resolver import PREDICTIONS_PATH
 

@@ -289,7 +289,7 @@ def test_0g2_heal_live_writes_pick_date_for_today(tmp_path, monkeypatch):
     result = heal_daily_pick_ledger(
         daily_picks_path=str(daily_path), predictions_path=str(preds), dry_run=False,
     )
-    assert result.get("healed") is not False, f"expected a heal write, got {result}"
+    assert result.get("healed") is True, f"expected a heal write, got {result}"
     from internal.learning.predictions_store import load_predictions
     stored = load_predictions(path=str(preds)).get("predictions") or []
     day_rows = [r for r in stored if r.get("netuid") == 15 and r.get("horizon_type") == "day"]
@@ -297,8 +297,15 @@ def test_0g2_heal_live_writes_pick_date_for_today(tmp_path, monkeypatch):
         f"expected a heal row keyed to {daily_date}, got pick_dates="
         f"{[r.get('pick_date') for r in day_rows]}"
     )
-    # A second live heal on the same record must be idempotent.
-
-    heal_daily_pick_ledger(
+    # A second live heal on the same record must be idempotent (ledger present,
+    # same rows — not a doubled ledger).
+    first_count = len(day_rows)
+    retry = heal_daily_pick_ledger(
         daily_picks_path=str(daily_path), predictions_path=str(preds), dry_run=False,
+    )
+    assert retry.get("reason") == "ledger_present", retry
+    day_rows_after = [r for r in load_predictions(path=str(preds)).get("predictions") or []
+                      if r.get("netuid") == 15 and r.get("horizon_type") == "day"]
+    assert len(day_rows_after) == first_count, (
+        f"heal must be idempotent: rows went {first_count} -> {len(day_rows_after)}"
     )
