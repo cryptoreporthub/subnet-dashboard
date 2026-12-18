@@ -58,7 +58,7 @@ def test_slot_release_after_abandon_peer_sees_abandoned_not_busy(monkeypatch):
   monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None: None)
   monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *a, **k: None)
   monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
-  pick_scheduler.DAILY_PICK_TICK_TIMEOUT_SECONDS = 5
+  monkeypatch.setattr(pick_scheduler, "DAILY_PICK_TICK_TIMEOUT_SECONDS", 5)
 
   def peer_acquire():
     gate_ev.wait(10)
@@ -131,7 +131,7 @@ def test_hour_pick_timeout_bumps_work_generation_and_cancels_late_record(monkeyp
   )
   monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
   monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
-  pick_scheduler.HOUR_PICK_TICK_TIMEOUT_SECONDS = 5
+  monkeypatch.setattr(pick_scheduler, "HOUR_PICK_TICK_TIMEOUT_SECONDS", 5)
 
   sched = pick_scheduler.HourPickScheduler(refresh_minutes=60)
   with pick_scheduler._lock:

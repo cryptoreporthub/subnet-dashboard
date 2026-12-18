@@ -734,7 +734,6 @@ class HourPickScheduler:
                     pass
                 elif pick_outcome in ("indeterminate", "failed"):
                     result["error"] = f"pick_record_{pick_outcome}"
-                    self.liveness.record_failure(error=str(result["error"]))
                     logger.warning("hour pick scheduler tick failed: %s", result["error"])
                 elif not result.get("error"):
                     pick = work_out.get("pick")
