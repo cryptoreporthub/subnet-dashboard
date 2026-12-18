@@ -814,6 +814,7 @@ def record_hold_decision(
     subnet: Optional[Dict[str, Any]] = None,
     market_context: Optional[Dict[str, Any]] = None,
     record_shadow: bool = True,
+    pick_date: Optional[str] = None,
 ) -> None:
     """HOLD still writes the brain — trail + soul-map, no gradeable primary prediction.
 
@@ -881,8 +882,14 @@ def record_hold_decision(
             sms[f"last_{horizon_type}_pick"] = entry
             sms[f"last_{horizon_type}_hold"] = entry
 
-        if not _mutate_raw(_apply, SOUL_MAP_PATH):
-            logger.warning("HOLD soul-map mirror refused write")
+        # B2 on #1748: mirror the non-blocking pick path (:802) so a held
+        # soul-map lock never delays the HOLD tick result (blocking _mutate_raw
+        # stalled up to the lock deadline).
+        from internal.store.soul_map_io import try_write_soul_map
+
+        result = try_write_soul_map(_apply, SOUL_MAP_PATH)
+        if result.outcome.name not in ("APPLIED", "DECLINED"):
+            logger.warning("HOLD soul-map mirror not applied: %s", result.detail)
     except Exception as exc:
         logger.warning("HOLD soul-map mirror failed: %s", exc)
 
@@ -903,6 +910,7 @@ def record_hold_decision(
                     horizon_type=horizon_type,
                     market_context=market_context,
                     shadow=True,
+                    pick_date=pick_date,
                 )
         except Exception as exc:
             logger.warning("HOLD shadow prediction failed: %s", exc)

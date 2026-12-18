@@ -135,6 +135,11 @@ def _day_ledger_present(
                 continue
             if row.get("shadow") or row.get("counterfactual"):
                 continue
+            # B3 on #1748: a retired T=0 duplicate in resolved (outcome/status
+            # "duplicate") must not satisfy day-ledger presence, or it masks a
+            # missing day pick in both loop_health and ledger_heal.
+            if str(row.get("outcome")) == "duplicate" or str(row.get("status")) == "duplicate":
+                continue
             try:
                 if int(row.get("netuid")) != want:
                     continue

@@ -83,6 +83,15 @@ def mark_duplicates_in_resolved(resolved: List[Dict[str, Any]]) -> List[Dict[str
         if not isinstance(pred, dict):
             continue
         row = dict(pred)
+        # B1 on #1748: resolver.py:2296-2297 appends T=0 duplicates (outcome/
+        # status "duplicate") to resolved BEFORE the real graded day row
+        # resolves 24h later. Never re-key an already-marked duplicate, or the
+        # real row on the same (netuid, shadow, pick_date) gets erased to
+        # duplicate/correct=None and its grade is silently dropped downstream
+        # (calibration/pipeline.py:138).
+        if str(row.get("outcome")) == "duplicate" or str(row.get("status")) == "duplicate":
+            out.append(row)
+            continue
         if str(pred.get("horizon_type") or "hour") == "day":
             # Day rows are keyed by (netuid, shadow, pick date); two rows on the
             # SAME pick date and SAME shadow-ness are duplicates, distinct

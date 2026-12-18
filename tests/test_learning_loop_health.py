@@ -826,6 +826,30 @@ def test_day_ledger_present_normalizes_iso_pick_date():
     assert _day_ledger_present(12, data, pick_date=f"{stale}T07:00:00Z") is False
 
 
+def test_day_ledger_present_ignores_duplicate_rows_in_resolved():
+    """B3 on #1748: a retired T=0 duplicate in resolved (outcome/status
+    'duplicate') must NOT satisfy day-ledger presence, or it masks a missing
+    day pick in both loop_health and ledger_heal."""
+    from internal.learning.loop_health import _day_ledger_present
+
+    data = {
+        "predictions": [],
+        "resolved": [
+            {
+                "netuid": 12,
+                "horizon_type": "day",
+                "status": "duplicate",
+                "outcome": "duplicate",
+                "pick_date": _today(),
+                "created_at": f"{_today()}T07:00:00Z",
+            }
+        ],
+    }
+    assert _day_ledger_present(12, data, pick_date=_today()) is False, (
+        "an already-marked duplicate must not mask a missing day pick"
+    )
+
+
 def test_inline_worker_alive_shows_resolver_status_ok(tmp_path, monkeypatch):
     """Web process must see fresh resolver tracker status when worker is alive."""
     monkeypatch.setenv("INLINE_WORKER", "1")
