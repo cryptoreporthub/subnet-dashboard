@@ -103,8 +103,16 @@ def _day_ledger_present(
     data: Optional[Dict[str, Any]] = None,
     *,
     predictions_path: Optional[str] = None,
+    pick_date: Optional[str] = None,
+    prediction_id: Optional[str] = None,
 ) -> bool:
-    """True if predictions.json has a pending or resolved day row for netuid."""
+    """True if the ledger has the specific day row that satisfies the guard.
+
+    Without a ``pick_date``/``prediction_id``, keeps the historical behavior: any
+    non-shadow day row for the netuid. With a ``pick_date``, only a row carrying
+    that day key (or the given prediction id) counts — an older pending day row
+    for the subnet must not satisfy the guard and skip the heal.
+    """
     if netuid is None:
         return False
     try:
@@ -124,10 +132,19 @@ def _day_ledger_present(
             if row.get("shadow") or row.get("counterfactual"):
                 continue
             try:
-                if int(row.get("netuid")) == want:
-                    return True
+                if int(row.get("netuid")) != want:
+                    continue
             except (TypeError, ValueError):
                 continue
+            if prediction_id and row.get("id") == prediction_id:
+                return True
+            if pick_date is not None:
+                from internal.learning.predictions_store import _day_pick_date
+
+                if _day_pick_date(row) == pick_date:
+                    return True
+                continue
+            return True
     return False
 
 

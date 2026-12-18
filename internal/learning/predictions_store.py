@@ -168,6 +168,28 @@ def _normalize_prediction_timestamps(prediction: Dict[str, Any]) -> None:
             continue
 
 
+def _day_pick_date(row: Dict[str, Any]) -> Optional[str]:
+    """The day-pick key for a row: ``pick_date`` if set, else the UTC date of ``created_at``.
+
+    Hour rows have no day key: return None if the row is not a day row.
+    """
+    if (row or {}).get("horizon_type", "hour") != "day":
+        return None
+    pick_date = row.get("pick_date")
+    if isinstance(pick_date, str) and pick_date:
+        return pick_date[:10]
+    created = row.get("created_at")
+    if created is None:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).date().isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
 def _migrate_expert_labels(data: Dict[str, Any]) -> bool:
     """Rename legacy contrarian expert labels to dark_horse."""
     changed = False
@@ -567,19 +589,32 @@ def has_pending_duplicate(
     *,
     shadow: bool = False,
     path: Optional[str] = None,
+    pick_date: Optional[str] = None,
 ) -> bool:
-    """True when a pending row already exists for netuid + horizon (+ shadow flag)."""
+    """True when a pending row already exists for netuid + horizon (+ shadow flag).
+
+    For ``horizon_type == "day"``, dedupe requires the same ``pick_date`` as well:
+    an older pending day row for the subnet must not hide today's published pick.
+    Hour rows keep today's key exactly (netuid + horizon + shadow).
+    """
     if netuid is None:
         return False
     want_shadow = bool(shadow)
     for existing in load_predictions(path=path).get("predictions", []) or []:
         if (
-            existing.get("netuid") == netuid
-            and existing.get("horizon_type", "hour") == horizon_type
-            and existing.get("status") == "pending"
-            and bool(existing.get("shadow") or existing.get("counterfactual")) == want_shadow
+            existing.get("netuid") != netuid
+            or existing.get("horizon_type", "hour") != horizon_type
+            or existing.get("status") != "pending"
+            or bool(existing.get("shadow") or existing.get("counterfactual")) != want_shadow
         ):
-            return True
+            continue
+        if horizon_type == "day":
+            # Day rows duplicate only on the same day key. When no pick date is
+            # given, fall back to the conservative same-netuid rule.
+            if pick_date is None or _day_pick_date(existing) == pick_date:
+                return True
+            continue
+        return True
     return False
 
 
@@ -610,6 +645,7 @@ def append_prediction_result(
     def append(data, _raw):
         pending = data.get("predictions", [])
         pred_id = prediction.get("id")
+        candidate_day = _day_pick_date(prediction)
         for existing in pending:
             if (
                 existing.get("netuid") == netuid
@@ -617,6 +653,12 @@ def append_prediction_result(
                 and existing.get("status") == "pending"
                 and bool(existing.get("shadow") or existing.get("counterfactual")) == shadow
             ):
+                # Day rows dedupe only on the same day key (an older pending day
+                # row must not hide today's published pick). Other rows: any match
+                # is a duplicate, exactly as before.
+                if horizon_type == "day" and candidate_day is not None:
+                    if _day_pick_date(existing) != candidate_day:
+                        continue
                 return data, [], []
         if pred_id and any(
             row.get("id") == pred_id

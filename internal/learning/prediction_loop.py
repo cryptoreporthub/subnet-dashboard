@@ -231,11 +231,15 @@ def record_pick(
     market_context: Optional[Dict[str, Any]] = None,
     shadow: bool = False,
     predictions_path: Optional[str] = None,
+    pick_date: Optional[str] = None,
 ) -> PickRecord:
     """Persist a Council pick as a pending prediction and open judge positions.
 
     When ``shadow=True`` (HOLD counterfactual), the row is gradeable for
     research but excluded from RF-2 trust stats and council weight nudges.
+
+    ``pick_date`` (UTC ``YYYY-MM-DD``) is stamped on new day rows so a regen on
+    the same day keeps the same day key; the daily engine passes its ``op_date``.
 
     Returns the stored prediction dict, or None when skipped (duplicate / invalid).
     """
@@ -260,7 +264,9 @@ def record_pick(
         if int(netuid) <= 0:
             return PickRecord(PickRecordKind.SKIPPED, reason="untradable")
 
-    if has_pending_duplicate(netuid, horizon_type, shadow=shadow, path=predictions_path):
+    if has_pending_duplicate(
+        netuid, horizon_type, shadow=shadow, path=predictions_path, pick_date=pick_date
+    ):
         return PickRecord(PickRecordKind.SKIPPED, reason="duplicate")
 
     ref_price = float(subnet.get("price", 0) or 0)
@@ -407,6 +413,9 @@ def record_pick(
     except Exception as exc:
         logger.warning("Judge evaluation failed; keeping the pick without judge scores: %s", exc)
         judge_scores = None
+
+    if horizon_type == "day" and pick_date:
+        prediction["pick_date"] = pick_date[:10]
 
     persisted = append_prediction_result(prediction, path=predictions_path)
     if persisted.outcome is PersistOutcome.INDETERMINATE:

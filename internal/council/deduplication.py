@@ -49,6 +49,12 @@ def dedupe_predictions(
     for pred in predictions:
         if not isinstance(pred, dict):
             continue
+        # Day rows are keyed by pick date, not by the 5-minute near-duplicate
+        # bucket (LEDGER-0). Two pending day rows for the same netuid (different
+        # dates) must never collapse here; put them through untouched.
+        if str(pred.get("horizon_type") or "hour") == "day":
+            kept.append(pred)
+            continue
         key = _dedupe_key(pred)
         if key in seen:
             duplicates.append(_mark_duplicate(pred))
@@ -65,8 +71,12 @@ def mark_duplicates_in_resolved(resolved: List[Dict[str, Any]]) -> List[Dict[str
     for pred in resolved:
         if not isinstance(pred, dict):
             continue
-        key = _dedupe_key(pred)
         row = dict(pred)
+        if str(pred.get("horizon_type") or "hour") == "day":
+            # Day rows are keyed by pick date; never re-tag them by the bucket.
+            out.append(row)
+            continue
+        key = _dedupe_key(pred)
         if key in seen:
             row = _mark_duplicate(row)
         else:
