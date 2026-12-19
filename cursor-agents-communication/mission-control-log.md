@@ -353,3 +353,38 @@
 
 - **Wave 2:** `loop_health.py` worker-ok over web failure; daemon watcher assert fix in `test_resolver_revive.py`; pytest proofs (endpoint **149**, loop+revive **48**, scheduler **76**). Store: `internal/pr1571-wave2-review-triage-2026-11-07.md`, `internal/pr1571-wave1-evidence-2026-11-07.md`.
 - **Replit handoff:** short PR comment supersedes [#6700529886](https://github.com/cryptoreporthub/subnet-dashboard/pull/1571#issuecomment-6700529886); suggest `@ditto review` on tip (no in-repo trigger found). CI pending post-push. No merge/deploy.
+
+## 2026-12-09 — PR #1693 fix round 9 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 on `cursor/review-complete-units-0-1-1a12` replaces the verdict line scanner with CommonMark (`markdown-it-py==4.3.0`, newly pinned; it was not a transitive dependency). One owner comment keeps a verdict per role. The SHA binds only in the slot after the verdict word. `github_fetch` times out at 60s.
+- Dry-run hard gate on `--merged-since 2026-11-20` (35 PRs) and `--all-open`: no row whose structured Cursor `VERDICT` line at the head is `PASS` parses as `BLOCK`. Cursor rows that were `BLOCK` at `5b2ab56` stay `BLOCK` (merged 1620 and 1621; open 1622). Not merged.
+
+## 2026-12-09 — PR #1693 fix round 10 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 10 on `cursor/review-complete-units-0-1-1a12`. Owner stamps are per role. A parenthetical veto is the veto phrase itself. `BLOCK:` counts. Inline HTML and a `<details>` wrapper make a PASS unparseable. A no-SHA or short-prefix owner PASS fails closed. Multi-role PASS lines must be consecutive. Not merged.
+
+## 2026-12-09 — PR #1693 fix round 11 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 11 on `cursor/review-complete-units-0-1-1a12`. One HTML rule: a PASS counts only outside an open tag or comment; a BLOCK counts inside html_block text, details, and comments. A SHA-bound Cursor PASS accepts only `(non-blocking)`. Review-wide phrases include `not ready for merge`. An owner `@` counts only in the SHA slot. Not merged.
+- Dry run did not keep the hard gate. Cursor structured PASS now parses BLOCK on merged 1632, 1677, and 1680 (parenthetical other than `(non-blocking)` on a SHA-bound line; allowlist not widened) and open 1682 (`do not merge` elsewhere in the review). 1601, 1621, 1628, and 1693 cursor column unchanged.
+
+## 2026-12-09 — PR #1693 fix round 12 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 12 on `cursor/review-complete-units-0-1-1a12`. The CommonMark parser is gone (`markdown-it-py` removed; `PyYAML==6.0.4` pinned). A PASS counts only from an exact line in the header slot. Owner verdicts come only from issue comments. Timestamps compare as UTC instants. A newer no-verdict Cursor or Ditto review keeps an earlier BLOCK. Cursor fallback PASS is a balanced-backtick line with no raw `<` above it, reported separately. Not merged.
+- Dry run `--merged-since 2026-11-20` (35) and `--all-open` (23): every Cursor PASS is a header-slot line (merged 1627) or a qualifying backtick fallback (25). #1693 at `20763eec` is cursor pending (`<details>` sits above the line). 1632, 1677, and 1680 are fallback PASS. 1682 stays cursor BLOCK (`do not merge`). 1522 stays BLOCK after a later no-verdict review.
+
+## 2026-12-09 — PR #1693 fix round 13 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 13 on `cursor/review-complete-units-0-1-1a12`. A PASS stays exact upper case. A BLOCK is a loose whole word after wrappers come off. Leading `CURSOR_AUTOMATION_ID` lines are skipped as a run. The backtick fallback counted as PASS only as the last VERDICT line above a tag footer. Not merged.
+
+## 2026-12-09 — PR #1693 fix round 14 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 14 on `cursor/review-complete-units-0-1-1a12`. A slot SHA that names another commit is ignored. Head time is min(committer date, earliest check-suite `created_at`). BLOCK normalisation is NFKC plus format-character strip. A backtick fallback never sets Cursor PASS. Disguise tests write every format character as a Python `\u` escape. Not merged.
+
+## 2026-12-09 — PR #1693 fix round 15 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 15 on `cursor/review-complete-units-0-1-1a12`. A lone `<` is not a split-tag opener; join only a real HTML tag when the next line has `>`. BLOCK scans raw and joined lines, and decoded plus encoded character references. Head-bound `CHANGES_REQUESTED` is BLOCK before the stale filter. Owner PASS is raw line 1 only. Paginated check-suite pages are flattened. Not merged.
+
+## 2026-12-09 — PR #1693 fix round 16 (not merged)
+
+- STATUS: `main=c58848016cbd7e09f266fb09e8f38e5e3e89f819`. PR #1693 round 16 on `cursor/review-complete-units-0-1-1a12`. BLOCK stops decoding (no html.unescape, NFKC, Cf strip, or look-alike map). An odd line (entity, non-ASCII, control, or backslash) blocks from its ASCII skeleton. PASS stays exact ASCII on the raw line. Owner slot SHA is independent of the verdict word. Metric label is `unparseable-owner`. Shadow only. Not merged.
