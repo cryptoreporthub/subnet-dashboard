@@ -250,9 +250,9 @@ def _maybe_open_positions_from_drain(
     *,
     pred_id: str,
     opens_positions: Any,
-) -> None:
+) -> Optional[Dict[str, Any]]:
     if not (opens_positions and pred_id and pred_id not in _opened_positions):
-        return
+        return None
     try:
         from internal.judges.portfolios import open_positions_for_prediction
 
@@ -267,32 +267,41 @@ def _maybe_open_positions_from_drain(
         )
         if isinstance(row, dict):
             if row.get("shadow") or row.get("shadow_reason") == "retracted":
-                return
-            judge_scores: Dict[str, Any] = {}
-            try:
-                from internal.judges.tracker import evaluate_prediction
+                return None
+            stored = row.get("judge_scores_at_creation")
+            if isinstance(stored, dict) and stored:
+                judge_scores: Dict[str, Any] = stored
+            else:
+                try:
+                    from internal.judges.tracker import evaluate_prediction
 
-                netuid = row.get("netuid")
-                subnet = (
-                    {"netuid": netuid, "name": row.get("name")}
-                    if netuid is not None
-                    else None
-                )
-                judge_scores = (
-                    evaluate_prediction(
-                        row,
-                        signal_impact=row.get("signal_impact"),
-                        subnet=subnet,
-                        expert_weights=row.get("expert_weights"),
+                    netuid = row.get("netuid")
+                    stub = (
+                        {"netuid": netuid, "name": row.get("name")}
+                        if netuid is not None
+                        else None
                     )
-                    or {}
-                )
-            except Exception:
-                judge_scores = {}
+                    subnet = row.get("subnet_snapshot") or stub
+                    if not isinstance(subnet, dict):
+                        subnet = stub
+                    judge_scores = (
+                        evaluate_prediction(
+                            row,
+                            signal_impact=row.get("signal_impact"),
+                            subnet=subnet,
+                            expert_weights=row.get("weights_at_creation")
+                            or row.get("expert_weights"),
+                        )
+                        or {}
+                    )
+                except Exception:
+                    judge_scores = {}
             open_positions_for_prediction(row, judge_scores)
             _opened_positions.add(pred_id)
     except Exception as exc:
-        logger.debug("outbox open_positions skipped: %s", exc)
+        logger.warning("outbox open_positions failed: %s", exc)
+        return {"pending_reason": f"open_positions_failed:{type(exc).__name__}"}
+    return None
 
 
 def _persist_to_drain(
@@ -324,14 +333,18 @@ def _persist_to_drain(
         )
         if in_preds or in_resolved:
             if in_preds and not in_resolved:
-                _maybe_open_positions_from_drain(
+                open_fail = _maybe_open_positions_from_drain(
                     result, pred_id=pred_id, opens_positions=opens_positions
                 )
+                if open_fail:
+                    return open_fail
             return {"done": True, "reason": "legacy_dedupe_skip"}
         return {"pending_reason": "empty_committed_keys"}
-    _maybe_open_positions_from_drain(
+    open_fail = _maybe_open_positions_from_drain(
         result, pred_id=pred_id, opens_positions=opens_positions
     )
+    if open_fail:
+        return open_fail
     return {"done": True, "reason": "mirrored"}
 
 

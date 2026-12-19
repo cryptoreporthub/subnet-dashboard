@@ -185,6 +185,23 @@ def _resolved_receipts(rows: List[Dict[str, Any]], now: datetime) -> List[Dict[s
     return receipts
 
 
+def _cfg_from_snapshot(config_snapshot: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Treat any dict (including {}) as frozen; fill defaults for an empty freeze."""
+    if isinstance(config_snapshot, dict):
+        if config_snapshot:
+            return dict(config_snapshot)
+        return {
+            "version": VERSION,
+            "enabled": False,
+            "min_samples": DEFAULT_MIN_SAMPLES,
+            "min_hit_rate": DEFAULT_MIN_HIT_RATE,
+            "max_age_days": DEFAULT_MAX_AGE_DAYS,
+            "current_window_hours": DEFAULT_CURRENT_WINDOW_HOURS,
+            "max_adjustment_points": DEFAULT_MAX_ADJUSTMENT_POINTS,
+        }
+    return _config()
+
+
 def calibration_health(
     *,
     db=None,
@@ -194,7 +211,7 @@ def calibration_health(
 ) -> Dict[str, Any]:
     """Return reproducible outcome health and all activation/withhold reasons."""
     now = now or datetime.now(timezone.utc)
-    cfg = dict(config_snapshot) if isinstance(config_snapshot, dict) and config_snapshot else _config()
+    cfg = _cfg_from_snapshot(config_snapshot)
     rows = conviction_rows if conviction_rows is not None else _conviction_rows(db)
     receipts = _resolved_receipts(rows, now)
     scored = [r for r in receipts if r["_proof"]["status"] in {"hit", "miss"}]
@@ -278,7 +295,7 @@ def calibration_for_subnet(
         )
     )
     now = now or datetime.now(timezone.utc)
-    cfg = dict(config_snapshot) if isinstance(config_snapshot, dict) and config_snapshot else _config()
+    cfg = _cfg_from_snapshot(config_snapshot)
     try:
         wanted = int(netuid)
     except (TypeError, ValueError):

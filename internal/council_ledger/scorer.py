@@ -221,9 +221,14 @@ def _scored_row_view(subnet: Mapping[str, Any], score: Mapping[str, Any]) -> Dic
     }
 
 
-def score_universe_pure(snapshot: ScoringSnapshot) -> List[Dict[str, Any]]:
+def score_universe_pure(
+    snapshot: ScoringSnapshot,
+    is_cancelled: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for sn in snapshot.subnets:
+        if callable(is_cancelled) and is_cancelled():
+            break
         day_score = score_subnet_pure(snapshot, sn)
         rows.append(_scored_row_view(sn, day_score))
     rows.sort(key=lambda r: float(r.get("total_score") or 0), reverse=True)
@@ -385,6 +390,7 @@ def select_daily_decision_pure(
         horizon_hours=snapshot.day_horizon_hours,
         day_horizon_cap=snapshot.day_horizon_hours,
         impact_strength=snapshot.impact_strength,
+        as_of=snapshot.as_of,
     )
     result = {
         "subnet": {

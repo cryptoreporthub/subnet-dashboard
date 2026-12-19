@@ -129,7 +129,7 @@ def test_hold_tick_mirrors_candidate_to_daily_json(tmp_path, monkeypatch):
         "change_24h": 1.0,
     }
 
-    def fake_score(_snapshot):
+    def fake_score(_snapshot, is_cancelled=None):
         return [
             {
                 "netuid": 3,

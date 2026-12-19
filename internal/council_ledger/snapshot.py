@@ -78,6 +78,8 @@ def resolve_scoring_snapshot(
 
     telegram_cfg = meta.get("telegram_calibration_config")
     if telegram_cfg is None:
+        telegram_cfg = base_ctx.get("telegram_calibration_config")
+    if telegram_cfg is None:
         try:
             from internal.message_intel.calibration import _config as _telegram_config
 

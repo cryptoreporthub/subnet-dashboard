@@ -146,3 +146,38 @@ def test_snapshot_calibration_config_matches_health():
     snap.market_context["telegram_calibration_config"]["nested"]["x"] = 99
     assert snap.telegram_calibration_config["nested"]["x"] == 1
 
+
+def test_snapshot_keeps_market_context_only_frozen_cfg(monkeypatch):
+    """P2-2: freeze passed only inside market_context must not reload live env."""
+    from internal.council_ledger.snapshot import resolve_scoring_snapshot
+
+    def boom():
+        raise AssertionError("live telegram config must not load")
+
+    monkeypatch.setattr("internal.message_intel.calibration._config", boom)
+    nested = {
+        "version": "telegram-outcomes-v1",
+        "enabled": False,
+        "min_samples": 10,
+        "min_hit_rate": 0.55,
+        "max_age_days": 30,
+        "current_window_hours": 72,
+        "max_adjustment_points": 2.0,
+        "tag": "from-market-ctx-only",
+    }
+    snap = resolve_scoring_snapshot(
+        [],
+        {
+            "market_context": {
+                "weights": {"quant": 0.25, "hype": 0.25, "dark_horse": 0.25, "technical": 0.25},
+                "skip_pump_overlay": True,
+                "telegram_conviction_rows": [],
+                "telegram_calibration_config": nested,
+            },
+            "snapshot_status": "ok",
+            "snapshot_degraded": False,
+        },
+        as_of="2027-01-01T00:00:00Z",
+    )
+    assert snap.telegram_calibration_config["tag"] == "from-market-ctx-only"
+

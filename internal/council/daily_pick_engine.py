@@ -178,6 +178,35 @@ def _today_str() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
+def _terminal_pick_from_decision(pick_date: str, dec: Any) -> Optional[Dict[str, Any]]:
+    if dec is None:
+        return None
+    kind = getattr(dec, "kind", None)
+    netuid = getattr(dec, "netuid", None)
+    if kind == "published_long" and netuid is not None:
+        return {
+            "status": "ok",
+            "date": pick_date,
+            "action": "LONG",
+            "decision": kind,
+            "netuid": netuid,
+            "pick": {
+                "netuid": netuid,
+                "action": "LONG",
+                "decision": kind,
+            },
+        }
+    if kind == "model_hold":
+        return {
+            "status": "ok",
+            "date": pick_date,
+            "action": "HOLD",
+            "decision": kind,
+            "pick": None,
+        }
+    return None
+
+
 def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
     """Serve an active ledger terminal instead of a stale scheduler_hold on disk."""
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
@@ -190,30 +219,7 @@ def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
         dec = CouncilLedgerReader(council_db_path()).get_active_terminal(pick_date)
     except Exception:
         return None
-    if dec is None:
-        return None
-    if dec.kind == "published_long" and dec.netuid is not None:
-        return {
-            "status": "ok",
-            "date": pick_date,
-            "action": "LONG",
-            "decision": dec.kind,
-            "netuid": dec.netuid,
-            "pick": {
-                "netuid": dec.netuid,
-                "action": "LONG",
-                "decision": dec.kind,
-            },
-        }
-    if dec.kind == "model_hold":
-        return {
-            "status": "ok",
-            "date": pick_date,
-            "action": "HOLD",
-            "decision": dec.kind,
-            "pick": None,
-        }
-    return None
+    return _terminal_pick_from_decision(pick_date, dec)
 
 
 def _find_today(
@@ -226,21 +232,39 @@ def _find_today(
     return None
 
 
+def _served_pick_netuid(pick: Dict[str, Any]) -> Optional[int]:
+    n = subnet_netuid(pick)
+    if n is None:
+        nested = pick.get("subnet") if isinstance(pick.get("subnet"), dict) else {}
+        n = subnet_netuid(nested)
+    if n is None:
+        raw = pick.get("netuid")
+        if raw is None and isinstance(pick.get("subnet"), dict):
+            raw = pick["subnet"].get("netuid")
+        try:
+            n = int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            n = None
+    return n
+
+
 def _disk_agrees_with_held_decision(served: Dict[str, Any], decision: Any) -> bool:
     kind = getattr(decision, "kind", None)
+    action = str(served.get("action") or "").upper()
     if kind == "model_hold":
         return (
-            served.get("action") == "HOLD"
+            action == "HOLD"
             and not served.get("pick")
             and served.get("hold_kind") != "data"
         )
     if kind == "published_long":
-        pick = served.get("pick") or {}
-        if not isinstance(pick, dict):
-            return False
-        return served.get("action") == "LONG" and pick.get("netuid") == getattr(
-            decision, "netuid", None
-        )
+        pick = served.get("pick") if isinstance(served.get("pick"), dict) else {}
+        held = getattr(decision, "netuid", None)
+        try:
+            held_n = int(held) if held is not None else None
+        except (TypeError, ValueError):
+            held_n = None
+        return action in ("LONG", "BUY") and _served_pick_netuid(pick) == held_n
     return False
 
 
@@ -412,9 +436,18 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
                         and _disk_agrees_with_held_decision(served, held.decision)
                     ):
                         return served
-                terminal_row = _terminal_pick_from_ledger(pick_date)
+                terminal_row = _terminal_pick_from_decision(pick_date, held.decision)
                 if terminal_row is not None:
                     return terminal_row
+                return {
+                    "status": "ok",
+                    "date": pick_date,
+                    "action": "HOLD",
+                    "reason": "ledger_terminal_unreadable",
+                    "pick": None,
+                    "candidate": None,
+                    "persisted": False,
+                }
     except LedgerWriteRefused as exc:
         logger.debug("ledger record_scheduler_hold refused: %s", exc)
         if ledger_on:

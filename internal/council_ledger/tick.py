@@ -120,13 +120,98 @@ def _finalize_tick_payload(commit: Any, *, row: Dict[str, Any]) -> Optional[Dict
             kind_loaded, records, _err = dpe._load_checked()
             if kind_loaded not in dpe._UNREADABLE_KINDS:
                 existing = dpe._find_today(records, str(row.get("date") or "") or None)
-                if existing is not None:
+                if existing is not None and not existing.get("scheduler_hold"):
                     payload = existing
         except Exception as exc:
             logger.debug("ledger refused_terminal reload skipped: %s", exc)
         if payload is None:
             payload = {**row, "refused_terminal": True}
     return payload
+
+
+def _winning_full_subnet(
+    snapshot: Any,
+    subnets: List[Dict[str, Any]],
+    slim: Dict[str, Any],
+) -> Dict[str, Any]:
+    netuid = slim.get("netuid") if isinstance(slim, dict) else None
+    try:
+        want = int(netuid) if netuid is not None else None
+    except (TypeError, ValueError):
+        want = None
+    if want is not None:
+        for src in (list(getattr(snapshot, "subnets", None) or []), list(subnets or [])):
+            for row in src:
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    if int(row.get("netuid") or 0) == want:
+                        return row
+                except (TypeError, ValueError):
+                    continue
+    return slim if isinstance(slim, dict) else {}
+
+
+def _enrich_outbox_prediction(
+    pred: Dict[str, Any],
+    *,
+    pure_decision: Dict[str, Any],
+    snapshot: Any,
+    full_subnet: Dict[str, Any],
+    pick_date: str,
+    as_of: str,
+    shadow: bool,
+) -> Dict[str, Any]:
+    # circular: tracker/portfolios → pick_scheduler → tick
+    from internal.council.expert_display import canonical_expert_contributions
+    from internal.judges.tracker import evaluate_prediction
+    from internal.learning.prediction_loop import _subnet_snapshot
+
+    out = dict(pred)
+    out["pick_date"] = pick_date
+    out["horizon_type"] = "day"
+    if as_of:
+        out["created_at"] = as_of
+    weights = dict(getattr(snapshot, "weights_applied", None) or {})
+    out["weights_at_creation"] = weights
+    out["signal_impact"] = pure_decision.get("signal_impact")
+    out["pick_score"] = pure_decision.get("score")
+    out["pick_confidence"] = pure_decision.get(
+        "final_confidence", pure_decision.get("confidence")
+    )
+    out["subnet_snapshot"] = _subnet_snapshot(full_subnet) if isinstance(full_subnet, dict) else {}
+    nested_pred = pure_decision.get("prediction") if isinstance(pure_decision.get("prediction"), dict) else {}
+    out["magnitude_source"] = nested_pred.get("signal_source") or out.get("signal_source")
+    scores = canonical_expert_contributions(pure_decision.get("expert_contributions"))
+    if scores:
+        out["experts_involved"] = [
+            name for name, _ in sorted(scores.items(), key=lambda r: (-r[1], r[0]))
+        ][:3]
+    out["learning_state_at_creation"] = {
+        "council_weights": weights,
+        "impact_strength": getattr(snapshot, "impact_strength", None),
+    }
+    if shadow:
+        out["shadow"] = True
+        out["counterfactual"] = True
+        out["shadow_reason"] = "hold_near_call"
+        out["pick_source"] = "council_shadow"
+        out["action"] = "hold"
+        out["status"] = "pending"
+    else:
+        out["pick_source"] = "council"
+    try:
+        judge = evaluate_prediction(
+            out,
+            signal_impact=out.get("signal_impact") if isinstance(out.get("signal_impact"), dict) else None,
+            subnet=full_subnet if isinstance(full_subnet, dict) else None,
+            expert_weights=weights or None,
+        )
+        if judge:
+            out["judge_scores_at_creation"] = judge
+    except Exception as exc:
+        logger.warning("outbox judge evaluation failed: %s", exc)
+    return out
 
 
 def _daily_pick_row(
@@ -248,7 +333,45 @@ def _run_daily_ledger_tick_with_writer(
         _drain_ledger_outbox(writer, pick_date, result)
         return _finalize_tick_payload(result, row=row)
 
-    pure_rows = score_universe_pure(snapshot)
+    def _cancelled_payload(scored_rows: Optional[List[Dict[str, Any]]] = None):
+        row = _daily_pick_row(
+            pick_date=pick_date,
+            started=started,
+            action="HOLD",
+            pure_pick=None,
+            market_context=dict(market_context),
+            subnets=list(subnets or []),
+            feed_source=feed_source,
+            reason="cancelled",
+            hold_kind="data",
+        )
+        result = writer.commit_daily_build(
+            attempt_id=attempt_id,
+            pick_date_utc=pick_date,
+            as_of=as_of_val,
+            kind="data_hold",
+            netuid=None,
+            prediction_id=None,
+            scored_rows=list(scored_rows or []),
+            feed_source_raw=str(feed_source or ""),
+            snapshot_status=snapshot.snapshot_status,
+            snapshot_degraded=snapshot.snapshot_degraded,
+            outbox_decision_row=row,
+            is_cancelled=is_cancelled,
+            build_provenance=build_provenance_from_snapshot(snapshot),
+            decision_audit=decision_audit_from_pure(
+                {"confidence": 0.0, "blockers": ["cancelled"]},
+                snapshot.publish_gate,
+            ),
+        )
+        _drain_ledger_outbox(writer, pick_date, result)
+        return _finalize_tick_payload(result, row=row)
+
+    if callable(is_cancelled) and is_cancelled():
+        return _cancelled_payload()
+    pure_rows = score_universe_pure(snapshot, is_cancelled=is_cancelled)
+    if callable(is_cancelled) and is_cancelled():
+        return _cancelled_payload(pure_rows)
     pure_decision = select_daily_decision_pure(snapshot, scored_universe=pure_rows)
     blockers = pure_decision.get("blockers") or []
     action = str(pure_decision.get("action") or "HOLD")
@@ -274,29 +397,30 @@ def _run_daily_ledger_tick_with_writer(
         prediction_id = str(uuid.uuid4())
         pred = pure_decision.get("prediction")
         if isinstance(pred, dict):
-            outbox_pred = {
-                **pred,
-                "id": prediction_id,
-                "netuid": netuid,
-                "horizon_type": "day",
-                "pick_date": pick_date,
-            }
+            full_sn = _winning_full_subnet(snapshot, subnets, sn)
+            outbox_pred = _enrich_outbox_prediction(
+                {**pred, "id": prediction_id, "netuid": netuid},
+                pure_decision=pure_decision,
+                snapshot=snapshot,
+                full_subnet=full_sn,
+                pick_date=pick_date,
+                as_of=as_of_val,
+                shadow=False,
+            )
     elif kind == "model_hold":
         sn = pure_decision.get("subnet") if isinstance(pure_decision.get("subnet"), dict) else {}
         hold_netuid = int(sn.get("netuid") or 0) or None
         shadow_pred = pure_decision.get("prediction") if isinstance(pure_decision.get("prediction"), dict) else {}
-        outbox_shadow = {
-            **shadow_pred,
-            "id": str(uuid.uuid4()),
-            "shadow": True,
-            "counterfactual": True,
-            "horizon_type": "day",
-            "status": "pending",
-            "action": "hold",
-            "pick_date": pick_date,
-            "netuid": hold_netuid,
-            "created_at": _now_iso(),
-        }
+        full_sn = _winning_full_subnet(snapshot, subnets, sn)
+        outbox_shadow = _enrich_outbox_prediction(
+            {**shadow_pred, "id": str(uuid.uuid4()), "netuid": hold_netuid},
+            pure_decision=pure_decision,
+            snapshot=snapshot,
+            full_subnet=full_sn,
+            pick_date=pick_date,
+            as_of=as_of_val,
+            shadow=True,
+        )
 
     row = _daily_pick_row(
         pick_date=pick_date,
