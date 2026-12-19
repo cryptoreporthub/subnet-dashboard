@@ -109,7 +109,7 @@ def test_missing_scheduler_returns_503(monkeypatch, path, code):
 @pytest.mark.parametrize("path,code", _ROUTES, ids=_ROUTE_IDS)
 @pytest.mark.parametrize(
     "skipped",
-    ["cycle_in_flight", "previous_cycle_inflight", "heavy_job_busy", "persist_skipped"],
+    ["cycle_in_flight", "previous_cycle_inflight", "heavy_job_busy", "persist_skipped", "abandoned_work_running"],
 )
 def test_benign_skip_returns_200(monkeypatch, caplog, path, code, skipped):
     caplog.set_level(logging.ERROR)
