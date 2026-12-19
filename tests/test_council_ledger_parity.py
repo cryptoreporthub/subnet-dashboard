@@ -36,7 +36,8 @@ def _fixture_dirs():
 
 
 @pytest.mark.parametrize("fixture_dir", _fixture_dirs(), ids=lambda p: p.name)
-def test_parity_recorded_days(fixture_dir: Path):
+def test_parity_recorded_days(fixture_dir: Path, tmp_path, monkeypatch):
+    from internal.council import pick_score_cache
     from internal.council_ledger.snapshot import resolve_scoring_snapshot
     from internal.council_ledger.scorer import (
         first_parity_mismatch,
@@ -44,6 +45,11 @@ def test_parity_recorded_days(fixture_dir: Path):
         score_universe_pure,
     )
     from internal.council.daily_pick import select_daily_pick
+
+    cache_path = str(tmp_path / "parity_pick_score_cache.json")
+    monkeypatch.setattr(pick_score_cache, "CACHE_PATH", cache_path)
+    monkeypatch.setattr(pick_score_cache, "LOCK_PATH", cache_path + ".lock")
+    pick_score_cache.clear_for_tests()
 
     meta = json.loads((fixture_dir / "meta.json").read_text(encoding="utf-8"))
     subnets = json.loads((fixture_dir / "subnets.json").read_text(encoding="utf-8"))

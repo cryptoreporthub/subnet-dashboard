@@ -161,8 +161,7 @@ def test_bans_timeout_and_shutdown_call_args_unchanged():
     assert 'os.environ.get("RESOLVER_CYCLE_TIMEOUT_SECONDS", "120")' in sched
     assert 'os.environ.get("DAILY_PICK_TICK_TIMEOUT_SECONDS", "90")' in pick
     assert sched.count("pool.shutdown(wait=False, cancel_futures=True)") == 1
-    # Daily tick: bounded prewarm pool + pick worker pool (same tripwire as test_resolver_scheduler).
-    assert pick.count("pool.shutdown(wait=False, cancel_futures=True)") == 2
+    assert pick.count("pool.shutdown(wait=False, cancel_futures=True)") == 1
 
 
 def test_lifecycle_helper_emits_timeout_fields(caplog):

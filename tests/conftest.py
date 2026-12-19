@@ -59,16 +59,6 @@ def redirect_path_defaults():
     return _redirect_path_defaults
 
 
-@pytest.fixture(autouse=True)
-def _clear_pick_score_cache_between_tests():
-    """pick_score_cache keys on a coarse context hash; prevent cross-test stale hits."""
-    from internal.council import pick_score_cache
-
-    pick_score_cache.clear_for_tests()
-    yield
-    pick_score_cache.clear_for_tests()
-
-
 @pytest.fixture(scope="session", autouse=True)
 def _isolate_price_reference_cache():
     """price_reference hardcodes data/price_cache.json and binds it as a default argument."""

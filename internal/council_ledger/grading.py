@@ -87,6 +87,18 @@ def _median(values: List[float]) -> Optional[float]:
     return float(statistics.median(values))
 
 
+def _finite_or_none(raw: Any) -> Optional[float]:
+    if raw is None:
+        return None
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(val):
+        return None
+    return val
+
+
 def universe_median_bounds_pure(
     build_rows: Sequence[Mapping[str, Any]],
     returns_by_netuid: Mapping[int, Optional[float]],
@@ -95,22 +107,22 @@ def universe_median_bounds_pure(
     tradable = [int(r["netuid"]) for r in build_rows if r.get("is_tradable")]
     if not tradable:
         return None, None
-    observed = [returns_by_netuid[n] for n in tradable if returns_by_netuid.get(n) is not None]
-    observed_vals = [float(v) for v in observed if v is not None]
+    observed_vals: List[float] = []
+    for netuid in tradable:
+        fin = _finite_or_none(returns_by_netuid.get(netuid))
+        if fin is not None:
+            observed_vals.append(fin)
     max_obs = max(observed_vals) if observed_vals else 0.0
     low_vals: List[float] = []
     high_vals: List[float] = []
     for netuid in tradable:
-        ret = returns_by_netuid.get(netuid)
-        if ret is None:
+        fin = _finite_or_none(returns_by_netuid.get(netuid))
+        if fin is None:
             low_vals.append(-100.0)
             high_vals.append(max_obs)
         else:
-            val = float(ret)
-            if not math.isfinite(val):
-                continue
-            low_vals.append(val)
-            high_vals.append(val)
+            low_vals.append(fin)
+            high_vals.append(fin)
     return _median(low_vals), _median(high_vals)
 
 
@@ -140,7 +152,7 @@ def grade_outcome_pure(
     coverage_threshold: float = 0.8,
 ) -> OutcomeGrade:
     tradable = [int(r["netuid"]) for r in build_rows if r.get("is_tradable")]
-    priced = sum(1 for n in tradable if returns_by_netuid.get(n) is not None)
+    priced = sum(1 for n in tradable if _finite_or_none(returns_by_netuid.get(n)) is not None)
     coverage = (priced / len(tradable)) if tradable else 0.0
     med_low, med_high = universe_median_bounds_pure(build_rows, returns_by_netuid)
     if coverage < coverage_threshold:

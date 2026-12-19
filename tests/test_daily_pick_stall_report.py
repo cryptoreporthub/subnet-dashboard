@@ -121,7 +121,7 @@ def test_stalled_prewarm_is_named_in_the_timeout_error(tick, monkeypatch):
     assert "timed out" in reported
     assert "tmc_prewarm" in reported
     assert "hang_in_prewarm" in reported
-    # PR-B: prewarm runs in the scheduler before select_daily_pick starts scoring.
+    # PR-B: prewarm runs inside the timed pick worker before select_daily_pick scores.
     assert "tmc_prewarm" in result["stages"]["running"]
     assert "enrich_context" not in result["stages"]["done"]
 
