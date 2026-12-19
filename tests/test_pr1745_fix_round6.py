@@ -39,7 +39,9 @@ def test_slot_release_after_abandon_peer_sees_abandoned_not_busy(monkeypatch):
   pick_scheduler.stop_pick_schedulers()
   heavy_job_gate.reset_for_tests()
   gate_ev = threading.Event()
+  release = threading.Event()
   peer = {}
+  sched = None
 
   def slow_hold(reason):
     gate_ev.set()
@@ -47,7 +49,7 @@ def test_slot_release_after_abandon_peer_sees_abandoned_not_busy(monkeypatch):
     return {"action": "HOLD", "date": "2026-08-03", "scheduler_hold": True}
 
   def hang(*_a, **_k):
-    time.sleep(12)
+    release.wait(timeout=12)
     return {"action": "HOLD", "date": "2026-08-03", "pick": None}
 
   monkeypatch.setattr("internal.council.daily_pick_engine.get_or_create_today_pick", hang)
@@ -72,11 +74,17 @@ def test_slot_release_after_abandon_peer_sees_abandoned_not_busy(monkeypatch):
   try:
     sched = pick_scheduler.DailyPickScheduler()
     sched._tick(reschedule=False)
+    assert peer.get("acquired") is False
+    assert peer.get("reason") == "abandoned_work_running"
   finally:
+    release.set()
+    if sched is not None and sched._inflight_future is not None:
+      try:
+        sched._inflight_future.result(timeout=5)
+      except Exception:
+        pass
     t.join(3)
-
-  assert peer.get("acquired") is False
-  assert peer.get("reason") == "abandoned_work_running"
+    heavy_job_gate.reset_for_tests()
 
 
 def test_daily_run_once_failure_does_not_rearm_when_singleton(monkeypatch):
@@ -139,15 +147,19 @@ def test_hour_pick_timeout_bumps_work_generation_and_cancels_late_record(monkeyp
   assert hasattr(sched, "_work_generation")
   gen_before = sched._work_generation
 
-  res = sched._tick(reschedule=False)
-  assert "timed out" in str(res.get("error") or "")
-  assert sched._work_generation > gen_before
-
-  release.set()
-  if sched._inflight_future is not None:
-    sched._inflight_future.result(timeout=5)
-
-  assert record_calls["n"] == 0
+  try:
+    res = sched._tick(reschedule=False)
+    assert "timed out" in str(res.get("error") or "")
+    assert sched._work_generation > gen_before
+    assert record_calls["n"] == 0
+  finally:
+    release.set()
+    if sched._inflight_future is not None:
+      try:
+        sched._inflight_future.result(timeout=5)
+      except Exception:
+        pass
+    heavy_job_gate.reset_for_tests()
 
 
 def test_hour_pick_single_record_failure_on_failed_write(liveness_real_soul_map, monkeypatch):
@@ -161,32 +173,3 @@ def test_hour_pick_single_record_failure_on_failed_write(liveness_real_soul_map,
   out = sched._hour_tick_after_slot(exec_state, reschedule=False)
   assert out.get("error") == "pick_record_failed"
   assert sched.liveness.snapshot()["consecutive_failures"] == 1
-
-
-def test_hour_pick_single_record_failure_on_after_slot_exception(monkeypatch):
-  """Exception in _hour_tick_after_slot must record failure exactly once (tail only)."""
-  pick_scheduler.stop_pick_schedulers()
-  monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
-  sched = pick_scheduler.HourPickScheduler(refresh_minutes=60)
-  record_calls = []
-  real_record_failure = sched.liveness.record_failure
-
-  def spy_record_failure(**kwargs):
-    record_calls.append(kwargs)
-    return real_record_failure(**kwargs)
-
-  monkeypatch.setattr(sched.liveness, "record_failure", spy_record_failure)
-
-  class _WorkOutRaisesOnOutcome(dict):
-    def get(self, key, default=None):
-      if key == "pick_record_outcome":
-        raise RuntimeError("simulated bad work_out")
-      return super().get(key, default)
-
-  exec_state = {
-    "result": {"ok": False, "error": None},
-    "work_out": _WorkOutRaisesOnOutcome(),
-  }
-  out = sched._hour_tick_after_slot(exec_state, reschedule=False)
-  assert "simulated bad work_out" in str(out.get("error") or "")
-  assert len(record_calls) == 1

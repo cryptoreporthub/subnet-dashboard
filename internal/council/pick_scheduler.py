@@ -751,7 +751,6 @@ class HourPickScheduler:
                     self.liveness.record_success(evidence=evidence)
         except Exception as exc:
             result["error"] = str(exc)
-            self.liveness.record_failure(error=str(exc))
             logger.warning("hour pick scheduler tick failed: %s", exc)
 
         tick_ok = bool(result.get("ok"))
