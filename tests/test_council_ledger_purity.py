@@ -2,6 +2,11 @@
 
 from __future__ import annotations
 
+
+def _published_scored_rows(netuid: int) -> list:
+    return [{"netuid": netuid, "total_score": 1.0, "is_tradable": True}]
+
+
 import ast
 from pathlib import Path
 

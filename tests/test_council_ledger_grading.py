@@ -21,6 +21,11 @@ from internal.learning.predictions_store import update_stats
 import internal.owner_guard as og
 
 
+
+def _published_scored_rows(netuid: int) -> list:
+    return [{"netuid": netuid, "total_score": 1.0, "is_tradable": True}]
+
+
 @pytest.fixture
 def ledger_db(tmp_path, monkeypatch):
     monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
@@ -122,6 +127,28 @@ def test_clean_stats_legacy_keys_match_update_stats():
     assert clean_eligible < legacy_eligible
 
 
+def test_clean_stats_excludes_shadow_pump_and_row_kinds():
+    stats = compute_clean_stats(
+        {
+            "predictions": [
+                {"shadow": False, "pick_source": "council", "row_kind": "retracted_long"},
+                {"shadow": False, "pick_source": "council", "row_kind": "hold_shadow"},
+                {"shadow": False, "pick_source": "council", "row_kind": "pump_desk"},
+            ],
+            "resolved": [
+                {"outcome": "expired", "shadow": True, "pick_source": "council"},
+                {"outcome": "expired", "counterfactual": True, "pick_source": "council"},
+                {"outcome": "expired", "pick_source": "pump_lead"},
+                {"outcome": "ungradeable", "counterfactual": True, "pick_source": "council"},
+                {"outcome": "ungradeable", "pick_source": "pump_lead"},
+            ],
+        }
+    )
+    assert stats["clean_total"] == 0
+    assert stats["clean_pending"] == 0
+    assert stats["ungradeable_pick_days"] == 0
+
+
 def test_clean_stats_excludes_counterfactual_pending():
     stats = compute_clean_stats(
         {
@@ -158,6 +185,7 @@ def test_outcomes_versioned(ledger_db):
         as_of="2026-12-20T00:15:00Z",
         netuid=1,
         prediction_id="pred-o1",
+    scored_rows=_published_scored_rows(1),
     )
     build_id = res.decision.build_id
     w.insert_outcome(

@@ -10,6 +10,11 @@ from unittest import mock
 import pytest
 
 import internal.owner_guard as og
+
+
+
+def _published_scored_rows(netuid: int) -> list:
+    return [{"netuid": netuid, "total_score": 1.0, "is_tradable": True}]
 from fetchers import _sqlite as fetchers_sqlite
 from internal.council_ledger.store import (
     CouncilLedgerReader,
@@ -81,6 +86,7 @@ def test_day_primary_unique(ledger_db):
         as_of="2026-12-01T00:15:00Z",
         netuid=1,
         prediction_id="p1",
+    scored_rows=_published_scored_rows(1),
     )
     dec = CouncilLedgerReader(ledger_db).get_daily_decision(day)
     assert dec is not None
@@ -156,6 +162,7 @@ def test_decisions_append_only(ledger_db):
         as_of="2026-12-03T00:15:00Z",
         netuid=3,
         prediction_id="pred1",
+    scored_rows=_published_scored_rows(3),
     )
     assert first.ok and second.ok
     r = CouncilLedgerReader(ledger_db)
@@ -245,6 +252,7 @@ def test_attempt_outcome_committed_inside_build_txn(ledger_db, monkeypatch):
         as_of="2026-12-21T00:15:00Z",
         netuid=1,
         prediction_id="pred-atomic",
+    scored_rows=_published_scored_rows(1),
     )
     assert res.ok
     row = sqlite3.connect(ledger_db).execute(
@@ -271,6 +279,7 @@ def test_attempt_started_row_survives_crash(ledger_db, monkeypatch):
             as_of="2026-12-04T00:15:00Z",
             netuid=1,
             prediction_id="pred-crash",
+        scored_rows=_published_scored_rows(1),
         )
     row = sqlite3.connect(ledger_db).execute(
         "SELECT outcome, error FROM build_attempts WHERE attempt_id='crash1'"

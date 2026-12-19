@@ -7,6 +7,11 @@ import threading
 import pytest
 
 import internal.owner_guard as og
+
+
+
+def _published_scored_rows(netuid: int) -> list:
+    return [{"netuid": netuid, "total_score": 1.0, "is_tradable": True}]
 from internal.council_ledger.store import (
     CouncilLedgerReader,
     CouncilLedgerWriter,
@@ -49,6 +54,7 @@ def test_published_long_terminal(ledger_db):
         as_of="2026-12-06T00:15:00Z",
         netuid=7,
         prediction_id="pred-a",
+    scored_rows=_published_scored_rows(7),
     )
     second = w.commit_published_long(
         attempt_id="p2",
@@ -56,6 +62,7 @@ def test_published_long_terminal(ledger_db):
         as_of="2026-12-06T00:30:00Z",
         netuid=8,
         prediction_id="pred-b",
+    scored_rows=_published_scored_rows(8),
     )
     assert second.ok is False
     assert second.outcome == "refused_terminal"
@@ -75,6 +82,7 @@ def test_terminal_refuses_non_retraction(ledger_db):
         as_of="2026-12-15T00:15:00Z",
         netuid=42,
         prediction_id="pred-t1",
+    scored_rows=_published_scored_rows(42),
     )
     r = w.commit_model_hold(
         attempt_id="t2", pick_date_utc=day, as_of="2026-12-15T00:30:00Z"
@@ -83,6 +91,26 @@ def test_terminal_refuses_non_retraction(ledger_db):
     assert r.outcome == "refused_terminal"
     served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
     assert served and served.kind == "published_long"
+    w.close()
+
+
+def test_published_long_requires_scored_rows(ledger_db):
+    day = "2026-12-23"
+    w = _w(ledger_db)
+    for scored_rows in (None, []):
+        attempt = "empty-scored-none" if scored_rows is None else "empty-scored-list"
+        r = w.commit_published_long(
+            attempt_id=attempt,
+            pick_date_utc=day,
+            as_of="2026-12-23T00:15:00Z",
+            netuid=9,
+            prediction_id="pred-es1",
+            scored_rows=scored_rows,
+        )
+        assert r.ok is False
+        assert r.outcome == "error"
+        assert r.error == "scored_rows_required"
+    assert CouncilLedgerReader(ledger_db).get_daily_decision(day) is None
     w.close()
 
 
@@ -99,6 +127,7 @@ def test_published_long_requires_primary_prediction(ledger_db, prediction_id, ne
         as_of="2026-12-22T00:15:00Z",
         netuid=netuid,
         prediction_id=prediction_id,
+        scored_rows=_published_scored_rows(netuid) if netuid is not None else [],
     )
     assert r.ok is False
     assert r.outcome == "error"
@@ -123,6 +152,7 @@ def test_terminal_refuses_data_hold(ledger_db, terminal_kind):
             as_of="2026-12-18T00:15:00Z",
             netuid=1,
             prediction_id="pred-dh1",
+        scored_rows=_published_scored_rows(1),
         )
     else:
         w.commit_model_hold(
@@ -147,6 +177,7 @@ def test_data_hold_retriable(ledger_db):
         as_of="2026-12-07T00:20:00Z",
         netuid=9,
         prediction_id="pred-d7",
+    scored_rows=_published_scored_rows(9),
     )
     assert pub.ok is True
     served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
@@ -163,6 +194,7 @@ def test_retraction_rollback_on_successor_fail(ledger_db, monkeypatch):
         as_of="2026-12-16T00:15:00Z",
         netuid=5,
         prediction_id="pred-rb1",
+    scored_rows=_published_scored_rows(5),
     )
     real_sql = w._sql
 
@@ -278,6 +310,7 @@ def test_retract_rejects_invalid_successor_kind(ledger_db):
         as_of="2026-12-21T00:15:00Z",
         netuid=5,
         prediction_id="pred-ik1",
+    scored_rows=_published_scored_rows(5),
     )
     with pytest.raises(RetractionError, match="invalid_successor_kind"):
         w.retract_gate_recheck(
@@ -326,6 +359,7 @@ def test_gate_recheck_retraction_allows_new_canonical(ledger_db):
         as_of="2026-12-08T00:15:00Z",
         netuid=11,
         prediction_id="pred-first",
+    scored_rows=_published_scored_rows(11),
     )
     succ = w.retract_gate_recheck(
         pick_date_utc=day,
@@ -368,6 +402,7 @@ def test_gate_recheck_successor_model_hold_no_prediction(ledger_db):
         as_of="2026-12-09T00:15:00Z",
         netuid=20,
         prediction_id="pred-x1",
+    scored_rows=_published_scored_rows(20),
     )
     w.retract_gate_recheck(
         pick_date_utc=day,
@@ -399,6 +434,7 @@ def test_one_terminal_decision_per_date(ledger_db):
         as_of="2026-12-10T00:40:00Z",
         netuid=2,
         prediction_id="pred-dup",
+    scored_rows=_published_scored_rows(2),
     )
     conn = sqlite3.connect(ledger_db)
     with pytest.raises(sqlite3.IntegrityError):
@@ -447,6 +483,7 @@ def test_scheduler_hold_day_is_served(ledger_db):
         as_of="2026-12-11T00:30:00Z",
         netuid=3,
         prediction_id="pred-pl",
+    scored_rows=_published_scored_rows(3),
     )
     hold_res = w.record_scheduler_hold(pick_date_utc=day)
     assert hold_res.recorded is False
@@ -463,6 +500,7 @@ def test_retraction_asserts_one_row(ledger_db):
         as_of="2026-12-12T00:15:00Z",
         netuid=4,
         prediction_id="pred-r1",
+    scored_rows=_published_scored_rows(4),
     )
     w.retract_gate_recheck(
         pick_date_utc=day,
@@ -516,6 +554,7 @@ def test_one_canonical_build_under_stale_generation(ledger_db):
             netuid=10,
             prediction_id=prediction_id,
             is_cancelled=is_cancelled,
+        scored_rows=_published_scored_rows(10),
         )
 
     t1 = threading.Thread(target=worker, args=("win", "pred-win", False))

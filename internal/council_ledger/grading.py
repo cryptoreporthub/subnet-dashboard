@@ -212,6 +212,16 @@ def _excluded_from_learning_eval(row: Mapping[str, Any]) -> bool:
     return _is_price_unit_mismatch(row.get("reference_price"), row.get("resolved_price"))
 
 
+def _clean_stats_pool_row(row: Mapping[str, Any]) -> bool:
+    if not _is_primary(row):
+        return False
+    if row.get("row_kind") in _ROW_KIND_EXCLUDED:
+        return False
+    if str(row.get("pick_source") or "").lower() in _PUMP_SOURCES:
+        return False
+    return True
+
+
 def _legacy_grade_eligible(row: Mapping[str, Any]) -> bool:
     if not isinstance(row, dict):
         return False
@@ -247,18 +257,14 @@ def compute_clean_stats(data: Dict[str, Any]) -> Dict[str, Any]:
     gradable = [r for r in resolved if _legacy_grade_eligible(r)]
     clean_correct = sum(1 for r in gradable if r.get("correct") is True)
     clean_wrong = sum(1 for r in gradable if r.get("correct") is False)
-    council_pending = sum(
+    council_pending = sum(1 for p in preds if _clean_stats_pool_row(p))
+    clean_resolved_pool = sum(
         1
-        for p in preds
-        if _is_primary(p)
-        and str(p.get("pick_source") or "").lower()
-        not in {"pump_lead", "pump_combined_exp"}
+        for r in resolved
+        if _clean_stats_pool_row(r)
+        and (_legacy_grade_eligible(r) or r.get("outcome") == "expired")
     )
-    clean_total = (
-        len([r for r in resolved if _legacy_grade_eligible(r) or r.get("outcome") == "expired"])
-        + council_pending
-    )
-    # Match _compute_stats council_pending semantics for clean pending
+    clean_total = clean_resolved_pool + council_pending
     clean_pending = council_pending
     clean_accuracy = (
         round(clean_correct / (clean_correct + clean_wrong), 3)
@@ -268,7 +274,7 @@ def compute_clean_stats(data: Dict[str, Any]) -> Dict[str, Any]:
     ungradeable_pick_days = sum(
         1
         for r in resolved
-        if r.get("outcome") == "ungradeable" and not r.get("shadow")
+        if r.get("outcome") == "ungradeable" and _clean_stats_pool_row(r)
     )
 
     return {
