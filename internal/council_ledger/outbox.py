@@ -223,21 +223,10 @@ def _drain_prediction(
             latest_seq = None
     if latest_seq is not None and decision_seq is not None and int(decision_seq) < latest_seq:
         return {"done": True, "reason": "superseded"}
-    if payload.get("superseded_by_seq") is not None and int(payload.get("superseded_by_seq")) > int(
-        decision_seq or 0
-    ):
-        return {"done": True, "reason": "superseded"}
     prediction = payload.get("prediction")
     if not isinstance(prediction, dict):
         return {"pending_reason": "missing_prediction_payload"}
     pred_id = str(prediction.get("id") or payload.get("prediction_id") or "")
-    successor_block = bool(payload.get("legacy_successor_blocked"))
-    if successor_block:
-        logger.info(
-            "ledger.outbox_successor_divergence prediction_id=%s reason=legacy_successor_not_mirrored",
-            pred_id,
-        )
-        return {"done": True, "reason": "legacy_successor_not_mirrored"}
     result = append_prediction_result(
         prediction, path=predictions_path, trigger="council_ledger_outbox"
     )
@@ -264,7 +253,11 @@ def _persist_to_drain(
     if not result.committed_keys:
         ledger = result.ledger or {}
         preds = ledger.get("predictions") or []
-        if pred_id and any(str(p.get("id")) == pred_id for p in preds if isinstance(p, dict)):
+        resolved = ledger.get("resolved") or []
+        if pred_id and (
+            any(str(p.get("id")) == pred_id for p in preds if isinstance(p, dict))
+            or any(str(p.get("id")) == pred_id for p in resolved if isinstance(p, dict))
+        ):
             return {"done": True, "reason": "legacy_dedupe_skip"}
         return {"pending_reason": "empty_committed_keys"}
     if opens_positions and pred_id and pred_id not in _opened_positions:
@@ -285,7 +278,21 @@ def _persist_to_drain(
                 try:
                     from internal.judges.tracker import evaluate_prediction
 
-                    judge_scores = evaluate_prediction(row) or {}
+                    netuid = row.get("netuid")
+                    subnet = (
+                        {"netuid": netuid, "name": row.get("name")}
+                        if netuid is not None
+                        else None
+                    )
+                    judge_scores = (
+                        evaluate_prediction(
+                            row,
+                            signal_impact=row.get("signal_impact"),
+                            subnet=subnet,
+                            expert_weights=row.get("expert_weights"),
+                        )
+                        or {}
+                    )
                 except Exception:
                     judge_scores = {}
                 open_positions_for_prediction(row, judge_scores)
@@ -310,10 +317,6 @@ def _drain_decision(
         except Exception:
             latest_seq = None
     if latest_seq is not None and decision_seq is not None and int(decision_seq) < latest_seq:
-        return {"done": True, "reason": "superseded"}
-    if payload.get("superseded_by_seq") is not None and int(payload.get("superseded_by_seq")) > int(
-        decision_seq or 0
-    ):
         return {"done": True, "reason": "superseded"}
     if pick_date and pick_date < today_utc:
         return {"done": True, "reason": "past_date_mirror_skipped"}
@@ -364,6 +367,15 @@ def _drain_retraction(
         trigger="retraction_stamp",
     )
     if result.outcome is PersistOutcome.APPLIED:
+        try:
+            from internal.judges.portfolios import close_open_positions_for_retracted
+
+            close_open_positions_for_retracted(
+                pred_id,
+                netuid=payload.get("netuid"),
+            )
+        except Exception as exc:
+            logger.debug("outbox retract close_positions skipped: %s", exc)
         return {"done": True, "reason": "retraction_stamped"}
     return {"pending_reason": f"retraction:{result.reason}"}
 

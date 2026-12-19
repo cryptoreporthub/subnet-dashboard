@@ -76,6 +76,18 @@ def resolve_scoring_snapshot(
         weights_raw = dict(meta.get("weights_raw") or _weights_for_context(base_ctx))
     base_ctx.setdefault("weights", dict(meta.get("weights_applied") or weights_raw))
 
+    telegram_cfg = meta.get("telegram_calibration_config")
+    if telegram_cfg is None:
+        try:
+            from internal.message_intel.calibration import _config as _telegram_config
+
+            telegram_cfg = dict(_telegram_config())
+        except Exception:
+            telegram_cfg = {}
+    elif isinstance(telegram_cfg, dict):
+        telegram_cfg = copy.deepcopy(telegram_cfg)
+    base_ctx.setdefault("telegram_calibration_config", copy.deepcopy(telegram_cfg))
+
     from internal.council.scoring_context import enrich_scoring_market_context
 
     market_context = enrich_scoring_market_context(base_ctx)
@@ -160,17 +172,10 @@ def resolve_scoring_snapshot(
         except Exception:
             pump_ladder = {}
 
-    telegram_cfg = meta.get("telegram_calibration_config")
-    if telegram_cfg is None:
-        try:
-            from internal.message_intel.calibration import _config as _telegram_config
-
-            telegram_cfg = dict(_telegram_config())
-        except Exception:
-            telegram_cfg = {}
-
     dispositions = meta.get("soul_map_dispositions_by_netuid")
-    if dispositions is None:
+    if dispositions is not None:
+        dispositions = copy.deepcopy(dispositions) if isinstance(dispositions, dict) else {}
+    else:
         dispositions = {}
         try:
             from internal.council.weights import _load_raw
@@ -195,7 +200,7 @@ def resolve_scoring_snapshot(
         "pump_overlay_alpha": float(pump_alpha),
         "pump_ladder_state": pump_ladder if isinstance(pump_ladder, dict) else {},
         "telegram_calibration_config": dict(telegram_cfg) if isinstance(telegram_cfg, dict) else {},
-        "soul_map_dispositions_by_netuid": dict(dispositions),
+        "soul_map_dispositions_by_netuid": copy.deepcopy(dispositions),
         "skip_pump_overlay": skip_overlay,
     }
 
@@ -222,5 +227,5 @@ def resolve_scoring_snapshot(
         pump_overlay_alpha=float(pump_alpha),
         pump_ladder_state=dict(pump_ladder) if isinstance(pump_ladder, dict) else {},
         telegram_calibration_config=dict(telegram_cfg) if isinstance(telegram_cfg, dict) else {},
-        soul_map_dispositions_by_netuid=dict(dispositions),
+        soul_map_dispositions_by_netuid=copy.deepcopy(dispositions),
     )

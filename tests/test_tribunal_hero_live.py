@@ -250,6 +250,21 @@ def test_unapproved_or_stale_pick_never_has_sealed_hero_copy():
         assert "SEALED" not in view["headline"]
 
 
+def test_build_tribunal_view_headline_uses_brief_move_for_hold():
+    from internal.learning.dpick_copy import attach_brief_to_daily_pick
+
+    payload = attach_brief_to_daily_pick(
+        {
+            "status": "ok",
+            "action": "HOLD",
+            "pick": None,
+            "candidate": {"subnet": {"netuid": 82}, "confidence": 0.4},
+        }
+    )
+    view = build_tribunal_view(payload, {"judge_weights": {}})
+    assert view["headline"] == payload["brief"]["move"]
+
+
 def test_build_tribunal_view_gated_hold():
     payload = {
         "status": "ok",

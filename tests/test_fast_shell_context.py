@@ -146,8 +146,19 @@ def test_degraded_shell_ssrs_daily_pick_not_blank(monkeypatch):
     """Hero must paint from local JSON — not wait for cockpit_hydrate.js."""
     import server as srv
 
+    from internal.learning.dpick_copy import attach_brief_to_daily_pick
+
+    pick = attach_brief_to_daily_pick(
+        {
+            "action": "HOLD",
+            "status": "ok",
+            "date": "2027-06-15",
+            "pick": None,
+            "candidate": {"subnet": {"netuid": 82}, "confidence": 0.4},
+        }
+    )
+    monkeypatch.setattr(srv, "_read_shell_daily_pick", lambda: dict(pick))
     _force_degraded_homepage_warm(monkeypatch)
-    pick = srv._read_shell_daily_pick()
     srv._HOMEPAGE_HTML_CACHE["html"] = None
     srv._HOMEPAGE_HTML_CACHE["at"] = 0.0
     srv._warm_homepage_cache(None)

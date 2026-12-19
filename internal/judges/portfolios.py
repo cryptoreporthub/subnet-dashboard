@@ -454,6 +454,20 @@ def _open_position(data, judge_name, prediction, size):
     return position
 
 
+def close_open_positions_for_retracted(
+    prediction_id: str,
+    *,
+    netuid: Optional[int] = None,
+) -> None:
+    """Cancel judge paper positions when a council prediction is retracted."""
+    pred_id = normalize_prediction_id(prediction_id)
+    if pred_id is None:
+        return
+    stub = {"id": pred_id, "netuid": netuid}
+    for name in ("oracle", "echo", "pulse"):
+        close_position(name, stub, actual_pct=0.0, outcome="retracted")
+
+
 def open_positions_for_prediction(prediction: Dict[str, Any], scores: Dict[str, Any]) -> None:
     # Unlocked early exit; the in-lock recheck immediately before _save is the real gate.
     if _prediction_is_terminal(prediction.get("id")):

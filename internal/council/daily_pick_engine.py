@@ -178,6 +178,44 @@ def _today_str() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
+def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
+    """Serve an active ledger terminal instead of a stale scheduler_hold on disk."""
+    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+
+    if not council_ledger_enabled():
+        return None
+    try:
+        from internal.council_ledger.store import CouncilLedgerReader
+
+        dec = CouncilLedgerReader(council_db_path()).get_active_terminal(pick_date)
+    except Exception:
+        return None
+    if dec is None:
+        return None
+    if dec.kind == "published_long" and dec.netuid is not None:
+        return {
+            "status": "ok",
+            "date": pick_date,
+            "action": "LONG",
+            "decision": dec.kind,
+            "netuid": dec.netuid,
+            "pick": {
+                "netuid": dec.netuid,
+                "action": "LONG",
+                "decision": dec.kind,
+            },
+        }
+    if dec.kind == "model_hold":
+        return {
+            "status": "ok",
+            "date": pick_date,
+            "action": "HOLD",
+            "decision": dec.kind,
+            "pick": None,
+        }
+    return None
+
+
 def _find_today(
     records: List[Dict[str, Any]], target_date: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
@@ -341,36 +379,20 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
                     "status": "ok",
                     "date": pick_date,
                     "action": "HOLD",
-                    "reason": held.reason or "ledger_write_refused",
+                    "reason": held.reason or "scheduler_hold_not_recorded",
                     "pick": None,
                     "candidate": None,
-                    "scheduler_hold": True,
                     "persisted": False,
-                    "ledger_write_refused": True,
                 }
             if not held.recorded and held.decision is not None:
+                terminal_row = _terminal_pick_from_ledger(pick_date)
+                if terminal_row is not None:
+                    return terminal_row
                 kind_loaded, records, error = _load_checked()
                 if kind_loaded not in _UNREADABLE_KINDS:
                     served = _find_today(records)
-                    if served is not None:
+                    if served is not None and not served.get("scheduler_hold"):
                         return served
-                served_pick = None
-                if held.decision.kind == "published_long" and held.decision.netuid is not None:
-                    served_pick = {
-                        "netuid": held.decision.netuid,
-                        "action": "LONG",
-                        "decision": held.decision.kind,
-                    }
-                return {
-                    "status": "ok",
-                    "date": pick_date,
-                    "action": "HOLD",
-                    "scheduler_hold": True,
-                    "served_terminal": True,
-                    "reason": reason,
-                    "pick": served_pick,
-                    "netuid": held.decision.netuid,
-                }
     except LedgerWriteRefused as exc:
         logger.debug("ledger record_scheduler_hold refused: %s", exc)
         if ledger_on:
@@ -387,18 +409,6 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
             }
     except Exception as exc:
         logger.debug("ledger record_scheduler_hold skipped: %s", exc)
-        if ledger_on:
-            return {
-                "status": "ok",
-                "date": _today_str(),
-                "action": "HOLD",
-                "reason": "ledger_write_refused",
-                "pick": None,
-                "candidate": None,
-                "scheduler_hold": True,
-                "persisted": False,
-                "ledger_write_refused": True,
-            }
     kind, records, error = _load_checked()
     if kind in _UNREADABLE_KINDS:
         return _unreadable_hold(kind, error)
@@ -418,6 +428,9 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
         "market_context": {},
         "build_started_at": started,
     }
+    ledger_terminal = _terminal_pick_from_ledger(op_date)
+    if ledger_terminal is not None:
+        return ledger_terminal
     existing = _find_today(records, op_date)
     if isinstance(existing, dict) and not existing.get("scheduler_hold") and existing.get("pick"):
         # Never clobber a real published pick.

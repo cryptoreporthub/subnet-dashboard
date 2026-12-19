@@ -717,6 +717,9 @@ class CouncilLedgerWriter:
         feed_source_raw: Optional[str] = None,
         successor_outbox_decision_row: Optional[dict[str, Any]] = None,
         successor_outbox_prediction: Optional[dict[str, Any]] = None,
+        successor_build_provenance: Optional[dict[str, Any]] = None,
+        successor_decision_audit: Optional[dict[str, Any]] = None,
+        horizon_hours: Optional[int] = None,
     ) -> CommitBuildResult:
         if successor_kind not in {"published_long", "model_hold"}:
             raise RetractionError("invalid_successor_kind")
@@ -800,13 +803,45 @@ class CouncilLedgerWriter:
                     (pick_date_utc, seq_ret, str(uuid.uuid4())),
                 )
 
+                if horizon_hours is None:
+                    from internal.learning.pick_horizon import day_horizon_hours
+
+                    horizon_hours = day_horizon_hours()
+                prov = successor_build_provenance or {}
+                code_sha = str(prov.get("code_sha") or os.environ.get("DEPLOY_SHA") or "unknown")
+                scorer_digest = str(prov.get("scorer_digest") or "")
+                weights_json = _json_column(prov.get("weights_applied"), default={})
+                da = successor_decision_audit or {}
+                (
+                    conf_raw,
+                    conf_pre,
+                    conf_post,
+                    conf_components_json,
+                    publish_gate_val,
+                    blockers_json,
+                    red_team_json,
+                ) = (
+                    da.get("confidence_raw") if da.get("confidence_raw") is not None else 0.0,
+                    da.get("confidence_pre_audit")
+                    if da.get("confidence_pre_audit") is not None
+                    else 0.0,
+                    da.get("confidence_post_audit")
+                    if da.get("confidence_post_audit") is not None
+                    else 0.0,
+                    _json_column(da.get("confidence_components"), default={}),
+                    float(da.get("publish_gate") if da.get("publish_gate") is not None else 0.5),
+                    _json_column(da.get("blockers"), default=[]),
+                    _json_column(da.get("red_team"), default={}),
+                )
+
                 build_id = str(uuid.uuid4())
                 self._sql(
                     """
                     INSERT INTO builds(
                       build_id, attempt_id, pick_date_utc, as_of, started_at,
-                      feed_source_raw
-                    ) VALUES (?, ?, ?, ?, ?, ?)
+                      feed_source_raw, horizon_hours, code_sha, scorer_digest,
+                      weights_applied_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         build_id,
@@ -815,17 +850,24 @@ class CouncilLedgerWriter:
                         as_of,
                         _utc_now_iso(),
                         feed_source_raw,
+                        int(horizon_hours),
+                        code_sha,
+                        scorer_digest,
+                        weights_json,
                     ),
                 )
                 self._insert_scored_rows(build_id, scored_rows)
+                self._insert_row_extras(build_id, scored_rows)
 
                 seq = _next_seq(self._conn, pick_date_utc)
                 decision_id = str(uuid.uuid4())
                 self._sql(
                     """
                     INSERT INTO daily_decisions(
-                      pick_date_utc, seq, decision_id, kind, build_id, netuid, row_kind
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'published')
+                      pick_date_utc, seq, decision_id, kind, build_id, netuid, row_kind,
+                      confidence_raw, confidence_pre_audit, confidence_post_audit,
+                      confidence_components_json, publish_gate, blockers_json, red_team_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         pick_date_utc,
@@ -834,6 +876,13 @@ class CouncilLedgerWriter:
                         successor_kind,
                         build_id,
                         successor_netuid,
+                        conf_raw,
+                        conf_pre,
+                        conf_post,
+                        conf_components_json,
+                        publish_gate_val,
+                        blockers_json,
+                        red_team_json,
                     ),
                 )
                 if successor_kind == "published_long":
@@ -879,6 +928,25 @@ class CouncilLedgerWriter:
                     pred_payload.setdefault("netuid", successor_netuid)
                     pred_payload.setdefault("horizon_type", "day")
                     pred_payload.setdefault("pick_date", pick_date_utc)
+                    pred_payload.setdefault("status", "pending")
+                    winner = next(
+                        (
+                            r
+                            for r in scored_rows
+                            if int(r.get("netuid") or 0) == int(successor_netuid or 0)
+                        ),
+                        {},
+                    )
+                    if isinstance(winner, dict):
+                        pred_payload.setdefault("direction", winner.get("direction", "up"))
+                        pred_payload.setdefault(
+                            "predicted_pct", winner.get("predicted_pct", 0)
+                        )
+                        pred_payload.setdefault("name", winner.get("name"))
+                        if winner.get("expert_weights") is not None:
+                            pred_payload.setdefault("expert_weights", winner.get("expert_weights"))
+                        if winner.get("signal_impact") is not None:
+                            pred_payload.setdefault("signal_impact", winner.get("signal_impact"))
                     self._insert_outbox_event(
                         pick_date_utc=pick_date_utc,
                         kind="mirror_prediction_primary",
