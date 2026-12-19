@@ -104,4 +104,6 @@ exec python -m pytest --rootdir=. -c /dev/null -o pythonpath="$ROOT" -q \
   tests/test_graded_chat.py \
   tests/test_council_ledger_pr_c1_store.py \
   tests/test_council_ledger_pr_c1_wiring.py \
-  tests/test_council_ledger_pr_c1_outbox.py
+  tests/test_council_ledger_pr_c1_outbox.py \
+  tests/test_council_ledger_replay_freeze.py \
+  tests/test_council_ledger_owner_guard.py

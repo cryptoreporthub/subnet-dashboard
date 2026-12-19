@@ -1096,6 +1096,9 @@ class CouncilLedgerWriter:
                     return CommitBuildResult(ok=False, outcome="cancelled")
                 if owner_guard_reason() is not None:
                     self._conn.rollback()
+                    self.finalize_attempt(
+                        attempt_id, outcome="error", error="owner_guard_lost"
+                    )
                     return CommitBuildResult(ok=False, outcome="error", error="owner_guard_lost")
 
                 refusal = self._refuse_terminal_if_needed(self._conn, pick_date_utc, kind)

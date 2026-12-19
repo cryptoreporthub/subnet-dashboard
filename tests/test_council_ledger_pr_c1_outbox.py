@@ -319,4 +319,9 @@ def test_retract_outbox_drains_published_long_successor_in_one_pass(ledger_env):
     summary = drain_outbox_events(w, today_utc=today, predictions_path=preds)
     assert summary["pending"] == 0
     assert summary["errors"] == []
+    ledger_preds = json.loads(Path(preds).read_text(encoding="utf-8"))
+    old_row = next(
+        p for p in ledger_preds.get("predictions", []) if str(p.get("id")) == "pred-old"
+    )
+    assert old_row.get("shadow_reason") == "retracted"
     w.close()
