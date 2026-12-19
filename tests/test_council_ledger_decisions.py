@@ -202,6 +202,71 @@ def test_retraction_successor_scored_rows(ledger_db):
     w.close()
 
 
+def test_retraction_published_successor_requires_prediction_id(ledger_db):
+    day = "2026-12-20"
+    w = _w(ledger_db)
+    w.commit_published_long(
+        attempt_id="pred-req1",
+        pick_date_utc=day,
+        as_of="2026-12-20T00:15:00Z",
+        netuid=1,
+        prediction_id="pred-pred-req1",
+        scored_rows=[{"netuid": 1, "total_score": 1.0}],
+    )
+    with pytest.raises(RetractionError, match="successor_prediction_id_required"):
+        w.retract_gate_recheck(
+            pick_date_utc=day,
+            successor_kind="published_long",
+            successor_netuid=2,
+            successor_attempt_id="pred-req2",
+            successor_prediction_id=None,
+            as_of="2026-12-20T01:00:00Z",
+            successor_scored_rows=[{"netuid": 2, "total_score": 2.0}],
+        )
+    served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
+    assert served and served.kind == "published_long" and served.netuid == 1
+    active_preds = sqlite3.connect(ledger_db).execute(
+        "SELECT COUNT(*) FROM predictions WHERE pick_date_utc=? AND retracted_at IS NULL",
+        (day,),
+    ).fetchone()[0]
+    assert active_preds == 1
+    with pytest.raises(RetractionError):
+        w.retract_gate_recheck(
+            pick_date_utc=day,
+            successor_kind="published_long",
+            successor_netuid=2,
+            successor_attempt_id="pred-req3",
+            successor_prediction_id="pred-pred-req2",
+            as_of="2026-12-20T02:00:00Z",
+            successor_scored_rows=[{"netuid": 2, "total_score": 2.0}],
+        )
+    w.close()
+
+
+def test_retract_rejects_invalid_successor_kind(ledger_db):
+    day = "2026-12-21"
+    w = _w(ledger_db)
+    w.commit_published_long(
+        attempt_id="ik1",
+        pick_date_utc=day,
+        as_of="2026-12-21T00:15:00Z",
+        netuid=5,
+        prediction_id="pred-ik1",
+    )
+    with pytest.raises(RetractionError, match="invalid_successor_kind"):
+        w.retract_gate_recheck(
+            pick_date_utc=day,
+            successor_kind="data_hold",
+            successor_netuid=None,
+            successor_attempt_id="ik2",
+            successor_prediction_id=None,
+            as_of="2026-12-21T01:00:00Z",
+        )
+    served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
+    assert served and served.kind == "published_long"
+    w.close()
+
+
 def test_retraction_published_successor_requires_scored_rows(ledger_db):
     day = "2026-12-19"
     w = _w(ledger_db)

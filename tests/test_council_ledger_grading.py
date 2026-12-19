@@ -122,6 +122,20 @@ def test_clean_stats_legacy_keys_match_update_stats():
     assert clean_eligible < legacy_eligible
 
 
+def test_clean_stats_excludes_counterfactual_pending():
+    stats = compute_clean_stats(
+        {
+            "predictions": [
+                {"shadow": False, "pick_source": "council"},
+                {"counterfactual": True, "pick_source": "council"},
+            ],
+            "resolved": [],
+        }
+    )
+    assert stats["clean_pending"] == 1
+    assert stats["pending"] == 1
+
+
 def test_expert_rank_ic_spearman():
     rows = [
         {"expert": "hype", "expert_score": 1.0, "excess_return": 2.0},
