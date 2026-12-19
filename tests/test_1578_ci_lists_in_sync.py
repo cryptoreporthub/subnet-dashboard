@@ -116,6 +116,21 @@ def test_modules_added_by_the_1578_stack_are_in_the_test_list():
     assert set(STACK_MODULES) - _listed() == set()
 
 
+COUNCIL_LEDGER_UNIT1 = (
+    "tests/test_council_ledger_pr_c1_store.py",
+    "tests/test_council_ledger_pr_c1_wiring.py",
+    "tests/test_council_ledger_pr_c1_outbox.py",
+    "tests/test_council_ledger_replay_freeze.py",
+    "tests/test_council_ledger_owner_guard.py",
+    "tests/test_council_ledger_gemini_p2_1751.py",
+    "tests/test_council_ledger_parity.py",
+)
+
+
+def test_council_ledger_unit1_modules_are_in_gated_script():
+    assert set(COUNCIL_LEDGER_UNIT1) - _listed() == set()
+
+
 def _argument_lines(text):
     return [i for i, line in enumerate(text.split("\n")) if ARGUMENT.match(line)]
 
