@@ -230,16 +230,16 @@ def test_retraction_published_successor_requires_prediction_id(ledger_db):
         (day,),
     ).fetchone()[0]
     assert active_preds == 1
-    with pytest.raises(RetractionError):
-        w.retract_gate_recheck(
-            pick_date_utc=day,
-            successor_kind="published_long",
-            successor_netuid=2,
-            successor_attempt_id="pred-req3",
-            successor_prediction_id="pred-pred-req2",
-            as_of="2026-12-20T02:00:00Z",
-            successor_scored_rows=[{"netuid": 2, "total_score": 2.0}],
-        )
+    retry = w.retract_gate_recheck(
+        pick_date_utc=day,
+        successor_kind="published_long",
+        successor_netuid=2,
+        successor_attempt_id="pred-req3",
+        successor_prediction_id="pred-pred-req2",
+        as_of="2026-12-20T02:00:00Z",
+        successor_scored_rows=[{"netuid": 2, "total_score": 2.0}],
+    )
+    assert retry.ok is True
     w.close()
 
 

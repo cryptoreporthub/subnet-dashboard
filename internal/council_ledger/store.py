@@ -60,7 +60,6 @@ def migrate(db_path: str) -> None:
     try:
         sql = _SCHEMA_PATH.read_text(encoding="utf-8")
         conn.executescript(sql)
-        row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
         conn.execute(
             "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
             (_utc_now_iso(),),
@@ -558,9 +557,16 @@ class CouncilLedgerWriter:
         successor_scored_rows: Optional[Sequence[dict[str, Any]]] = None,
         feed_source_raw: Optional[str] = None,
     ) -> CommitBuildResult:
+        if successor_kind not in {"published_long", "model_hold"}:
+            raise RetractionError("invalid_successor_kind")
         scored_rows = list(successor_scored_rows or [])
-        if successor_kind == "published_long" and not scored_rows:
-            raise RetractionError("successor_scored_rows_required")
+        if successor_kind == "published_long":
+            if not scored_rows:
+                raise RetractionError("successor_scored_rows_required")
+            if not successor_prediction_id:
+                raise RetractionError("successor_prediction_id_required")
+            if successor_netuid is None:
+                raise RetractionError("successor_netuid_required")
         with self._lock:
             self.record_attempt_started(
                 attempt_id=successor_attempt_id,
@@ -648,11 +654,7 @@ class CouncilLedgerWriter:
                         successor_netuid,
                     ),
                 )
-                if (
-                    successor_kind == "published_long"
-                    and successor_prediction_id
-                    and successor_netuid is not None
-                ):
+                if successor_kind == "published_long":
                     self._sql(
                         """
                         INSERT INTO predictions(

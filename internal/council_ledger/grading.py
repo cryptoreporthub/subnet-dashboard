@@ -250,7 +250,7 @@ def compute_clean_stats(data: Dict[str, Any]) -> Dict[str, Any]:
     council_pending = sum(
         1
         for p in preds
-        if not p.get("shadow")
+        if _is_primary(p)
         and str(p.get("pick_source") or "").lower()
         not in {"pump_lead", "pump_combined_exp"}
     )
