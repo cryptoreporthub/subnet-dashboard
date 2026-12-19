@@ -672,6 +672,9 @@ class CouncilLedgerWriter:
         row_kind: str = "published",
     ) -> None:
         with self._lock:
+            guard = owner_guard_reason()
+            if guard is not None:
+                raise LedgerWriteRefused(guard)
             self._begin()
             try:
                 self._sql(
@@ -1428,6 +1431,9 @@ class CouncilLedgerWriter:
         universe_median_high: Optional[float] = None,
     ) -> None:
         with self._lock:
+            guard = owner_guard_reason()
+            if guard is not None:
+                raise LedgerWriteRefused(guard)
             self._begin()
             try:
                 self._sql(

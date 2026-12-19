@@ -208,37 +208,40 @@ def test_write_scheduler_hold_serves_ledger_long_over_disk_hold(tmp_path, monkey
     monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "1")
     og.reset_owner_guard_for_tests()
     og.try_acquire_write_owner_lock()
-    paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
-    db = str(tmp_path / "council.db")
-    monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
-    Path(paths["picks"]).write_text(
-        json.dumps(
-            [
-                {
-                    "date": day,
-                    "action": "HOLD",
-                    "scheduler_hold": True,
-                    "pick": None,
-                }
-            ]
-        ),
-        encoding="utf-8",
-    )
-    w = CouncilLedgerWriter(db)
-    w.commit_published_long(
-        attempt_id="sh1",
-        pick_date_utc=day,
-        as_of=f"{day}T00:10:00Z",
-        netuid=82,
-        prediction_id="pred-sh1",
-        scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
-    )
-    w.close()
-    out = dpe.write_scheduler_hold("tick failed")
-    assert out["action"] == "LONG"
-    assert out.get("scheduler_hold") is not True
-    assert out["netuid"] == 82
-    assert out["pick"]["netuid"] == 82
+    try:
+        paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+        db = str(tmp_path / "council.db")
+        monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
+        Path(paths["picks"]).write_text(
+            json.dumps(
+                [
+                    {
+                        "date": day,
+                        "action": "HOLD",
+                        "scheduler_hold": True,
+                        "pick": None,
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        w = CouncilLedgerWriter(db)
+        w.commit_published_long(
+            attempt_id="sh1",
+            pick_date_utc=day,
+            as_of=f"{day}T00:10:00Z",
+            netuid=82,
+            prediction_id="pred-sh1",
+            scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
+        )
+        w.close()
+        out = dpe.write_scheduler_hold("tick failed")
+        assert out["action"] == "LONG"
+        assert out.get("scheduler_hold") is not True
+        assert out["netuid"] == 82
+        assert out["pick"]["netuid"] == 82
+    finally:
+        og.reset_owner_guard_for_tests()
 
 
 def test_outbox_legacy_dedupe_done_when_in_resolved_only(tmp_path):

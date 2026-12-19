@@ -24,28 +24,61 @@ def ledger_db(tmp_path, monkeypatch):
     og.reset_owner_guard_for_tests()
 
 
-def test_drain_outbox_skips_legacy_writes_when_owner_guard_lost(ledger_db):
-    from internal.council_ledger.outbox import drain_outbox_events, reset_outbox_drain_state_for_tests
+def test_drain_outbox_skips_legacy_writes_when_owner_guard_lost(ledger_db, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
 
+    from internal.council_ledger.outbox import _utc_today, drain_outbox_events, reset_outbox_drain_state_for_tests
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    today = _utc_today()
+    isolate_ledger_data_paths(tmp_path, monkeypatch)
     w = CouncilLedgerWriter(ledger_db)
     scored = [{"netuid": 1, "is_tradable": True, "total_score": 60.0}]
     assert w.commit_daily_build(
         attempt_id="od1",
-        pick_date_utc="2027-09-01",
-        as_of="2027-09-01T00:15:00Z",
+        pick_date_utc=today,
+        as_of=datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         kind="published_long",
         netuid=1,
         prediction_id="pred-od1",
         scored_rows=scored,
-        outbox_decision_row={"date": "2027-09-01", "action": "LONG"},
+        outbox_decision_row={"date": today, "action": "LONG"},
     ).ok
     pending_before = len(w.list_pending_outbox_events())
     assert pending_before >= 1
     og._release_write_owner_lock()
     reset_outbox_drain_state_for_tests()
-    summary = drain_outbox_events(w, today_utc="2027-09-01")
+    summary = drain_outbox_events(w, today_utc=today)
     assert summary["drained"] == 0
+    assert summary["errors"] == [{"error": "owner_guard_lost"}]
     assert len(w.list_pending_outbox_events()) == pending_before
+    w.close()
+
+
+def test_insert_pending_prediction_refused_without_owner_lock(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    assert w.commit_published_long(
+        attempt_id="ip1",
+        pick_date_utc="2027-04-01",
+        as_of="2027-04-01T00:15:00Z",
+        netuid=1,
+        prediction_id="pred-a1",
+        scored_rows=[{"netuid": 1, "is_tradable": True, "total_score": 1.0}],
+    ).ok
+    og._release_write_owner_lock()
+    from internal.council_ledger.store import LedgerWriteRefused
+
+    with pytest.raises(LedgerWriteRefused):
+        w.insert_pending_prediction(
+            prediction_id="p-unlocked",
+            pick_date_utc="2027-04-01",
+            decision_seq=1,
+            netuid=1,
+            kind="primary",
+            horizon_type="day",
+        )
+    count = sqlite3.connect(ledger_db).execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
+    assert count == 1
     w.close()
 
 
