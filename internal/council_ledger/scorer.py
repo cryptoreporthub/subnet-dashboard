@@ -315,17 +315,21 @@ def select_daily_decision_pure(
                 score_payload = runner_up["score"]
 
     audit_candidate = {**candidate, "confidence": score_payload["confidence"]}
-    audit = audit_daily_pick(audit_candidate, list(subnets))
+    audit = audit_daily_pick(
+        audit_candidate,
+        list(subnets),
+        max_haircut_fraction=snapshot.red_team_max_haircut,
+    )
     final_confidence = audit["adjusted_confidence"]
     learning = unpack_score_learning_fields(score_payload)
-    from internal.learning.pick_horizon import day_horizon_hours
 
     prediction = attach_council_prediction(
         candidate,
         score_payload,
         final_confidence,
         horizon_type="day",
-        horizon_hours=day_horizon_hours(),
+        horizon_hours=snapshot.day_horizon_hours,
+        day_horizon_cap=snapshot.day_horizon_hours,
     )
     result = {
         "subnet": {

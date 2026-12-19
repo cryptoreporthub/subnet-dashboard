@@ -76,6 +76,7 @@ def test_pure_decision_runtime_no_io(monkeypatch):
 
     monkeypatch.setattr("builtins.open", _boom)
     monkeypatch.setattr("os.environ.__getitem__", _boom)
+    monkeypatch.setattr("os.environ.get", _boom)
     monkeypatch.setattr(
         "internal.council.scoring_context.enrich_scoring_market_context",
         lambda ctx=None: dict(ctx or {}),
@@ -93,6 +94,10 @@ def test_pure_decision_runtime_no_io(monkeypatch):
         "snapshot_status": "ok",
         "snapshot_degraded": False,
         "_universe_snapshot_read": True,
+        "day_horizon_hours": 24,
+        "publish_gate": 0.5,
+        "impact_strength": 1.0,
+        "red_team_max_haircut": 0.12,
     }
     subnets = [_sample_subnet(1), _sample_subnet(2)]
     snap = resolve_scoring_snapshot(subnets, feed_meta, as_of="2026-12-01T00:15:00Z")

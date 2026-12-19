@@ -107,6 +107,8 @@ class ScoringSnapshot:
     weights_applied: dict[str, float]
     signal_weights: dict[str, float]
     impact_strength: float
+    day_horizon_hours: int
+    red_team_max_haircut: float
     code_sha: Optional[str] = None
     weights_digest: Optional[str] = None
     scorer_digest: Optional[str] = None

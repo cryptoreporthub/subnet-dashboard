@@ -1022,11 +1022,17 @@ def clamp_prediction_horizon(
     predicted_pct: Optional[float] = None,
     *,
     horizon_type: str = "day",
+    day_horizon_cap: Optional[int] = None,
 ) -> int:
     """Clamp prediction horizon — hour picks ≤4h; day picks use ``day_horizon_hours()``."""
-    from internal.learning.pick_horizon import day_horizon_hours
+    if horizon_type == "hour":
+        cap = 4
+    elif day_horizon_cap is not None:
+        cap = int(day_horizon_cap)
+    else:
+        from internal.learning.pick_horizon import day_horizon_hours
 
-    cap = 4 if horizon_type == "hour" else day_horizon_hours()
+        cap = day_horizon_hours()
     return max(1, min(int(horizon), cap))
 
 
@@ -1041,9 +1047,12 @@ def build_prediction_statement(
     signal_contributions: Optional[Dict[str, Any]] = None,
     horizon_type: str = "hour",
     active_signals: Optional[List[str]] = None,
+    day_horizon_cap: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Build a predictive forecast dict without persisting it."""
-    horizon = clamp_prediction_horizon(horizon, predicted_pct, horizon_type=horizon_type)
+    horizon = clamp_prediction_horizon(
+        horizon, predicted_pct, horizon_type=horizon_type, day_horizon_cap=day_horizon_cap
+    )
     stamp = now.replace(tzinfo=_tz.utc) if now.tzinfo is None else now.astimezone(_tz.utc)
     stamp_z = stamp.isoformat().replace("+00:00", "Z")
     resolve_z = (stamp + _td(hours=horizon)).isoformat().replace("+00:00", "Z")
@@ -1137,6 +1146,7 @@ def attach_council_prediction(
     *,
     horizon_type: str = "day",
     horizon_hours: Optional[int] = None,
+    day_horizon_cap: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Display/learning prediction for a published or candidate council pick."""
     fields = unpack_score_learning_fields(score_payload)
@@ -1160,6 +1170,7 @@ def attach_council_prediction(
         signal_contributions=fields["signal_contributions"],
         horizon_type=horizon_type,
         active_signals=fields["active_signals"] or None,
+        day_horizon_cap=day_horizon_cap,
     )
     prediction["pick_source"] = "council"
     from internal.learning.evidence import stamp_evidence

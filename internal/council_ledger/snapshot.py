@@ -122,6 +122,20 @@ def resolve_scoring_snapshot(
         publish_gate = publish_gate_fraction()
     publish_gate = float(publish_gate)
 
+    day_horizon = meta.get("day_horizon_hours")
+    if day_horizon is None:
+        from internal.learning.pick_horizon import day_horizon_hours
+
+        day_horizon = day_horizon_hours()
+    day_horizon = int(day_horizon)
+
+    red_team_max = meta.get("red_team_max_haircut")
+    if red_team_max is None:
+        from internal.council.red_team import _max_haircut_fraction
+
+        red_team_max = _max_haircut_fraction()
+    red_team_max = float(red_team_max)
+
     tradable = tuple(tradable_subnets(list(subnets or meta.get("snapshot_rows") or [])))
     code_sha = meta.get("code_sha")
     input_hash = _digest_payload(
@@ -142,6 +156,8 @@ def resolve_scoring_snapshot(
         weights_applied=weights_applied,
         signal_weights=signal_weights,
         impact_strength=float(impact),
+        day_horizon_hours=day_horizon,
+        red_team_max_haircut=red_team_max,
         code_sha=str(code_sha) if code_sha else None,
         weights_digest=_digest_payload(weights_raw),
         scorer_digest=_digest_payload(weights_applied),
