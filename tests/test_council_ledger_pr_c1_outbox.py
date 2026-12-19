@@ -260,10 +260,24 @@ def test_outbox_stuck_true_when_pending_row_ages(ledger_env, monkeypatch):
     w.close()
 
 
+_REPO_DATA_FILES = (
+    "data/daily_picks.json",
+    "data/predictions.json",
+    "data/judge_portfolios.json",
+)
+
+
+def _repo_data_snapshot() -> dict[str, bytes]:
+    return {
+        path: Path(path).read_bytes() if Path(path).is_file() else b"" for path in _REPO_DATA_FILES
+    }
+
+
 def test_retract_before_first_outbox_drain_does_not_wedge_successor(ledger_env):
     """Gemini P1-1: retract with seq=1 outbox still pending must not publish pred-old or stick."""
     from internal.council_ledger.outbox import _utc_today
 
+    repo_before = _repo_data_snapshot()
     today = _utc_today()
     db, preds = ledger_env
     w = _writer(db)
@@ -323,6 +337,7 @@ def test_retract_before_first_outbox_drain_does_not_wedge_successor(ledger_env):
     assert "pred-new" in ids
     assert "pred-old" not in ids
     w.close()
+    assert _repo_data_snapshot() == repo_before
 
 
 def test_retract_outbox_drains_published_long_successor_in_one_pass(ledger_env):

@@ -198,11 +198,20 @@ def test_snapshot_deepcopies_caller_dispositions():
 
 def test_write_scheduler_hold_serves_ledger_long_over_disk_hold(tmp_path, monkeypatch):
     import internal.council.daily_pick_engine as dpe
+    import internal.owner_guard as og
+    from internal.council_ledger.store import CouncilLedgerWriter
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
 
     day = "2026-12-19"
     monkeypatch.setattr(dpe, "_today_str", lambda: day)
-    picks = tmp_path / "daily_picks.json"
-    picks.write_text(
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "1")
+    og.reset_owner_guard_for_tests()
+    og.try_acquire_write_owner_lock()
+    paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+    db = str(tmp_path / "council.db")
+    monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
+    Path(paths["picks"]).write_text(
         json.dumps(
             [
                 {
@@ -215,24 +224,20 @@ def test_write_scheduler_hold_serves_ledger_long_over_disk_hold(tmp_path, monkey
         ),
         encoding="utf-8",
     )
-    monkeypatch.setattr(dpe, "DAILY_PICKS_PATH", str(picks))
-    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "1")
-
-    def fake_terminal(pick_date):
-        return {
-            "status": "ok",
-            "date": pick_date,
-            "action": "LONG",
-            "netuid": 82,
-            "pick": {"netuid": 82, "action": "LONG"},
-        }
-
-    monkeypatch.setattr(dpe, "_terminal_pick_from_ledger", fake_terminal)
-    monkeypatch.setattr("internal.council_ledger.paths.council_ledger_enabled", lambda: False)
-    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    w = CouncilLedgerWriter(db)
+    w.commit_published_long(
+        attempt_id="sh1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:10:00Z",
+        netuid=82,
+        prediction_id="pred-sh1",
+        scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
+    )
+    w.close()
     out = dpe.write_scheduler_hold("tick failed")
     assert out["action"] == "LONG"
     assert out.get("scheduler_hold") is not True
+    assert out["netuid"] == 82
     assert out["pick"]["netuid"] == 82
 
 
