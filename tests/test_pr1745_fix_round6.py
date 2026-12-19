@@ -74,6 +74,7 @@ def test_slot_release_after_abandon_peer_sees_abandoned_not_busy(monkeypatch):
   try:
     sched = pick_scheduler.DailyPickScheduler()
     sched._tick(reschedule=False)
+    t.join(3)
     assert peer.get("acquired") is False
     assert peer.get("reason") == "abandoned_work_running"
   finally:
@@ -151,6 +152,12 @@ def test_hour_pick_timeout_bumps_work_generation_and_cancels_late_record(monkeyp
     res = sched._tick(reschedule=False)
     assert "timed out" in str(res.get("error") or "")
     assert sched._work_generation > gen_before
+    release.set()
+    if sched._inflight_future is not None:
+      try:
+        sched._inflight_future.result(timeout=5)
+      except Exception:
+        pass
     assert record_calls["n"] == 0
   finally:
     release.set()
