@@ -1,0 +1,273 @@
+"""Transactional outbox drain for legacy JSON mirrors (PR-C1)."""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Sequence
+
+from internal.learning.predictions_store import (
+    PersistOutcome,
+    PersistReason,
+    PersistResult,
+    append_prediction_result,
+)
+
+logger = logging.getLogger(__name__)
+
+_DONE_PREFIX = "done:"
+_PREDICTION_KINDS = frozenset({"mirror_prediction_primary", "mirror_prediction_shadow"})
+_DECISION_KIND = "mirror_decision"
+_RETRACTION_KIND = "mirror_retraction_stamp"
+_STUCK_AFTER_TICKS = 2
+
+_opened_positions: set[str] = set()
+_drain_ticks_seen = 0
+
+
+def reset_outbox_drain_state_for_tests() -> None:
+    global _drain_ticks_seen
+    _opened_positions.clear()
+    _drain_ticks_seen = 0
+
+
+def _utc_today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _parse_payload(raw: str) -> Dict[str, Any]:
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return {}
+
+
+def _prediction_sort_key(row: Dict[str, Any]) -> tuple:
+    kind = str(row.get("kind") or "")
+    order = 0 if kind in _PREDICTION_KINDS else 1 if kind == _DECISION_KIND else 2
+    return (order, str(row.get("created_at") or ""), str(row.get("event_id") or ""))
+
+
+def drain_outbox_events(
+    writer: Any,
+    *,
+    today_utc: Optional[str] = None,
+    predictions_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Apply pending outbox rows to legacy writers; prediction always before decision."""
+    global _drain_ticks_seen
+    _drain_ticks_seen += 1
+    today = today_utc or _utc_today()
+    summary: Dict[str, Any] = {
+        "drained": 0,
+        "pending": 0,
+        "stuck": False,
+        "errors": [],
+    }
+    pending_rows = writer.list_pending_outbox_events()
+    pending_rows.sort(key=_prediction_sort_key)
+    max_pending_age_ticks = 0
+    for row in pending_rows:
+        if row.get("done_at"):
+            continue
+        summary["pending"] += 1
+        max_pending_age_ticks = max(max_pending_age_ticks, _drain_ticks_seen)
+        event_id = str(row["event_id"])
+        kind = str(row.get("kind") or "")
+        payload = _parse_payload(str(row.get("payload_json") or "{}"))
+        pick_date = str(payload.get("pick_date_utc") or row.get("pick_date_utc") or "")
+        try:
+            outcome = _drain_one(
+                writer,
+                event_id=event_id,
+                kind=kind,
+                payload=payload,
+                pick_date=pick_date,
+                today_utc=today,
+                predictions_path=predictions_path,
+            )
+        except Exception as exc:
+            writer.mark_outbox_error(event_id, str(exc))
+            summary["errors"].append({"event_id": event_id, "error": str(exc)})
+            continue
+        if outcome.get("done"):
+            writer.mark_outbox_done(event_id, str(outcome.get("reason") or "ok"))
+            summary["drained"] += 1
+        elif outcome.get("pending_reason"):
+            writer.mark_outbox_error(event_id, outcome["pending_reason"])
+
+    if summary["pending"] > 0 and _drain_ticks_seen >= _STUCK_AFTER_TICKS:
+        summary["stuck"] = True
+        logger.warning(
+            "ledger.outbox_stuck pending=%s ticks=%s",
+            summary["pending"],
+            _drain_ticks_seen,
+        )
+    return summary
+
+
+def _drain_one(
+    writer: Any,
+    *,
+    event_id: str,
+    kind: str,
+    payload: Dict[str, Any],
+    pick_date: str,
+    today_utc: str,
+    predictions_path: Optional[str],
+) -> Dict[str, Any]:
+    if kind in _PREDICTION_KINDS:
+        return _drain_prediction(payload, predictions_path=predictions_path, shadow=kind.endswith("_shadow"))
+    if kind == _DECISION_KIND:
+        return _drain_decision(payload, pick_date=pick_date, today_utc=today_utc)
+    if kind == _RETRACTION_KIND:
+        return _drain_retraction(payload, predictions_path=predictions_path)
+    return {"done": True, "reason": "unknown_kind_skipped"}
+
+
+def _drain_prediction(
+    payload: Dict[str, Any],
+    *,
+    predictions_path: Optional[str],
+    shadow: bool,
+) -> Dict[str, Any]:
+    prediction = payload.get("prediction")
+    if not isinstance(prediction, dict):
+        return {"pending_reason": "missing_prediction_payload"}
+    pred_id = str(prediction.get("id") or payload.get("prediction_id") or "")
+    successor_block = bool(payload.get("legacy_successor_blocked"))
+    if successor_block:
+        logger.info(
+            "ledger.outbox_successor_divergence prediction_id=%s reason=legacy_successor_not_mirrored",
+            pred_id,
+        )
+        return {"done": True, "reason": "legacy_successor_not_mirrored"}
+    result = append_prediction_result(
+        prediction, path=predictions_path, trigger="council_ledger_outbox"
+    )
+    return _persist_to_drain(result, pred_id=pred_id, opens_positions=not shadow and payload.get("open_positions"))
+
+
+def _persist_to_drain(
+    result: PersistResult,
+    *,
+    pred_id: str,
+    opens_positions: Any,
+) -> Dict[str, Any]:
+    if result.outcome is PersistOutcome.REFUSED:
+        if result.reason is PersistReason.CONFLICT_ONLY:
+            conflicts = result.conflicts or ()
+            own_id = pred_id and any(
+                c[0] == "id" and str(c[1]) == pred_id for c in conflicts if isinstance(c, tuple)
+            )
+            if own_id:
+                return {"done": True, "reason": "resolved_own_id_conflict"}
+        return {"pending_reason": f"refused:{result.reason}"}
+    if result.outcome is not PersistOutcome.APPLIED:
+        return {"pending_reason": f"outcome:{result.outcome}"}
+    if not result.committed_keys:
+        return {"done": True, "reason": "legacy_dedupe_skip"}
+    if opens_positions and pred_id and pred_id not in _opened_positions:
+        try:
+            from internal.judges.portfolios import open_positions_for_prediction
+
+            ledger = result.ledger or {}
+            row = next(
+                (
+                    r
+                    for r in (ledger.get("predictions") or [])
+                    if str(r.get("id")) == pred_id
+                ),
+                None,
+            )
+            if isinstance(row, dict):
+                open_positions_for_prediction(row, {})
+                _opened_positions.add(pred_id)
+        except Exception as exc:
+            logger.debug("outbox open_positions skipped: %s", exc)
+    return {"done": True, "reason": "mirrored"}
+
+
+def _drain_decision(
+    payload: Dict[str, Any],
+    *,
+    pick_date: str,
+    today_utc: str,
+) -> Dict[str, Any]:
+    decision_seq = payload.get("decision_seq")
+    if payload.get("superseded_by_seq") is not None and int(payload.get("superseded_by_seq")) > int(
+        decision_seq or 0
+    ):
+        return {"done": True, "reason": "superseded"}
+    if pick_date and pick_date < today_utc:
+        return {"done": True, "reason": "past_date_mirror_skipped"}
+    row = payload.get("daily_pick_row")
+    if not isinstance(row, dict):
+        return {"pending_reason": "missing_daily_pick_row"}
+    from internal.council import daily_pick_engine as dpe
+
+    records = dpe._load()
+    op_date = str(row.get("date") or pick_date)
+    records = dpe._upsert_today(records, row)
+    if not dpe._save(records, target_date=op_date, source="ledger_outbox"):
+        return {"pending_reason": "daily_pick_save_refused"}
+    return {"done": True, "reason": "decision_mirrored"}
+
+
+def _drain_retraction(
+    payload: Dict[str, Any],
+    *,
+    predictions_path: Optional[str],
+) -> Dict[str, Any]:
+    pred_id = str(payload.get("prediction_id") or "")
+    if not pred_id:
+        return {"pending_reason": "missing_prediction_id"}
+
+    def stamp(data, _raw):
+        changed = False
+        for bucket in ("predictions", "resolved"):
+            for row in data.get(bucket, []) or []:
+                if str(row.get("id")) != pred_id:
+                    continue
+                row["shadow"] = True
+                row["shadow_reason"] = "retracted"
+                changed = True
+        if changed:
+            from internal.learning.predictions_store import update_stats
+
+            update_stats(data)
+        keys = [pred_id] if changed else []
+        return data, keys, []
+
+    from internal.learning.predictions_store import mutate_predictions
+
+    result = mutate_predictions(
+        stamp,
+        path=predictions_path,
+        caller="council_ledger_outbox",
+        trigger="retraction_stamp",
+    )
+    if result.outcome is PersistOutcome.APPLIED:
+        try:
+            from internal.council.resolver import _compute_stats
+
+            _compute_stats()
+        except Exception:
+            pass
+        return {"done": True, "reason": "retraction_stamped"}
+    return {"pending_reason": f"retraction:{result.reason}"}
+
+
+def outbox_event_kinds() -> Sequence[str]:
+    return (
+        "mirror_prediction_primary",
+        "mirror_prediction_shadow",
+        "mirror_decision",
+        "mirror_retraction_stamp",
+    )

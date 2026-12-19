@@ -1,0 +1,214 @@
+"""Daily tick orchestration: resolve → pure score → commit → drain (PR-C1)."""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Callable, Dict, List, Optional
+
+from internal.council.publish_gate import hold_kind_for, hold_reason_for, is_live_feed
+from internal.council_ledger.outbox import drain_outbox_events
+from internal.council_ledger.paths import council_db_path
+from internal.council_ledger.scorer import score_universe_pure, select_daily_decision_pure
+from internal.council_ledger.snapshot import resolve_scoring_snapshot
+from internal.council_ledger.store import CouncilLedgerWriter
+
+logger = logging.getLogger(__name__)
+
+
+def _today_utc() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def _scored_rows_for_store(pure_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    out: List[Dict[str, Any]] = []
+    for row in pure_rows:
+        impact = row.get("signal_impact") if isinstance(row.get("signal_impact"), dict) else {}
+        contrib = row.get("expert_contributions") if isinstance(row.get("expert_contributions"), dict) else {}
+        out.append(
+            {
+                "netuid": int(row["netuid"]),
+                "is_tradable": bool(row.get("is_tradable", True)),
+                "expert_hype": contrib.get("hype"),
+                "expert_flow": contrib.get("flow"),
+                "expert_technical": contrib.get("technical"),
+                "expert_social": contrib.get("social"),
+                "total_score": row.get("total_score"),
+                "net_direction": impact.get("net_direction"),
+                "volume_24h": row.get("volume_24h"),
+                "inputs": dict(row),
+                "signals": list((impact.get("active_signals") or {}).items())
+                if isinstance(impact.get("active_signals"), dict)
+                else [],
+            }
+        )
+    return out
+
+
+def _daily_pick_row(
+    *,
+    pick_date: str,
+    started: str,
+    action: str,
+    pure_pick: Optional[Dict[str, Any]],
+    market_context: Dict[str, Any],
+    feed_source: Optional[str],
+    reason: Optional[str] = None,
+    hold_kind: Optional[str] = None,
+) -> Dict[str, Any]:
+    from internal.council.scenario_memory import classify_regime
+    from internal.council.rotation_tracker import get_rotation_summary
+
+    stored_pick = pure_pick if action.lower() in ("long", "buy") else None
+    candidate = pure_pick if action.upper() == "HOLD" and is_live_feed(feed_source) else None
+    return {
+        "status": "ok",
+        "date": pick_date,
+        "timestamp_utc": _now_iso(),
+        "action": action,
+        "reason": reason,
+        "pick": stored_pick,
+        "candidate": candidate,
+        "hold_kind": hold_kind,
+        "feed_source": (str(feed_source or "").strip().lower() or None),
+        "market_context": market_context,
+        "build_started_at": started,
+        "regime": classify_regime(market_context),
+        "rotation_summary": get_rotation_summary(list(market_context.get("_subnets") or [])),
+    }
+
+
+def run_daily_ledger_tick(
+    subnets: List[Dict[str, Any]],
+    market_context: Dict[str, Any],
+    *,
+    feed_source: Optional[str] = None,
+    is_cancelled: Optional[Callable[[], bool]] = None,
+    as_of: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Return scheduler payload dict compatible with legacy ``get_or_create_today_pick``."""
+    pick_date = (as_of or _now_iso())[:10]
+    started = as_of or _now_iso()
+    as_of_val = as_of or started
+    attempt_id = str(uuid.uuid4())
+    meta = {
+        "feed_source_raw": feed_source,
+        "market_context": {**market_context, "_subnets": subnets},
+        "snapshot_status": market_context.get("snapshot_status", "ok"),
+        "snapshot_degraded": bool(market_context.get("snapshot_degraded")),
+        "_universe_snapshot_read": True,
+    }
+    snapshot = resolve_scoring_snapshot(list(subnets or []), meta, as_of=as_of_val)
+    writer = CouncilLedgerWriter(council_db_path())
+
+    if not subnets:
+        row = _daily_pick_row(
+            pick_date=pick_date,
+            started=started,
+            action="HOLD",
+            pure_pick=None,
+            market_context=dict(market_context),
+            feed_source=feed_source,
+            reason="No subnets available",
+            hold_kind="data",
+        )
+        result = writer.commit_daily_build(
+            attempt_id=attempt_id,
+            pick_date_utc=pick_date,
+            as_of=as_of_val,
+            kind="data_hold",
+            netuid=None,
+            prediction_id=None,
+            scored_rows=[],
+            feed_source_raw=str(feed_source or ""),
+            snapshot_status=snapshot.snapshot_status,
+            snapshot_degraded=snapshot.snapshot_degraded,
+            outbox_decision_row=row,
+            is_cancelled=is_cancelled,
+        )
+        if result.ok:
+            drain_outbox_events(writer, today_utc=pick_date)
+        writer.close()
+        return row if result.ok else None
+
+    pure_rows = score_universe_pure(snapshot)
+    pure_decision = select_daily_decision_pure(snapshot)
+    blockers = pure_decision.get("blockers") or []
+    action = str(pure_decision.get("action") or "HOLD")
+    hold_kind = None
+    reason = None
+    if blockers:
+        action = "HOLD"
+        hold_kind = hold_kind_for(blockers)
+        reason = hold_reason_for(pure_decision, blockers)
+
+    if snapshot.snapshot_degraded and not subnets:
+        kind = "data_hold"
+    elif action.upper() == "HOLD":
+        kind = "model_hold" if hold_kind != "data" else "data_hold"
+    else:
+        kind = "published_long"
+
+    netuid = None
+    prediction_id = None
+    outbox_pred = None
+    outbox_shadow = None
+    if kind == "published_long":
+        sn = pure_decision.get("subnet") if isinstance(pure_decision.get("subnet"), dict) else {}
+        netuid = int(sn.get("netuid") or 0) or None
+        prediction_id = str(uuid.uuid4())
+        pred = pure_decision.get("prediction")
+        if isinstance(pred, dict):
+            outbox_pred = {**pred, "id": prediction_id, "netuid": netuid, "horizon_type": "day"}
+    elif kind == "model_hold":
+        outbox_shadow = {
+            "id": str(uuid.uuid4()),
+            "shadow": True,
+            "counterfactual": True,
+            "horizon_type": "day",
+            "status": "pending",
+            "action": "hold",
+            "pick_date": pick_date,
+            "created_at": _now_iso(),
+        }
+
+    row = _daily_pick_row(
+        pick_date=pick_date,
+        started=started,
+        action=action,
+        pure_pick=pure_decision if action.lower() in ("long", "buy") else pure_decision,
+        market_context=dict(market_context),
+        feed_source=feed_source,
+        reason=reason,
+        hold_kind=hold_kind,
+    )
+    scored_store_rows = _scored_rows_for_store(pure_rows)
+    commit = writer.commit_daily_build(
+        attempt_id=attempt_id,
+        pick_date_utc=pick_date,
+        as_of=as_of_val,
+        kind=kind,
+        netuid=netuid,
+        prediction_id=prediction_id,
+        scored_rows=scored_store_rows,
+        feed_source_raw=str(feed_source or ""),
+        snapshot_status=snapshot.snapshot_status,
+        snapshot_degraded=snapshot.snapshot_degraded,
+        outbox_decision_row=row,
+        outbox_prediction=outbox_pred,
+        outbox_shadow_prediction=outbox_shadow,
+        horizon_hours=snapshot.day_horizon_hours,
+        is_cancelled=is_cancelled,
+    )
+    payload = row if commit.ok else None
+    if commit.ok:
+        drain_outbox_events(writer, today_utc=pick_date)
+    writer.close()
+    if not commit.ok:
+        logger.warning("ledger commit failed outcome=%s error=%s", commit.outcome, commit.error)
+    return payload
