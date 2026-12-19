@@ -57,13 +57,11 @@ def test_drain_outbox_skips_legacy_writes_when_owner_guard_lost(ledger_db, tmp_p
 
 def test_insert_pending_prediction_refused_without_owner_lock(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
-    assert w.commit_published_long(
+    day = "2027-04-01"
+    assert w.commit_data_hold(
         attempt_id="ip1",
-        pick_date_utc="2027-04-01",
-        as_of="2027-04-01T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-a1",
-        scored_rows=[{"netuid": 1, "is_tradable": True, "total_score": 1.0}],
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
     ).ok
     og._release_write_owner_lock()
     from internal.council_ledger.store import LedgerWriteRefused
@@ -71,14 +69,48 @@ def test_insert_pending_prediction_refused_without_owner_lock(ledger_db):
     with pytest.raises(LedgerWriteRefused):
         w.insert_pending_prediction(
             prediction_id="p-unlocked",
-            pick_date_utc="2027-04-01",
+            pick_date_utc=day,
             decision_seq=1,
             netuid=1,
             kind="primary",
-            horizon_type="day",
+            horizon_type="hour",
         )
     count = sqlite3.connect(ledger_db).execute("SELECT COUNT(*) FROM predictions").fetchone()[0]
-    assert count == 1
+    assert count == 0
+    w.close()
+
+
+def test_insert_outcome_refused_without_owner_lock(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2027-04-02"
+    res = w.commit_published_long(
+        attempt_id="io1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        netuid=1,
+        prediction_id="pred-io1",
+        scored_rows=[{"netuid": 1, "is_tradable": True, "total_score": 1.0}],
+    )
+    assert res.ok
+    build_id = res.decision.build_id
+    og._release_write_owner_lock()
+    from internal.council_ledger.store import LedgerWriteRefused
+
+    with pytest.raises(LedgerWriteRefused):
+        w.insert_outcome(
+            build_id=build_id,
+            pick_date_utc=day,
+            netuid=1,
+            horizon_days=1,
+            rule_version=1,
+            row_kind="published",
+            grade_status="hit",
+            return_pct=1.0,
+            universe_median_low=0.0,
+            universe_median_high=0.0,
+        )
+    count = sqlite3.connect(ledger_db).execute("SELECT COUNT(*) FROM daily_outcomes").fetchone()[0]
+    assert count == 0
     w.close()
 
 
