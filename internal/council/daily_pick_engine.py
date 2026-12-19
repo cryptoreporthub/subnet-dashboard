@@ -427,6 +427,9 @@ def get_or_create_today_pick(
             "build_started_at": started,
         }
         records = _upsert_today(records, payload)
+        if is_cancelled is not None and is_cancelled():
+            logger.warning("daily pick aborted before save: worker was cancelled or timed out")
+            return None
         if not _save(records, target_date=op_date, source="no_subnets_hold"):
             return _after_refused_save()
         try:

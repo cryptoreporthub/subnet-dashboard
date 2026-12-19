@@ -265,6 +265,12 @@ def _cancel_background_jobs_armed_by_test():
             sched.remove_job(job_id)
         except Exception:
             pass
+    try:
+        from internal import heavy_job_gate
+
+        heavy_job_gate.reset_for_tests()
+    except Exception:
+        pass
 
 
 @pytest.fixture(autouse=True)

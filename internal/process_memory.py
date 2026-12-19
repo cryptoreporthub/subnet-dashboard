@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -79,12 +80,171 @@ def read_rss_kb(pid: Optional[int] = None) -> Optional[int]:
     return None
 
 
+_MAX_HEARTBEAT_THREADS = 24
+_MAX_HEARTBEAT_THREAD_FRAMES_CHARS = 1600
+_PRIORITY_THREAD_NAME_PREFIXES: tuple[str, ...] = (
+    "MainThread",
+    "resolver-cycle-work",
+    "pump-ladder-body",
+    "pump-ladder-scan",
+    "pump-ladder-fetch",
+    "score-snap-write",
+    "snap-score",
+    "daily-pick-work",
+    "daily-pick-tick",
+    "dpick-score",
+    "hour-pick-work",
+    "hour-pick-tick",
+    "desk-snapshot-work",
+    "live-subnets-sync",
+    "rss-heartbeat",
+)
+
+
+def _thread_priority(thread: object) -> int:
+    """Rank known heavy-worker and main threads ahead of generic pool threads."""
+    try:
+        name = str(getattr(thread, "name", "") or "")
+    except Exception:
+        return 1
+    for prefix in _PRIORITY_THREAD_NAME_PREFIXES:
+        if name.startswith(prefix):
+            return 0
+    return 1
+
+
+def _sanitize_log_token(value: object, max_len: int = 40) -> str:
+    """Make a compact, single-line, delimiter-safe log token."""
+    text = str(value or "unnamed")
+    cleaned = "".join(
+        ch if (32 < ord(ch) < 127 and ch not in (",", "=")) else "_"
+        for ch in text
+    )
+    cleaned = cleaned[:max_len]
+    return cleaned or "unnamed"
+
+
+def _compact_frame_filename(path: object) -> str:
+    """Return at most parent/basename (e.g. pump/scheduler.py) without full host paths."""
+    if not isinstance(path, str) or not path:
+        return "?"
+    norm = path.replace("\\", "/").rstrip("/")
+    if not norm:
+        return "?"
+    parts = [part for part in norm.split("/") if part and part != "."]
+    if not parts:
+        return "?"
+    if len(parts) >= 2:
+        return f"{parts[-2]}/{parts[-1]}"
+    return parts[-1]
+
+
+def _format_thread_frames(
+    max_threads: Optional[int] = None,
+    max_chars: Optional[int] = None,
+) -> str:
+    """Format live thread names and top frames for rss-heartbeat without raising."""
+    if max_threads is None:
+        max_threads = _MAX_HEARTBEAT_THREADS
+    if max_chars is None:
+        max_chars = _MAX_HEARTBEAT_THREAD_FRAMES_CHARS
+    frames = None
+    try:
+        threads = list(threading.enumerate())
+    except Exception:
+        return "unavailable"
+    try:
+        frames = sys._current_frames()
+    except Exception:
+        return "unavailable"
+
+    try:
+        total = len(threads)
+        if total == 0:
+            return "none"
+        threads.sort(key=_thread_priority)
+        cap_threads = max(0, max_threads)
+        cap_chars = max(0, max_chars)
+        entries: list[str] = []
+        used_chars = 0
+        omitted = 0
+
+        for idx, thread in enumerate(threads):
+            if len(entries) >= cap_threads:
+                omitted = total - idx
+                break
+            try:
+                tname = _sanitize_log_token(getattr(thread, "name", None))
+                ident = getattr(thread, "ident", None)
+            except Exception:
+                tname = "unnamed"
+                ident = None
+
+            if ident is None:
+                loc = "no_ident"
+            else:
+                frame = frames.get(ident)
+                if frame is None:
+                    loc = "no_frame"
+                else:
+                    try:
+                        code = frame.f_code
+                        filename = _sanitize_log_token(
+                            _compact_frame_filename(code.co_filename),
+                            max_len=60,
+                        )
+                        lineno = int(frame.f_lineno)
+                        funcname = _sanitize_log_token(code.co_name or "?", max_len=40)
+                        loc = f"{filename}:{lineno}:{funcname}"
+                    except Exception:
+                        loc = "frame_error"
+                    finally:
+                        del frame
+
+            entry = f"{tname}={loc}"
+            sep = 1 if entries else 0
+            remaining_after = total - (idx + 1)
+            suffix_reserve = len(f",+{remaining_after}_more") if remaining_after > 0 else 0
+            if used_chars + sep + len(entry) + suffix_reserve > cap_chars:
+                omitted = total - idx
+                break
+            entries.append(entry)
+            used_chars += sep + len(entry)
+
+        if omitted > 0:
+            more_token = f"+{omitted}_more"
+            sep = 1 if entries else 0
+            if used_chars + sep + len(more_token) <= cap_chars:
+                entries.append(more_token)
+            elif not entries:
+                return more_token[:cap_chars] if cap_chars > 0 else ""
+
+        result = ",".join(entries)
+        return result[:cap_chars] if len(result) > cap_chars else result
+    except Exception:
+        return "unavailable"
+    finally:
+        if isinstance(frames, dict):
+            frames.clear()
+        del frames
+
+
 def log_memory_snapshot(label: str) -> None:
     rss = read_rss_kb()
-    if rss is None:
-        logger.info("%s pid=%s rss_kb=unknown", label, os.getpid())
-        return
-    logger.info("%s pid=%s rss_kb=%d", label, os.getpid(), rss)
+    rss_str = "unknown" if rss is None else str(rss)
+    try:
+        thread_count: int | str = threading.active_count()
+    except Exception:
+        thread_count = "unknown"
+    thread_frames = _format_thread_frames()
+    logger.info(
+        "%s pid=%s rss_kb=%s threads=%s thread_frames=%s",
+        label,
+        os.getpid(),
+        rss_str,
+        thread_count,
+        thread_frames,
+    )
 
 
 # Exact names emitted by the whole-job scopes: pick_scheduler.py heavy_job_rss_scope("daily_pick_scheduler")
