@@ -1151,7 +1151,6 @@ def attach_council_prediction(
     horizon_hours: Optional[int] = None,
     day_horizon_cap: Optional[int] = None,
     impact_strength: Optional[float] = None,
-    as_of: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Display/learning prediction for a published or candidate council pick."""
     fields = unpack_score_learning_fields(score_payload)
@@ -1166,13 +1165,6 @@ def attach_council_prediction(
     hours = horizon_hours if horizon_hours is not None else (
         1 if horizon_type == "hour" else day_horizon_hours()
     )
-    now = _dt.now(_tz.utc)
-    if as_of:
-        try:
-            parsed = _dt.fromisoformat(str(as_of).replace("Z", "+00:00"))
-            now = parsed.replace(tzinfo=_tz.utc) if parsed.tzinfo is None else parsed.astimezone(_tz.utc)
-        except ValueError:
-            pass
     prediction = build_prediction_statement(
         sn=candidate,
         predicted_pct=predicted_pct,
@@ -1180,7 +1172,7 @@ def attach_council_prediction(
         ref_price=ref,
         signal_source=str(source),
         expert=_expert_from_signal_impact(si),
-        now=now,
+        now=_dt.now(_tz.utc),
         signal_contributions=fields["signal_contributions"],
         horizon_type=horizon_type,
         active_signals=fields["active_signals"] or None,

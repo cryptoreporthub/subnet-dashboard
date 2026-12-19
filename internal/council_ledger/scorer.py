@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
 from internal.council_ledger.types import ScoringSnapshot
@@ -390,8 +391,16 @@ def select_daily_decision_pure(
         horizon_hours=snapshot.day_horizon_hours,
         day_horizon_cap=snapshot.day_horizon_hours,
         impact_strength=snapshot.impact_strength,
-        as_of=snapshot.as_of,
     )
+    if isinstance(prediction, dict) and snapshot.as_of:
+        try:
+            stamp = datetime.fromisoformat(str(snapshot.as_of).replace("Z", "+00:00"))
+            stamp = stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+            hours = int(prediction.get("horizon_hours") or snapshot.day_horizon_hours or 0)
+            prediction["created_at"] = stamp.isoformat().replace("+00:00", "Z")
+            prediction["resolve_at"] = (stamp + timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+        except (TypeError, ValueError):
+            pass
     result = {
         "subnet": {
             "netuid": candidate.get("netuid"),
