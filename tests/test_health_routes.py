@@ -68,3 +68,53 @@ def test_health_non_blocking_during_slow_ops_live(monkeypatch):
     assert api_health.json() == {"status": "ok"}
     assert elapsed < 1.0
     assert result["resp"].status_code == 200
+
+
+def test_ops_ledger_health_timeout(monkeypatch):
+    monkeypatch.setattr(health_routes, "OPS_LIVE_HANDLER_TIMEOUT", 0.05)
+
+    def _slow(_db: str):
+        time.sleep(0.2)
+        return {"path": _db, "ok": True, "quick_check": "ok"}
+
+    with patch.object(health_routes, "_ledger_health_snapshot_sync", side_effect=_slow):
+        with patch("internal.council_ledger.paths.council_db_path", return_value="/tmp/council.db"):
+            with patch("pathlib.Path.is_file", return_value=True):
+                body = TestClient(app).get("/api/ops/ledger-health").json()
+    assert body["ok"] is False
+    assert body.get("reason") == "timeout"
+    assert body.get("path") == "/tmp/council.db"
+
+
+def test_health_non_blocking_during_slow_ledger_health(monkeypatch):
+    """ledger-health sync work must not wedge the event loop like ops/live."""
+    monkeypatch.setattr(health_routes, "OPS_LIVE_HANDLER_TIMEOUT", 2.0)
+    release = threading.Event()
+
+    def _slow(_db: str):
+        release.wait(timeout=2.0)
+        return {"path": _db, "ok": True, "quick_check": "ok"}
+
+    with patch.object(health_routes, "_ledger_health_snapshot_sync", side_effect=_slow):
+        with patch("internal.council_ledger.paths.council_db_path", return_value="/tmp/council.db"):
+            with patch("pathlib.Path.is_file", return_value=True):
+                with TestClient(app) as client:
+                    result = {}
+
+                    def _call_ledger():
+                        result["resp"] = client.get("/api/ops/ledger-health")
+
+                    t = threading.Thread(target=_call_ledger, daemon=True)
+                    t.start()
+                    time.sleep(0.2)
+
+                    t0 = time.monotonic()
+                    health = client.get("/health")
+                    elapsed = time.monotonic() - t0
+
+                    release.set()
+                    t.join(timeout=3.0)
+
+    assert health.status_code == 200
+    assert elapsed < 1.0
+    assert result["resp"].status_code == 200

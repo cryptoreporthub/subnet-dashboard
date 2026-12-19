@@ -165,3 +165,98 @@ def test_heal_skips_while_ledger_owns_day(ledger_env, monkeypatch):
     result = ledger_heal.heal_daily_pick_ledger(dry_run=False)
     assert result.get("reason") == "ledger_owned"
     assert result.get("healed") is False
+
+
+def test_heal_dry_run_skips_while_ledger_owns_day(ledger_env, monkeypatch):
+    """dry_run must still hit read-only ledger_owned guard (Ditto @ 550a6a8f)."""
+    from datetime import datetime, timezone
+
+    db, _ = ledger_env
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    w = _writer(db)
+    w.commit_daily_build(
+        attempt_id="own-dry",
+        pick_date_utc=today,
+        as_of=f"{today}T00:15:00Z",
+        kind="data_hold",
+        netuid=None,
+        prediction_id=None,
+        scored_rows=[],
+    )
+    w.close()
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "on")
+    monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
+    from internal.learning import ledger_heal
+
+    result = ledger_heal.heal_daily_pick_ledger(dry_run=True)
+    assert result.get("reason") == "ledger_owned"
+    assert result.get("healed") is False
+
+
+def test_outbox_stuck_false_for_young_pending_row(ledger_env, monkeypatch):
+    db, preds = ledger_env
+    w = _writer(db)
+
+    def refuse(_pred, **kwargs):
+        from internal.learning.predictions_store import (
+            PersistOutcome,
+            PersistReason,
+            PersistResult,
+        )
+
+        return PersistResult(PersistOutcome.REFUSED, PersistReason.UNREADABLE)
+
+    monkeypatch.setattr(
+        "internal.council_ledger.outbox.append_prediction_result",
+        refuse,
+    )
+    w._insert_outbox_event(
+        pick_date_utc="2027-01-05",
+        kind="mirror_prediction_primary",
+        payload={
+            "prediction": {"id": "p-stuck-young", "netuid": 1, "horizon_type": "day"},
+            "prediction_id": "p-stuck-young",
+        },
+    )
+    reset_outbox_drain_state_for_tests()
+    for _ in range(2):
+        summary = drain_outbox_events(w, today_utc="2027-01-05", predictions_path=preds)
+    assert summary["pending"] >= 1
+    assert summary.get("max_pending_age_ticks", 0) < 2
+    assert summary["stuck"] is False
+    w.close()
+
+
+def test_outbox_stuck_true_when_pending_row_ages(ledger_env, monkeypatch):
+    db, preds = ledger_env
+    w = _writer(db)
+
+    def refuse(_pred, **kwargs):
+        from internal.learning.predictions_store import (
+            PersistOutcome,
+            PersistReason,
+            PersistResult,
+        )
+
+        return PersistResult(PersistOutcome.REFUSED, PersistReason.UNREADABLE)
+
+    monkeypatch.setattr(
+        "internal.council_ledger.outbox.append_prediction_result",
+        refuse,
+    )
+    w._insert_outbox_event(
+        pick_date_utc="2027-01-06",
+        kind="mirror_prediction_primary",
+        payload={
+            "prediction": {"id": "p-stuck-old", "netuid": 1, "horizon_type": "day"},
+            "prediction_id": "p-stuck-old",
+        },
+    )
+    reset_outbox_drain_state_for_tests()
+    summary = {}
+    for _ in range(3):
+        summary = drain_outbox_events(w, today_utc="2027-01-06", predictions_path=preds)
+    assert summary["pending"] >= 1
+    assert summary.get("max_pending_age_ticks", 0) >= 2
+    assert summary["stuck"] is True
+    w.close()

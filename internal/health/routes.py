@@ -148,13 +148,21 @@ async def api_ops_data_volume():
     return build_data_volume_readiness_local()
 
 
+def _ledger_health_snapshot_sync(db: str) -> dict:
+    from internal.council_ledger.store import CouncilLedgerReader
+
+    reader = CouncilLedgerReader(db)
+    snap = {"path": db, **reader.ledger_health_snapshot()}
+    snap["ok"] = snap.get("quick_check") == "ok"
+    return snap
+
+
 @health_router.get("/api/ops/ledger-health")
 async def api_ops_ledger_health():
     """Read-only council.db health: last build, attempts, outbox pending, quick_check."""
     from pathlib import Path
 
     from internal.council_ledger.paths import council_db_path
-    from internal.council_ledger.store import CouncilLedgerReader
 
     db = council_db_path()
     if not Path(db).is_file():
@@ -163,10 +171,14 @@ async def api_ops_ledger_health():
             "reason": "missing_db",
             "path": db,
         }
-    reader = CouncilLedgerReader(db)
-    snap = {"path": db, **reader.ledger_health_snapshot()}
-    snap["ok"] = snap.get("quick_check") == "ok"
-    return snap
+    try:
+        return await to_thread_timeout(
+            lambda: _ledger_health_snapshot_sync(db),
+            OPS_LIVE_HANDLER_TIMEOUT,
+            label="ledger-health",
+        )
+    except asyncio.TimeoutError:
+        return {"ok": False, "reason": "timeout", "path": db}
 
 
 @health_router.get("/api/ops/desearch-spend")

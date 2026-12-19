@@ -24,12 +24,14 @@ _STUCK_AFTER_TICKS = 2
 
 _opened_positions: set[str] = set()
 _drain_ticks_seen = 0
+_pending_first_seen_tick: dict[str, int] = {}
 
 
 def reset_outbox_drain_state_for_tests() -> None:
     global _drain_ticks_seen
     _opened_positions.clear()
     _drain_ticks_seen = 0
+    _pending_first_seen_tick.clear()
 
 
 def _utc_today() -> str:
@@ -96,14 +98,22 @@ def drain_outbox_events(
     }
     pending_rows = writer.list_pending_outbox_events()
     pending_rows.sort(key=_prediction_sort_key)
+    current_tick = _drain_ticks_seen
     max_pending_age_ticks = 0
+    still_pending_ids: set[str] = set()
     done_this_pass: set[str] = set()
     for row in pending_rows:
         if row.get("done_at"):
             continue
-        summary["pending"] += 1
-        max_pending_age_ticks = max(max_pending_age_ticks, _drain_ticks_seen)
         event_id = str(row["event_id"])
+        still_pending_ids.add(event_id)
+        if event_id not in _pending_first_seen_tick:
+            _pending_first_seen_tick[event_id] = current_tick
+        max_pending_age_ticks = max(
+            max_pending_age_ticks,
+            current_tick - _pending_first_seen_tick[event_id],
+        )
+        summary["pending"] += 1
         kind = str(row.get("kind") or "")
         payload = _parse_payload(str(row.get("payload_json") or "{}"))
         pick_date = str(payload.get("pick_date_utc") or row.get("pick_date_utc") or "")
@@ -136,12 +146,17 @@ def drain_outbox_events(
         elif outcome.get("pending_reason"):
             writer.mark_outbox_error(event_id, outcome["pending_reason"])
 
-    if summary["pending"] > 0 and _drain_ticks_seen >= _STUCK_AFTER_TICKS:
+    for eid in list(_pending_first_seen_tick):
+        if eid not in still_pending_ids:
+            del _pending_first_seen_tick[eid]
+
+    summary["max_pending_age_ticks"] = max_pending_age_ticks
+    if summary["pending"] > 0 and max_pending_age_ticks >= _STUCK_AFTER_TICKS:
         summary["stuck"] = True
         logger.warning(
-            "ledger.outbox_stuck pending=%s ticks=%s",
+            "ledger.outbox_stuck pending=%s max_pending_age_ticks=%s",
             summary["pending"],
-            _drain_ticks_seen,
+            max_pending_age_ticks,
         )
     return summary
 
