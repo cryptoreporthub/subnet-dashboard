@@ -7,7 +7,7 @@ import statistics
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from internal.council_ledger.types import CleanStats, ExpertIC, GradeStatus, OutcomeGrade
+from internal.council_ledger.types import ExpertIC, GradeStatus, OutcomeGrade
 
 _DERIVED_CACHE_SOURCES = frozenset(
     {

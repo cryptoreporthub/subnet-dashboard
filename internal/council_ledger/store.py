@@ -61,11 +61,10 @@ def migrate(db_path: str) -> None:
         sql = _SCHEMA_PATH.read_text(encoding="utf-8")
         conn.executescript(sql)
         row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
-        if row is None or row[0] is None:
-            conn.execute(
-                "INSERT INTO schema_migrations(version, applied_at) VALUES (1, ?)",
-                (_utc_now_iso(),),
-            )
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
+            (_utc_now_iso(),),
+        )
     finally:
         conn.close()
 
@@ -252,12 +251,11 @@ class CouncilLedgerWriter:
     def _refuse_terminal_if_needed(
         self, conn: sqlite3.Connection, pick_date_utc: str, new_kind: str
     ) -> Optional[str]:
+        del new_kind
         terminal = _active_terminal(conn, pick_date_utc)
         if terminal is None:
             return None
-        if new_kind in {"published_long", "model_hold"}:
-            return "refused_terminal"
-        return None
+        return "refused_terminal"
 
     def record_scheduler_hold(
         self,
@@ -477,12 +475,19 @@ class CouncilLedgerWriter:
                         (prediction_id, pick_date_utc, seq, netuid, _utc_now_iso()),
                     )
 
+                self._sql(
+                    """
+                    UPDATE build_attempts
+                    SET finished_at = ?, outcome = 'committed', error = NULL
+                    WHERE attempt_id = ?
+                    """,
+                    (_utc_now_iso(), attempt_id),
+                )
                 decision_row = self._sql(
                     "SELECT * FROM daily_decisions WHERE pick_date_utc = ? AND seq = ?",
                     (pick_date_utc, seq),
                 ).fetchone()
                 self._conn.commit()
-                self.finalize_attempt(attempt_id, outcome="committed")
                 return CommitBuildResult(
                     ok=True,
                     outcome="committed",
@@ -554,6 +559,8 @@ class CouncilLedgerWriter:
         feed_source_raw: Optional[str] = None,
     ) -> CommitBuildResult:
         scored_rows = list(successor_scored_rows or [])
+        if successor_kind == "published_long" and not scored_rows:
+            raise RetractionError("successor_scored_rows_required")
         with self._lock:
             self.record_attempt_started(
                 attempt_id=successor_attempt_id,
@@ -662,12 +669,19 @@ class CouncilLedgerWriter:
                         ),
                     )
 
+                self._sql(
+                    """
+                    UPDATE build_attempts
+                    SET finished_at = ?, outcome = 'committed', error = NULL
+                    WHERE attempt_id = ?
+                    """,
+                    (_utc_now_iso(), successor_attempt_id),
+                )
                 decision_row = self._sql(
                     "SELECT * FROM daily_decisions WHERE pick_date_utc = ? AND seq = ?",
                     (pick_date_utc, seq),
                 ).fetchone()
                 self._conn.commit()
-                self.finalize_attempt(successor_attempt_id, outcome="committed")
                 return CommitBuildResult(
                     ok=True,
                     outcome="committed",

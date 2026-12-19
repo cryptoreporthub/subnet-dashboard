@@ -156,6 +156,7 @@ def test_retraction_rollback_on_successor_fail(ledger_db, monkeypatch):
             successor_attempt_id="pub2",
             successor_prediction_id="pred-rb2",
             as_of="2026-12-16T01:00:00Z",
+            successor_scored_rows=[{"netuid": 6, "total_score": 1.0}],
         )
     conn = sqlite3.connect(ledger_db)
     assert conn.execute(
@@ -198,6 +199,30 @@ def test_retraction_successor_scored_rows(ledger_db):
         (build_id,),
     ).fetchall()
     assert got == [(2, 9.0, "long"), (3, 8.0, "hold")]
+    w.close()
+
+
+def test_retraction_published_successor_requires_scored_rows(ledger_db):
+    day = "2026-12-19"
+    w = _w(ledger_db)
+    w.commit_published_long(
+        attempt_id="req1",
+        pick_date_utc=day,
+        as_of="2026-12-19T00:15:00Z",
+        netuid=1,
+        prediction_id="pred-req1",
+        scored_rows=[{"netuid": 1, "total_score": 1.0}],
+    )
+    with pytest.raises(RetractionError):
+        w.retract_gate_recheck(
+            pick_date_utc=day,
+            successor_kind="published_long",
+            successor_netuid=2,
+            successor_attempt_id="req2",
+            successor_prediction_id="pred-req2",
+            as_of="2026-12-19T01:00:00Z",
+            successor_scored_rows=[],
+        )
     w.close()
 
 
