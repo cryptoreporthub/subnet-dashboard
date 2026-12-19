@@ -173,7 +173,6 @@ def run_daily_ledger_tick(
         "_universe_snapshot_read": True,
     }
     snapshot = resolve_scoring_snapshot(list(subnets or []), meta, as_of=as_of_val)
-    pick_mc = {**dict(market_context), "_subnets": list(snapshot.subnets or subnets or [])}
 
     with CouncilLedgerWriter(council_db_path()) as writer:
         return _run_daily_ledger_tick_with_writer(
@@ -185,7 +184,6 @@ def run_daily_ledger_tick(
             attempt_id=attempt_id,
             subnets=subnets,
             market_context=market_context,
-            pick_mc=pick_mc,
             feed_source=feed_source,
             is_cancelled=is_cancelled,
         )
@@ -201,7 +199,6 @@ def _run_daily_ledger_tick_with_writer(
     attempt_id: str,
     subnets: List[Dict[str, Any]],
     market_context: Dict[str, Any],
-    pick_mc: Dict[str, Any],
     feed_source: Optional[str],
     is_cancelled: Optional[Callable[[], bool]],
 ) -> Optional[Dict[str, Any]]:

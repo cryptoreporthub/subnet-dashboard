@@ -287,7 +287,17 @@ def test_retract_outbox_drains_published_long_successor_in_one_pass(ledger_env):
         scored_rows=scored,
         build_provenance={"code_sha": "x", "scorer_digest": "y", "weights_applied": {}},
         decision_audit=audit,
+        outbox_prediction={
+            "id": "pred-old",
+            "netuid": 7,
+            "horizon_type": "day",
+            "pick_date": today,
+            "status": "pending",
+        },
+        outbox_decision_row={"date": today, "action": "LONG"},
     ).ok
+    reset_outbox_drain_state_for_tests()
+    drain_outbox_events(w, today_utc=today, predictions_path=preds)
     assert w.retract_gate_recheck(
         pick_date_utc=today,
         successor_kind="published_long",
@@ -301,6 +311,7 @@ def test_retract_outbox_drains_published_long_successor_in_one_pass(ledger_env):
             "netuid": 7,
             "horizon_type": "day",
             "pick_date": today,
+            "status": "pending",
         },
         successor_outbox_decision_row={"date": today, "action": "LONG"},
     ).ok

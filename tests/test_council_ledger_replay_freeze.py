@@ -26,24 +26,40 @@ def test_disposition_empty_frozen_map_skips_live_weights(monkeypatch):
 
 
 def test_snapshot_disposition_merge_message_intel_wins_over_pump(monkeypatch):
-    import copy
+    from internal.council_ledger.snapshot import resolve_scoring_snapshot
 
-    blocks = {
-        "message_intel_dispositions": {
-            "7": {"recommended_action": "long", "conviction": 100},
-        },
-        "pump_dispositions": {
-            "7": {"recommended_action": "short", "conviction": 100},
-        },
+    shared_long = {"recommended_action": "long", "conviction": 100}
+
+    def fake_load(copy_blob=False):
+        return {
+            "soul_map_state": {
+                "message_intel_dispositions": {"7": shared_long},
+                "pump_dispositions": {"7": {"recommended_action": "short", "conviction": 100}},
+            }
+        }
+
+    monkeypatch.setattr("internal.council.weights._load_raw", fake_load)
+    sn = {
+        "netuid": 7,
+        "market_cap": 15_000_000,
+        "volume": 600_000,
+        "price": 10.0,
+        "price_change_24h": 1.0,
+        "status": "active",
     }
-    dispositions: dict = {}
-    for block_key in ("message_intel_dispositions", "pump_dispositions"):
-        block = blocks.get(block_key)
-        if not isinstance(block, dict):
-            continue
-        for key, payload in block.items():
-            if isinstance(payload, dict):
-                dispositions.setdefault(str(key), copy.deepcopy(payload))
-    shared = blocks["message_intel_dispositions"]["7"]
-    shared["recommended_action"] = "mutated"
-    assert dispositions["7"]["recommended_action"] == "long"
+    snap = resolve_scoring_snapshot(
+        [sn],
+        {
+            "market_context": {
+                "weights": {"quant": 0.25, "hype": 0.25, "dark_horse": 0.25, "technical": 0.25},
+                "skip_pump_overlay": True,
+                "telegram_conviction_rows": [],
+            },
+            "snapshot_status": "ok",
+            "snapshot_degraded": False,
+        },
+        as_of="2027-01-01T00:00:00Z",
+    )
+    assert snap.market_context["soul_map_dispositions_by_netuid"]["7"]["recommended_action"] == "long"
+    shared_long["recommended_action"] = "mutated"
+    assert snap.market_context["soul_map_dispositions_by_netuid"]["7"]["recommended_action"] == "long"
