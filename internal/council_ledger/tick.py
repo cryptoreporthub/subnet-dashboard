@@ -42,7 +42,10 @@ def _scored_rows_for_store(pure_rows: List[Dict[str, Any]]) -> List[Dict[str, An
                 "net_direction": impact.get("net_direction"),
                 "volume_24h": row.get("volume_24h"),
                 "inputs": dict(row),
-                "signals": list((impact.get("active_signals") or {}).items())
+                "signals": [
+                    {"signal": k, "impact": v}
+                    for k, v in (impact.get("active_signals") or {}).items()
+                ]
                 if isinstance(impact.get("active_signals"), dict)
                 else [],
             }
@@ -147,9 +150,7 @@ def run_daily_ledger_tick(
         hold_kind = hold_kind_for(blockers)
         reason = hold_reason_for(pure_decision, blockers)
 
-    if snapshot.snapshot_degraded and not subnets:
-        kind = "data_hold"
-    elif action.upper() == "HOLD":
+    if action.upper() == "HOLD":
         kind = "model_hold" if hold_kind != "data" else "data_hold"
     else:
         kind = "published_long"
@@ -166,6 +167,8 @@ def run_daily_ledger_tick(
         if isinstance(pred, dict):
             outbox_pred = {**pred, "id": prediction_id, "netuid": netuid, "horizon_type": "day"}
     elif kind == "model_hold":
+        sn = pure_decision.get("subnet") if isinstance(pure_decision.get("subnet"), dict) else {}
+        hold_netuid = int(sn.get("netuid") or 0) or None
         outbox_shadow = {
             "id": str(uuid.uuid4()),
             "shadow": True,
@@ -174,6 +177,7 @@ def run_daily_ledger_tick(
             "status": "pending",
             "action": "hold",
             "pick_date": pick_date,
+            "netuid": hold_netuid,
             "created_at": _now_iso(),
         }
 
@@ -181,7 +185,7 @@ def run_daily_ledger_tick(
         pick_date=pick_date,
         started=started,
         action=action,
-        pure_pick=pure_decision if action.lower() in ("long", "buy") else pure_decision,
+        pure_pick=pure_decision if action.lower() in ("long", "buy") else None,
         market_context=dict(market_context),
         feed_source=feed_source,
         reason=reason,
@@ -208,7 +212,18 @@ def run_daily_ledger_tick(
     payload = row if commit.ok else None
     if commit.ok:
         drain_outbox_events(writer, today_utc=pick_date)
+    elif commit.outcome == "refused_terminal":
+        try:
+            from internal.council import daily_pick_engine as dpe
+
+            kind_loaded, records, err = dpe._load_checked()
+            if kind_loaded not in dpe._UNREADABLE_KINDS:
+                existing = dpe._find_today(records)
+                if existing is not None:
+                    payload = existing
+        except Exception as exc:
+            logger.debug("ledger refused_terminal reload skipped: %s", exc)
     writer.close()
-    if not commit.ok:
+    if not commit.ok and payload is None:
         logger.warning("ledger commit failed outcome=%s error=%s", commit.outcome, commit.error)
     return payload

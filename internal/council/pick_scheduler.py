@@ -484,6 +484,14 @@ class DailyPickScheduler:
                 except Exception:
                     ledger_on = False
                 if ledger_on:
+                    try:
+                        from internal.owner_guard import owner_guard_reason
+
+                        if owner_guard_reason() is not None:
+                            ledger_on = False
+                    except Exception:
+                        ledger_on = False
+                if ledger_on:
                     from internal.council_ledger.tick import run_daily_ledger_tick
 
                     pick_payload = run_daily_ledger_tick(

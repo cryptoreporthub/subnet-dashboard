@@ -336,13 +336,21 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
             held = writer.record_scheduler_hold(pick_date_utc=pick_date, reason=reason)
             writer.close()
             if not held.recorded and held.decision is not None:
+                kind_loaded, records, error = _load_checked()
+                if kind_loaded not in _UNREADABLE_KINDS:
+                    served = _find_today(records)
+                    if served is not None:
+                        return served
+                action = "LONG" if held.decision.kind == "published_long" else "HOLD"
                 return {
                     "status": "ok",
                     "date": pick_date,
-                    "action": "HOLD",
+                    "action": action,
                     "scheduler_hold": True,
                     "served_terminal": True,
                     "reason": reason,
+                    "pick": None,
+                    "netuid": held.decision.netuid,
                 }
     except Exception as exc:
         logger.debug("ledger record_scheduler_hold skipped: %s", exc)

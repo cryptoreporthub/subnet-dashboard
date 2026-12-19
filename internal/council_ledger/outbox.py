@@ -172,7 +172,11 @@ def _persist_to_drain(
     if result.outcome is not PersistOutcome.APPLIED:
         return {"pending_reason": f"outcome:{result.outcome}"}
     if not result.committed_keys:
-        return {"done": True, "reason": "legacy_dedupe_skip"}
+        ledger = result.ledger or {}
+        preds = ledger.get("predictions") or []
+        if pred_id and any(str(p.get("id")) == pred_id for p in preds if isinstance(p, dict)):
+            return {"done": True, "reason": "legacy_dedupe_skip"}
+        return {"pending_reason": "empty_committed_keys"}
     if opens_positions and pred_id and pred_id not in _opened_positions:
         try:
             from internal.judges.portfolios import open_positions_for_prediction

@@ -154,7 +154,7 @@ async def api_ops_ledger_health():
     from pathlib import Path
 
     from internal.council_ledger.paths import council_db_path
-    from internal.council_ledger.store import CouncilLedgerReader, migrate
+    from internal.council_ledger.store import CouncilLedgerReader
 
     db = council_db_path()
     if not Path(db).is_file():
@@ -163,34 +163,10 @@ async def api_ops_ledger_health():
             "reason": "missing_db",
             "path": db,
         }
-    migrate(db)
     reader = CouncilLedgerReader(db)
-    writer_conn = reader._conn()
-    try:
-        snap = {
-            "path": db,
-            "last_build": None,
-            "last_attempt": None,
-            "outbox_pending": 0,
-            "outbox_max_age_s": None,
-            "quick_check": writer_conn.execute("PRAGMA quick_check").fetchone()[0],
-        }
-        build = writer_conn.execute(
-            "SELECT build_id, pick_date_utc, as_of, started_at FROM builds ORDER BY started_at DESC LIMIT 1"
-        ).fetchone()
-        attempt = writer_conn.execute(
-            "SELECT attempt_id, outcome, finished_at, error FROM build_attempts ORDER BY started_at DESC LIMIT 1"
-        ).fetchone()
-        pending = writer_conn.execute(
-            "SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL"
-        ).fetchone()[0]
-        snap["last_build"] = dict(build) if build else None
-        snap["last_attempt"] = dict(attempt) if attempt else None
-        snap["outbox_pending"] = int(pending)
-        snap["ok"] = snap["quick_check"] == "ok"
-        return snap
-    finally:
-        writer_conn.close()
+    snap = {"path": db, **reader.ledger_health_snapshot()}
+    snap["ok"] = snap.get("quick_check") == "ok"
+    return snap
 
 
 @health_router.get("/api/ops/desearch-spend")

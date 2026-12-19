@@ -150,6 +150,47 @@ class CouncilLedgerReader:
             row = _latest_decision(conn, pick_date_utc)
             return _row_to_decision(row) if row else None
 
+    def ledger_health_snapshot(self) -> dict[str, Any]:
+        with contextlib.closing(self._conn()) as conn:
+            build = conn.execute(
+                """
+                SELECT build_id, pick_date_utc, as_of, started_at
+                FROM builds ORDER BY started_at DESC LIMIT 1
+                """
+            ).fetchone()
+            attempt = conn.execute(
+                """
+                SELECT attempt_id, outcome, finished_at, error
+                FROM build_attempts ORDER BY started_at DESC LIMIT 1
+                """
+            ).fetchone()
+            pending = conn.execute(
+                "SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL"
+            ).fetchone()[0]
+            oldest = conn.execute(
+                """
+                SELECT created_at FROM outbox_events
+                WHERE done_at IS NULL ORDER BY created_at LIMIT 1
+                """
+            ).fetchone()
+            quick = conn.execute("PRAGMA quick_check").fetchone()[0]
+        now = datetime.now(timezone.utc)
+        max_age_s = None
+        if oldest and oldest[0]:
+            try:
+                ts = oldest[0].replace("Z", "+00:00")
+                created = datetime.fromisoformat(ts)
+                max_age_s = (now - created.astimezone(timezone.utc)).total_seconds()
+            except (TypeError, ValueError):
+                max_age_s = None
+        return {
+            "last_build": dict(build) if build else None,
+            "last_attempt": dict(attempt) if attempt else None,
+            "outbox_pending": int(pending),
+            "outbox_max_age_s": max_age_s,
+            "quick_check": quick,
+        }
+
     def iter_canonical_days(
         self,
         start: str,

@@ -95,3 +95,29 @@ def test_empty_snapshot_data_hold_zero_rows(ledger_db):
         "SELECT kind FROM daily_decisions WHERE pick_date_utc='2027-01-01'"
     ).fetchone()[0] == "data_hold"
     w.close()
+
+
+def test_scored_row_signals_from_active_signals(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    res = w.commit_daily_build(
+        attempt_id="sig1",
+        pick_date_utc="2027-01-04",
+        as_of="2027-01-04T00:15:00Z",
+        kind="published_long",
+        netuid=1,
+        prediction_id="pred-sig1",
+        scored_rows=[
+            {
+                "netuid": 1,
+                "total_score": 1.0,
+                "is_tradable": True,
+                "signals": [{"signal": "hype", "impact": 1.5}, {"signal": "flow", "impact": -0.2}],
+            }
+        ],
+    )
+    assert res.ok
+    n = sqlite3.connect(ledger_db).execute(
+        "SELECT COUNT(*) FROM scored_row_signals WHERE build_id IS NOT NULL"
+    ).fetchone()[0]
+    assert n == 2
+    w.close()
