@@ -12,7 +12,11 @@ from internal.council_ledger.outbox import drain_outbox_events
 from internal.council_ledger.paths import council_db_path
 from internal.council_ledger.scorer import score_universe_pure, select_daily_decision_pure
 from internal.council_ledger.snapshot import resolve_scoring_snapshot
-from internal.council_ledger.store import CouncilLedgerWriter
+from internal.council_ledger.store import (
+    CouncilLedgerWriter,
+    build_provenance_from_snapshot,
+    decision_audit_from_pure,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -227,6 +231,11 @@ def _run_daily_ledger_tick_with_writer(
             snapshot_degraded=snapshot.snapshot_degraded,
             outbox_decision_row=row,
             is_cancelled=is_cancelled,
+            build_provenance=build_provenance_from_snapshot(snapshot),
+            decision_audit=decision_audit_from_pure(
+                {"confidence": 0.0, "blockers": ["no_tradable"]},
+                snapshot.publish_gate,
+            ),
         )
         _drain_ledger_outbox(writer, pick_date)
         return _finalize_tick_payload(result, row=row)
@@ -308,6 +317,8 @@ def _run_daily_ledger_tick_with_writer(
         outbox_shadow_prediction=outbox_shadow,
         horizon_hours=snapshot.day_horizon_hours,
         is_cancelled=is_cancelled,
+        build_provenance=build_provenance_from_snapshot(snapshot),
+        decision_audit=decision_audit_from_pure(pure_decision, snapshot.publish_gate),
     )
     _drain_ledger_outbox(writer, pick_date)
     payload = _finalize_tick_payload(commit, row=row)

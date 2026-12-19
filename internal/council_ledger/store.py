@@ -128,6 +128,36 @@ def _latest_decision(conn: sqlite3.Connection, pick_date_utc: str) -> Optional[s
     ).fetchone()
 
 
+def _json_column(value: Any, *, default: Any) -> str:
+    if value is None:
+        value = default
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+def build_provenance_from_snapshot(snapshot: Any) -> dict[str, Any]:
+    return {
+        "code_sha": getattr(snapshot, "code_sha", None) or os.environ.get("DEPLOY_SHA") or "unknown",
+        "scorer_digest": getattr(snapshot, "scorer_digest", None) or "",
+        "weights_applied": dict(getattr(snapshot, "weights_applied", None) or {}),
+    }
+
+
+def decision_audit_from_pure(pure: Any, publish_gate: float) -> dict[str, Any]:
+    audit = pure.get("audit") if isinstance(pure, dict) and isinstance(pure.get("audit"), dict) else {}
+    conf = pure.get("confidence") if isinstance(pure, dict) else None
+    final = pure.get("final_confidence", conf) if isinstance(pure, dict) else conf
+    blockers = list(pure.get("blockers") or []) if isinstance(pure, dict) else []
+    return {
+        "confidence_raw": conf if conf is not None else 0.0,
+        "confidence_pre_audit": conf if conf is not None else 0.0,
+        "confidence_post_audit": final if final is not None else 0.0,
+        "confidence_components": audit.get("components") or audit or {},
+        "publish_gate": publish_gate,
+        "blockers": blockers,
+        "red_team": audit or {},
+    }
+
+
 def _next_seq(conn: sqlite3.Connection, pick_date_utc: str) -> int:
     row = conn.execute(
         "SELECT COALESCE(MAX(seq), 0) FROM daily_decisions WHERE pick_date_utc = ?",
@@ -667,6 +697,8 @@ class CouncilLedgerWriter:
         as_of: str,
         successor_scored_rows: Optional[Sequence[dict[str, Any]]] = None,
         feed_source_raw: Optional[str] = None,
+        successor_outbox_decision_row: Optional[dict[str, Any]] = None,
+        successor_outbox_prediction: Optional[dict[str, Any]] = None,
     ) -> CommitBuildResult:
         if successor_kind not in {"published_long", "model_hold"}:
             raise RetractionError("invalid_successor_kind")
@@ -809,6 +841,37 @@ class CouncilLedgerWriter:
                     payload={
                         "prediction_id": str(pred["prediction_id"]),
                         "pick_date_utc": pick_date_utc,
+                    },
+                )
+                if successor_kind == "published_long" and trimmed_prediction_id:
+                    pred_payload = dict(successor_outbox_prediction or {})
+                    pred_payload.setdefault("id", trimmed_prediction_id)
+                    pred_payload.setdefault("netuid", successor_netuid)
+                    pred_payload.setdefault("horizon_type", "day")
+                    pred_payload.setdefault("pick_date", pick_date_utc)
+                    self._insert_outbox_event(
+                        pick_date_utc=pick_date_utc,
+                        kind="mirror_prediction_primary",
+                        payload={
+                            "pick_date_utc": pick_date_utc,
+                            "decision_seq": seq,
+                            "prediction_id": trimmed_prediction_id,
+                            "prediction": pred_payload,
+                            "open_positions": True,
+                        },
+                    )
+                dec_row = successor_outbox_decision_row or {
+                    "date": pick_date_utc,
+                    "action": "LONG" if successor_kind == "published_long" else "HOLD",
+                    "netuid": successor_netuid,
+                }
+                self._insert_outbox_event(
+                    pick_date_utc=pick_date_utc,
+                    kind="mirror_decision",
+                    payload={
+                        "pick_date_utc": pick_date_utc,
+                        "decision_seq": seq,
+                        "daily_pick_row": dec_row,
                     },
                 )
                 self._conn.commit()
@@ -995,6 +1058,8 @@ class CouncilLedgerWriter:
         outbox_shadow_prediction: Optional[dict[str, Any]] = None,
         horizon_hours: int = 24,
         is_cancelled: Optional[Callable[[], bool]] = None,
+        build_provenance: Optional[dict[str, Any]] = None,
+        decision_audit: Optional[dict[str, Any]] = None,
     ) -> CommitBuildResult:
         """One BEGIN IMMEDIATE for build, scored rows, decision, prediction, and outbox."""
         with self._lock:
@@ -1053,13 +1118,41 @@ class CouncilLedgerWriter:
                         self.finalize_attempt(attempt_id, outcome="error", error=err)
                         return CommitBuildResult(ok=False, outcome="error", error=err)
 
+                prov = build_provenance or {}
+                code_sha = str(prov.get("code_sha") or os.environ.get("DEPLOY_SHA") or "unknown")
+                scorer_digest = str(prov.get("scorer_digest") or "")
+                weights_json = _json_column(prov.get("weights_applied"), default={})
+                da = decision_audit or {}
+                (
+                    conf_raw,
+                    conf_pre,
+                    conf_post,
+                    conf_components_json,
+                    publish_gate_val,
+                    blockers_json,
+                    red_team_json,
+                ) = (
+                    da.get("confidence_raw") if da.get("confidence_raw") is not None else 0.0,
+                    da.get("confidence_pre_audit")
+                    if da.get("confidence_pre_audit") is not None
+                    else 0.0,
+                    da.get("confidence_post_audit")
+                    if da.get("confidence_post_audit") is not None
+                    else 0.0,
+                    _json_column(da.get("confidence_components"), default={}),
+                    float(da.get("publish_gate") if da.get("publish_gate") is not None else 0.5),
+                    _json_column(da.get("blockers"), default=[]),
+                    _json_column(da.get("red_team"), default={}),
+                )
+
                 build_id = str(uuid.uuid4())
                 self._sql(
                     """
                     INSERT INTO builds(
                       build_id, attempt_id, pick_date_utc, as_of, started_at,
-                      feed_source_raw, horizon_hours
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                      feed_source_raw, horizon_hours, code_sha, scorer_digest,
+                      weights_applied_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         build_id,
@@ -1069,6 +1162,9 @@ class CouncilLedgerWriter:
                         _utc_now_iso(),
                         feed_source_raw,
                         int(horizon_hours),
+                        code_sha,
+                        scorer_digest,
+                        weights_json,
                     ),
                 )
                 self._insert_scored_rows(build_id, scored_rows)
@@ -1079,10 +1175,26 @@ class CouncilLedgerWriter:
                 self._sql(
                     """
                     INSERT INTO daily_decisions(
-                      pick_date_utc, seq, decision_id, kind, build_id, netuid, row_kind
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'published')
+                      pick_date_utc, seq, decision_id, kind, build_id, netuid, row_kind,
+                      confidence_raw, confidence_pre_audit, confidence_post_audit,
+                      confidence_components_json, publish_gate, blockers_json, red_team_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'published', ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (pick_date_utc, seq, decision_id, kind, build_id, netuid),
+                    (
+                        pick_date_utc,
+                        seq,
+                        decision_id,
+                        kind,
+                        build_id,
+                        netuid,
+                        conf_raw,
+                        conf_pre,
+                        conf_post,
+                        conf_components_json,
+                        publish_gate_val,
+                        blockers_json,
+                        red_team_json,
+                    ),
                 )
 
                 if kind == "published_long":
