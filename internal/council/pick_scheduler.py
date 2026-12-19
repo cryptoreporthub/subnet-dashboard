@@ -265,6 +265,13 @@ def _shadow_ledger_parity(
     legacy_pick: Optional[Dict[str, Any]],
 ) -> None:
     """Compare pure ledger path to the served pick; never changes the served pick."""
+    try:
+        from internal.council_ledger.paths import council_ledger_enabled
+
+        if council_ledger_enabled():
+            return
+    except Exception:
+        pass
     if not isinstance(legacy_pick, dict):
         return
     try:
@@ -336,6 +343,16 @@ class DailyPickScheduler:
                 _daily is self and self.liveness.snapshot().get("lifecycle") == "started"
             )
         self.liveness.start()
+        try:
+            from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+            from internal.council_ledger.outbox import drain_outbox_events
+            from internal.council_ledger.store import CouncilLedgerWriter
+
+            if council_ledger_enabled():
+                with CouncilLedgerWriter(council_db_path()) as writer:
+                    drain_outbox_events(writer)
+        except Exception as exc:
+            logger.debug("ledger outbox drain on start skipped: %s", exc)
         if immediate:
             threading.Thread(target=self._tick, daemon=True, name="daily-pick-tick").start()
         else:
@@ -448,19 +465,54 @@ class DailyPickScheduler:
                 with stage_trace.stage("tmc_prewarm"):
                     with _rss_bookend("daily_pick_scheduler:tmc_prewarm"):
                         _prewarm_tmc_before_daily_snapshot()
+                with self._work_lock:
+                    cancelled = self._work_generation != tick_gen
+                if cancelled:
+                    return {"payload": None, "meta": {}}
                 work_meta: Dict[str, Any] = {}
                 _reconcile_judge_positions_for_tick(work_meta)
                 with _rss_bookend("daily_pick_scheduler:load_subnets"):
                     subnets, feed_source = _load_subnets_with_source()
                 with _rss_bookend("daily_pick_scheduler:market_context"):
                     ctx = _market_context(subnets)
-                pick_payload = get_or_create_today_pick(
-                    subnets,
-                    ctx,
-                    False,
-                    is_cancelled=lambda: self._work_generation != tick_gen,
-                    feed_source=feed_source,
-                )
+                ledger_on = False
+                try:
+                    from internal.council_ledger.paths import council_ledger_enabled
+
+                    ledger_on = council_ledger_enabled()
+                except Exception:
+                    ledger_on = False
+                if ledger_on:
+                    try:
+                        from internal.owner_guard import owner_guard_reason
+
+                        if owner_guard_reason() is not None:
+                            return {
+                                "payload": None,
+                                "meta": {
+                                    **work_meta,
+                                    "ledger_refused": "write_owner_lock_not_held",
+                                },
+                            }
+                    except Exception:
+                        pass
+                if ledger_on:
+                    from internal.council_ledger.tick import run_daily_ledger_tick
+
+                    pick_payload = run_daily_ledger_tick(
+                        list(subnets or []),
+                        ctx,
+                        feed_source=feed_source,
+                        is_cancelled=lambda: self._work_generation != tick_gen,
+                    )
+                else:
+                    pick_payload = get_or_create_today_pick(
+                        subnets,
+                        ctx,
+                        False,
+                        is_cancelled=lambda: self._work_generation != tick_gen,
+                        feed_source=feed_source,
+                    )
                 ab_benchmark = None
                 if isinstance(pick_payload, dict):
                     with _rss_bookend("daily_pick_scheduler:ab_benchmark"):

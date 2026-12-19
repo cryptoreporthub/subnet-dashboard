@@ -440,3 +440,36 @@ def test_build_last5_includes_shadow_records_with_real_attribution():
     assert out["council_last5"] == [None, None, None, None, True]
     # pulse abstained both (0.4/0.3 < 0.55): bad abstain on hit, good on miss
     assert out["judge_last5"]["pulse"] == [None, None, None, False, True]
+
+
+def test_judge_last5_excludes_retracted_shadow():
+    from internal.learning.routes import _build_last5_from_resolved
+
+    payload = {
+        "resolved": [
+            {
+                "outcome": "hit",
+                "correct": True,
+                "judge_scores_at_creation": {
+                    "oracle": {"score": 0.9},
+                    "echo": {"score": 0.9},
+                    "pulse": {"score": 0.9},
+                },
+            },
+            {
+                "outcome": "miss",
+                "correct": False,
+                "shadow": True,
+                "shadow_reason": "retracted",
+                "judge_scores_at_creation": {
+                    "oracle": {"score": 0.9},
+                    "echo": {"score": 0.9},
+                    "pulse": {"score": 0.9},
+                },
+            },
+        ]
+    }
+    out = _build_last5_from_resolved(payload)
+    assert out["council_last5"] == [None, None, None, None, True]
+    for judge in ("oracle", "echo", "pulse"):
+        assert out["judge_last5"][judge] == [None, None, None, None, True]

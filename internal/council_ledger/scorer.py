@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
 from internal.council_ledger.types import ScoringSnapshot
@@ -176,6 +177,12 @@ def score_subnet_pure(
     snapshot: ScoringSnapshot, subnet: Mapping[str, Any]
 ) -> Dict[str, Any]:
     mc = dict(snapshot.market_context)
+    mc.setdefault("pump_overlay_alpha", snapshot.pump_overlay_alpha)
+    mc.setdefault("pump_ladder_state", snapshot.pump_ladder_state or {})
+    mc.setdefault("telegram_calibration_config", snapshot.telegram_calibration_config or {})
+    mc.setdefault("soul_map_dispositions_by_netuid", snapshot.soul_map_dispositions_by_netuid or {})
+    if mc.get("skip_pump_overlay") is not True:
+        mc["skip_pump_overlay"] = False
     return score_subnet_for_day(dict(subnet), mc)
 
 
@@ -183,6 +190,14 @@ def _scored_row_view(subnet: Mapping[str, Any], score: Mapping[str, Any]) -> Dic
     impact = score.get("signal_impact") if isinstance(score.get("signal_impact"), dict) else {}
     contrib = score.get("expert_contributions") if isinstance(score.get("expert_contributions"), dict) else {}
     netuid = int(subnet.get("netuid") or 0)
+    pump = score.get("pump_overlay") if isinstance(score.get("pump_overlay"), dict) else {}
+    risk = score.get("recovery_risk_adjustment") if isinstance(score.get("recovery_risk_adjustment"), dict) else {}
+    pump_delta = None
+    if pump.get("before") is not None and pump.get("after") is not None:
+        pump_delta = float(pump["after"]) - float(pump["before"])
+    recovery_adj = None
+    if risk.get("applied") and risk.get("score_before") is not None and risk.get("score_after") is not None:
+        recovery_adj = float(risk["score_after"]) - float(risk["score_before"])
     return {
         "netuid": netuid,
         "is_tradable": True,
@@ -190,14 +205,31 @@ def _scored_row_view(subnet: Mapping[str, Any], score: Mapping[str, Any]) -> Dic
         "net_direction": impact.get("net_direction"),
         "signal_impact": impact,
         "expert_contributions": contrib,
+        "active_signals": contrib.get("active_signals") if isinstance(contrib.get("active_signals"), list) else [],
         "confidence": score.get("confidence"),
         "weights_used": score.get("weights_used"),
+        "pump_overlay": pump,
+        "recovery_risk_adjustment": risk,
+        "value_boost": score.get("value_boost"),
+        "flow_boost": score.get("flow_boost"),
+        "size_tilt": score.get("size_tilt"),
+        "memory_adj": score.get("memory_adj"),
+        "pump_overlay_delta": pump_delta,
+        "recovery_adj": recovery_adj,
+        "volume_24h": subnet.get("volume") or subnet.get("volume_24h"),
+        "scenario_tags": score.get("scenario_tags"),
+        "telegram_evidence_calibration": score.get("telegram_evidence_calibration"),
     }
 
 
-def score_universe_pure(snapshot: ScoringSnapshot) -> List[Dict[str, Any]]:
+def score_universe_pure(
+    snapshot: ScoringSnapshot,
+    is_cancelled: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
     for sn in snapshot.subnets:
+        if callable(is_cancelled) and is_cancelled():
+            break
         day_score = score_subnet_pure(snapshot, sn)
         rows.append(_scored_row_view(sn, day_score))
     rows.sort(key=lambda r: float(r.get("total_score") or 0), reverse=True)
@@ -283,6 +315,7 @@ def select_daily_decision_pure(
     snapshot: ScoringSnapshot,
     *,
     publish_gate: Optional[float] = None,
+    scored_universe: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     gate = float(publish_gate if publish_gate is not None else snapshot.publish_gate)
     subnets = list(snapshot.subnets)
@@ -293,12 +326,39 @@ def select_daily_decision_pure(
             "confidence": 0.0,
             "action": "HOLD",
             "final_confidence": 0.0,
+            "blockers": ["not_tradable"],
         }
 
     scored: List[Dict[str, Any]] = []
-    for sn in subnets:
-        day_score = score_subnet_pure(snapshot, sn)
-        scored.append({"subnet": dict(sn), "score": day_score})
+    if scored_universe is not None:
+        by_netuid = {int(s.get("netuid") or 0): dict(s) for s in subnets}
+        for row in scored_universe:
+            nu = int(row.get("netuid") or 0)
+            sn = by_netuid.get(nu) or {"netuid": nu}
+            scored.append(
+                {
+                    "subnet": sn,
+                    "score": {
+                        "total_score": row.get("total_score"),
+                        "confidence": row.get("confidence"),
+                        "signal_impact": row.get("signal_impact"),
+                        "expert_contributions": row.get("expert_contributions"),
+                        "weights_used": row.get("weights_used"),
+                        "pump_overlay": row.get("pump_overlay"),
+                        "recovery_risk_adjustment": row.get("recovery_risk_adjustment"),
+                        "telegram_evidence_calibration": row.get("telegram_evidence_calibration"),
+                        "value_boost": row.get("value_boost"),
+                        "flow_boost": row.get("flow_boost"),
+                        "size_tilt": row.get("size_tilt"),
+                        "memory_adj": row.get("memory_adj"),
+                        "scenario_tags": row.get("scenario_tags"),
+                    },
+                }
+            )
+    else:
+        for sn in subnets:
+            day_score = score_subnet_pure(snapshot, sn)
+            scored.append({"subnet": dict(sn), "score": day_score})
     scored.sort(key=lambda x: float(x["score"]["total_score"]), reverse=True)
     top = scored[0]
     candidate = top["subnet"]
@@ -332,6 +392,15 @@ def select_daily_decision_pure(
         day_horizon_cap=snapshot.day_horizon_hours,
         impact_strength=snapshot.impact_strength,
     )
+    if isinstance(prediction, dict) and snapshot.as_of:
+        try:
+            stamp = datetime.fromisoformat(str(snapshot.as_of).replace("Z", "+00:00"))
+            stamp = stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None else stamp.astimezone(timezone.utc)
+            hours = int(prediction.get("horizon_hours") or snapshot.day_horizon_hours or 0)
+            prediction["created_at"] = stamp.isoformat().replace("+00:00", "Z")
+            prediction["resolve_at"] = (stamp + timedelta(hours=hours)).isoformat().replace("+00:00", "Z")
+        except (TypeError, ValueError):
+            pass
     result = {
         "subnet": {
             "netuid": candidate.get("netuid"),
@@ -342,6 +411,7 @@ def select_daily_decision_pure(
         "confidence": score_payload["confidence"],
         "expert_contributions": score_payload["expert_contributions"],
         "scenario_tags": score_payload.get("scenario_tags"),
+        "telegram_evidence_calibration": score_payload.get("telegram_evidence_calibration"),
         "audit": audit,
         "final_confidence": final_confidence,
         "action": "long",

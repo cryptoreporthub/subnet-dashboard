@@ -33,7 +33,8 @@ def enrich_scoring_market_context(
             from internal.message_intel.calibration import calibration_health
 
             ctx["telegram_calibration_health"] = calibration_health(
-                conviction_rows=ctx["telegram_conviction_rows"]
+                conviction_rows=ctx["telegram_conviction_rows"],
+                config_snapshot=ctx.get("telegram_calibration_config"),
             )
         except Exception:
             ctx["telegram_calibration_health"] = None

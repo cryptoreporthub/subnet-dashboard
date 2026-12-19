@@ -487,6 +487,7 @@ def should_proxy_path(path: str) -> bool:
         "/api/learning/stats",
         "/api/learning-metrics",
         "/api/ops/evidence",
+        "/api/ops/ledger-health",
         "/api/data-freshness",
         "/api/dev-radar",
     ):
