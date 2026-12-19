@@ -18,6 +18,41 @@ def test_kill_switch_off_restores_legacy(monkeypatch, tmp_path):
     assert not db.exists()
 
 
+def test_empty_subnet_refused_terminal_reloads_daily_json(tmp_path, monkeypatch):
+    import internal.owner_guard as og
+    from datetime import datetime, timezone
+
+    from internal.council_ledger.store import CouncilLedgerWriter
+    from internal.council_ledger.tick import run_daily_ledger_tick
+
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    og.reset_owner_guard_for_tests()
+    assert og.try_acquire_write_owner_lock()[0]
+
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    served = {"date": day, "action": "LONG", "pick": {"netuid": 7}}
+    picks = tmp_path / "daily_picks.json"
+    picks.write_text(json.dumps([served]))
+    monkeypatch.setattr("internal.council.daily_pick_engine.DAILY_PICKS_PATH", str(picks))
+
+    w = CouncilLedgerWriter(str(tmp_path / "council.db"))
+    w.commit_daily_build(
+        attempt_id="term1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        kind="published_long",
+        netuid=7,
+        prediction_id="pred-term1",
+        scored_rows=[{"netuid": 7, "total_score": 1.0, "is_tradable": True}],
+    )
+    w.close()
+
+    payload = run_daily_ledger_tick([], {}, as_of=f"{day}T01:00:00Z")
+    assert payload == served
+    og.reset_owner_guard_for_tests()
+
+
 def test_pick_score_cache_untouched_when_ledger_on(monkeypatch, tmp_path):
     from internal.council import daily_pick, pick_score_cache
 

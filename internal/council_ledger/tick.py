@@ -90,6 +90,22 @@ def _drain_ledger_outbox(writer: CouncilLedgerWriter, pick_date: str) -> None:
         logger.warning("ledger outbox drain failed: %s", exc)
 
 
+def _finalize_tick_payload(commit: Any, *, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    payload = row if commit.ok else None
+    if commit.outcome == "refused_terminal":
+        try:
+            from internal.council import daily_pick_engine as dpe
+
+            kind_loaded, records, _err = dpe._load_checked()
+            if kind_loaded not in dpe._UNREADABLE_KINDS:
+                existing = dpe._find_today(records)
+                if existing is not None:
+                    payload = existing
+        except Exception as exc:
+            logger.debug("ledger refused_terminal reload skipped: %s", exc)
+    return payload
+
+
 def _daily_pick_row(
     *,
     pick_date: str,
@@ -173,7 +189,7 @@ def run_daily_ledger_tick(
         )
         _drain_ledger_outbox(writer, pick_date)
         writer.close()
-        return row if result.ok else None
+        return _finalize_tick_payload(result, row=row)
 
     pure_rows = score_universe_pure(snapshot)
     pure_decision = select_daily_decision_pure(snapshot)
@@ -245,18 +261,7 @@ def run_daily_ledger_tick(
         horizon_hours=snapshot.day_horizon_hours,
         is_cancelled=is_cancelled,
     )
-    payload = row if commit.ok else None
-    if commit.outcome == "refused_terminal":
-        try:
-            from internal.council import daily_pick_engine as dpe
-
-            kind_loaded, records, err = dpe._load_checked()
-            if kind_loaded not in dpe._UNREADABLE_KINDS:
-                existing = dpe._find_today(records)
-                if existing is not None:
-                    payload = existing
-        except Exception as exc:
-            logger.debug("ledger refused_terminal reload skipped: %s", exc)
+    payload = _finalize_tick_payload(commit, row=row)
     _drain_ledger_outbox(writer, pick_date)
     writer.close()
     if not commit.ok and payload is None:
