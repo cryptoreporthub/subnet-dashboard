@@ -395,7 +395,11 @@ def _bucket(horizon_hours: Optional[int]) -> str:
     return "hourly" if horizon_hours < 24 else "daily"
 
 def _recompute_summary(judge_data: Dict[str, Any]) -> None:
-    closed = judge_data.get("closed_positions", [])
+    closed = [
+        p
+        for p in judge_data.get("closed_positions", [])
+        if p.get("outcome") != "retracted"
+    ]
     wins = [p for p in closed if p.get("pnl_pct", 0) > 0]
     losses = [p for p in closed if p.get("pnl_pct", 0) <= 0]
 

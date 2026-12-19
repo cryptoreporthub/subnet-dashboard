@@ -187,3 +187,52 @@ def test_scored_row_signals_from_active_signals(ledger_db):
     ).fetchone()[0]
     assert n == 2
     w.close()
+
+
+def test_netuid_in_scored_rows_skips_none():
+    from internal.council_ledger.store import _netuid_in_scored_rows
+
+    assert _netuid_in_scored_rows(1, [{"netuid": None}, {"netuid": 1}]) is True
+    assert _netuid_in_scored_rows(1, [{"netuid": None}]) is False
+    assert _netuid_in_scored_rows(2, [{"netuid": "x"}]) is False
+
+
+def test_retract_gate_recheck_resolves_horizon_before_begin(ledger_db, monkeypatch):
+    w = CouncilLedgerWriter(ledger_db)
+    scored = [{"netuid": 1, "is_tradable": True, "total_score": 1.0}]
+    first = w.commit_published_long(
+        attempt_id="hz1",
+        pick_date_utc="2027-01-08",
+        as_of="2027-01-08T00:15:00Z",
+        netuid=1,
+        prediction_id="pred-hz1",
+        scored_rows=scored,
+    )
+    assert first.ok
+    order: list[str] = []
+    real_begin = w._begin
+
+    def wrapped():
+        order.append("begin")
+        return real_begin()
+
+    monkeypatch.setattr(w, "_begin", wrapped)
+    monkeypatch.setattr(
+        "internal.learning.pick_horizon.day_horizon_hours",
+        lambda: order.append("horizon") or 24,
+    )
+    res = w.retract_gate_recheck(
+        pick_date_utc="2027-01-08",
+        successor_kind="model_hold",
+        successor_netuid=None,
+        successor_attempt_id="hz2",
+        successor_prediction_id=None,
+        as_of="2027-01-08T01:00:00Z",
+        successor_scored_rows=[],
+        horizon_hours=None,
+    )
+    assert res.ok
+    assert "horizon" in order
+    assert "begin" in order
+    assert order.index("horizon") < order.index("begin")
+    w.close()

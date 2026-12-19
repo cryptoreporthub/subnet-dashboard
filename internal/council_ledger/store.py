@@ -40,7 +40,20 @@ def _non_empty_prediction_id(prediction_id: Optional[str]) -> bool:
 
 
 def _netuid_in_scored_rows(netuid: int, scored_rows: Sequence[dict[str, Any]]) -> bool:
-    return any(int(r.get("netuid", -1)) == int(netuid) for r in scored_rows)
+    try:
+        want = int(netuid)
+    except (TypeError, ValueError):
+        return False
+    for row in scored_rows:
+        raw = row.get("netuid")
+        if raw is None:
+            continue
+        try:
+            if int(raw) == want:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 class LedgerWriteRefused(Exception):
@@ -743,6 +756,10 @@ class CouncilLedgerWriter:
             if successor_kind == "published_long" and successor_prediction_id is not None
             else successor_prediction_id
         )
+        if horizon_hours is None:
+            from internal.learning.pick_horizon import day_horizon_hours
+
+            horizon_hours = day_horizon_hours()
         with self._lock:
             guard = owner_guard_reason()
             if guard is not None:
@@ -806,10 +823,6 @@ class CouncilLedgerWriter:
                     (pick_date_utc, seq_ret, str(uuid.uuid4())),
                 )
 
-                if horizon_hours is None:
-                    from internal.learning.pick_horizon import day_horizon_hours
-
-                    horizon_hours = day_horizon_hours()
                 prov = successor_build_provenance or {}
                 code_sha = str(prov.get("code_sha") or os.environ.get("DEPLOY_SHA") or "unknown")
                 scorer_digest = str(prov.get("scorer_digest") or "")
@@ -1004,10 +1017,10 @@ class CouncilLedgerWriter:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def mark_outbox_done(self, event_id: str, reason: str) -> None:
+    def mark_outbox_done(self, event_id: str, reason: str) -> bool:
         with self._lock:
             if owner_guard_reason() is not None:
-                return
+                return False
             self._begin()
             try:
                 self._sql(
@@ -1019,15 +1032,16 @@ class CouncilLedgerWriter:
                     (_utc_now_iso(), f"done:{reason}", event_id),
                 )
                 self._conn.commit()
+                return True
             except Exception:
                 if self._conn.in_transaction:
                     self._conn.rollback()
                 raise
 
-    def mark_outbox_error(self, event_id: str, message: str) -> None:
+    def mark_outbox_error(self, event_id: str, message: str) -> bool:
         with self._lock:
             if owner_guard_reason() is not None:
-                return
+                return False
             self._begin()
             try:
                 self._sql(
@@ -1035,6 +1049,7 @@ class CouncilLedgerWriter:
                     (message, event_id),
                 )
                 self._conn.commit()
+                return True
             except Exception:
                 if self._conn.in_transaction:
                     self._conn.rollback()

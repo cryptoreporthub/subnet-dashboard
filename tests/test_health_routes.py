@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from unittest.mock import patch
@@ -118,3 +119,15 @@ def test_health_non_blocking_during_slow_ledger_health(monkeypatch):
     assert health.status_code == 200
     assert elapsed < 1.0
     assert result["resp"].status_code == 200
+
+
+def test_ledger_health_snapshot_sync_hides_sqlite_error(tmp_path):
+    db = tmp_path / "corrupt.db"
+    db.write_bytes(b"not a sqlite database")
+    body = health_routes._ledger_health_snapshot_sync(str(db))
+    assert body["ok"] is False
+    assert body["error"] == "ledger_unreadable"
+    assert "path" not in body
+    blob = json.dumps(body)
+    assert str(db) not in blob
+    assert "file is not a database" not in blob.lower()

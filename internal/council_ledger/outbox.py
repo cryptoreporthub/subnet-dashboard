@@ -116,6 +116,9 @@ def drain_outbox_events(
     current_tick = _drain_ticks_seen
     done_this_pass: set[str] = set()
     for row in pending_rows:
+        if owner_guard_reason() is not None:
+            summary["errors"].append({"error": "owner_guard_lost"})
+            break
         if row.get("done_at"):
             continue
         event_id = str(row["event_id"])
@@ -145,7 +148,10 @@ def drain_outbox_events(
             summary["errors"].append({"event_id": event_id, "error": str(exc)})
             continue
         if outcome.get("done"):
-            writer.mark_outbox_done(event_id, str(outcome.get("reason") or "ok"))
+            marked = writer.mark_outbox_done(event_id, str(outcome.get("reason") or "ok"))
+            if not marked:
+                summary["errors"].append({"event_id": event_id, "error": "owner_guard_lost"})
+                break
             done_this_pass.add(event_id)
             summary["drained"] += 1
         elif outcome.get("pending_reason"):
@@ -233,6 +239,54 @@ def _drain_prediction(
     return _persist_to_drain(result, pred_id=pred_id, opens_positions=not shadow and payload.get("open_positions"))
 
 
+def _maybe_open_positions_from_drain(
+    result: PersistResult,
+    *,
+    pred_id: str,
+    opens_positions: Any,
+) -> None:
+    if not (opens_positions and pred_id and pred_id not in _opened_positions):
+        return
+    try:
+        from internal.judges.portfolios import open_positions_for_prediction
+
+        ledger = result.ledger or {}
+        row = next(
+            (
+                r
+                for r in (ledger.get("predictions") or [])
+                if str(r.get("id")) == pred_id
+            ),
+            None,
+        )
+        if isinstance(row, dict):
+            judge_scores: Dict[str, Any] = {}
+            try:
+                from internal.judges.tracker import evaluate_prediction
+
+                netuid = row.get("netuid")
+                subnet = (
+                    {"netuid": netuid, "name": row.get("name")}
+                    if netuid is not None
+                    else None
+                )
+                judge_scores = (
+                    evaluate_prediction(
+                        row,
+                        signal_impact=row.get("signal_impact"),
+                        subnet=subnet,
+                        expert_weights=row.get("expert_weights"),
+                    )
+                    or {}
+                )
+            except Exception:
+                judge_scores = {}
+            open_positions_for_prediction(row, judge_scores)
+            _opened_positions.add(pred_id)
+    except Exception as exc:
+        logger.debug("outbox open_positions skipped: %s", exc)
+
+
 def _persist_to_drain(
     result: PersistResult,
     *,
@@ -254,51 +308,22 @@ def _persist_to_drain(
         ledger = result.ledger or {}
         preds = ledger.get("predictions") or []
         resolved = ledger.get("resolved") or []
-        if pred_id and (
-            any(str(p.get("id")) == pred_id for p in preds if isinstance(p, dict))
-            or any(str(p.get("id")) == pred_id for p in resolved if isinstance(p, dict))
-        ):
+        in_preds = bool(pred_id) and any(
+            str(p.get("id")) == pred_id for p in preds if isinstance(p, dict)
+        )
+        in_resolved = bool(pred_id) and any(
+            str(p.get("id")) == pred_id for p in resolved if isinstance(p, dict)
+        )
+        if in_preds or in_resolved:
+            if in_preds and not in_resolved:
+                _maybe_open_positions_from_drain(
+                    result, pred_id=pred_id, opens_positions=opens_positions
+                )
             return {"done": True, "reason": "legacy_dedupe_skip"}
         return {"pending_reason": "empty_committed_keys"}
-    if opens_positions and pred_id and pred_id not in _opened_positions:
-        try:
-            from internal.judges.portfolios import open_positions_for_prediction
-
-            ledger = result.ledger or {}
-            row = next(
-                (
-                    r
-                    for r in (ledger.get("predictions") or [])
-                    if str(r.get("id")) == pred_id
-                ),
-                None,
-            )
-            if isinstance(row, dict):
-                judge_scores: Dict[str, Any] = {}
-                try:
-                    from internal.judges.tracker import evaluate_prediction
-
-                    netuid = row.get("netuid")
-                    subnet = (
-                        {"netuid": netuid, "name": row.get("name")}
-                        if netuid is not None
-                        else None
-                    )
-                    judge_scores = (
-                        evaluate_prediction(
-                            row,
-                            signal_impact=row.get("signal_impact"),
-                            subnet=subnet,
-                            expert_weights=row.get("expert_weights"),
-                        )
-                        or {}
-                    )
-                except Exception:
-                    judge_scores = {}
-                open_positions_for_prediction(row, judge_scores)
-                _opened_positions.add(pred_id)
-        except Exception as exc:
-            logger.debug("outbox open_positions skipped: %s", exc)
+    _maybe_open_positions_from_drain(
+        result, pred_id=pred_id, opens_positions=opens_positions
+    )
     return {"done": True, "reason": "mirrored"}
 
 

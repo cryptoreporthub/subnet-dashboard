@@ -273,3 +273,90 @@ def test_retract_gate_recheck_refused_when_owner_guard_lost(ledger_db):
     count = sqlite3.connect(ledger_db).execute("SELECT COUNT(*) FROM build_attempts").fetchone()[0]
     assert count == 1
     w.close()
+
+
+def test_drain_outbox_mid_loop_owner_guard_loss_does_not_count_drained(
+    ledger_db, tmp_path, monkeypatch
+):
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    from internal.council_ledger.outbox import drain_outbox_events, reset_outbox_drain_state_for_tests
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+    picks = Path(paths["picks"])
+    w = CouncilLedgerWriter(ledger_db)
+    scored = [{"netuid": 1, "is_tradable": True, "total_score": 60.0}]
+    assert w.commit_daily_build(
+        attempt_id="mid1",
+        pick_date_utc=today,
+        as_of=f"{today}T00:15:00Z",
+        kind="published_long",
+        netuid=1,
+        prediction_id="pred-mid1",
+        scored_rows=scored,
+        outbox_decision_row={"date": today, "action": "LONG"},
+        outbox_prediction={"id": "pred-mid1", "netuid": 1, "horizon_type": "day"},
+    ).ok
+    pending_before = len(w.list_pending_outbox_events())
+    assert pending_before >= 1
+    calls = {"n": 0}
+
+    def flip():
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return None
+        return "lost"
+
+    monkeypatch.setattr("internal.owner_guard.owner_guard_reason", flip)
+    reset_outbox_drain_state_for_tests()
+    summary = drain_outbox_events(w, today_utc=today)
+    assert summary["drained"] == 0
+    assert {"error": "owner_guard_lost"} in summary["errors"]
+    assert len(w.list_pending_outbox_events()) == pending_before
+    assert json.loads(picks.read_text(encoding="utf-8")) == []
+    w.close()
+
+
+def test_drain_outbox_mark_done_refuse_does_not_count_drained(
+    ledger_db, tmp_path, monkeypatch
+):
+    from datetime import datetime, timezone
+
+    from internal.council_ledger.outbox import drain_outbox_events, reset_outbox_drain_state_for_tests
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    isolate_ledger_data_paths(tmp_path, monkeypatch)
+    w = CouncilLedgerWriter(ledger_db)
+    scored = [{"netuid": 1, "is_tradable": True, "total_score": 60.0}]
+    assert w.commit_daily_build(
+        attempt_id="mid2",
+        pick_date_utc=today,
+        as_of=f"{today}T00:15:00Z",
+        kind="published_long",
+        netuid=1,
+        prediction_id="pred-mid2",
+        scored_rows=scored,
+        outbox_decision_row={"date": today, "action": "LONG"},
+        outbox_prediction={"id": "pred-mid2", "netuid": 1, "horizon_type": "day"},
+    ).ok
+    pending_before = len(w.list_pending_outbox_events())
+    calls = {"n": 0}
+
+    def flip():
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return None
+        return "lost"
+
+    monkeypatch.setattr("internal.owner_guard.owner_guard_reason", flip)
+    monkeypatch.setattr("internal.council_ledger.store.owner_guard_reason", flip)
+    reset_outbox_drain_state_for_tests()
+    summary = drain_outbox_events(w, today_utc=today)
+    assert summary["drained"] == 0
+    assert any(e.get("error") == "owner_guard_lost" for e in summary["errors"])
+    assert len(w.list_pending_outbox_events()) == pending_before
+    w.close()

@@ -257,3 +257,141 @@ def test_outbox_legacy_dedupe_done_when_in_resolved_only(tmp_path):
     )
     out = ob._persist_to_drain(result, pred_id="rid-1", opens_positions=False)
     assert out["reason"] == "legacy_dedupe_skip"
+
+
+def test_retraction_does_not_poison_judge_win_pct(tmp_path, monkeypatch):
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    isolate_ledger_data_paths(tmp_path, monkeypatch)
+    win = {
+        "id": "pred-win",
+        "netuid": 1,
+        "name": "Win",
+        "direction": "up",
+        "predicted_pct": 2.0,
+        "horizon_hours": 24,
+        "reference_price": 10.0,
+    }
+    retract = {
+        "id": "pred-r1",
+        "netuid": 2,
+        "name": "Retract",
+        "direction": "up",
+        "predicted_pct": 1.0,
+        "horizon_hours": 24,
+        "reference_price": 10.0,
+    }
+    assert portfolios.open_position("oracle", win) is not None
+    assert portfolios.close_position("oracle", win, actual_pct=5.0, outcome="hit") is not None
+    before = portfolios.observe_portfolios()["data"]["oracle"]["summary"]
+    assert before["win_pct"] == 1.0
+    assert before["loss_count"] == 0
+    assert before["total_closed"] == 1
+    assert portfolios.open_position("oracle", retract) is not None
+    portfolios.close_open_positions_for_retracted("pred-r1", netuid=2)
+    after = portfolios.observe_portfolios()["data"]["oracle"]["summary"]
+    assert after["win_pct"] == 1.0
+    assert after["loss_count"] == 0
+    assert after["total_closed"] == 1
+    assert after["daily"]["total"] == 1
+    assert after["daily"]["win_pct"] == 1.0
+    closed = portfolios.observe_portfolios()["data"]["oracle"]["closed_positions"]
+    assert any(c.get("outcome") == "retracted" for c in closed)
+
+
+def test_write_scheduler_hold_preserves_rich_disk_pick_over_ledger_stub(
+    tmp_path, monkeypatch
+):
+    import internal.council.daily_pick_engine as dpe
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    day = "2026-12-19"
+    monkeypatch.setattr(dpe, "_today_str", lambda: day)
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "1")
+    og.reset_owner_guard_for_tests()
+    og.try_acquire_write_owner_lock()
+    try:
+        paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+        db = str(tmp_path / "council.db")
+        monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
+        rich = {
+            "date": day,
+            "action": "LONG",
+            "brief": {"move": "LONG", "why": "rich"},
+            "confidence": 0.81,
+            "reasons": ["alpha"],
+            "subnet": {"netuid": 82, "name": "SN82"},
+            "pick": {"netuid": 82, "action": "LONG"},
+        }
+        Path(paths["picks"]).write_text(json.dumps([rich]), encoding="utf-8")
+        w = CouncilLedgerWriter(db)
+        w.commit_published_long(
+            attempt_id="sh-rich",
+            pick_date_utc=day,
+            as_of=f"{day}T00:10:00Z",
+            netuid=82,
+            prediction_id="pred-sh-rich",
+            scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
+        )
+        w.close()
+        out = dpe.write_scheduler_hold("tick failed")
+        assert out["brief"] == rich["brief"]
+        assert out["confidence"] == 0.81
+        assert out["reasons"] == ["alpha"]
+        assert out["subnet"]["netuid"] == 82
+        assert set(out["pick"].keys()) >= {"netuid", "action"}
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
+def test_snapshot_deepcopies_pump_ladder_and_signal_weights():
+    ladder = {"subnets": {"1": {"phase": "STIRRING"}}}
+    weights = {"day": {"hype": 0.4}}
+    snap = resolve_scoring_snapshot(
+        [],
+        feed_meta={
+            "pump_ladder_state": ladder,
+            "signal_weights": weights,
+            "market_context": {
+                "weights": {"quant": 0.25, "hype": 0.25, "dark_horse": 0.25, "technical": 0.25},
+                "skip_pump_overlay": True,
+                "telegram_conviction_rows": [],
+            },
+        },
+        as_of="2026-12-19T00:00:00Z",
+    )
+    ladder["subnets"]["1"]["phase"] = "DORMANT"
+    weights["day"]["hype"] = 0.0
+    assert snap.pump_ladder_state["subnets"]["1"]["phase"] == "STIRRING"
+    assert snap.market_context["pump_ladder_state"]["subnets"]["1"]["phase"] == "STIRRING"
+    assert snap.signal_weights["day"]["hype"] == 0.4
+    assert snap.market_context["signal_weights"]["day"]["hype"] == 0.4
+
+
+def test_legacy_dedupe_skip_opens_positions_when_pred_unresolved(monkeypatch):
+    from internal.council_ledger import outbox as ob
+    from internal.learning.predictions_store import PersistOutcome, PersistResult
+
+    reset_outbox_drain_state_for_tests()
+    opened: list = []
+
+    def fake_open(row, scores):
+        opened.append(row.get("id"))
+
+    monkeypatch.setattr(
+        "internal.judges.portfolios.open_positions_for_prediction", fake_open
+    )
+    result = PersistResult(
+        outcome=PersistOutcome.APPLIED,
+        reason=None,
+        conflicts=(),
+        committed_keys=(),
+        ledger={
+            "predictions": [{"id": "pred-retry", "netuid": 3, "name": "R"}],
+            "resolved": [],
+        },
+    )
+    out = ob._persist_to_drain(result, pred_id="pred-retry", opens_positions=True)
+    assert out["reason"] == "legacy_dedupe_skip"
+    assert opened == ["pred-retry"]

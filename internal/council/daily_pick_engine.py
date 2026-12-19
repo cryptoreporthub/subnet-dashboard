@@ -385,14 +385,14 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
                     "persisted": False,
                 }
             if not held.recorded and held.decision is not None:
-                terminal_row = _terminal_pick_from_ledger(pick_date)
-                if terminal_row is not None:
-                    return terminal_row
                 kind_loaded, records, error = _load_checked()
                 if kind_loaded not in _UNREADABLE_KINDS:
                     served = _find_today(records)
                     if served is not None and not served.get("scheduler_hold"):
                         return served
+                terminal_row = _terminal_pick_from_ledger(pick_date)
+                if terminal_row is not None:
+                    return terminal_row
     except LedgerWriteRefused as exc:
         logger.debug("ledger record_scheduler_hold refused: %s", exc)
         if ledger_on:
