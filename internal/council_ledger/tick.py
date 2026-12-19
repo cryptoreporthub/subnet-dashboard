@@ -18,6 +18,7 @@ from internal.council_ledger.store import (
     decision_audit_from_pure,
 )
 from internal.owner_guard import owner_guard_reason
+from internal.subnets.impact import impact_profile
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +28,7 @@ def _today_utc() -> str:
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
 def _coerce_signal_impact(raw: Any) -> float:
@@ -191,6 +192,24 @@ def _enrich_outbox_prediction(
         "council_weights": weights,
         "impact_strength": getattr(snapshot, "impact_strength", None),
     }
+    if isinstance(full_subnet, dict) and full_subnet:
+        try:
+            impact = impact_profile(
+                full_subnet, strength=getattr(snapshot, "impact_strength", None)
+            )
+        except Exception:
+            impact = {}
+        if impact:
+            out["market_impact"] = impact
+            out["impact_tier"] = impact.get("tier")
+            strength = impact.get("strength")
+            if strength is None:
+                strength = getattr(snapshot, "impact_strength", None)
+            if strength is not None:
+                strength = float(strength)
+                out["impact_strength"] = strength
+                out["impact_strength_at_creation"] = strength
+            out["learning_state_at_creation"]["impact_tier"] = out.get("impact_tier")
     if shadow:
         out["shadow"] = True
         out["counterfactual"] = True

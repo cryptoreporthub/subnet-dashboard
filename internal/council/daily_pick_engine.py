@@ -146,11 +146,19 @@ def _save(
             return False
         incoming_stamp = _row_stamp(incoming_today)
         disk_stamp = _row_stamp(disk_today)
+        disk_hold = isinstance(disk_today, dict) and bool(disk_today.get("scheduler_hold"))
+        incoming_hold = isinstance(incoming_today, dict) and bool(
+            incoming_today.get("scheduler_hold")
+        )
+        ledger_replaces_hold = (
+            source == "ledger_outbox" and disk_hold and not incoming_hold
+        )
         if (
             incoming_today is not None
             and incoming_stamp is not None
             and disk_stamp is not None
             and incoming_stamp < disk_stamp
+            and not ledger_replaces_hold
         ):
             logger.info(
                 "daily pick publish skipped: incoming %s is older than on-disk %s",
@@ -447,6 +455,17 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
                     "pick": None,
                     "candidate": None,
                     "persisted": False,
+                }
+            if held.recorded:
+                return {
+                    "status": "ok",
+                    "date": pick_date,
+                    "action": "HOLD",
+                    "reason": held.reason or reason,
+                    "pick": None,
+                    "candidate": None,
+                    "scheduler_hold": True,
+                    "persisted": True,
                 }
     except LedgerWriteRefused as exc:
         logger.debug("ledger record_scheduler_hold refused: %s", exc)

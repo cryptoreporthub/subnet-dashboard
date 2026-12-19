@@ -566,3 +566,32 @@ def test_finalize_tick_payload_finds_row_date_not_utc_today(tmp_path, monkeypatc
     assert payload["action"] == "LONG"
     assert payload["pick"]["netuid"] == 1
 
+
+def test_write_scheduler_hold_recorded_skips_disk(tmp_path, monkeypatch):
+    """P1 hold fallthrough: recorded=True must not write daily_picks.json HOLD."""
+    import internal.council.daily_pick_engine as dpe
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    day = "2026-12-19"
+    monkeypatch.setattr(dpe, "_today_str", lambda: day)
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "1")
+    og.reset_owner_guard_for_tests()
+    og.try_acquire_write_owner_lock()
+    try:
+        paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+        db = str(tmp_path / "council.db")
+        monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
+        before = Path(paths["picks"]).read_text(encoding="utf-8")
+        out = dpe.write_scheduler_hold("tick failed")
+        assert out["action"] == "HOLD"
+        assert out.get("persisted") is True
+        assert Path(paths["picks"]).read_text(encoding="utf-8") == before
+        kinds = sqlite3.connect(db).execute(
+            "SELECT kind FROM daily_decisions WHERE pick_date_utc = ?",
+            (day,),
+        ).fetchall()
+        assert [("scheduler_hold",)] == kinds
+    finally:
+        og.reset_owner_guard_for_tests()
+

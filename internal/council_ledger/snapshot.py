@@ -7,6 +7,7 @@ import hashlib
 import json
 from typing import Any, Dict, List, Mapping, Optional
 
+from internal.council import weights as council_weights
 from internal.council_ledger.types import ScoringSnapshot
 from internal.subnets.tradable import tradable_subnets
 
@@ -122,11 +123,18 @@ def resolve_scoring_snapshot(
         except Exception:
             market_context["_price_cache_override"] = {}
 
-    signal_weights = copy.deepcopy(
-        meta.get("signal_weights") or market_context.get("signal_weights") or {}
-    )
-    if not isinstance(signal_weights, dict):
-        signal_weights = {}
+    raw_weights = meta.get("signal_weights")
+    if raw_weights is None:
+        raw_weights = market_context.get("signal_weights")
+    if isinstance(raw_weights, dict) and raw_weights:
+        signal_weights = copy.deepcopy(raw_weights)
+    else:
+        try:
+            signal_weights = copy.deepcopy(
+                council_weights.load_signal_weights(council_weights.SOUL_MAP_PATH)
+            )
+        except Exception:
+            signal_weights = {}
     market_context["signal_weights"] = signal_weights
 
     from internal.council.state_vector import selection_weights

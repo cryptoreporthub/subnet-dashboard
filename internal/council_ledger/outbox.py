@@ -50,6 +50,34 @@ def _parse_payload(raw: str) -> Dict[str, Any]:
         return {}
 
 
+def _prediction_id_from_payload(payload: Dict[str, Any]) -> str:
+    pred = payload.get("prediction")
+    if isinstance(pred, dict) and pred.get("id") is not None:
+        return str(pred.get("id"))
+    return str(payload.get("prediction_id") or "")
+
+
+def _primary_for_prediction_still_pending(
+    pending_rows: Sequence[Dict[str, Any]],
+    *,
+    pred_id: str,
+    done_event_ids: Optional[set[str]] = None,
+) -> bool:
+    if not pred_id:
+        return False
+    done_event_ids = done_event_ids or set()
+    for row in pending_rows:
+        event_id = str(row.get("event_id") or "")
+        if event_id in done_event_ids or row.get("done_at"):
+            continue
+        if str(row.get("kind") or "") != "mirror_prediction_primary":
+            continue
+        payload = _parse_payload(str(row.get("payload_json") or "{}"))
+        if _prediction_id_from_payload(payload) == pred_id:
+            return True
+    return False
+
+
 def _primary_prediction_still_pending(
     pending_rows: Sequence[Dict[str, Any]],
     *,
@@ -74,16 +102,34 @@ def _primary_prediction_still_pending(
     return False
 
 
-def _prediction_sort_key(row: Dict[str, Any]) -> tuple:
+def _present_prediction_ids(predictions_path: Optional[str]) -> set[str]:
+    from internal.learning.predictions_store import load_predictions
+
+    try:
+        data = load_predictions(path=predictions_path)
+    except Exception:
+        return set()
+    ids: set[str] = set()
+    for bucket in ("predictions", "resolved"):
+        for row in data.get(bucket) or []:
+            if isinstance(row, dict) and row.get("id") is not None:
+                ids.add(str(row.get("id")))
+    return ids
+
+
+def _prediction_sort_key(row: Dict[str, Any], present_ids: Optional[set[str]] = None) -> tuple:
     kind = str(row.get("kind") or "")
+    present_ids = present_ids or set()
     if kind == _RETRACTION_KIND:
-        order = 0
+        payload = _parse_payload(str(row.get("payload_json") or "{}"))
+        pred_id = str(payload.get("prediction_id") or "")
+        order = 0 if pred_id and pred_id in present_ids else 2
     elif kind in _PREDICTION_KINDS:
         order = 1
     elif kind == _DECISION_KIND:
-        order = 2
-    else:
         order = 3
+    else:
+        order = 4
     return (order, str(row.get("created_at") or ""), str(row.get("event_id") or ""))
 
 
@@ -112,7 +158,8 @@ def drain_outbox_events(
         summary["errors"].append({"error": "owner_guard_lost"})
         return summary
     pending_rows = writer.list_pending_outbox_events()
-    pending_rows.sort(key=_prediction_sort_key)
+    present_ids = _present_prediction_ids(predictions_path)
+    pending_rows.sort(key=lambda row: _prediction_sort_key(row, present_ids))
     current_tick = _drain_ticks_seen
     done_this_pass: set[str] = set()
     for row in pending_rows:
@@ -144,6 +191,8 @@ def drain_outbox_events(
                 pick_date=pick_date,
                 today_utc=today,
                 predictions_path=predictions_path,
+                pending_rows=pending_rows,
+                done_event_ids=done_this_pass,
             )
         except Exception as exc:
             if not writer.mark_outbox_error(event_id, str(exc)):
@@ -197,6 +246,8 @@ def _drain_one(
     pick_date: str,
     today_utc: str,
     predictions_path: Optional[str],
+    pending_rows: Optional[Sequence[Dict[str, Any]]] = None,
+    done_event_ids: Optional[set[str]] = None,
 ) -> Dict[str, Any]:
     if kind in _PREDICTION_KINDS:
         return _drain_prediction(
@@ -214,7 +265,17 @@ def _drain_one(
             today_utc=today_utc,
         )
     if kind == _RETRACTION_KIND:
-        return _drain_retraction(payload, predictions_path=predictions_path)
+        pred_id = str(payload.get("prediction_id") or "")
+        waiting = _primary_for_prediction_still_pending(
+            pending_rows or (),
+            pred_id=pred_id,
+            done_event_ids=done_event_ids,
+        )
+        return _drain_retraction(
+            payload,
+            predictions_path=predictions_path,
+            primary_still_pending=waiting,
+        )
     return {"done": True, "reason": "unknown_kind_skipped"}
 
 
@@ -383,6 +444,7 @@ def _drain_retraction(
     payload: Dict[str, Any],
     *,
     predictions_path: Optional[str],
+    primary_still_pending: bool = False,
 ) -> Dict[str, Any]:
     pred_id = str(payload.get("prediction_id") or "")
     if not pred_id:
@@ -413,6 +475,25 @@ def _drain_retraction(
         trigger="retraction_stamp",
     )
     if result.outcome is PersistOutcome.APPLIED:
+        if not result.committed_keys:
+            ledger = result.ledger or {}
+            already = False
+            for bucket in ("predictions", "resolved"):
+                for row in ledger.get(bucket) or []:
+                    if not isinstance(row, dict):
+                        continue
+                    if str(row.get("id")) != pred_id:
+                        continue
+                    if row.get("shadow_reason") == "retracted":
+                        already = True
+                        break
+                if already:
+                    break
+            if already:
+                return {"done": True, "reason": "retraction_stamped"}
+            if primary_still_pending:
+                return {"pending_reason": "prediction_not_on_disk"}
+            return {"done": True, "reason": "retraction_stamped"}
         try:
             from internal.judges.portfolios import close_open_positions_for_retracted
 

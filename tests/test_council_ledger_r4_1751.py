@@ -45,6 +45,10 @@ _CANONICAL = (
     "subnet_snapshot",
     "magnitude_source",
     "learning_state_at_creation",
+    "market_impact",
+    "impact_tier",
+    "impact_strength",
+    "impact_strength_at_creation",
 )
 
 
@@ -429,3 +433,214 @@ def test_select_daily_decision_pure_uses_snapshot_as_of(monkeypatch):
     decision = select_daily_decision_pure(snap, scored_universe=scored)
     created = (decision.get("prediction") or {}).get("created_at") or ""
     assert created.startswith("2020-01-15T12:00:00")
+
+
+def test_large_cap_enriched_outbox_nudge_lowers_impact_strength(tmp_path, monkeypatch):
+    """P1 impact_tier: drained large-cap HIT must take the negative nudge branch."""
+    from internal.council.resolver import EffectResult, _impact_tier, _nudge_impact_strength
+    from internal.council.weights import load_impact_strength
+    from internal.council_ledger.tick import run_daily_ledger_tick
+    from internal.learning.predictions_store import load_predictions
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"adversarial_state": {"impact_strength": 1.0}}), encoding="utf-8")
+    monkeypatch.setattr("internal.council.weights.SOUL_MAP_PATH", str(soul))
+    monkeypatch.delenv("IMPACT_STRENGTH", raising=False)
+    monkeypatch.setenv("LEARNING_FREEZE", "off")
+    paths, _db = _arm_ledger(tmp_path, monkeypatch)
+    day = _today()
+    _patch_long_tick(monkeypatch, day)
+    large = dict(_SN, market_cap=150_000_000)
+    try:
+        run_daily_ledger_tick(
+            [large],
+            {"tao_change_24h": 0.0},
+            feed_source="taomarketcap",
+            as_of=f"{day}T00:15:00Z",
+        )
+        rows = [r for r in (load_predictions().get("predictions") or []) if isinstance(r, dict)]
+        assert rows, "drain must mirror a pending prediction"
+        row = rows[0]
+        assert _impact_tier(row) == "large"
+        assert row.get("impact_tier") == "large"
+        assert (row.get("learning_state_at_creation") or {}).get("impact_tier") == "large"
+        assert float(row.get("impact_strength_at_creation")) == 1.0
+        result = _nudge_impact_strength(row, True)
+        assert result is EffectResult.APPLIED
+        assert load_impact_strength(str(soul)) == 0.98
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
+def test_disk_scheduler_hold_does_not_block_older_ledger_outbox_long(tmp_path, monkeypatch):
+    """P1 hold-stamp: on-disk scheduler_hold must not refuse an older published LONG."""
+    from internal.council_ledger.tick import run_daily_ledger_tick
+
+    paths, db = _arm_ledger(tmp_path, monkeypatch)
+    day = _today()
+    _patch_long_tick(monkeypatch, day)
+    Path(paths["picks"]).write_text(
+        json.dumps(
+            [
+                {
+                    "date": day,
+                    "action": "HOLD",
+                    "scheduler_hold": True,
+                    "pick": None,
+                    "build_started_at": f"{day}T00:15:10.456789Z",
+                    "timestamp_utc": f"{day}T00:15:10.456789Z",
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    try:
+        run_daily_ledger_tick(
+            [dict(_SN)],
+            {"tao_change_24h": 0.0},
+            feed_source="taomarketcap",
+            as_of=f"{day}T00:15:10Z",
+        )
+        disk = json.loads(Path(paths["picks"]).read_text(encoding="utf-8"))[0]
+        assert str(disk.get("action") or "").lower() == "long"
+        assert disk.get("scheduler_hold") is not True
+        assert disk.get("pick", {}).get("subnet", {}).get("netuid") == 19
+        pending = sqlite3.connect(db).execute(
+            "SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL"
+        ).fetchone()[0]
+        assert pending == 0
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
+def test_snapshot_loads_signal_weights_when_absent(tmp_path, monkeypatch):
+    """P1 empty signal_weights: missing freeze must load soul_map, not write {}."""
+    from internal.council_ledger.snapshot import resolve_scoring_snapshot
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(
+        json.dumps({"adversarial_state": {"signal_weights": {"day": {"rsi_crossover": 1.5}}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("internal.council.weights.SOUL_MAP_PATH", str(soul))
+    snap = resolve_scoring_snapshot(
+        [],
+        {
+            "market_context": {
+                "weights": {
+                    "quant": 0.25,
+                    "hype": 0.25,
+                    "dark_horse": 0.25,
+                    "technical": 0.25,
+                },
+                "skip_pump_overlay": True,
+                "telegram_conviction_rows": [],
+            }
+        },
+        as_of="2026-12-19T00:00:00Z",
+    )
+    assert snap.signal_weights["day"]["rsi_crossover"] == 1.5
+    assert snap.market_context["signal_weights"]["day"]["rsi_crossover"] == 1.5
+
+
+def test_retraction_stamp_after_primary_marks_shadow(tmp_path, monkeypatch):
+    """P1 retraction order: same-pass stamp must not leave a live shadow=False row."""
+    from internal.council_ledger.outbox import drain_outbox_events, reset_outbox_drain_state_for_tests
+    from internal.council_ledger.store import CouncilLedgerWriter
+    from internal.learning.predictions_store import load_predictions
+
+    paths, db = _arm_ledger(tmp_path, monkeypatch)
+    reset_outbox_drain_state_for_tests()
+    day = "2026-12-19"
+    pred = {
+        "id": "pred-same",
+        "netuid": 64,
+        "name": "SN64",
+        "horizon_type": "day",
+        "status": "pending",
+        "direction": "up",
+        "predicted_pct": 1.0,
+        "created_at": f"{day}T00:15:00Z",
+        "resolve_at": f"{day}T12:15:00Z",
+        "reference_price": 10.0,
+        "pick_date": day,
+    }
+    w = CouncilLedgerWriter(db)
+    try:
+        w.commit_daily_build(
+            attempt_id="ret-1",
+            pick_date_utc=day,
+            as_of=f"{day}T00:15:00Z",
+            kind="published_long",
+            netuid=64,
+            prediction_id="pred-same",
+            scored_rows=[{"netuid": 64, "is_tradable": True, "total_score": 1.0}],
+            outbox_prediction=pred,
+        )
+        w._insert_outbox_event(
+            pick_date_utc=day,
+            kind="mirror_retraction_stamp",
+            payload={"prediction_id": "pred-same", "pick_date_utc": day, "netuid": 64},
+        )
+        drain_outbox_events(w, today_utc=day, predictions_path=paths["predictions"])
+        rows = [
+            r
+            for r in (load_predictions().get("predictions") or [])
+            if isinstance(r, dict) and r.get("id") == "pred-same"
+        ]
+        assert rows, "primary must land on the JSON ledger"
+        assert rows[0].get("shadow") is True
+        assert rows[0].get("shadow_reason") == "retracted"
+        pending = sqlite3.connect(db).execute(
+            "SELECT kind FROM outbox_events WHERE done_at IS NULL"
+        ).fetchall()
+        assert pending == []
+    finally:
+        w.close()
+        og.reset_owner_guard_for_tests()
+
+
+def test_retraction_stamp_pending_when_prediction_missing(tmp_path, monkeypatch):
+    """Unmatched stamp stays pending; already-retracted stamp is a committed key."""
+    from internal.council_ledger.outbox import _drain_retraction
+
+    paths, _db = _arm_ledger(tmp_path, monkeypatch)
+    try:
+        waiting = _drain_retraction(
+            {"prediction_id": "pred-ghost", "netuid": 1},
+            predictions_path=paths["predictions"],
+            primary_still_pending=True,
+        )
+        assert waiting.get("pending_reason") == "prediction_not_on_disk"
+        assert waiting.get("done") is not True
+        missing = _drain_retraction(
+            {"prediction_id": "pred-ghost", "netuid": 1},
+            predictions_path=paths["predictions"],
+        )
+        assert missing.get("done") is True
+        assert missing.get("reason") == "retraction_stamped"
+        Path(paths["predictions"]).write_text(
+            json.dumps(
+                {
+                    "predictions": [
+                        {
+                            "id": "pred-ghost",
+                            "netuid": 1,
+                            "shadow": True,
+                            "shadow_reason": "retracted",
+                        }
+                    ],
+                    "resolved": [],
+                    "stats": {},
+                }
+            ),
+            encoding="utf-8",
+        )
+        again = _drain_retraction(
+            {"prediction_id": "pred-ghost", "netuid": 1},
+            predictions_path=paths["predictions"],
+        )
+        assert again.get("done") is True
+        assert again.get("reason") == "retraction_stamped"
+    finally:
+        og.reset_owner_guard_for_tests()
