@@ -396,6 +396,7 @@ def select_daily_decision_pure(
         "confidence": score_payload["confidence"],
         "expert_contributions": score_payload["expert_contributions"],
         "scenario_tags": score_payload.get("scenario_tags"),
+        "telegram_evidence_calibration": score_payload.get("telegram_evidence_calibration"),
         "audit": audit,
         "final_confidence": final_confidence,
         "action": "long",

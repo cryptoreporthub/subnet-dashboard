@@ -218,6 +218,8 @@ def test_scored_universe_path_matches_direct_on_tags_and_telegram(monkeypatch):
     assert direct.get("scenario_tags") == tags
     assert via_rows.get("scenario_tags") == tags
     assert via_rows.get("scenario_tags") == direct.get("scenario_tags")
+    assert direct.get("telegram_evidence_calibration") == tel
+    assert via_rows.get("telegram_evidence_calibration") == tel
 
 
 def test_prewarm_not_called_inside_selection(monkeypatch):
