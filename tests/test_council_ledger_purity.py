@@ -50,5 +50,5 @@ def test_purity_ast():
     offenders = _imports_forbidden(grading)
     assert not offenders, f"grading.py forbidden imports: {offenders}"
     scorer = root / "scorer.py"
-    if scorer.exists():
-        assert not _imports_forbidden(scorer)
+    assert scorer.is_file()
+    assert not _imports_forbidden(scorer)

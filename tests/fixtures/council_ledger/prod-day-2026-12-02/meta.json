@@ -1,0 +1,20 @@
+{
+  "as_of": "2026-12-02T00:15:00Z",
+  "feed_source_raw": "taomarketcap",
+  "publish_gate": 0.5,
+  "market_context": {
+    "tao_change_24h": 1.5,
+    "breadth": "strong"
+  },
+  "feed_meta": {
+    "feed_source_raw": "taomarketcap",
+    "snapshot_status": "ok",
+    "snapshot_degraded": false,
+    "snapshot_resolved_at": "2026-12-02T00:15:00Z",
+    "market_context": {
+      "tao_change_24h": 1.5,
+      "breadth": "strong"
+    },
+    "_universe_snapshot_read": true
+  }
+}

@@ -1,0 +1,58 @@
+[
+  {
+    "netuid": 3,
+    "name": "SN3",
+    "symbol": "SN3",
+    "emission": 2.0,
+    "apy": 40.0,
+    "volume": 600000,
+    "market_cap": 15000000,
+    "price": 10.3,
+    "price_change_24h": 5.0,
+    "price_change_7d": 15.0,
+    "price_change_30d": 30.0,
+    "status": "active"
+  },
+  {
+    "netuid": 6,
+    "name": "SN6",
+    "symbol": "SN6",
+    "emission": 2.0,
+    "apy": 40.0,
+    "volume": 600000,
+    "market_cap": 15000000,
+    "price": 10.6,
+    "price_change_24h": 2.0,
+    "price_change_7d": 15.0,
+    "price_change_30d": 30.0,
+    "status": "active"
+  },
+  {
+    "netuid": 9,
+    "name": "SN9",
+    "symbol": "SN9",
+    "emission": 2.0,
+    "apy": 40.0,
+    "volume": 600000,
+    "market_cap": 15000000,
+    "price": 10.9,
+    "price_change_24h": -1.0,
+    "price_change_7d": 15.0,
+    "price_change_30d": 30.0,
+    "status": "active"
+  },
+  {
+    "netuid": 12,
+    "name": "SN12",
+    "symbol": "SN12",
+    "emission": 2.0,
+    "apy": 40.0,
+    "volume": 600000,
+    "market_cap": 15000000,
+    "price": 11.2,
+    "price_change_24h": -4.0,
+    "price_change_7d": 15.0,
+    "price_change_30d": 30.0,
+    "status": "active"
+  }
+]
