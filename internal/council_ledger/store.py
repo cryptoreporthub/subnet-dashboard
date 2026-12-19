@@ -720,6 +720,9 @@ class CouncilLedgerWriter:
             else successor_prediction_id
         )
         with self._lock:
+            guard = owner_guard_reason()
+            if guard is not None:
+                return CommitBuildResult(ok=False, outcome="error", error=guard)
             self.record_attempt_started(
                 attempt_id=successor_attempt_id,
                 pick_date_utc=pick_date_utc,
@@ -1063,6 +1066,9 @@ class CouncilLedgerWriter:
     ) -> CommitBuildResult:
         """One BEGIN IMMEDIATE for build, scored rows, decision, prediction, and outbox."""
         with self._lock:
+            guard = owner_guard_reason()
+            if guard is not None:
+                return CommitBuildResult(ok=False, outcome="error", error=guard)
             if is_cancelled and is_cancelled():
                 self.record_attempt_started(
                     attempt_id=attempt_id,
@@ -1073,9 +1079,6 @@ class CouncilLedgerWriter:
                 )
                 self.finalize_attempt(attempt_id, outcome="cancelled")
                 return CommitBuildResult(ok=False, outcome="cancelled")
-            guard = owner_guard_reason()
-            if guard is not None:
-                return CommitBuildResult(ok=False, outcome="error", error=guard)
 
             self.record_attempt_started(
                 attempt_id=attempt_id,
