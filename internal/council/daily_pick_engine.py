@@ -326,6 +326,26 @@ def _after_refused_save() -> Dict[str, Any]:
 def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     """Persist an honest HOLD when the background tick cannot finish scoring."""
     reason = (reason or "daily pick scheduler failed").strip() or "daily pick scheduler failed"
+    try:
+        from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+        from internal.council_ledger.store import CouncilLedgerWriter
+
+        if council_ledger_enabled():
+            pick_date = _today_str()
+            writer = CouncilLedgerWriter(council_db_path())
+            held = writer.record_scheduler_hold(pick_date_utc=pick_date, reason=reason)
+            writer.close()
+            if not held.recorded and held.decision is not None:
+                return {
+                    "status": "ok",
+                    "date": pick_date,
+                    "action": "HOLD",
+                    "scheduler_hold": True,
+                    "served_terminal": True,
+                    "reason": reason,
+                }
+    except Exception as exc:
+        logger.debug("ledger record_scheduler_hold skipped: %s", exc)
     kind, records, error = _load_checked()
     if kind in _UNREADABLE_KINDS:
         return _unreadable_hold(kind, error)

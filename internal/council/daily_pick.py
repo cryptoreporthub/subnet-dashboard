@@ -66,12 +66,23 @@ def _parse_dpick_max_workers(raw: Optional[str] = None) -> int:
 DPICK_MAX_WORKERS = _parse_dpick_max_workers()
 
 
+def _ledger_disables_cache() -> bool:
+    try:
+        from internal.council_ledger.paths import council_ledger_enabled
+
+        return council_ledger_enabled()
+    except Exception:
+        return False
+
+
 def _log_score_latency(
     rows: List[Dict[str, Any]],
     run_id: str,
     score_wall_ms: Optional[float] = None,
 ) -> None:
     """Append per-subnet scoring latency rows + one summary log line. Best-effort."""
+    if _ledger_disables_cache():
+        return
     try:
         if rows:
             os.makedirs(os.path.dirname(LATENCY_PATH) or ".", exist_ok=True)
@@ -155,13 +166,14 @@ def select_daily_pick(
     run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
     cache_session = None
-    try:
-        from internal.council import pick_score_cache
+    if not _ledger_disables_cache():
+        try:
+            from internal.council import pick_score_cache
 
-        with stage("cache_begin"):
-            cache_session = pick_score_cache.begin_session(market_context)
-    except Exception as exc:
-        logger.warning("dpick: pick_score_cache unavailable (%s); scoring without cache", exc)
+            with stage("cache_begin"):
+                cache_session = pick_score_cache.begin_session(market_context)
+        except Exception as exc:
+            logger.warning("dpick: pick_score_cache unavailable (%s); scoring without cache", exc)
 
     def _score_one(sn: Dict[str, Any]) -> Dict[str, Any]:
         """Score one subnet and return {subnet, score, latency_row}.

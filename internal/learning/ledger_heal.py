@@ -99,6 +99,24 @@ def heal_daily_pick_ledger(
     predictions_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Backfill missing day ledger row for today's published LONG."""
+    try:
+        from datetime import datetime, timezone
+
+        from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+        from internal.council_ledger.store import CouncilLedgerReader, migrate
+
+        if council_ledger_enabled():
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            db = council_db_path()
+            if not dry_run:
+                migrate(db)
+                reader = CouncilLedgerReader(db)
+                if reader.get_daily_decision(today) is not None:
+                    return {"ok": True, "healed": False, "reason": "ledger_owned"}
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        logger.debug("ledger_owned heal guard skipped: %s", exc)
     picks_path = _resolve_picks_path(daily_picks_path, DAILY_PICKS_PATH)
     pred_path = predictions_path or predictions_store.PREDICTIONS_PATH
 
