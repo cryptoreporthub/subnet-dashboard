@@ -262,6 +262,71 @@ def test_outbox_stuck_true_when_pending_row_ages(ledger_env, monkeypatch):
     w.close()
 
 
+def test_retract_before_first_outbox_drain_does_not_wedge_successor(ledger_env):
+    """Gemini P1-1: retract with seq=1 outbox still pending must not publish pred-old or stick."""
+    from internal.council_ledger.outbox import _utc_today
+
+    today = _utc_today()
+    db, preds = ledger_env
+    w = _writer(db)
+    scored = [{"netuid": 7, "is_tradable": True, "total_score": 70.0}]
+    audit = {
+        "confidence_raw": 0.7,
+        "confidence_pre_audit": 0.7,
+        "confidence_post_audit": 0.7,
+        "publish_gate": 0.5,
+        "blockers": [],
+        "red_team": {},
+    }
+    assert w.commit_daily_build(
+        attempt_id="pre1",
+        pick_date_utc=today,
+        as_of=f"{today}T00:10:00Z",
+        kind="published_long",
+        netuid=7,
+        prediction_id="pred-old",
+        scored_rows=scored,
+        build_provenance={"code_sha": "x", "scorer_digest": "y", "weights_applied": {}},
+        decision_audit=audit,
+        outbox_prediction={
+            "id": "pred-old",
+            "netuid": 7,
+            "horizon_type": "day",
+            "pick_date": today,
+            "status": "pending",
+        },
+        outbox_decision_row={"date": today, "action": "LONG"},
+    ).ok
+    assert _pending(w)
+    assert w.retract_gate_recheck(
+        pick_date_utc=today,
+        successor_kind="published_long",
+        successor_netuid=7,
+        successor_attempt_id="pre2",
+        successor_prediction_id="pred-new",
+        as_of=f"{today}T01:00:00Z",
+        successor_scored_rows=scored,
+        successor_outbox_prediction={
+            "id": "pred-new",
+            "netuid": 7,
+            "horizon_type": "day",
+            "pick_date": today,
+            "status": "pending",
+        },
+        successor_outbox_decision_row={"date": today, "action": "LONG"},
+    ).ok
+    reset_outbox_drain_state_for_tests()
+    summary = drain_outbox_events(w, today_utc=today, predictions_path=preds)
+    assert summary["pending"] == 0
+    assert summary["stuck"] is False
+    assert summary["errors"] == []
+    ledger_preds = json.loads(Path(preds).read_text(encoding="utf-8"))
+    ids = {str(p.get("id")) for p in ledger_preds.get("predictions", [])}
+    assert "pred-new" in ids
+    assert "pred-old" not in ids
+    w.close()
+
+
 def test_retract_outbox_drains_published_long_successor_in_one_pass(ledger_env):
     from internal.council_ledger.outbox import _utc_today
 

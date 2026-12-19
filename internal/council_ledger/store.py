@@ -386,6 +386,11 @@ class CouncilLedgerWriter:
         reason: str = "scheduler",
     ) -> RecordSchedulerHoldResult:
         with self._lock:
+            guard = owner_guard_reason()
+            if guard is not None:
+                return RecordSchedulerHoldResult(
+                    recorded=False, decision=None, reason=guard
+                )
             self._begin()
             try:
                 terminal = _active_terminal(self._conn, pick_date_utc)
@@ -731,6 +736,16 @@ class CouncilLedgerWriter:
             self._ensure_idle_transaction()
             self._begin()
             try:
+                if owner_guard_reason() is not None:
+                    self._conn.rollback()
+                    self.finalize_attempt(
+                        successor_attempt_id,
+                        outcome="error",
+                        error="owner_guard_lost",
+                    )
+                    return CommitBuildResult(
+                        ok=False, outcome="error", error="owner_guard_lost"
+                    )
                 terminal = _active_terminal(self._conn, pick_date_utc)
                 if terminal is None or terminal["kind"] != "published_long":
                     raise RetractionError("no_active_published_long")
@@ -762,6 +777,10 @@ class CouncilLedgerWriter:
                 if cur_dec.rowcount != 1 or cur_pred.rowcount != 1:
                     self._conn.rollback()
                     raise RetractionError("retraction_assert_one_row")
+
+                self._supersede_pending_outbox_for_decision_seq(
+                    pick_date_utc, int(terminal["seq"])
+                )
 
                 seq_ret = _next_seq(self._conn, pick_date_utc)
                 self._sql(
@@ -1017,6 +1036,41 @@ class CouncilLedgerWriter:
                 VALUES (?, ?, ?)
                 """,
                 (build_id, netuid, blob),
+            )
+
+    def _supersede_pending_outbox_for_decision_seq(
+        self, pick_date_utc: str, decision_seq: int
+    ) -> None:
+        """Drop pending mirrors for a retracted decision so drain cannot publish stale rows."""
+        kinds = {
+            "mirror_prediction_primary",
+            "mirror_prediction_shadow",
+            "mirror_decision",
+        }
+        rows = self._sql(
+            """
+            SELECT event_id, kind, payload_json FROM outbox_events
+            WHERE pick_date_utc = ? AND done_at IS NULL
+            """,
+            (pick_date_utc,),
+        ).fetchall()
+        now = _utc_now_iso()
+        for row in rows:
+            if str(row["kind"]) not in kinds:
+                continue
+            try:
+                payload = json.loads(str(row["payload_json"] or "{}"))
+            except json.JSONDecodeError:
+                continue
+            if int(payload.get("decision_seq") or -1) != int(decision_seq):
+                continue
+            self._sql(
+                """
+                UPDATE outbox_events
+                SET done_at = ?, last_error = ?
+                WHERE event_id = ? AND done_at IS NULL
+                """,
+                (now, "superseded:retraction", str(row["event_id"])),
             )
 
     def _insert_outbox_event(

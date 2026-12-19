@@ -186,11 +186,15 @@ def _resolved_receipts(rows: List[Dict[str, Any]], now: datetime) -> List[Dict[s
 
 
 def calibration_health(
-    *, db=None, now: Optional[datetime] = None, conviction_rows: Optional[List[Dict[str, Any]]] = None
+    *,
+    db=None,
+    now: Optional[datetime] = None,
+    conviction_rows: Optional[List[Dict[str, Any]]] = None,
+    config_snapshot: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return reproducible outcome health and all activation/withhold reasons."""
     now = now or datetime.now(timezone.utc)
-    cfg = _config()
+    cfg = dict(config_snapshot) if isinstance(config_snapshot, dict) and config_snapshot else _config()
     rows = conviction_rows if conviction_rows is not None else _conviction_rows(db)
     receipts = _resolved_receipts(rows, now)
     scored = [r for r in receipts if r["_proof"]["status"] in {"hit", "miss"}]
@@ -269,7 +273,9 @@ def calibration_for_subnet(
     health = (
         calibration_health_snapshot
         if calibration_health_snapshot is not None
-        else calibration_health(db=db, now=now, conviction_rows=rows)
+        else calibration_health(
+            db=db, now=now, conviction_rows=rows, config_snapshot=config_snapshot
+        )
     )
     now = now or datetime.now(timezone.utc)
     cfg = dict(config_snapshot) if isinstance(config_snapshot, dict) and config_snapshot else _config()

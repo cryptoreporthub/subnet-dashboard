@@ -169,6 +169,57 @@ def test_pure_decision_ignores_impact_strength_env_after_snapshot(monkeypatch):
     assert after["final_confidence"] == baseline["final_confidence"]
 
 
+def test_scored_universe_path_matches_direct_on_tags_and_telegram(monkeypatch):
+    from internal.council_ledger.scorer import (
+        score_subnet_pure,
+        score_universe_pure,
+        select_daily_decision_pure,
+    )
+    from internal.council_ledger.snapshot import resolve_scoring_snapshot
+
+    feed_meta = {
+        "market_context": {
+            "weights": {"quant": 0.25, "hype": 0.25, "dark_horse": 0.25, "technical": 0.25},
+            "impact_strength": 1.0,
+            "signal_weights": {"day": {}, "hour": {}},
+            "resolver_hit_rate": None,
+            "_price_cache_override": {},
+            "telegram_conviction_rows": None,
+            "scenario_memory_scenarios": [],
+        },
+        "snapshot_status": "ok",
+        "snapshot_degraded": False,
+        "_universe_snapshot_read": True,
+        "day_horizon_hours": 24,
+        "publish_gate": 0.5,
+        "impact_strength": 1.0,
+        "red_team_max_haircut": 0.12,
+        "signal_weights": {"day": {}, "hour": {}},
+    }
+    subnets = [_sample_subnet(3), _sample_subnet(4)]
+    snap = resolve_scoring_snapshot(subnets, feed_meta, as_of="2026-12-01T00:15:00Z")
+    tags = {"regime": "breakout", "tags": ["vol_surge"]}
+    tel = {"applied": True, "adjustment_points": 1.5, "withheld_reasons": []}
+    real_score = score_subnet_pure
+
+    def tagged_score(snapshot, subnet):
+        out = dict(real_score(snapshot, subnet))
+        out["scenario_tags"] = tags
+        out["telegram_evidence_calibration"] = tel
+        return out
+
+    monkeypatch.setattr(
+        "internal.council_ledger.scorer.score_subnet_pure", tagged_score
+    )
+    direct = select_daily_decision_pure(snap)
+    via_rows = select_daily_decision_pure(
+        snap, scored_universe=score_universe_pure(snap)
+    )
+    assert direct.get("scenario_tags") == tags
+    assert via_rows.get("scenario_tags") == tags
+    assert via_rows.get("scenario_tags") == direct.get("scenario_tags")
+
+
 def test_prewarm_not_called_inside_selection(monkeypatch):
     from internal.council import daily_pick
 

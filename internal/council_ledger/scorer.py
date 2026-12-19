@@ -172,41 +172,6 @@ def evaluate_publish_blockers_pure(
     return blockers
 
 
-def _apply_frozen_pump_overlay(
-    total_score: float, subnet: Mapping[str, Any], snapshot: ScoringSnapshot
-) -> tuple[float, Optional[Dict[str, Any]]]:
-    alpha = float(snapshot.pump_overlay_alpha or 0.0)
-    if alpha <= 0:
-        return total_score, None
-    from internal.council.pump_overlay import pump_ladder_entry, pump_prior_0_1
-
-    netuid = subnet.get("netuid") or subnet.get("id")
-    if netuid is None:
-        return total_score, None
-    try:
-        nu = int(netuid)
-    except (TypeError, ValueError):
-        return total_score, None
-    ladder = snapshot.pump_ladder_state or {}
-    entry = pump_ladder_entry(nu, pump_ladder_state=ladder)
-    if not entry:
-        return total_score, None
-    prior = pump_prior_0_1(entry)
-    if prior is None:
-        return total_score, None
-    prior_pct = prior * 100.0
-    blended = round((1.0 - alpha) * float(total_score) + alpha * prior_pct, 2)
-    blended = min(100.0, max(0.0, blended))
-    return blended, {
-        "alpha": alpha,
-        "prior": prior,
-        "phase": str(entry.get("phase") or "").upper(),
-        "composite_score": entry.get("composite_score"),
-        "before": round(float(total_score), 2),
-        "after": blended,
-    }
-
-
 def score_subnet_pure(
     snapshot: ScoringSnapshot, subnet: Mapping[str, Any]
 ) -> Dict[str, Any]:
@@ -251,6 +216,8 @@ def _scored_row_view(subnet: Mapping[str, Any], score: Mapping[str, Any]) -> Dic
         "pump_overlay_delta": pump_delta,
         "recovery_adj": recovery_adj,
         "volume_24h": subnet.get("volume") or subnet.get("volume_24h"),
+        "scenario_tags": score.get("scenario_tags"),
+        "telegram_evidence_calibration": score.get("telegram_evidence_calibration"),
     }
 
 
@@ -378,6 +345,7 @@ def select_daily_decision_pure(
                         "flow_boost": row.get("flow_boost"),
                         "size_tilt": row.get("size_tilt"),
                         "memory_adj": row.get("memory_adj"),
+                        "scenario_tags": row.get("scenario_tags"),
                     },
                 }
             )

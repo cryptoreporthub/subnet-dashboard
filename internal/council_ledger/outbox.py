@@ -179,7 +179,13 @@ def _drain_one(
     predictions_path: Optional[str],
 ) -> Dict[str, Any]:
     if kind in _PREDICTION_KINDS:
-        return _drain_prediction(payload, predictions_path=predictions_path, shadow=kind.endswith("_shadow"))
+        return _drain_prediction(
+            writer,
+            payload,
+            pick_date=pick_date,
+            predictions_path=predictions_path,
+            shadow=kind.endswith("_shadow"),
+        )
     if kind == _DECISION_KIND:
         return _drain_decision(
             writer,
@@ -193,11 +199,26 @@ def _drain_one(
 
 
 def _drain_prediction(
+    writer: Any,
     payload: Dict[str, Any],
     *,
+    pick_date: str,
     predictions_path: Optional[str],
     shadow: bool,
 ) -> Dict[str, Any]:
+    decision_seq = payload.get("decision_seq")
+    latest_seq = None
+    if pick_date and hasattr(writer, "latest_decision_seq"):
+        try:
+            latest_seq = int(writer.latest_decision_seq(pick_date))
+        except Exception:
+            latest_seq = None
+    if latest_seq is not None and decision_seq is not None and int(decision_seq) < latest_seq:
+        return {"done": True, "reason": "superseded"}
+    if payload.get("superseded_by_seq") is not None and int(payload.get("superseded_by_seq")) > int(
+        decision_seq or 0
+    ):
+        return {"done": True, "reason": "superseded"}
     prediction = payload.get("prediction")
     if not isinstance(prediction, dict):
         return {"pending_reason": "missing_prediction_payload"}

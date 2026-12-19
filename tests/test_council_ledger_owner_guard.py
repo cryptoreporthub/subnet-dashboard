@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
 
 import internal.owner_guard as og
+from internal.council import daily_pick_engine as dpe
 from internal.council_ledger.store import CouncilLedgerWriter
 
 
@@ -20,6 +22,20 @@ def ledger_db(tmp_path, monkeypatch):
     db = str(tmp_path / "council.db")
     yield db
     og.reset_owner_guard_for_tests()
+
+
+def test_write_scheduler_hold_no_json_when_ledger_enabled_without_lock(tmp_path, monkeypatch):
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "on")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    (tmp_path / "data").mkdir()
+    picks = tmp_path / "data" / "daily_picks.json"
+    picks.write_text("[]", encoding="utf-8")
+    og.reset_owner_guard_for_tests()
+    out = dpe.write_scheduler_hold("scheduler tick failed")
+    assert out.get("ledger_write_refused") is True
+    assert out["action"] == "HOLD"
+    assert out.get("persisted") is False
+    assert json.loads(picks.read_text(encoding="utf-8")) == []
 
 
 def test_commit_daily_build_no_sqlite_when_owner_guard_lost(ledger_db):
@@ -59,6 +75,64 @@ def test_commit_daily_build_no_sqlite_when_owner_guard_lost_even_if_cancelled(le
     assert result.outcome == "error"
     count = sqlite3.connect(ledger_db).execute("SELECT COUNT(*) FROM build_attempts").fetchone()[0]
     assert count == 0
+    w.close()
+
+
+def test_record_scheduler_hold_refused_when_owner_guard_lost(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    og._release_write_owner_lock()
+    held = w.record_scheduler_hold(pick_date_utc="2027-06-01", reason="tick timeout")
+    assert held.recorded is False
+    assert held.decision is None
+    assert held.reason
+    count = sqlite3.connect(ledger_db).execute(
+        "SELECT COUNT(*) FROM daily_decisions WHERE kind = 'scheduler_hold'"
+    ).fetchone()[0]
+    assert count == 0
+    w.close()
+
+
+def test_retract_gate_recheck_in_txn_guard_lost_finalizes_attempt(ledger_db, monkeypatch):
+    w = CouncilLedgerWriter(ledger_db)
+    scored = [{"netuid": 2, "is_tradable": True, "total_score": 65.0}]
+    assert w.commit_daily_build(
+        attempt_id="txr1",
+        pick_date_utc="2027-07-01",
+        as_of="2027-07-01T00:10:00Z",
+        kind="published_long",
+        netuid=2,
+        prediction_id="pred-txr1",
+        scored_rows=scored,
+    ).ok
+    calls = {"n": 0}
+
+    def flaky_guard():
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            return "write_owner_lock_not_held"
+        return None
+
+    monkeypatch.setattr(
+        "internal.council_ledger.store.owner_guard_reason", flaky_guard
+    )
+    result = w.retract_gate_recheck(
+        pick_date_utc="2027-07-01",
+        successor_kind="model_hold",
+        successor_netuid=None,
+        successor_attempt_id="txr2",
+        successor_prediction_id=None,
+        as_of="2027-07-01T01:00:00Z",
+        successor_scored_rows=[],
+    )
+    assert result.ok is False
+    assert result.error == "owner_guard_lost"
+    row = sqlite3.connect(ledger_db).execute(
+        "SELECT outcome, error, finished_at FROM build_attempts WHERE attempt_id = ?",
+        ("txr2",),
+    ).fetchone()
+    assert row[0] == "error"
+    assert row[1] == "owner_guard_lost"
+    assert row[2]
     w.close()
 
 

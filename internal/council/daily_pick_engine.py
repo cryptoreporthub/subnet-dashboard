@@ -326,21 +326,34 @@ def _after_refused_save() -> Dict[str, Any]:
 def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     """Persist an honest HOLD when the background tick cannot finish scoring."""
     reason = (reason or "daily pick scheduler failed").strip() or "daily pick scheduler failed"
-    try:
-        from internal.council_ledger.paths import council_db_path, council_ledger_enabled
-        from internal.council_ledger.store import CouncilLedgerWriter
+    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 
-        if council_ledger_enabled():
+    ledger_on = council_ledger_enabled()
+    try:
+        from internal.council_ledger.store import CouncilLedgerWriter, LedgerWriteRefused
+
+        if ledger_on:
             pick_date = _today_str()
             with CouncilLedgerWriter(council_db_path()) as writer:
                 held = writer.record_scheduler_hold(pick_date_utc=pick_date, reason=reason)
+            if not held.recorded and held.decision is None:
+                return {
+                    "status": "ok",
+                    "date": pick_date,
+                    "action": "HOLD",
+                    "reason": held.reason or "ledger_write_refused",
+                    "pick": None,
+                    "candidate": None,
+                    "scheduler_hold": True,
+                    "persisted": False,
+                    "ledger_write_refused": True,
+                }
             if not held.recorded and held.decision is not None:
                 kind_loaded, records, error = _load_checked()
                 if kind_loaded not in _UNREADABLE_KINDS:
                     served = _find_today(records)
                     if served is not None:
                         return served
-                action = "LONG" if held.decision.kind == "published_long" else "HOLD"
                 served_pick = None
                 if held.decision.kind == "published_long" and held.decision.netuid is not None:
                     served_pick = {
@@ -351,15 +364,41 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
                 return {
                     "status": "ok",
                     "date": pick_date,
-                    "action": action,
+                    "action": "HOLD",
                     "scheduler_hold": True,
                     "served_terminal": True,
                     "reason": reason,
                     "pick": served_pick,
                     "netuid": held.decision.netuid,
                 }
+    except LedgerWriteRefused as exc:
+        logger.debug("ledger record_scheduler_hold refused: %s", exc)
+        if ledger_on:
+            return {
+                "status": "ok",
+                "date": _today_str(),
+                "action": "HOLD",
+                "reason": "ledger_write_refused",
+                "pick": None,
+                "candidate": None,
+                "scheduler_hold": True,
+                "persisted": False,
+                "ledger_write_refused": True,
+            }
     except Exception as exc:
         logger.debug("ledger record_scheduler_hold skipped: %s", exc)
+        if ledger_on:
+            return {
+                "status": "ok",
+                "date": _today_str(),
+                "action": "HOLD",
+                "reason": "ledger_write_refused",
+                "pick": None,
+                "candidate": None,
+                "scheduler_hold": True,
+                "persisted": False,
+                "ledger_write_refused": True,
+            }
     kind, records, error = _load_checked()
     if kind in _UNREADABLE_KINDS:
         return _unreadable_hold(kind, error)
