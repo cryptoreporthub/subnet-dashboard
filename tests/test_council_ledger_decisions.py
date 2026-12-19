@@ -114,6 +114,35 @@ def test_published_long_requires_scored_rows(ledger_db):
     w.close()
 
 
+def test_published_long_rejects_whitespace_prediction_id(ledger_db):
+    w = _w(ledger_db)
+    r = w.commit_published_long(
+        attempt_id="ws1",
+        pick_date_utc="2026-12-25",
+        as_of="2026-12-25T00:15:00Z",
+        netuid=3,
+        prediction_id="   ",
+        scored_rows=_published_scored_rows(3),
+    )
+    assert r.ok is False and r.error == "primary_prediction_required"
+    w.close()
+
+
+def test_published_long_rejects_nonpositive_netuid(ledger_db):
+    w = _w(ledger_db)
+    r = w.commit_published_long(
+        attempt_id="z0",
+        pick_date_utc="2026-12-26",
+        as_of="2026-12-26T00:15:00Z",
+        netuid=0,
+        prediction_id="pred-z0",
+        scored_rows=_published_scored_rows(1),
+    )
+    assert r.ok is False and r.outcome == "error"
+    assert CouncilLedgerReader(ledger_db).get_daily_decision("2026-12-26") is None
+    w.close()
+
+
 @pytest.mark.parametrize(
     ("prediction_id", "netuid"),
     [("", 7), ("pred-missing-netuid", None)],

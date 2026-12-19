@@ -10,12 +10,8 @@ from unittest import mock
 import pytest
 
 import internal.owner_guard as og
-
-
-
-def _published_scored_rows(netuid: int) -> list:
-    return [{"netuid": netuid, "total_score": 1.0, "is_tradable": True}]
 from fetchers import _sqlite as fetchers_sqlite
+from internal.council_ledger import store as council_store
 from internal.council_ledger.store import (
     CouncilLedgerReader,
     CouncilLedgerWriter,
@@ -39,6 +35,37 @@ def ledger_db(tmp_path, monkeypatch):
 
 def _writer(db: str) -> CouncilLedgerWriter:
     return CouncilLedgerWriter(db)
+
+
+def _published_scored_rows(netuid: int) -> list:
+    return [{"netuid": netuid, "total_score": 1.0, "is_tradable": True}]
+
+
+def test_reader_closes_connection_after_read(ledger_db, monkeypatch):
+    opened: list[sqlite3.Connection] = []
+    real_connect = council_store._connect_reader
+
+    def track_reader(path: str) -> sqlite3.Connection:
+        conn = real_connect(path)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(council_store, "_connect_reader", track_reader)
+    w = _writer(ledger_db)
+    assert w.commit_published_long(
+        attempt_id="ro1",
+        pick_date_utc="2026-12-24",
+        as_of="2026-12-24T00:15:00Z",
+        netuid=1,
+        prediction_id="pred-ro1",
+        scored_rows=_published_scored_rows(1),
+    ).ok
+    w.close()
+    reader = CouncilLedgerReader(ledger_db)
+    reader.get_daily_decision("2026-12-24")
+    assert len(opened) == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        opened[0].execute("SELECT 1")
 
 
 def test_council_db_schema_strict_wal(ledger_db):

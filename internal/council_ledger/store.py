@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import os
 import sqlite3
 import threading
 import uuid
@@ -22,12 +24,17 @@ _MIGRATE_LOCKS_GUARD = threading.Lock()
 
 
 def _migrate_lock(db_path: str) -> threading.Lock:
+    key = os.path.realpath(db_path)
     with _MIGRATE_LOCKS_GUARD:
-        lock = _MIGRATE_LOCKS.get(db_path)
+        lock = _MIGRATE_LOCKS.get(key)
         if lock is None:
             lock = threading.Lock()
-            _MIGRATE_LOCKS[db_path] = lock
+            _MIGRATE_LOCKS[key] = lock
         return lock
+
+
+def _non_empty_prediction_id(prediction_id: Optional[str]) -> bool:
+    return bool(str(prediction_id or "").strip())
 
 
 class LedgerWriteRefused(Exception):
@@ -133,7 +140,7 @@ class CouncilLedgerReader:
         return _connect_reader(self._db_path)
 
     def get_daily_decision(self, pick_date_utc: str) -> Optional[DailyDecisionRow]:
-        with self._conn() as conn:
+        with contextlib.closing(self._conn()) as conn:
             row = _latest_decision(conn, pick_date_utc)
             return _row_to_decision(row) if row else None
 
@@ -145,7 +152,7 @@ class CouncilLedgerReader:
         include_inputs: bool = False,
     ) -> Iterator[dict[str, Any]]:
         del include_inputs  # PR-B loads inputs; PR-A yields build + decision shell
-        with self._conn() as conn:
+        with contextlib.closing(self._conn()) as conn:
             rows = conn.execute(
                 """
                 SELECT d.*, b.as_of, b.horizon_hours, b.coverage_threshold
@@ -453,7 +460,7 @@ class CouncilLedgerWriter:
                     return CommitBuildResult(ok=False, outcome="refused_terminal")
 
                 if kind == "published_long":
-                    if not prediction_id or netuid is None:
+                    if not _non_empty_prediction_id(prediction_id) or netuid is None or netuid <= 0:
                         self._conn.rollback()
                         err = "primary_prediction_required"
                         self.finalize_attempt(attempt_id, outcome="error", error=err)
@@ -488,6 +495,7 @@ class CouncilLedgerWriter:
                 )
 
                 if kind == "published_long":
+                    stored_prediction_id = str(prediction_id or "").strip()
                     self._sql(
                         """
                         INSERT INTO predictions(
@@ -495,7 +503,7 @@ class CouncilLedgerWriter:
                           horizon_type, status, row_kind, created_at
                         ) VALUES (?, ?, ?, ?, 'primary', 'day', 'pending', 'published', ?)
                         """,
-                        (prediction_id, pick_date_utc, seq, netuid, _utc_now_iso()),
+                        (stored_prediction_id, pick_date_utc, seq, netuid, _utc_now_iso()),
                     )
 
                 self._sql(
@@ -587,9 +595,9 @@ class CouncilLedgerWriter:
         if successor_kind == "published_long":
             if not scored_rows:
                 raise RetractionError("successor_scored_rows_required")
-            if not successor_prediction_id:
+            if not _non_empty_prediction_id(successor_prediction_id):
                 raise RetractionError("successor_prediction_id_required")
-            if successor_netuid is None:
+            if successor_netuid is None or successor_netuid <= 0:
                 raise RetractionError("successor_netuid_required")
         with self._lock:
             self.record_attempt_started(
