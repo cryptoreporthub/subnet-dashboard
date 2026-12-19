@@ -1850,15 +1850,16 @@ def score_subnet_for_day(
     # Daily picks run on the request/scheduler critical path.  Technical
     # history is cache-only here; the recovery worker may hydrate cold rows
     # separately without holding up pick publication.
-    indicators = _compute_technical_indicators(sn, allow_hydration=False)
-    from internal.council.recovery_context import build_recovery_context
-
     price_history = _get_price_history(
         sn.get("netuid"),
         sn,
         allow_hydration=False,
         market_context=market_context,
     )
+    indicators = _compute_technical_indicators(
+        sn, allow_hydration=False, price_history=price_history
+    )
+    from internal.council.recovery_context import build_recovery_context
     recovery_context = build_recovery_context(
         sn,
         indicators,
