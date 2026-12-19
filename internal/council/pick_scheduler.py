@@ -23,6 +23,11 @@ from internal.liveness import LivenessTracker, get_tracker
 
 logger = logging.getLogger(__name__)
 
+
+class _TickAborted(Exception):
+    """Stop _tick after recording timeout + stall (prewarm budget exhausted)."""
+
+
 HOUR_PICK_TRACKER_NAME = "hour_pick"
 DAILY_PICK_TRACKER_NAME = "daily_pick"
 
@@ -399,13 +404,32 @@ class DailyPickScheduler:
 
             _reconcile_judge_positions_for_tick(result)
 
+            timeout = max(5, min(DAILY_PICK_TICK_TIMEOUT_SECONDS, 600))
+            trace = stage_trace.begin()
             with _rss_bookend("daily_pick_scheduler:load_subnets"):
                 subnets, feed_source = _load_subnets_with_source()
-            with _rss_bookend("daily_pick_scheduler:tmc_prewarm"):
-                _prewarm_tmc_before_daily_snapshot()
+            try:
+                with stage_trace.stage("tmc_prewarm"):
+                    with _rss_bookend("daily_pick_scheduler:tmc_prewarm"):
+                        prewarm_pool = ThreadPoolExecutor(
+                            max_workers=1, thread_name_prefix="daily-pick-prewarm"
+                        )
+                        try:
+                            prewarm_pool.submit(_prewarm_tmc_before_daily_snapshot).result(
+                                timeout=timeout
+                            )
+                        except FuturesTimeoutError:
+                            result["error"] = f"daily pick tick timed out after {timeout}s"
+                            result["stall"] = stage_trace.describe_stall(trace)
+                            result["stages"] = trace.report()
+                            logger.warning("%s (prewarm abandoned)", result["error"])
+                            raise _TickAborted() from None
+                        finally:
+                            prewarm_pool.shutdown(wait=False, cancel_futures=True)
+            except _TickAborted:
+                raise
             with _rss_bookend("daily_pick_scheduler:market_context"):
                 ctx = _market_context(subnets)
-            timeout = max(5, min(DAILY_PICK_TICK_TIMEOUT_SECONDS, 600))
             payload = None
             with self._work_lock:
                 self._work_generation += 1
@@ -435,7 +459,6 @@ class DailyPickScheduler:
                 inflight = self._inflight_future
                 if inflight is not None and not inflight.done():
                     return self._refuse_inflight(reschedule)
-                trace = stage_trace.begin()
                 pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="daily-pick-work")
                 fut = pool.submit(_run_pick)
                 self._inflight_future = fut
@@ -485,6 +508,18 @@ class DailyPickScheduler:
             elif result["ok"] and not today_ready:
                 # Placeholder HOLD still counts as progress for GET, but keep retrying.
                 result["error"] = result.get("error") or "today pick not ready (scheduler_hold)"
+        except _TickAborted:
+            today_ready = False
+            if result.get("error"):
+                try:
+                    from internal.council.daily_pick_engine import write_scheduler_hold
+
+                    hold = write_scheduler_hold(str(result["error"]))
+                    result["scheduler_hold"] = True
+                    result["action"] = hold.get("action")
+                    result["date"] = hold.get("date")
+                except Exception as hold_exc:
+                    logger.warning("scheduler hold write failed: %s", hold_exc)
         except Exception as exc:
             result["error"] = str(exc)
             logger.warning("daily pick scheduler tick failed: %s", exc)
