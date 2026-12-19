@@ -17,6 +17,17 @@ from internal.council_ledger.types import (
 from internal.owner_guard import owner_guard_reason
 
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
+_MIGRATE_LOCKS: dict[str, threading.Lock] = {}
+_MIGRATE_LOCKS_GUARD = threading.Lock()
+
+
+def _migrate_lock(db_path: str) -> threading.Lock:
+    with _MIGRATE_LOCKS_GUARD:
+        lock = _MIGRATE_LOCKS.get(db_path)
+        if lock is None:
+            lock = threading.Lock()
+            _MIGRATE_LOCKS[db_path] = lock
+        return lock
 
 
 class LedgerWriteRefused(Exception):
@@ -55,17 +66,18 @@ def _connect_reader(db_path: str) -> sqlite3.Connection:
 
 
 def migrate(db_path: str) -> None:
-    Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = _connect_writer(db_path)
-    try:
-        sql = _SCHEMA_PATH.read_text(encoding="utf-8")
-        conn.executescript(sql)
-        conn.execute(
-            "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
-            (_utc_now_iso(),),
-        )
-    finally:
-        conn.close()
+    with _migrate_lock(db_path):
+        Path(db_path).parent.mkdir(parents=True, exist_ok=True)
+        conn = _connect_writer(db_path)
+        try:
+            sql = _SCHEMA_PATH.read_text(encoding="utf-8")
+            conn.executescript(sql)
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
+                (_utc_now_iso(),),
+            )
+        finally:
+            conn.close()
 
 
 def _row_to_decision(row: sqlite3.Row) -> DailyDecisionRow:
