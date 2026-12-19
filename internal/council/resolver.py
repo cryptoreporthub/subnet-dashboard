@@ -1989,19 +1989,30 @@ def _nudge_impact_strength(prediction: Dict[str, Any], correct: bool) -> EffectR
     return EffectResult.APPLIED
 
 
+def is_grade_eligible(row: Dict[str, Any]) -> bool:
+    """True when a resolved row counts in council hit/miss stats.
+
+    Excludes duplicate/expired/ungradeable outcomes, shadow and counterfactual
+    rows, pump-desk claims, price-unit-mismatch retirements, and rows the
+    learning-eval contract excludes. Shared by ``_compute_stats`` and the
+    resolver hit rate (LEDGER-0 A6).
+    """
+    return bool(
+        isinstance(row, dict)
+        and row.get("outcome") not in {"duplicate", "expired", "ungradeable"}
+        and row.get("correct") is not None
+        and not is_pump_desk_claim(row)
+        and not _is_shadow(row)
+        and row.get("retirement_reason") != "price_unit_mismatch"
+        and not is_excluded_from_learning_eval(row)
+    )
+
+
 def _compute_stats(data: Dict[str, Any]) -> Dict[str, Any]:
     resolved = data.get("resolved", [])
     pending = data.get("predictions", [])
     # Council trust banner must not absorb pump_lead or shadow/counterfactual grades.
-    gradable = [
-        r for r in resolved
-        if r.get("outcome") not in {"duplicate", "expired", "ungradeable"}
-        and r.get("correct") is not None
-        and not is_pump_desk_claim(r)
-        and not _is_shadow(r)
-        and r.get("retirement_reason") != "price_unit_mismatch"
-        and not is_excluded_from_learning_eval(r)
-    ]
+    gradable = [r for r in resolved if is_grade_eligible(r)]
     correct = sum(1 for r in gradable if r.get("correct") is True)
     wrong = sum(1 for r in gradable if r.get("correct") is False)
     shadow_gradable = [

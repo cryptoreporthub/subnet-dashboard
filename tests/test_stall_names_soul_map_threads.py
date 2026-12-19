@@ -29,7 +29,11 @@ def test_a_thread_holding_the_soul_map_is_named_in_the_stall(tmp_path):
         holder.join(timeout=10)
 
     assert "soul_map_io.py" in stall
-    assert "write_soul_map" in stall
+    # P1 on #1748: the write path was extracted into _mutate_and_persist, so the
+    # inner frame is no longer literally "write_soul_map". The behavioral signal
+    # is the module, the innermost soul_map_io frame (any one of the write path),
+    # and the live thread name — assert those, not the one-time helper name.
+    assert " _mutate_and_persist " in stall or " write_soul_map " in stall
     assert "liveness-writer" in stall
 
 

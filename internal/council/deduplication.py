@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
+
+from internal.learning.predictions_store import _day_pick_date
 
 
 DEDUPE_WINDOW_SECONDS = 5 * 60
@@ -44,10 +46,24 @@ def dedupe_predictions(
     Returns ``(kept, duplicates)`` so callers can move duplicates to resolved.
     """
     seen: set[Tuple[Any, float, int]] = set()
+    seen_day: set[Tuple[Any, bool, Optional[str]]] = set()
     kept: List[Dict[str, Any]] = []
     duplicates: List[Dict[str, Any]] = []
     for pred in predictions:
         if not isinstance(pred, dict):
+            continue
+        if str(pred.get("horizon_type") or "hour") == "day":
+            # Day rows are keyed by (netuid, shadow, pick date), matching the
+            # write path's uniqueness (LEDGER-0 / D15). A second pending day row
+            # for the same subnet + shadow + pick date is a true duplicate;
+            # distinct dates or shadow-ness both survive — a same-day HOLD shadow
+            # and a published LONG are different keys and must NOT collapse.
+            dkey = (pred.get("netuid"), bool(pred.get("shadow") or pred.get("counterfactual")), _day_pick_date(pred))
+            if dkey in seen_day:
+                duplicates.append(_mark_duplicate(pred))
+                continue
+            seen_day.add(dkey)
+            kept.append(pred)
             continue
         key = _dedupe_key(pred)
         if key in seen:
@@ -61,12 +77,33 @@ def dedupe_predictions(
 def mark_duplicates_in_resolved(resolved: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """When rebuilding stats, tag duplicate rows without deleting history."""
     seen: set[Tuple[Any, float, int]] = set()
+    seen_day: set[Tuple[Any, bool, Optional[str]]] = set()
     out: List[Dict[str, Any]] = []
     for pred in resolved:
         if not isinstance(pred, dict):
             continue
-        key = _dedupe_key(pred)
         row = dict(pred)
+        # B1 on #1748: resolver.py:2296-2297 appends T=0 duplicates (outcome/
+        # status "duplicate") to resolved BEFORE the real graded day row
+        # resolves 24h later. Never re-key an already-marked duplicate, or the
+        # real row on the same (netuid, shadow, pick_date) gets erased to
+        # duplicate/correct=None and its grade is silently dropped downstream
+        # (calibration/pipeline.py:138).
+        if str(row.get("outcome")) == "duplicate" or str(row.get("status")) == "duplicate":
+            out.append(row)
+            continue
+        if str(pred.get("horizon_type") or "hour") == "day":
+            # Day rows are keyed by (netuid, shadow, pick date); two rows on the
+            # SAME pick date and SAME shadow-ness are duplicates, distinct
+            # shadow-ness is not (a HOLD shadow and a published LONG coexist).
+            dkey = (pred.get("netuid"), bool(pred.get("shadow") or pred.get("counterfactual")), _day_pick_date(pred))
+            if dkey in seen_day:
+                row = _mark_duplicate(row)
+            else:
+                seen_day.add(dkey)
+            out.append(row)
+            continue
+        key = _dedupe_key(pred)
         if key in seen:
             row = _mark_duplicate(row)
         else:

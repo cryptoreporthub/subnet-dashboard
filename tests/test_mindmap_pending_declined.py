@@ -1,4 +1,4 @@
-"""Pending mindmap trail rows drop on declined soul_map writes."""
+"""Pending mindmap trail rows are buffered (kept) when a soul_map write is declined or fails."""
 
 from __future__ import annotations
 
@@ -16,7 +16,9 @@ from internal.council.mindmap_bridge import (
 from internal.store import soul_map_io as smio
 
 
-def test_declined_write_drops_pending_rows(tmp_path, monkeypatch):
+def test_declined_write_buffers_pending_rows(tmp_path, monkeypatch):
+    """P2 on #1748: a declined (lock-busy) trail write must keep the pending row
+    buffered in memory, not silently drop it."""
     soul = tmp_path / "soul_map.json"
     soul.write_text(
         json.dumps({"soul_map_state": {"learning_trail": []}}),
@@ -30,12 +32,13 @@ def test_declined_write_drops_pending_rows(tmp_path, monkeypatch):
         return smio.WriteResult(smio.WriteOutcome.DECLINED, blob)
 
     monkeypatch.setattr(
-        "internal.council.mindmap_bridge.write_soul_map", _decline
+        "internal.council.mindmap_bridge.try_write_soul_map", _decline
     )
     bridge = MindmapBridge(persistence_path=str(soul))
     bridge.append_learning_trail({"event_type": "pick", "time": "T1"})
     _through, rows, _resolved = _snapshot_pending(key)
-    assert rows == []
+    # The declined write must NOT drop the pending row — it stays buffered.
+    assert len(rows) == 1, "a declined (lock-busy) write must not drop pending"
 
 
 def test_failed_write_keeps_pending_rows(tmp_path, monkeypatch):
@@ -49,7 +52,7 @@ def test_failed_write_keeps_pending_rows(tmp_path, monkeypatch):
         return smio.WriteResult(smio.WriteOutcome.REPLACE_FAILED, None)
 
     monkeypatch.setattr(
-        "internal.council.mindmap_bridge.write_soul_map", _refuse
+        "internal.council.mindmap_bridge.try_write_soul_map", _refuse
     )
     bridge = MindmapBridge(persistence_path=str(soul))
     bridge.append_learning_trail(
@@ -73,7 +76,7 @@ def test_applied_without_target_on_disk_is_not_committed(tmp_path, monkeypatch):
     soul = tmp_path / "soul_map.json"
     soul.write_text(json.dumps({"soul_map_state": {"learning_trail": []}}))
     monkeypatch.setattr(
-        "internal.council.mindmap_bridge.write_soul_map",
+        "internal.council.mindmap_bridge.try_write_soul_map",
         lambda *_a, **_kw: smio.WriteResult(smio.WriteOutcome.APPLIED, {"soul_map_state": {}}),
     )
     outcome = MindmapBridge(persistence_path=str(soul)).append_learning_trail(
@@ -87,7 +90,7 @@ def test_buffered_trail_is_not_reported_committed(tmp_path, monkeypatch):
     soul = tmp_path / "soul_map.json"
     soul.write_text(json.dumps({"soul_map_state": {"learning_trail": []}}))
     monkeypatch.setattr(
-        "internal.council.mindmap_bridge.write_soul_map",
+        "internal.council.mindmap_bridge.try_write_soul_map",
         lambda *_a, **_kw: smio.WriteResult(smio.WriteOutcome.REPLACE_FAILED, None),
     )
     outcome = MindmapBridge(persistence_path=str(soul)).append_learning_trail(
@@ -158,7 +161,7 @@ def test_target_evicted_from_trail_is_not_committed(tmp_path, monkeypatch):
         soul.write_text(json.dumps(blob))
         return smio.WriteResult(smio.WriteOutcome.APPLIED, blob)
 
-    monkeypatch.setattr("internal.council.mindmap_bridge.write_soul_map", write_and_evict)
+    monkeypatch.setattr("internal.council.mindmap_bridge.try_write_soul_map", write_and_evict)
     result = MindmapBridge(persistence_path=str(soul)).append_learning_trail(
         {"event_type": "weight_change", "time": "same", "event_id": "evicted"}
     )

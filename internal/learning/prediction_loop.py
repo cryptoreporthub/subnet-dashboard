@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+import uuid
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Dict, Optional
@@ -231,11 +232,18 @@ def record_pick(
     market_context: Optional[Dict[str, Any]] = None,
     shadow: bool = False,
     predictions_path: Optional[str] = None,
+    pick_date: Optional[str] = None,
 ) -> PickRecord:
     """Persist a Council pick as a pending prediction and open judge positions.
 
     When ``shadow=True`` (HOLD counterfactual), the row is gradeable for
     research but excluded from RF-2 trust stats and council weight nudges.
+
+    ``pick_date`` (UTC ``YYYY-MM-DD``) is stamped on new day rows so a regen on
+    the same day keeps the same day key. A ``horizon_type="day"`` call with no
+    ``pick_date`` defaults to today's UTC date, so a caller that forgets the key
+    (daily engine, heal, server) still gets the day-keyed row instead of being
+    skipped by an older pending day row.
 
     Returns the stored prediction dict, or None when skipped (duplicate / invalid).
     """
@@ -260,7 +268,15 @@ def record_pick(
         if int(netuid) <= 0:
             return PickRecord(PickRecordKind.SKIPPED, reason="untradable")
 
-    if has_pending_duplicate(netuid, horizon_type, shadow=shadow, path=predictions_path):
+    # LEDGER-0: a day row with no explicit pick_date is today's day row. Default
+    # it here (not at call sites) so the daily engine, heal, and server all get
+    # the day-keyed row instead of being skipped by an older pending day row.
+    if horizon_type == "day" and pick_date is None:
+        pick_date = datetime.now(timezone.utc).date().isoformat()
+
+    if has_pending_duplicate(
+        netuid, horizon_type, shadow=shadow, path=predictions_path, pick_date=pick_date
+    ):
         return PickRecord(PickRecordKind.SKIPPED, reason="duplicate")
 
     ref_price = float(subnet.get("price", 0) or 0)
@@ -326,6 +342,41 @@ def record_pick(
         # its id so the stored row is still the pick the caller meant.
         if existing_pred and existing_pred.get("id"):
             prediction["id"] = existing_pred["id"]
+    # Identity is guaranteed, whichever branch built the row. A statement-bearing
+    # prediction cloned from the pick (daily_pick_engine) often carries no netuid
+    # or id; without netuid, append_prediction_result APPLIED with empty commits
+    # and record_pick treated the published pick as a silent duplicate (P0 on
+    # #1748). Stamp netuid (the validated subnet) and allocate an id when the
+    # nested statement dict has none, so the row is fully resolvable later.
+    if prediction.get("netuid") is None:
+        prediction["netuid"] = netuid
+    if prediction.get("id") is None:
+        prediction["id"] = existing_pred.get("id") if isinstance(existing_pred, dict) else None
+        if prediction.get("id") is None and isinstance(pick, dict) and pick.get("id"):
+            prediction["id"] = pick.get("id")
+    if prediction.get("id") is None:
+        prediction["id"] = uuid.uuid4().hex[:10]
+    # The clone path may carry neither created_at nor status; reconcile skips a
+    # row whose creation time is invalid, so stamp both (P2 on #1748). A
+    # truncated clone also lacks resolve_at (resolver expires unparsed
+    # resolve_at) and name; derive them so the row resolves like a normal row.
+    if prediction.get("status") is None:
+        prediction["status"] = "pending"
+    if prediction.get("created_at") is None:
+        prediction["created_at"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    if prediction.get("resolve_at") is None:
+        try:
+            created_ts = datetime.fromisoformat(str(prediction["created_at"]).replace("Z", "+00:00"))
+            if created_ts.tzinfo is None:
+                created_ts = created_ts.replace(tzinfo=timezone.utc)
+            resolution = (created_ts + timedelta(hours=horizon_hours)).isoformat().replace("+00:00", "Z")
+            prediction["resolve_at"] = resolution
+        except (TypeError, ValueError):
+            prediction["resolve_at"] = None
+    if prediction.get("name") is None:
+        sn_name = subnet.get("name") if isinstance(subnet, dict) else None
+        if sn_name:
+            prediction["name"] = sn_name
     prediction["pick_source"] = "council_shadow" if shadow else "council"
     prediction["pick_score"] = pick.get("score")
     prediction["pick_confidence"] = pick.get("confidence", pick.get("final_confidence"))
@@ -408,6 +459,9 @@ def record_pick(
         logger.warning("Judge evaluation failed; keeping the pick without judge scores: %s", exc)
         judge_scores = None
 
+    if horizon_type == "day" and pick_date:
+        prediction["pick_date"] = pick_date[:10]
+
     persisted = append_prediction_result(prediction, path=predictions_path)
     if persisted.outcome is PersistOutcome.INDETERMINATE:
         return PickRecord(PickRecordKind.INDETERMINATE, prediction, "ledger_indeterminate")
@@ -463,8 +517,16 @@ def record_pick(
     return PickRecord(PickRecordKind.COMMITTED, prediction)
 
 
-def record_pick_prediction(*args, **kwargs) -> Optional[Dict[str, Any]]:
+def record_pick_prediction(*args, **kwargs):
+    """Persist a Council pick; ``Optional[Dict]`` (the stored row) by default.
+
+    ``return_record=True`` returns the full ``PickRecord`` instead (never drops
+    a skip's reason), which the daily engine needs for F5/0b logging.
+    """
+    return_record = bool(kwargs.pop("return_record", False))
     result = record_pick(*args, **kwargs)
+    if return_record:
+        return result
     return result.prediction if result.ledger_committed else None
 
 
@@ -712,10 +774,19 @@ def _mirror_pick_to_soul_map(
     pick: Dict[str, Any],
     prediction: Dict[str, Any],
     horizon_type: str,
+    *,
+    soul_map_path: Optional[str] = None,
 ) -> None:
-    """Keep soul_map_state.last_pick in sync for dashboard / rotation readers."""
+    """Keep soul_map_state.last_pick in sync for dashboard / rotation readers.
+
+    Non-blocking: a held soul-map lock skips the mirror instead of delaying the
+    caller (LEDGER-0 0a). Idempotent by prediction id, so a re-run converges.
+    """
     try:
-        from internal.council.weights import SOUL_MAP_PATH, _mutate_raw
+        from internal.council.weights import SOUL_MAP_PATH
+        from internal.store.soul_map_io import try_write_soul_map
+
+        target = soul_map_path or SOUL_MAP_PATH
 
         def _apply(data):
             sms = data.setdefault("soul_map_state", {})
@@ -728,8 +799,9 @@ def _mirror_pick_to_soul_map(
                 "updated_at": prediction.get("created_at"),
             }
 
-        if not _mutate_raw(_apply, SOUL_MAP_PATH):
-            logger.warning("Soul-map pick mirror refused write")
+        result = try_write_soul_map(_apply, target)
+        if result.outcome.name not in ("APPLIED", "DECLINED"):
+            logger.warning("Soul-map pick mirror not applied: %s", result.detail)
     except Exception as exc:
         logger.warning("Soul-map pick mirror failed: %s", exc)
 
@@ -742,6 +814,7 @@ def record_hold_decision(
     subnet: Optional[Dict[str, Any]] = None,
     market_context: Optional[Dict[str, Any]] = None,
     record_shadow: bool = True,
+    pick_date: Optional[str] = None,
 ) -> None:
     """HOLD still writes the brain — trail + soul-map, no gradeable primary prediction.
 
@@ -792,7 +865,7 @@ def record_hold_decision(
         logger.warning("HOLD trail emit failed: %s", exc)
 
     try:
-        from internal.council.weights import SOUL_MAP_PATH, _mutate_raw
+        from internal.council.weights import SOUL_MAP_PATH
 
         def _apply(data):
             sms = data.setdefault("soul_map_state", {})
@@ -809,8 +882,14 @@ def record_hold_decision(
             sms[f"last_{horizon_type}_pick"] = entry
             sms[f"last_{horizon_type}_hold"] = entry
 
-        if not _mutate_raw(_apply, SOUL_MAP_PATH):
-            logger.warning("HOLD soul-map mirror refused write")
+        # B2 on #1748: mirror the non-blocking pick path (:802) so a held
+        # soul-map lock never delays the HOLD tick result (blocking _mutate_raw
+        # stalled up to the lock deadline).
+        from internal.store.soul_map_io import try_write_soul_map
+
+        result = try_write_soul_map(_apply, SOUL_MAP_PATH)
+        if result.outcome.name not in ("APPLIED", "DECLINED"):
+            logger.warning("HOLD soul-map mirror not applied: %s", result.detail)
     except Exception as exc:
         logger.warning("HOLD soul-map mirror failed: %s", exc)
 
@@ -831,6 +910,7 @@ def record_hold_decision(
                     horizon_type=horizon_type,
                     market_context=market_context,
                     shadow=True,
+                    pick_date=pick_date,
                 )
         except Exception as exc:
             logger.warning("HOLD shadow prediction failed: %s", exc)

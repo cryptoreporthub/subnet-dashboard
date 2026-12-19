@@ -170,10 +170,23 @@ def test_new_daily_payload_persists_feed_source(store, monkeypatch):
 
 
 def test_no_subnets_hold_is_data_and_retries_when_live_subnets_arrive(store, monkeypatch):
+    from internal.learning import prediction_loop
+    captured = {}
+
+    def _capture_hold(*args, **kwargs):
+        captured["kwargs"] = kwargs
+        return None
+
+    monkeypatch.setattr(prediction_loop, "record_hold_decision", _capture_hold)
     first = engine.get_or_create_today_pick([], {}, **live_feed_kwargs(engine.get_or_create_today_pick))
     assert _is_hold(first)
     assert first.get("hold_kind") == "data"
     assert first.get("reason") == "No subnets available"
+    # P2 on #1748: the HOLD call must stamp the operation date so a midnight
+    # UTC rollover doesn't skew the soul-map/pending trail to the default day.
+    assert captured["kwargs"].get("pick_date") == first.get("date"), (
+        captured["kwargs"].get("pick_date"), first.get("date")
+    )
 
     retry_calls = stub_daily_engine(monkeypatch, valid_pick(**CONFIDENT))
     second = engine.get_or_create_today_pick(
