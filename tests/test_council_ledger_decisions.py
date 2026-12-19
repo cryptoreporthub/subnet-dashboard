@@ -86,6 +86,32 @@ def test_terminal_refuses_non_retraction(ledger_db):
     w.close()
 
 
+@pytest.mark.parametrize(
+    ("prediction_id", "netuid"),
+    [("", 7), ("pred-missing-netuid", None)],
+)
+def test_published_long_requires_primary_prediction(ledger_db, prediction_id, netuid):
+    day = "2026-12-22"
+    w = _w(ledger_db)
+    r = w.commit_published_long(
+        attempt_id="bad-pred1",
+        pick_date_utc=day,
+        as_of="2026-12-22T00:15:00Z",
+        netuid=netuid,
+        prediction_id=prediction_id,
+    )
+    assert r.ok is False
+    assert r.outcome == "error"
+    served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
+    assert served is None
+    active_preds = sqlite3.connect(ledger_db).execute(
+        "SELECT COUNT(*) FROM predictions WHERE pick_date_utc=? AND retracted_at IS NULL",
+        (day,),
+    ).fetchone()[0]
+    assert active_preds == 0
+    w.close()
+
+
 @pytest.mark.parametrize("terminal_kind", ["published_long", "model_hold"])
 def test_terminal_refuses_data_hold(ledger_db, terminal_kind):
     day = "2026-12-18"

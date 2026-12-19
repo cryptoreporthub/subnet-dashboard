@@ -452,6 +452,12 @@ class CouncilLedgerWriter:
                     self.finalize_attempt(attempt_id, outcome="refused_terminal")
                     return CommitBuildResult(ok=False, outcome="refused_terminal")
 
+                if kind == "published_long" and (not prediction_id or netuid is None):
+                    self._conn.rollback()
+                    err = "primary_prediction_required"
+                    self.finalize_attempt(attempt_id, outcome="error", error=err)
+                    return CommitBuildResult(ok=False, outcome="error", error=err)
+
                 build_id = str(uuid.uuid4())
                 self._sql(
                     """
@@ -475,7 +481,7 @@ class CouncilLedgerWriter:
                     (pick_date_utc, seq, decision_id, kind, build_id, netuid),
                 )
 
-                if kind == "published_long" and prediction_id and netuid is not None:
+                if kind == "published_long":
                     self._sql(
                         """
                         INSERT INTO predictions(
