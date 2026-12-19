@@ -94,6 +94,8 @@ def drain_outbox_events(
     predictions_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Apply pending outbox rows to legacy writers; prediction always before decision."""
+    from internal.owner_guard import owner_guard_reason
+
     global _drain_ticks_seen
     _drain_ticks_seen += 1
     today = today_utc or _utc_today()
@@ -103,6 +105,12 @@ def drain_outbox_events(
         "stuck": False,
         "errors": [],
     }
+    if owner_guard_reason() is not None:
+        summary["pending"] = len(
+            [r for r in writer.list_pending_outbox_events() if not r.get("done_at")]
+        )
+        summary["errors"].append({"error": "owner_guard_lost"})
+        return summary
     pending_rows = writer.list_pending_outbox_events()
     pending_rows.sort(key=_prediction_sort_key)
     current_tick = _drain_ticks_seen

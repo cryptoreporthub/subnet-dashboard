@@ -17,6 +17,7 @@ from internal.council_ledger.store import (
     build_provenance_from_snapshot,
     decision_audit_from_pure,
 )
+from internal.owner_guard import owner_guard_reason
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,17 @@ def _scored_rows_for_store(pure_rows: List[Dict[str, Any]]) -> List[Dict[str, An
     return out
 
 
-def _drain_ledger_outbox(writer: CouncilLedgerWriter, pick_date: str) -> None:
+def _commit_allows_outbox_drain(commit: Any) -> bool:
+    if owner_guard_reason() is not None:
+        return False
+    if commit.ok:
+        return True
+    return commit.outcome == "refused_terminal"
+
+
+def _drain_ledger_outbox(writer: CouncilLedgerWriter, pick_date: str, commit: Any) -> None:
+    if not _commit_allows_outbox_drain(commit):
+        return
     try:
         drain_outbox_events(writer, today_utc=pick_date)
     except Exception as exc:
@@ -234,7 +245,7 @@ def _run_daily_ledger_tick_with_writer(
                 snapshot.publish_gate,
             ),
         )
-        _drain_ledger_outbox(writer, pick_date)
+        _drain_ledger_outbox(writer, pick_date, result)
         return _finalize_tick_payload(result, row=row)
 
     pure_rows = score_universe_pure(snapshot)
@@ -318,7 +329,7 @@ def _run_daily_ledger_tick_with_writer(
         build_provenance=build_provenance_from_snapshot(snapshot),
         decision_audit=decision_audit_from_pure(pure_decision, snapshot.publish_gate),
     )
-    _drain_ledger_outbox(writer, pick_date)
+    _drain_ledger_outbox(writer, pick_date, commit)
     payload = _finalize_tick_payload(commit, row=row)
     if not commit.ok and payload is None:
         logger.warning("ledger commit failed outcome=%s error=%s", commit.outcome, commit.error)

@@ -322,6 +322,8 @@ class CouncilLedgerWriter:
         snapshot_degraded: bool = False,
     ) -> None:
         with self._lock:
+            if owner_guard_reason() is not None:
+                return
             self._begin()
             try:
                 self._sql(
@@ -354,6 +356,8 @@ class CouncilLedgerWriter:
         error: Optional[str] = None,
     ) -> None:
         with self._lock:
+            if owner_guard_reason() is not None:
+                return
             self._begin()
             try:
                 self._sql(
@@ -472,6 +476,9 @@ class CouncilLedgerWriter:
         scored_rows: Optional[Sequence[dict[str, Any]]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
     ) -> CommitBuildResult:
+        guard = owner_guard_reason()
+        if guard is not None:
+            return CommitBuildResult(ok=False, outcome="error", error=guard)
         if is_cancelled and is_cancelled():
             self.record_attempt_started(
                 attempt_id=attempt_id,
@@ -541,6 +548,9 @@ class CouncilLedgerWriter:
         is_cancelled: Optional[Callable[[], bool]] = None,
     ) -> CommitBuildResult:
         with self._lock:
+            guard = owner_guard_reason()
+            if guard is not None:
+                return CommitBuildResult(ok=False, outcome="error", error=guard)
             if is_cancelled and is_cancelled():
                 self.record_attempt_started(
                     attempt_id=attempt_id,
@@ -561,6 +571,9 @@ class CouncilLedgerWriter:
                     self._conn.rollback()
                     self.finalize_attempt(attempt_id, outcome="cancelled")
                     return CommitBuildResult(ok=False, outcome="cancelled")
+                if owner_guard_reason() is not None:
+                    self._conn.rollback()
+                    return CommitBuildResult(ok=False, outcome="error", error="owner_guard_lost")
 
                 refusal = self._refuse_terminal_if_needed(self._conn, pick_date_utc, kind)
                 if refusal == "refused_terminal":
@@ -738,11 +751,6 @@ class CouncilLedgerWriter:
             try:
                 if owner_guard_reason() is not None:
                     self._conn.rollback()
-                    self.finalize_attempt(
-                        successor_attempt_id,
-                        outcome="error",
-                        error="owner_guard_lost",
-                    )
                     return CommitBuildResult(
                         ok=False, outcome="error", error="owner_guard_lost"
                     )
@@ -927,6 +935,8 @@ class CouncilLedgerWriter:
 
     def mark_outbox_done(self, event_id: str, reason: str) -> None:
         with self._lock:
+            if owner_guard_reason() is not None:
+                return
             self._begin()
             try:
                 self._sql(
@@ -945,6 +955,8 @@ class CouncilLedgerWriter:
 
     def mark_outbox_error(self, event_id: str, message: str) -> None:
         with self._lock:
+            if owner_guard_reason() is not None:
+                return
             self._begin()
             try:
                 self._sql(
@@ -1150,9 +1162,6 @@ class CouncilLedgerWriter:
                     return CommitBuildResult(ok=False, outcome="cancelled")
                 if owner_guard_reason() is not None:
                     self._conn.rollback()
-                    self.finalize_attempt(
-                        attempt_id, outcome="error", error="owner_guard_lost"
-                    )
                     return CommitBuildResult(ok=False, outcome="error", error="owner_guard_lost")
 
                 refusal = self._refuse_terminal_if_needed(self._conn, pick_date_utc, kind)

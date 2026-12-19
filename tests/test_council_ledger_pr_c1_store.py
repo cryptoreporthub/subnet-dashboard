@@ -139,7 +139,7 @@ def test_refused_terminal_outbox_drained_by_tick_helper(ledger_db, tmp_path, mon
     assert second.ok is False
     assert second.outcome == "refused_terminal"
     assert len(w.list_pending_outbox_events()) == 2
-    _drain_ledger_outbox(w, day)
+    _drain_ledger_outbox(w, day, second)
     assert len(w.list_pending_outbox_events()) == 0
     drain_outbox_events(w, today_utc=day)
     w.close()

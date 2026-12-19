@@ -24,6 +24,31 @@ def ledger_db(tmp_path, monkeypatch):
     og.reset_owner_guard_for_tests()
 
 
+def test_drain_outbox_skips_legacy_writes_when_owner_guard_lost(ledger_db):
+    from internal.council_ledger.outbox import drain_outbox_events, reset_outbox_drain_state_for_tests
+
+    w = CouncilLedgerWriter(ledger_db)
+    scored = [{"netuid": 1, "is_tradable": True, "total_score": 60.0}]
+    assert w.commit_daily_build(
+        attempt_id="od1",
+        pick_date_utc="2027-09-01",
+        as_of="2027-09-01T00:15:00Z",
+        kind="published_long",
+        netuid=1,
+        prediction_id="pred-od1",
+        scored_rows=scored,
+        outbox_decision_row={"date": "2027-09-01", "action": "LONG"},
+    ).ok
+    pending_before = len(w.list_pending_outbox_events())
+    assert pending_before >= 1
+    og._release_write_owner_lock()
+    reset_outbox_drain_state_for_tests()
+    summary = drain_outbox_events(w, today_utc="2027-09-01")
+    assert summary["drained"] == 0
+    assert len(w.list_pending_outbox_events()) == pending_before
+    w.close()
+
+
 def test_write_scheduler_hold_no_json_when_ledger_enabled_without_lock(tmp_path, monkeypatch):
     monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "on")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
@@ -92,7 +117,26 @@ def test_record_scheduler_hold_refused_when_owner_guard_lost(ledger_db):
     w.close()
 
 
-def test_retract_gate_recheck_in_txn_guard_lost_finalizes_attempt(ledger_db, monkeypatch):
+def test_commit_data_hold_refused_when_owner_guard_lost(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    og._release_write_owner_lock()
+    result = w.commit_data_hold(
+        attempt_id="dh1",
+        pick_date_utc="2027-08-01",
+        as_of="2027-08-01T00:00:00Z",
+    )
+    assert result.ok is False
+    assert result.error
+    count = sqlite3.connect(ledger_db).execute(
+        "SELECT COUNT(*) FROM daily_decisions"
+    ).fetchone()[0]
+    assert count == 0
+    w.close()
+
+
+def test_retract_gate_recheck_in_txn_guard_lost_does_not_finalize_without_lock(
+    ledger_db, monkeypatch
+):
     w = CouncilLedgerWriter(ledger_db)
     scored = [{"netuid": 2, "is_tradable": True, "total_score": 65.0}]
     assert w.commit_daily_build(
@@ -130,9 +174,9 @@ def test_retract_gate_recheck_in_txn_guard_lost_finalizes_attempt(ledger_db, mon
         "SELECT outcome, error, finished_at FROM build_attempts WHERE attempt_id = ?",
         ("txr2",),
     ).fetchone()
-    assert row[0] == "error"
-    assert row[1] == "owner_guard_lost"
-    assert row[2]
+    if row is not None:
+        assert row[0] == "started"
+        assert row[2] is None
     w.close()
 
 

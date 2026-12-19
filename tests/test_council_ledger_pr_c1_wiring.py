@@ -8,6 +8,45 @@ from pathlib import Path
 import pytest
 
 
+def test_commit_allows_outbox_drain_only_on_success_or_refused_terminal(monkeypatch):
+    import internal.owner_guard as og
+
+    from internal.council_ledger.tick import _commit_allows_outbox_drain
+    from internal.council_ledger.types import CommitBuildResult
+
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    og.reset_owner_guard_for_tests()
+    assert og.try_acquire_write_owner_lock()[0]
+
+    assert _commit_allows_outbox_drain(CommitBuildResult(ok=True, outcome="committed"))
+    assert _commit_allows_outbox_drain(
+        CommitBuildResult(ok=False, outcome="refused_terminal")
+    )
+    assert not _commit_allows_outbox_drain(
+        CommitBuildResult(ok=False, outcome="cancelled")
+    )
+    assert not _commit_allows_outbox_drain(
+        CommitBuildResult(ok=False, outcome="error", error="owner_guard_lost")
+    )
+
+
+def test_drain_ledger_outbox_skips_when_commit_cancelled(monkeypatch):
+    from internal.council_ledger.tick import _drain_ledger_outbox
+    from internal.council_ledger.types import CommitBuildResult
+
+    calls: list[int] = []
+    monkeypatch.setattr(
+        "internal.council_ledger.tick.drain_outbox_events",
+        lambda *_a, **_k: calls.append(1) or {"pending": 0},
+    )
+    _drain_ledger_outbox(
+        object(),
+        "2027-03-01",
+        CommitBuildResult(ok=False, outcome="cancelled"),
+    )
+    assert calls == []
+
+
 def test_kill_switch_off_restores_legacy(monkeypatch, tmp_path):
     monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "off")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
