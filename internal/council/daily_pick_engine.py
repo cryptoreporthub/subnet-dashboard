@@ -497,9 +497,13 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     except LedgerWriteRefused as exc:
         logger.debug("ledger record_scheduler_hold refused: %s", exc)
         if ledger_on:
+            pick_date = _today_str()
+            terminal = _terminal_pick_from_ledger(pick_date)
+            if terminal is not None:
+                return terminal
             return {
                 "status": "ok",
-                "date": _today_str(),
+                "date": pick_date,
                 "action": "HOLD",
                 "reason": "ledger_write_refused",
                 "pick": None,
@@ -511,9 +515,13 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     except Exception as exc:
         logger.warning("ledger record_scheduler_hold failed: %s", exc)
         if ledger_on:
+            pick_date = _today_str()
+            terminal = _terminal_pick_from_ledger(pick_date)
+            if terminal is not None:
+                return terminal
             return {
                 "status": "ok",
-                "date": _today_str(),
+                "date": pick_date,
                 "action": "HOLD",
                 "reason": "ledger_write_failed",
                 "pick": None,

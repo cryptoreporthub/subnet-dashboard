@@ -128,6 +128,41 @@ def test_write_scheduler_hold_no_json_when_ledger_enabled_without_lock(tmp_path,
     assert json.loads(picks.read_text(encoding="utf-8")) == []
 
 
+def test_write_scheduler_hold_refused_serves_existing_ledger_long(tmp_path, monkeypatch):
+    """Lock lost after published_long: serve sqlite terminal, do not invent HOLD."""
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    day = "2026-12-19"
+    monkeypatch.setattr(dpe, "_today_str", lambda: day)
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "on")
+    og.reset_owner_guard_for_tests()
+    ok, _ = og.try_acquire_write_owner_lock()
+    assert ok
+    try:
+        isolate_ledger_data_paths(tmp_path, monkeypatch)
+        db = str(tmp_path / "council.db")
+        monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
+        w = CouncilLedgerWriter(db)
+        assert w.commit_published_long(
+            attempt_id="sh-refused-long",
+            pick_date_utc=day,
+            as_of=f"{day}T00:10:00Z",
+            netuid=82,
+            prediction_id="pred-sh-refused",
+            scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
+        ).ok
+        w.close()
+        og._release_write_owner_lock()
+        out = dpe.write_scheduler_hold("tick failed")
+        assert out["action"] == "LONG"
+        assert out["netuid"] == 82
+        assert out.get("ledger_write_refused") is not True
+        assert out.get("scheduler_hold") is not True
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
 def test_commit_daily_build_no_sqlite_when_owner_guard_lost(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     og._release_write_owner_lock()
@@ -388,6 +423,47 @@ def test_write_scheduler_hold_no_disk_on_ledger_exception(tmp_path, monkeypatch)
         assert out["action"] == "HOLD"
         assert out.get("persisted") is False
         assert json.loads(picks.read_text(encoding="utf-8")) == []
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
+def test_write_scheduler_hold_exception_serves_existing_ledger_long(tmp_path, monkeypatch):
+    """record_scheduler_hold boom after published_long: serve sqlite terminal, not HOLD."""
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    day = "2026-12-19"
+    monkeypatch.setattr(dpe, "_today_str", lambda: day)
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "on")
+    og.reset_owner_guard_for_tests()
+    og.try_acquire_write_owner_lock()
+    try:
+        isolate_ledger_data_paths(tmp_path, monkeypatch)
+        db = str(tmp_path / "council.db")
+        monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
+        w = CouncilLedgerWriter(db)
+        assert w.commit_published_long(
+            attempt_id="sh-exc-long",
+            pick_date_utc=day,
+            as_of=f"{day}T00:10:00Z",
+            netuid=19,
+            prediction_id="pred-sh-exc",
+            scored_rows=[{"netuid": 19, "is_tradable": True, "total_score": 1.0}],
+        ).ok
+        w.close()
+
+        def boom(self, **_k):
+            raise sqlite3.OperationalError("database is locked")
+
+        monkeypatch.setattr(
+            "internal.council_ledger.store.CouncilLedgerWriter.record_scheduler_hold",
+            boom,
+        )
+        out = dpe.write_scheduler_hold("tick failed")
+        assert out["action"] == "LONG"
+        assert out["netuid"] == 19
+        assert out.get("scheduler_hold") is not True
+        assert json.loads((tmp_path / "data" / "daily_picks.json").read_text(encoding="utf-8")) == []
     finally:
         og.reset_owner_guard_for_tests()
 
