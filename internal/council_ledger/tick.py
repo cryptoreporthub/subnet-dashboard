@@ -126,6 +126,7 @@ def _daily_pick_row(
     pure_pick: Optional[Dict[str, Any]],
     market_context: Dict[str, Any],
     feed_source: Optional[str],
+    subnets: Optional[List[Dict[str, Any]]] = None,
     reason: Optional[str] = None,
     hold_kind: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -147,9 +148,7 @@ def _daily_pick_row(
         "market_context": market_context,
         "build_started_at": started,
         "regime": classify_regime(market_context),
-        "rotation_summary": get_rotation_summary(
-            list(market_context.get("_subnets") or market_context.get("subnets") or [])
-        ),
+        "rotation_summary": get_rotation_summary(list(subnets or [])),
     }
 
 
@@ -214,6 +213,7 @@ def _run_daily_ledger_tick_with_writer(
             action="HOLD",
             pure_pick=None,
             market_context=dict(market_context),
+            subnets=list(subnets or []),
             feed_source=feed_source,
             reason="No tradable subnets available" if no_tradable else "No subnets available",
             hold_kind="data",
@@ -295,7 +295,8 @@ def _run_daily_ledger_tick_with_writer(
         started=started,
         action=action,
         pure_pick=pure_decision,
-        market_context=pick_mc,
+        market_context=dict(market_context),
+        subnets=list(snapshot.subnets or subnets or []),
         feed_source=feed_source,
         reason=reason,
         hold_kind=hold_kind,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from typing import Any, Dict, List, Mapping, Optional
@@ -182,7 +183,7 @@ def resolve_scoring_snapshot(
                     continue
                 for key, payload in block.items():
                     if isinstance(payload, dict):
-                        dispositions[str(key)] = payload
+                        dispositions.setdefault(str(key), copy.deepcopy(payload))
         except Exception:
             dispositions = {}
 

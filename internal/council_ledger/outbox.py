@@ -76,7 +76,14 @@ def _primary_prediction_still_pending(
 
 def _prediction_sort_key(row: Dict[str, Any]) -> tuple:
     kind = str(row.get("kind") or "")
-    order = 0 if kind in _PREDICTION_KINDS else 1 if kind == _DECISION_KIND else 2
+    if kind == _RETRACTION_KIND:
+        order = 0
+    elif kind in _PREDICTION_KINDS:
+        order = 1
+    elif kind == _DECISION_KIND:
+        order = 2
+    else:
+        order = 3
     return (order, str(row.get("created_at") or ""), str(row.get("event_id") or ""))
 
 

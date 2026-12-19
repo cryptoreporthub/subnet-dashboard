@@ -51,12 +51,12 @@ def disposition_score_adjustment(
     netuid = _netuid_key(sn or {})
     if netuid is None:
         return 0.0
-    disp = None
     if isinstance(dispositions_by_netuid, dict):
         raw = dispositions_by_netuid.get(str(netuid)) or dispositions_by_netuid.get(netuid)
-        if isinstance(raw, dict):
-            disp = raw
-    if disp is None:
+        if not isinstance(raw, dict):
+            return 0.0
+        disp = raw
+    else:
         disp = _load_disposition(netuid)
     if not disp:
         return 0.0
