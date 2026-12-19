@@ -121,8 +121,9 @@ def test_stalled_prewarm_is_named_in_the_timeout_error(tick, monkeypatch):
     assert "timed out" in reported
     assert "tmc_prewarm" in reported
     assert "hang_in_prewarm" in reported
-    assert "enrich_context" in result["stages"]["done"]
+    # PR-B: prewarm runs inside the timed pick worker before select_daily_pick scores.
     assert "tmc_prewarm" in result["stages"]["running"]
+    assert "enrich_context" not in result["stages"]["done"]
 
 
 def test_a_held_cache_lock_is_named_in_the_timeout_error(tick, tmp_path):
@@ -148,9 +149,10 @@ def test_a_finished_tick_reports_every_stage_it_ran(tick):
 
     assert result["ok"] is True
     done = result["stages"]["done"]
-    for stage in ("enrich_context", "tmc_prewarm", "cache_begin", "score", "cache_end", "audit", "save", "record_prediction"):
+    for stage in ("enrich_context", "cache_begin", "score", "cache_end", "audit", "save", "record_prediction"):
         assert stage in done
         assert done[stage] >= 0.0
+    assert "tmc_prewarm" in done
     assert result["stages"]["running"] == {}
 
 

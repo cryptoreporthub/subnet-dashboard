@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any, Dict, List
 
@@ -16,9 +17,9 @@ oracle_router = APIRouter(tags=["oracle"])
 async def api_oracle():
     """Oracle subnet snapshot plus latest judge backtest summary."""
     try:
-        from server import _get_subnets_with_source
+        from server import _display_subnets
 
-        subnets, source = _get_subnets_with_source()
+        subnets, source = await asyncio.to_thread(_display_subnets)
         snapshot: List[Dict[str, Any]] = [
             {
                 "netuid": s.get("netuid"),

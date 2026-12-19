@@ -14,7 +14,7 @@ from internal.council.resolver_scheduler import RESOLVER_REFRESH_MINUTES
 from internal.council.scheduler_cycle_state import read_last_cycle
 from internal.council.watchdog import check_resolver_watchdog
 from internal.council.weights import SOUL_MAP_PATH
-from internal.learning.predictions_store import PREDICTIONS_PATH, load_predictions
+from internal.learning.predictions_store import PREDICTIONS_PATH, _day_pick_date, load_predictions
 from internal.run_mode import inline_worker_expected, is_worker_mode, split_worker_v2_enabled
 
 logger = logging.getLogger(__name__)
@@ -103,8 +103,16 @@ def _day_ledger_present(
     data: Optional[Dict[str, Any]] = None,
     *,
     predictions_path: Optional[str] = None,
+    pick_date: Optional[str] = None,
+    prediction_id: Optional[str] = None,
 ) -> bool:
-    """True if predictions.json has a pending or resolved day row for netuid."""
+    """True if the ledger has the specific day row that satisfies the guard.
+
+    Without a ``pick_date``/``prediction_id``, keeps the historical behavior: any
+    non-shadow day row for the netuid. With a ``pick_date``, only a row carrying
+    that day key (or the given prediction id) counts — an older pending day row
+    for the subnet must not satisfy the guard and skip the heal.
+    """
     if netuid is None:
         return False
     try:
@@ -115,6 +123,12 @@ def _day_ledger_present(
         payload = data
     else:
         payload = load_predictions(path=predictions_path)
+    # P2 on #1748: normalize to the date-only day key that _day_pick_date() uses,
+    # so a caller passing a full ISO timestamp matches the row. Empty/whitespace
+    # falls back to None (the conservative match-any-day-row path) rather than
+    # the "" sentinel, so presence isn't falsely gated off (matches B4a).
+    if isinstance(pick_date, str):
+        pick_date = (pick_date[:10] if pick_date.strip() else None)
     for bucket in ("predictions", "resolved"):
         for row in payload.get(bucket) or []:
             if not isinstance(row, dict):
@@ -123,11 +137,23 @@ def _day_ledger_present(
                 continue
             if row.get("shadow") or row.get("counterfactual"):
                 continue
+            # B3 on #1748: a retired T=0 duplicate in resolved (outcome/status
+            # "duplicate") must not satisfy day-ledger presence, or it masks a
+            # missing day pick in both loop_health and ledger_heal.
+            if str(row.get("outcome")) == "duplicate" or str(row.get("status")) == "duplicate":
+                continue
             try:
-                if int(row.get("netuid")) == want:
-                    return True
+                if int(row.get("netuid")) != want:
+                    continue
             except (TypeError, ValueError):
                 continue
+            if prediction_id and row.get("id") == prediction_id:
+                return True
+            if pick_date is not None:
+                if _day_pick_date(row) == pick_date:
+                    return True
+                continue
+            return True
     return False
 
 
@@ -564,7 +590,12 @@ def build_learning_loop_health(
         and action not in ("HOLD", "NONE", "")
     )
     present = (
-        _day_ledger_present(daily.get("pick_netuid"), pred_data)
+        # MED on #1748: key the presence check by today's pick date so a stale
+        # pending/resolved day row for the netuid does not mask today's gap the
+        # way ledger_heal already does (pick_date=today_date at ledger_heal.py:134).
+        _day_ledger_present(
+            daily.get("pick_netuid"), pred_data, pick_date=daily.get("date")
+        )
         if is_published_long
         else False
     )

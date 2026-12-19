@@ -43,7 +43,7 @@ def test_convergence_source_names_state_vector(monkeypatch):
     import server
 
     rows = [{"netuid": 7, "name": "SN7", "emission": 1.0}]
-    monkeypatch.setattr(server, "_get_subnets_with_source", lambda: (rows, "registry"))
+    monkeypatch.setattr(server, "_get_subnets_hydrate", lambda: (rows, "registry"))
     monkeypatch.setattr(conv, "_get_price_history", lambda n, sn: {"closes": [1.0, 1.1], "source": "cache"})
     monkeypatch.setattr(conv, "_detect_oversold_convergence", lambda ind: {"convergent": False, "count": 0})
     monkeypatch.setattr(conv, "_detect_overbought_convergence", lambda ind: {"convergent": False, "count": 0})

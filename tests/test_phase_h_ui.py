@@ -13,6 +13,12 @@ from internal.analytics.cockpit_render import (
 )
 from internal.cockpit.sections import COCKPIT_SECTION_IDS
 from server import _jinja_shorten, app, templates
+from tests.fail_closed_testutil import (
+    clear_homepage_html_cache,
+    install_daily_picks,
+    published_row,
+    stub_ok_council_publish_feed,
+)
 
 
 H_FULL_SECTION_IDS = [
@@ -328,14 +334,24 @@ def test_h_full_simivision_picks_or_honest_empty():
     assert "pick-rank" not in html or "wr-row" in html
 
 
-def test_h_full_daily_pick_hero_or_honest_empty():
+def test_h_full_daily_pick_hero_or_honest_empty(tmp_path, monkeypatch):
+    import server as srv
+
+    clear_homepage_html_cache()
+    monkeypatch.setattr(srv, "_EMERGENCY_HOME_HTML", None)
+    install_daily_picks(tmp_path, monkeypatch, [published_row()])
+    stub_ok_council_publish_feed(monkeypatch)
+    srv._prime_emergency_home_html()
     client = TestClient(app)
     html = client.get("/").text
     assert 'id="section-daily-pick"' in html
     assert "council-stage" in html
     assert "Council decision" in html or "Today" in html
-    # Stage always states a stance (audited call or HOLD)
-    assert "council-call" in html or "HOLD" in html or "Predicted" in html
+    # Tribunal HUD: sealed LONG, gated/cold HOLD, or legacy copy
+    assert any(
+        token in html
+        for token in ("council-call", "HOLD", "Predicted", "LONG", "SEALED", "COLD", "GATED")
+    )
 
 
 def test_phase_l_cockpit_signals_and_summary():

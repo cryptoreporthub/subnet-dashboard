@@ -320,6 +320,103 @@ def _read_for_write(path: str) -> BlobRead:
     return checked
 
 
+def _mutate_and_persist(
+    resolved: str,
+    mutator: Callable[[Dict[str, Any]], None],
+    *,
+    pre_replace: Optional[Callable[[], None]] = None,
+) -> WriteResult:
+    """Read-modify-write + atomic replace for a path whose write locks are held.
+
+    Shared by ``write_soul_map`` and ``try_write_soul_map`` so persistence,
+    caching, unchanged-detection, and corruption handling live in one place.
+    """
+    checked = _read_for_write(resolved)
+    if checked.kind == "transient":
+        return WriteResult(
+            WriteOutcome.READ_FAILED,
+            None,
+            detail=checked.error or "read_failed",
+        )
+    if checked.kind == "unreadable":
+        detail = _quarantine_corrupt(resolved)
+        return WriteResult(WriteOutcome.UNREADABLE_BLOB, None, detail=detail)
+
+    if checked.kind == "missing":
+        blob: Dict[str, Any] = {}
+    elif checked.kind == "loaded" and checked.blob is not None:
+        # checked is a fresh parse owned by this call; nothing else aliases it.
+        blob = checked.blob
+    else:
+        return WriteResult(
+            WriteOutcome.READ_FAILED,
+            None,
+            detail=checked.error or "read_failed",
+        )
+    prior = copy.deepcopy(blob)
+    mutator(blob)
+
+    try:
+        unchanged = _canonical_blob_json(blob) == _canonical_blob_json(prior)
+    except (TypeError, ValueError):
+        unchanged = False
+    if unchanged:
+        return WriteResult(WriteOutcome.DECLINED, prior)
+
+    temp_path = ""
+    try:
+        os.makedirs(os.path.dirname(resolved) or ".", exist_ok=True)
+        fd, temp_path = tempfile.mkstemp(
+            dir=os.path.dirname(resolved) or ".", suffix=".tmp"
+        )
+        with os.fdopen(fd, "w") as f:
+            json.dump(blob, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        if pre_replace is not None:
+            pre_replace()
+        os.replace(temp_path, resolved)
+        temp_path = ""
+        # Best effort: the data is already committed by the rename, so a directory
+        # fsync failure is logged inside _fsync_dir and does not fail the write.
+        _fsync_dir(os.path.dirname(resolved) or ".")
+        try:
+            _cache_put(resolved, blob, time.monotonic())
+        except Exception as exc:
+            _cache.pop(resolved, None)
+            logger.warning(
+                "soul_map cache refresh failed after commit path=%s error_type=%s error=%s",
+                resolved,
+                type(exc).__name__,
+                exc,
+            )
+        return WriteResult(WriteOutcome.APPLIED, blob)
+    except Exception as exc:
+        logger.warning(
+            "soul_map persistence failed path=%s error_type=%s error=%s",
+            resolved,
+            type(exc).__name__,
+            exc,
+            extra={
+                "event": "soul_map_persistence_failed",
+                "path": resolved,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+            },
+        )
+        return WriteResult(
+            WriteOutcome.REPLACE_FAILED,
+            None,
+            detail=str(exc),
+        )
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+
 def write_soul_map(
     mutator: Callable[[Dict[str, Any]], None],
     path: Optional[str] = None,
@@ -332,90 +429,7 @@ def write_soul_map(
     deadline = time.monotonic() + _SOUL_MAP_LOCK_DEADLINE_SECONDS
     try:
         with _acquire_write_locks(resolved, deadline):
-            checked = _read_for_write(resolved)
-            if checked.kind == "transient":
-                return WriteResult(
-                    WriteOutcome.READ_FAILED,
-                    None,
-                    detail=checked.error or "read_failed",
-                )
-            if checked.kind == "unreadable":
-                detail = _quarantine_corrupt(resolved)
-                return WriteResult(WriteOutcome.UNREADABLE_BLOB, None, detail=detail)
-
-            if checked.kind == "missing":
-                blob: Dict[str, Any] = {}
-            elif checked.kind == "loaded" and checked.blob is not None:
-                # checked is a fresh parse owned by this call; nothing else aliases it.
-                blob = checked.blob
-            else:
-                return WriteResult(
-                    WriteOutcome.READ_FAILED,
-                    None,
-                    detail=checked.error or "read_failed",
-                )
-            prior = copy.deepcopy(blob)
-            mutator(blob)
-
-            try:
-                unchanged = _canonical_blob_json(blob) == _canonical_blob_json(prior)
-            except (TypeError, ValueError):
-                unchanged = False
-            if unchanged:
-                return WriteResult(WriteOutcome.DECLINED, prior)
-
-            temp_path = ""
-            try:
-                os.makedirs(os.path.dirname(resolved) or ".", exist_ok=True)
-                fd, temp_path = tempfile.mkstemp(
-                    dir=os.path.dirname(resolved) or ".", suffix=".tmp"
-                )
-                with os.fdopen(fd, "w") as f:
-                    json.dump(blob, f, indent=2)
-                    f.flush()
-                    os.fsync(f.fileno())
-                if pre_replace is not None:
-                    pre_replace()
-                os.replace(temp_path, resolved)
-                temp_path = ""
-                # Best effort: the data is already committed by the rename, so a directory
-                # fsync failure is logged inside _fsync_dir and does not fail the write.
-                _fsync_dir(os.path.dirname(resolved) or ".")
-                try:
-                    _cache_put(resolved, blob, time.monotonic())
-                except Exception as exc:
-                    _cache.pop(resolved, None)
-                    logger.warning(
-                        "soul_map cache refresh failed after commit path=%s error_type=%s error=%s",
-                        resolved,
-                        type(exc).__name__,
-                        exc,
-                    )
-                return WriteResult(WriteOutcome.APPLIED, blob)
-            except Exception as exc:
-                logger.warning(
-                    "soul_map persistence failed path=%s error_type=%s error=%s",
-                    resolved,
-                    type(exc).__name__,
-                    exc,
-                    extra={
-                        "event": "soul_map_persistence_failed",
-                        "path": resolved,
-                        "error_type": type(exc).__name__,
-                        "error": str(exc),
-                    },
-                )
-                return WriteResult(
-                    WriteOutcome.REPLACE_FAILED,
-                    None,
-                    detail=str(exc),
-                )
-            finally:
-                if temp_path and os.path.exists(temp_path):
-                    try:
-                        os.unlink(temp_path)
-                    except OSError:
-                        pass
+            return _mutate_and_persist(resolved, mutator, pre_replace=pre_replace)
     except SoulMapLockWaitTimeout as exc:
         logger.warning(
             "soul_map lock wait timed out path=%s error=%s",
@@ -449,6 +463,54 @@ def write_soul_map_best_effort(
             outcome.detail,
         )
     return outcome
+
+
+def try_write_soul_map(
+    mutator: Callable[[Dict[str, Any]], None],
+    path: Optional[str] = None,
+) -> WriteResult:
+    """One non-blocking write: returns DECLINED immediately if the writer/reader
+    lock or the flock is held, so a low-value mirror never delays the caller
+    (LEDGER-0 0a, "a held soul-map lock does not delay the tick result").
+
+    Unlike ``write_soul_map`` (bounded wait up to ``_SOUL_MAP_LOCK_DEADLINE``),
+    every acquisition here is ``blocking=False`` / ``LOCK_NB``; the instant any
+    of writer, reader, or the flock is busy, this returns ``WriteOutcome.DECLINED``
+    without waiting. When all three are free it persists in place, holding the
+    same writer/reader/flock set through ``_mutate_and_persist`` that the blocking
+    path uses, and releases only what this call acquired (the reader is the last
+    one dropped, mirroring ``_acquire_write_locks``).
+    """
+    resolved = _resolve_path(path)
+    writer = _lock_for(resolved + ".writers")
+    reader = _lock_for(resolved)
+    lock_path = resolved + ".lock"
+    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+    lock_file = open(lock_path, "a+", encoding="utf-8")
+    writers_acquired = reader_acquired = False
+    try:
+        if not writer.acquire(blocking=False):
+            return WriteResult(WriteOutcome.DECLINED, None, detail="writers_busy")
+        writers_acquired = True
+        if not reader.acquire(blocking=False):
+            return WriteResult(WriteOutcome.DECLINED, None, detail="reader_busy")
+        reader_acquired = True
+        try:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return WriteResult(WriteOutcome.DECLINED, None, detail="flock_busy")
+        # All three held; persist without re-acquiring (delegating to the
+        # blocking path would deadlock on the locks already held here).
+        try:
+            return _mutate_and_persist(resolved, mutator)
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+    finally:
+        lock_file.close()
+        if reader_acquired:
+            reader.release()
+        if writers_acquired:
+            writer.release()
 
 
 def write_soul_map_committed(

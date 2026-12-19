@@ -81,9 +81,9 @@ def _subnet_history(netuid: int, limit: int = 12) -> List[Dict[str, Any]]:
 def build_subnet_report(netuid: int) -> Dict[str, Any]:
     """Build honest-empty or populated subnet report payload."""
     try:
-        from server import _get_subnets_with_source
+        from server import _display_subnets
 
-        subnets, source = _get_subnets_with_source(timeout=4.0)
+        subnets, source = _display_subnets()
     except Exception as exc:
         return {
             "status": "error",

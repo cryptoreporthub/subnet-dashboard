@@ -292,3 +292,10 @@ def test_valid_live_bullish_approved_pick_publishes(tmp_path, monkeypatch):
     assert out["pick"]["subnet"]["netuid"] == 7
     assert len(calls["pick"]) == 1
     assert calls["hold"] == []
+    # P2 on #1748: the engine must stamp the operation date on the record_pick
+    # call (matching _save's target_date), not rely on record_pick's UTC-today
+    # default — a UTC rollover could stamp a different day.
+    recorded_kwargs = calls["pick"][0][1]
+    assert recorded_kwargs.get("pick_date") == out["date"], (
+        recorded_kwargs.get("pick_date"), out.get("date")
+    )

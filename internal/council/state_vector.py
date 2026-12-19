@@ -13,6 +13,9 @@ from datetime import datetime as _dt, timedelta as _td, timezone as _tz
 from typing import Any, Dict, List, Optional
 
 from internal.indicators.price_fetcher import gecko_cache_entry_usable
+# Hoisted (not swallowed at the call site) so F8 never fail-opens on a missing
+# import; resolver/weights already import it top-level, so no cycle.
+from internal.learning.freeze import learning_frozen
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +130,7 @@ def _get_price_history(
     sn: Dict[str, Any],
     *,
     allow_hydration: bool = True,
+    market_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return {closes, highs, lows, volumes, timestamps, source} for a subnet."""
     if isinstance(netuid, dict):
@@ -136,7 +140,10 @@ def _get_price_history(
     except (TypeError, ValueError):
         netuid_key = str(netuid)
 
-    cache = _load_price_cache()
+    mc = market_context or {}
+    cache = mc.get("_price_cache_override")
+    if not isinstance(cache, dict):
+        cache = _load_price_cache()
     raw = cache.get(str(netuid_key)) or (
         cache.get(netuid_key) if isinstance(netuid_key, int) else None
     )
@@ -968,8 +975,9 @@ def _compute_signal_impact(
     try:
         from internal.subnets.impact import impact_profile, scale_move_by_impact
 
-        net_adj = scale_move_by_impact(net, sn)
-        impact_meta = impact_profile(sn)
+        strength = _impact_strength_from_market_context(market_context)
+        net_adj = scale_move_by_impact(net, sn, strength)
+        impact_meta = impact_profile(sn, strength=strength)
     except Exception:
         net_adj = net
         impact_meta = {}
@@ -1015,11 +1023,17 @@ def clamp_prediction_horizon(
     predicted_pct: Optional[float] = None,
     *,
     horizon_type: str = "day",
+    day_horizon_cap: Optional[int] = None,
 ) -> int:
     """Clamp prediction horizon — hour picks ≤4h; day picks use ``day_horizon_hours()``."""
-    from internal.learning.pick_horizon import day_horizon_hours
+    if horizon_type == "hour":
+        cap = 4
+    elif day_horizon_cap is not None:
+        cap = int(day_horizon_cap)
+    else:
+        from internal.learning.pick_horizon import day_horizon_hours
 
-    cap = 4 if horizon_type == "hour" else day_horizon_hours()
+        cap = day_horizon_hours()
     return max(1, min(int(horizon), cap))
 
 
@@ -1034,9 +1048,12 @@ def build_prediction_statement(
     signal_contributions: Optional[Dict[str, Any]] = None,
     horizon_type: str = "hour",
     active_signals: Optional[List[str]] = None,
+    day_horizon_cap: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Build a predictive forecast dict without persisting it."""
-    horizon = clamp_prediction_horizon(horizon, predicted_pct, horizon_type=horizon_type)
+    horizon = clamp_prediction_horizon(
+        horizon, predicted_pct, horizon_type=horizon_type, day_horizon_cap=day_horizon_cap
+    )
     stamp = now.replace(tzinfo=_tz.utc) if now.tzinfo is None else now.astimezone(_tz.utc)
     stamp_z = stamp.isoformat().replace("+00:00", "Z")
     resolve_z = (stamp + _td(hours=horizon)).isoformat().replace("+00:00", "Z")
@@ -1095,6 +1112,8 @@ def predicted_pct_from_score(
     score_payload: Optional[Dict[str, Any]],
     sn: Dict[str, Any],
     pick_conf: float,
+    *,
+    impact_strength: Optional[float] = None,
 ) -> float:
     """Prefer signal-impact move; else market momentum (not confidence×5)."""
     _ = pick_conf  # retained for call-site compat; unused (§17.S2)
@@ -1118,7 +1137,7 @@ def predicted_pct_from_score(
     try:
         from internal.subnets.impact import scale_move_by_impact
 
-        return scale_move_by_impact(signed, sn)
+        return scale_move_by_impact(signed, sn, impact_strength)
     except Exception:
         return round(signed, 4)
 
@@ -1130,11 +1149,15 @@ def attach_council_prediction(
     *,
     horizon_type: str = "day",
     horizon_hours: Optional[int] = None,
+    day_horizon_cap: Optional[int] = None,
+    impact_strength: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Display/learning prediction for a published or candidate council pick."""
     fields = unpack_score_learning_fields(score_payload)
     ref = float(candidate.get("price", 0) or 0)
-    predicted_pct = predicted_pct_from_score(score_payload, candidate, final_confidence)
+    predicted_pct = predicted_pct_from_score(
+        score_payload, candidate, final_confidence, impact_strength=impact_strength
+    )
     si = fields["signal_impact"] or {}
     source = _dominant_signal_label(si) or si.get("net_direction") or f"council_{horizon_type}_pick"
     from internal.learning.pick_horizon import day_horizon_hours
@@ -1153,6 +1176,7 @@ def attach_council_prediction(
         signal_contributions=fields["signal_contributions"],
         horizon_type=horizon_type,
         active_signals=fields["active_signals"] or None,
+        day_horizon_cap=day_horizon_cap,
     )
     prediction["pick_source"] = "council"
     from internal.learning.evidence import stamp_evidence
@@ -1428,12 +1452,29 @@ _DEFAULT_WEIGHTS = {
 }
 
 
+def _impact_strength_from_market_context(
+    market_context: Optional[Dict[str, Any]],
+) -> float:
+    try:
+        return float((market_context or {}).get("impact_strength"))
+    except (TypeError, ValueError):
+        pass
+    try:
+        from internal.council.weights import load_impact_strength
+
+        return float(load_impact_strength())
+    except Exception:
+        return 1.0
+
+
 def _expert_contributions(
     sn: Dict[str, Any],
     indicators: Dict[str, Any],
     signal_impact: Dict[str, Any],
     hot: Dict[str, Any],
     sell: Dict[str, Any],
+    *,
+    impact_strength: Optional[float] = None,
 ) -> Dict[str, float]:
     """Return deterministic 0-1 scores for the four council experts."""
     from internal.subnets.apy import subnet_apy_percent
@@ -1469,7 +1510,7 @@ def _expert_contributions(
 
     # Hype: social + momentum, amplified when the name is impact-sensitive (thin).
     try:
-        hype_sens = impact_scale_factor(sn)
+        hype_sens = impact_scale_factor(sn, strength=impact_strength)
     except Exception:
         hype_sens = 1.0
     hype = 0.45
@@ -1583,8 +1624,13 @@ def _resolver_hit_rate(min_n: int = 30) -> Optional[float]:
 
     ponytail: cache by predictions file mtime+size — ``_compute_confidence`` runs
     once per subnet in a scoring pass (~30–40 JSON reads per pick without this).
+
+    LEDGER-0 F8: while ``learning_frozen()`` the hit rate returns ``None`` (the
+    existing no-history path), so frozen exposure does not move with live grades.
     """
     global _HIT_RATE_CACHE
+    if learning_frozen():
+        return None
     try:
         from internal.council.resolver import PREDICTIONS_PATH
 
@@ -1604,10 +1650,9 @@ def _resolver_hit_rate(min_n: int = 30) -> Optional[float]:
         return None
 
     resolved = data.get("resolved", [])
-    graded = [
-        p for p in resolved
-        if isinstance(p, dict) and p.get("correct") is not None
-    ]
+    from internal.council.resolver import is_grade_eligible
+
+    graded = [p for p in resolved if is_grade_eligible(p)]
     if len(graded) < min_n:
         result: Optional[float] = None
     else:
@@ -1634,6 +1679,7 @@ def _compute_confidence(
     indicators: Dict[str, Any],
     expert_contributions: Dict[str, float],
     total_score: Optional[float] = None,
+    market_context: Optional[Dict[str, Any]] = None,
 ) -> float:
     """Return a 0-1 publishability confidence, calibrated against resolver history.
 
@@ -1647,7 +1693,11 @@ def _compute_confidence(
     )
     from internal.subnets.tradable import subnet_volume
 
-    hit = _resolver_hit_rate()
+    mc = market_context or {}
+    if "resolver_hit_rate" in mc:
+        hit = mc.get("resolver_hit_rate")
+    else:
+        hit = _resolver_hit_rate()
     prior = blended_prior(hit)
 
     vol = subnet_volume(sn)
@@ -1823,14 +1873,16 @@ def score_subnet_for_day(
     # Daily picks run on the request/scheduler critical path.  Technical
     # history is cache-only here; the recovery worker may hydrate cold rows
     # separately without holding up pick publication.
-    indicators = _compute_technical_indicators(sn, allow_hydration=False)
-    from internal.council.recovery_context import build_recovery_context
-
     price_history = _get_price_history(
         sn.get("netuid"),
         sn,
         allow_hydration=False,
+        market_context=market_context,
     )
+    indicators = _compute_technical_indicators(
+        sn, allow_hydration=False, price_history=price_history
+    )
+    from internal.council.recovery_context import build_recovery_context
     recovery_context = build_recovery_context(
         sn,
         indicators,
@@ -1843,7 +1895,10 @@ def score_subnet_for_day(
         sn, indicators, hot, sell, horizon_type="day", market_context=market_context
     )
 
-    experts = _expert_contributions(sn, indicators, signal_impact, hot, sell)
+    strength = _impact_strength_from_market_context(market_context)
+    experts = _expert_contributions(
+        sn, indicators, signal_impact, hot, sell, impact_strength=strength
+    )
     try:
         from internal.signal_hub.overlay import apply_hub_overlay
 
@@ -1871,17 +1926,6 @@ def score_subnet_for_day(
     value_boost = max(-0.10, min(0.10, value_gap / 100.0))
     # Day lens: relative flow favors names where capital actually moves the float.
     # ``impact_strength`` dial scales how hard we tilt (0=flat, 1=default, 2=aggressive).
-    try:
-        strength = float((market_context or {}).get("impact_strength"))
-    except (TypeError, ValueError):
-        strength = None
-    if strength is None:
-        try:
-            from internal.council.weights import load_impact_strength
-
-            strength = float(load_impact_strength())
-        except Exception:
-            strength = 1.0
     flow_boost = max(-0.05, min(0.08, relative_flow(sn) * 0.15)) * strength
     # Large caps stay eligible but score dampens vs mid/small for the same signals.
     size_tilt = max(-0.06, min(0.06, (impact_sensitivity(sn) - 1.0) * 0.04)) * strength
@@ -1943,7 +1987,9 @@ def score_subnet_for_day(
         total = round(max(0.0, total * (1.0 - risk_adjustment["haircut"])), 2)
         risk_adjustment["score_after"] = total
 
-    confidence = _compute_confidence(sn, indicators, experts, total_score=total)
+    confidence = _compute_confidence(
+        sn, indicators, experts, total_score=total, market_context=market_context
+    )
     tags = _scenario_tags(sn, indicators, market_context)
 
     # Compute weighted technical score for day horizon
@@ -2050,6 +2096,8 @@ def _compute_simivision_reasons(
     indicators: Dict[str, Any],
     hot: Dict[str, Any],
     signal_impact: Optional[Dict[str, Any]] = None,
+    *,
+    impact_strength: Optional[float] = None,
 ) -> List[str]:
     """Generate a short list of reasons for a SimiVision / council pick."""
     from internal.subnets.apy import subnet_apy_percent
@@ -2101,7 +2149,7 @@ def _compute_simivision_reasons(
     try:
         from internal.subnets.impact import impact_reason
 
-        ir = impact_reason(sn)
+        ir = impact_reason(sn, strength=impact_strength)
         if ir and ir not in reasons:
             # Keep one float-share line; prefer after signal edges when present.
             if len(reasons) >= 3:
@@ -2120,6 +2168,7 @@ def pick_reasons(
     signal_impact: Optional[Dict[str, Any]] = None,
     *,
     allow_hydration: bool = True,
+    impact_strength: Optional[float] = None,
 ) -> List[str]:
     """Public helper: compute display reasons for a subnet row."""
     sn = sn or {}
@@ -2129,4 +2178,6 @@ def pick_reasons(
     if signal_impact is None:
         sell = _compute_sell_signals(sn, indicators, convergence)
         signal_impact = _compute_signal_impact(sn, indicators, hot, sell)
-    return _compute_simivision_reasons(sn, indicators, hot, signal_impact)
+    return _compute_simivision_reasons(
+        sn, indicators, hot, signal_impact, impact_strength=impact_strength
+    )

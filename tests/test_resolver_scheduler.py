@@ -1055,8 +1055,9 @@ def test_patchd_timeout_and_shutdown_call_args_unchanged():
     pick = Path("internal/council/pick_scheduler.py").read_text(encoding="utf-8")
     assert 'os.environ.get("RESOLVER_CYCLE_TIMEOUT_SECONDS", "120")' in sched
     assert 'os.environ.get("DAILY_PICK_TICK_TIMEOUT_SECONDS", "90")' in pick
+    assert 'os.environ.get("HOUR_PICK_TICK_TIMEOUT_SECONDS", "90")' in pick
     assert sched.count("pool.shutdown(wait=False, cancel_futures=True)") == 1
-    assert pick.count("pool.shutdown(wait=False, cancel_futures=True)") == 1
+    assert pick.count("pool.shutdown(wait=False, cancel_futures=True)") == 2
 
 
 def test_patchd_mutation_logs_bind_on_executor_thread(

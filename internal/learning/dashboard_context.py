@@ -361,6 +361,9 @@ def _pick_sections(
     subnets: List[Dict[str, Any]],
     market_context: Dict[str, Any],
     feed_source: Optional[str] = None,
+    *,
+    hour_pick_subnets: Optional[List[Dict[str, Any]]] = None,
+    hour_pick_feed_source: Optional[str] = None,
 ) -> Dict[str, Any]:
     hour_picks: List[Dict[str, Any]] = []
     day_picks: List[Dict[str, Any]] = []
@@ -370,7 +373,14 @@ def _pick_sections(
         from server import _ordered_hour_picks
 
         hour_picks = _ordered_hour_picks(
-            subnets, market_context, limit=3, feed_source=feed_source
+            hour_pick_subnets if hour_pick_subnets is not None else subnets,
+            market_context,
+            limit=3,
+            feed_source=(
+                hour_pick_feed_source
+                if hour_pick_feed_source is not None
+                else feed_source
+            ),
         )
         existing = get_today_pick_readonly()
         raw = {} if existing.get("pending") else existing
@@ -457,6 +467,9 @@ def build_learning_dashboard_context(
     subnets: Optional[List[Dict[str, Any]]] = None,
     market_context: Optional[Dict[str, Any]] = None,
     feed_source: Optional[str] = None,
+    *,
+    hour_pick_subnets: Optional[List[Dict[str, Any]]] = None,
+    hour_pick_feed_source: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Compose Agent A's server-rendered dashboard keys for ``GET /``."""
     subnets = subnets if isinstance(subnets, list) else []
@@ -473,7 +486,13 @@ def build_learning_dashboard_context(
     except Exception:
         impact_strength = 1.0
     expert_weights = weights
-    picks = _pick_sections(subnets, market_context, feed_source=feed_source)
+    picks = _pick_sections(
+        subnets,
+        market_context,
+        feed_source=feed_source,
+        hour_pick_subnets=hour_pick_subnets,
+        hour_pick_feed_source=hour_pick_feed_source,
+    )
     rotation = _rotation_panel(subnets)
 
     ctx = default_learning_dashboard_context()
