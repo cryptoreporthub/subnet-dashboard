@@ -110,9 +110,10 @@ def test_hold_tick_mirrors_candidate_to_daily_json(tmp_path, monkeypatch):
     og.reset_owner_guard_for_tests()
     assert og.try_acquire_write_owner_lock()[0]
 
-    picks = tmp_path / "daily_picks.json"
-    picks.write_text("[]")
-    monkeypatch.setattr("internal.council.daily_pick_engine.DAILY_PICKS_PATH", str(picks))
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+    picks = Path(paths["picks"])
 
     pure_decision = {
         "action": "HOLD",
@@ -174,9 +175,11 @@ def test_empty_subnet_refused_terminal_reloads_daily_json(tmp_path, monkeypatch)
 
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     served = {"date": day, "action": "LONG", "pick": {"netuid": 7}}
-    picks = tmp_path / "daily_picks.json"
-    picks.write_text(json.dumps([served]))
-    monkeypatch.setattr("internal.council.daily_pick_engine.DAILY_PICKS_PATH", str(picks))
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+    picks = Path(paths["picks"])
+    picks.write_text(json.dumps([served]), encoding="utf-8")
 
     w = CouncilLedgerWriter(str(tmp_path / "council.db"))
     w.commit_daily_build(

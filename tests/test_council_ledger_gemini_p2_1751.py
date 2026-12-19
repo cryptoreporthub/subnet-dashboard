@@ -24,27 +24,13 @@ def _published_scored(netuid: int, **extra) -> dict:
 
 @pytest.fixture
 def ledger_env(tmp_path, monkeypatch):
-    from internal.learning import predictions_store
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
 
     monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "1")
-    (tmp_path / "data").mkdir()
-    preds = tmp_path / "data" / "predictions.json"
-    preds.write_text(json.dumps({"predictions": [], "resolved": [], "stats": {}}))
-    monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(preds))
-    pf = tmp_path / "portfolios.json"
-    pf.write_text(
-        json.dumps(
-            {
-                "oracle": {"open_positions": [], "closed_positions": [], "summary": {}},
-                "echo": {"open_positions": [], "closed_positions": [], "summary": {}},
-                "pulse": {"open_positions": [], "closed_positions": [], "summary": {}},
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(portfolios, "PORTFOLIOS_PATH", str(pf))
+    paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+    preds = paths["predictions"]
     db = str(tmp_path / "council.db")
     monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
     reset_outbox_drain_state_for_tests()

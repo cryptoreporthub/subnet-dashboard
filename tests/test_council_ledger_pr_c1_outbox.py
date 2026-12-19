@@ -10,17 +10,15 @@ import pytest
 import internal.owner_guard as og
 from internal.council_ledger.outbox import drain_outbox_events, reset_outbox_drain_state_for_tests
 from internal.council_ledger.store import CouncilLedgerWriter
-from internal.learning import predictions_store
+from tests.council_ledger_test_isolation import isolate_ledger_data_paths
 
 
 @pytest.fixture
 def ledger_env(tmp_path, monkeypatch):
     monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    (tmp_path / "data").mkdir()
-    preds = tmp_path / "data" / "predictions.json"
-    preds.write_text(json.dumps({"predictions": [], "resolved": [], "stats": {}}))
-    monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(preds))
+    paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+    preds = paths["predictions"]
     og.reset_owner_guard_for_tests()
     ok, _ = og.try_acquire_write_owner_lock()
     assert ok

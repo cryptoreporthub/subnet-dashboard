@@ -105,12 +105,11 @@ def test_refused_terminal_outbox_drained_by_tick_helper(ledger_db, tmp_path, mon
     from internal.council_ledger.tick import _drain_ledger_outbox
 
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    picks = tmp_path / "daily_picks.json"
-    picks.write_text("[]")
-    preds = tmp_path / "predictions.json"
-    preds.write_text(json.dumps({"predictions": [], "resolved": [], "stats": {}}))
-    monkeypatch.setattr("internal.council.daily_pick_engine.DAILY_PICKS_PATH", str(picks))
-    monkeypatch.setattr("internal.learning.predictions_store.PREDICTIONS_PATH", str(preds))
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+    picks = paths["picks"]
+    preds = paths["predictions"]
 
     w = CouncilLedgerWriter(ledger_db)
     rows = _rows(1)
