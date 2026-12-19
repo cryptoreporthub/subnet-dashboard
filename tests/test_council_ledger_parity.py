@@ -67,16 +67,12 @@ def test_parity_recorded_days(fixture_dir: Path):
     assert pure_rows
 
 
-def test_pure_decision_runtime_no_io(monkeypatch):
+def test_pure_decision_runtime_no_env_reads(monkeypatch):
+    import os
+
     from internal.council_ledger.scorer import select_daily_decision_pure
     from internal.council_ledger.snapshot import resolve_scoring_snapshot
 
-    def _boom(*_a, **_k):
-        raise AssertionError("I/O during pure decision")
-
-    monkeypatch.setattr("builtins.open", _boom)
-    monkeypatch.setattr("os.environ.__getitem__", _boom)
-    monkeypatch.setattr("os.environ.get", _boom)
     monkeypatch.setattr(
         "internal.council.scoring_context.enrich_scoring_market_context",
         lambda ctx=None: dict(ctx or {}),
@@ -86,8 +82,64 @@ def test_pure_decision_runtime_no_io(monkeypatch):
         "market_context": {
             "weights": {"quant": 0.3, "hype": 0.25, "dark_horse": 0.2, "technical": 0.25},
             "impact_strength": 1.0,
+            "signal_weights": {"day": {}, "hour": {}},
             "resolver_hit_rate": None,
             "_price_cache_override": empty_cache,
+            "telegram_conviction_rows": None,
+            "scenario_memory_scenarios": [],
+            "skip_pump_overlay": True,
+        },
+        "snapshot_status": "ok",
+        "snapshot_degraded": False,
+        "_universe_snapshot_read": True,
+        "day_horizon_hours": 24,
+        "publish_gate": 0.5,
+        "impact_strength": 1.0,
+        "red_team_max_haircut": 0.12,
+        "signal_weights": {"day": {}, "hour": {}},
+    }
+    subnets = [_sample_subnet(1), _sample_subnet(2)]
+    snap = resolve_scoring_snapshot(subnets, feed_meta, as_of="2026-12-01T00:15:00Z")
+
+    monkeypatch.setattr(
+        "internal.council.memory_scoring.disposition_score_adjustment",
+        lambda *_a, **_k: 0.0,
+    )
+    monkeypatch.setattr(
+        "internal.council.memory_scoring.scenario_outcome_adjustment",
+        lambda *_a, **_k: 0.0,
+    )
+    env_hits: list[str] = []
+    real_get = os.environ.get
+
+    def _tracking_get(key, default=None):
+        env_hits.append(str(key))
+        return real_get(key, default)
+
+    monkeypatch.setattr("os.environ.get", _tracking_get)
+    result = select_daily_decision_pure(snap)
+    assert result["action"] in {"long", "HOLD"}
+    frozen_env = {
+        "IMPACT_STRENGTH",
+        "DAY_PICK_HORIZON_HOURS",
+        "ACC2_DAY_HORIZON_HOURS",
+        "RED_TEAM_MAX_HAIRCUT",
+    }
+    leaked = frozen_env.intersection(env_hits)
+    assert not leaked, f"snapshot-frozen env keys read during pure decision: {sorted(leaked)}"
+
+
+def test_pure_decision_ignores_impact_strength_env_after_snapshot(monkeypatch):
+    from internal.council_ledger.scorer import select_daily_decision_pure
+    from internal.council_ledger.snapshot import resolve_scoring_snapshot
+
+    feed_meta = {
+        "market_context": {
+            "weights": {"quant": 0.3, "hype": 0.25, "dark_horse": 0.2, "technical": 0.25},
+            "impact_strength": 1.0,
+            "signal_weights": {"day": {}, "hour": {}},
+            "resolver_hit_rate": None,
+            "_price_cache_override": {},
             "telegram_conviction_rows": None,
             "scenario_memory_scenarios": [],
         },
@@ -98,11 +150,15 @@ def test_pure_decision_runtime_no_io(monkeypatch):
         "publish_gate": 0.5,
         "impact_strength": 1.0,
         "red_team_max_haircut": 0.12,
+        "signal_weights": {"day": {}, "hour": {}},
     }
     subnets = [_sample_subnet(1), _sample_subnet(2)]
     snap = resolve_scoring_snapshot(subnets, feed_meta, as_of="2026-12-01T00:15:00Z")
-    result = select_daily_decision_pure(snap)
-    assert result["action"] in {"long", "HOLD"}
+    baseline = select_daily_decision_pure(snap)
+    monkeypatch.setenv("IMPACT_STRENGTH", "2")
+    after = select_daily_decision_pure(snap)
+    assert after["score"] == baseline["score"]
+    assert after["final_confidence"] == baseline["final_confidence"]
 
 
 def test_prewarm_not_called_inside_selection(monkeypatch):

@@ -330,6 +330,7 @@ def select_daily_decision_pure(
         horizon_type="day",
         horizon_hours=snapshot.day_horizon_hours,
         day_horizon_cap=snapshot.day_horizon_hours,
+        impact_strength=snapshot.impact_strength,
     )
     result = {
         "subnet": {
@@ -346,7 +347,12 @@ def select_daily_decision_pure(
         "action": "long",
         "tie_break": tie_break,
         "prediction": prediction,
-        "reasons": pick_reasons(candidate, learning["signal_impact"], allow_hydration=False),
+        "reasons": pick_reasons(
+            candidate,
+            learning["signal_impact"],
+            allow_hydration=False,
+            impact_strength=snapshot.impact_strength,
+        ),
         "signal_impact": learning["signal_impact"],
         "signal_contributions": learning["signal_contributions"],
         "active_signals": learning["active_signals"],
