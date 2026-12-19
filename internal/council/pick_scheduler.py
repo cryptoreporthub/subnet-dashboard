@@ -349,9 +349,8 @@ class DailyPickScheduler:
             from internal.council_ledger.store import CouncilLedgerWriter
 
             if council_ledger_enabled():
-                writer = CouncilLedgerWriter(council_db_path())
-                drain_outbox_events(writer)
-                writer.close()
+                with CouncilLedgerWriter(council_db_path()) as writer:
+                    drain_outbox_events(writer)
         except Exception as exc:
             logger.debug("ledger outbox drain on start skipped: %s", exc)
         if immediate:
@@ -488,9 +487,15 @@ class DailyPickScheduler:
                         from internal.owner_guard import owner_guard_reason
 
                         if owner_guard_reason() is not None:
-                            ledger_on = False
+                            return {
+                                "payload": None,
+                                "meta": {
+                                    **work_meta,
+                                    "ledger_refused": "write_owner_lock_not_held",
+                                },
+                            }
                     except Exception:
-                        ledger_on = False
+                        pass
                 if ledger_on:
                     from internal.council_ledger.tick import run_daily_ledger_tick
 

@@ -186,13 +186,16 @@ def resolve_scoring_snapshot(
         except Exception:
             dispositions = {}
 
+    skip_overlay = market_context.get("skip_pump_overlay")
+    if skip_overlay is not True:
+        skip_overlay = False
     market_context = {
         **market_context,
         "pump_overlay_alpha": float(pump_alpha),
         "pump_ladder_state": pump_ladder if isinstance(pump_ladder, dict) else {},
         "telegram_calibration_config": dict(telegram_cfg) if isinstance(telegram_cfg, dict) else {},
         "soul_map_dispositions_by_netuid": dict(dispositions),
-        "skip_pump_overlay": False,
+        "skip_pump_overlay": skip_overlay,
     }
 
     return ScoringSnapshot(

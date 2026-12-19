@@ -70,9 +70,15 @@ def _scored_rows_for_store(pure_rows: List[Dict[str, Any]]) -> List[Dict[str, An
                 "netuid": int(row["netuid"]),
                 "is_tradable": bool(row.get("is_tradable", True)),
                 "expert_hype": contrib.get("hype"),
-                "expert_flow": contrib.get("flow"),
+                "expert_flow": contrib.get("quant"),
                 "expert_technical": contrib.get("technical"),
-                "expert_social": contrib.get("social"),
+                "expert_social": contrib.get("dark_horse"),
+                "value_boost": row.get("value_boost"),
+                "flow_boost": row.get("flow_boost"),
+                "size_tilt": row.get("size_tilt"),
+                "memory_adj": row.get("memory_adj"),
+                "pump_overlay_delta": row.get("pump_overlay_delta"),
+                "recovery_adj": row.get("recovery_adj"),
                 "total_score": row.get("total_score"),
                 "net_direction": impact.get("net_direction"),
                 "volume_24h": row.get("volume_24h"),
@@ -103,6 +109,8 @@ def _finalize_tick_payload(commit: Any, *, row: Dict[str, Any]) -> Optional[Dict
                     payload = existing
         except Exception as exc:
             logger.debug("ledger refused_terminal reload skipped: %s", exc)
+        if payload is None:
+            payload = {**row, "refused_terminal": True}
     return payload
 
 
@@ -135,7 +143,9 @@ def _daily_pick_row(
         "market_context": market_context,
         "build_started_at": started,
         "regime": classify_regime(market_context),
-        "rotation_summary": get_rotation_summary(list(market_context.get("_subnets") or [])),
+        "rotation_summary": get_rotation_summary(
+            list(market_context.get("_subnets") or market_context.get("subnets") or [])
+        ),
     }
 
 
@@ -160,8 +170,38 @@ def run_daily_ledger_tick(
         "_universe_snapshot_read": True,
     }
     snapshot = resolve_scoring_snapshot(list(subnets or []), meta, as_of=as_of_val)
-    writer = CouncilLedgerWriter(council_db_path())
+    pick_mc = {**dict(market_context), "_subnets": list(snapshot.subnets or subnets or [])}
 
+    with CouncilLedgerWriter(council_db_path()) as writer:
+        return _run_daily_ledger_tick_with_writer(
+            writer,
+            snapshot=snapshot,
+            pick_date=pick_date,
+            started=started,
+            as_of_val=as_of_val,
+            attempt_id=attempt_id,
+            subnets=subnets,
+            market_context=market_context,
+            pick_mc=pick_mc,
+            feed_source=feed_source,
+            is_cancelled=is_cancelled,
+        )
+
+
+def _run_daily_ledger_tick_with_writer(
+    writer: CouncilLedgerWriter,
+    *,
+    snapshot: Any,
+    pick_date: str,
+    started: str,
+    as_of_val: str,
+    attempt_id: str,
+    subnets: List[Dict[str, Any]],
+    market_context: Dict[str, Any],
+    pick_mc: Dict[str, Any],
+    feed_source: Optional[str],
+    is_cancelled: Optional[Callable[[], bool]],
+) -> Optional[Dict[str, Any]]:
     if not snapshot.subnets:
         no_tradable = bool(subnets)
         row = _daily_pick_row(
@@ -189,11 +229,10 @@ def run_daily_ledger_tick(
             is_cancelled=is_cancelled,
         )
         _drain_ledger_outbox(writer, pick_date)
-        writer.close()
         return _finalize_tick_payload(result, row=row)
 
     pure_rows = score_universe_pure(snapshot)
-    pure_decision = select_daily_decision_pure(snapshot)
+    pure_decision = select_daily_decision_pure(snapshot, scored_universe=pure_rows)
     blockers = pure_decision.get("blockers") or []
     action = str(pure_decision.get("action") or "HOLD")
     hold_kind = None
@@ -218,11 +257,19 @@ def run_daily_ledger_tick(
         prediction_id = str(uuid.uuid4())
         pred = pure_decision.get("prediction")
         if isinstance(pred, dict):
-            outbox_pred = {**pred, "id": prediction_id, "netuid": netuid, "horizon_type": "day"}
+            outbox_pred = {
+                **pred,
+                "id": prediction_id,
+                "netuid": netuid,
+                "horizon_type": "day",
+                "pick_date": pick_date,
+            }
     elif kind == "model_hold":
         sn = pure_decision.get("subnet") if isinstance(pure_decision.get("subnet"), dict) else {}
         hold_netuid = int(sn.get("netuid") or 0) or None
+        shadow_pred = pure_decision.get("prediction") if isinstance(pure_decision.get("prediction"), dict) else {}
         outbox_shadow = {
+            **shadow_pred,
             "id": str(uuid.uuid4()),
             "shadow": True,
             "counterfactual": True,
@@ -239,7 +286,7 @@ def run_daily_ledger_tick(
         started=started,
         action=action,
         pure_pick=pure_decision,
-        market_context=dict(market_context),
+        market_context=pick_mc,
         feed_source=feed_source,
         reason=reason,
         hold_kind=hold_kind,
@@ -264,7 +311,6 @@ def run_daily_ledger_tick(
     )
     _drain_ledger_outbox(writer, pick_date)
     payload = _finalize_tick_payload(commit, row=row)
-    writer.close()
     if not commit.ok and payload is None:
         logger.warning("ledger commit failed outcome=%s error=%s", commit.outcome, commit.error)
     return payload

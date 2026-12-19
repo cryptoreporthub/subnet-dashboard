@@ -1797,9 +1797,10 @@ def score_subnet_for_hour(
             scenario_outcome_adjustment,
         )
 
-        memory_adj = disposition_score_adjustment(sn) + scenario_outcome_adjustment(
-            sn, market_context
-        )
+        dispositions_map = (market_context or {}).get("soul_map_dispositions_by_netuid")
+        memory_adj = disposition_score_adjustment(
+            sn, dispositions_by_netuid=dispositions_map if isinstance(dispositions_map, dict) else None
+        ) + scenario_outcome_adjustment(sn, market_context)
     except Exception:
         memory_adj = 0.0
     total = round((weighted + momentum_boost) * 100 + memory_adj, 2)
@@ -1810,8 +1811,12 @@ def score_subnet_for_hour(
             from internal.council.pump_overlay import apply_pump_score_overlay
 
             pump_state = (market_context or {}).get("pump_ladder_state")
+            overlay_alpha = (market_context or {}).get("pump_overlay_alpha")
             total, pump_overlay = apply_pump_score_overlay(
-                total, sn, pump_ladder_state=pump_state
+                total,
+                sn,
+                pump_ladder_state=pump_state,
+                alpha=float(overlay_alpha) if overlay_alpha is not None else None,
             )
         except Exception:
             pass
@@ -1935,9 +1940,10 @@ def score_subnet_for_day(
             scenario_outcome_adjustment,
         )
 
-        memory_adj = disposition_score_adjustment(sn) + scenario_outcome_adjustment(
-            sn, market_context
-        )
+        dispositions_map = (market_context or {}).get("soul_map_dispositions_by_netuid")
+        memory_adj = disposition_score_adjustment(
+            sn, dispositions_by_netuid=dispositions_map if isinstance(dispositions_map, dict) else None
+        ) + scenario_outcome_adjustment(sn, market_context)
     except Exception:
         memory_adj = 0.0
     total = round((weighted + value_boost + flow_boost + size_tilt) * 100 + memory_adj, 2)
@@ -1949,6 +1955,7 @@ def score_subnet_for_day(
         from internal.message_intel.calibration import calibration_for_subnet
 
         conviction_rows = (market_context or {}).get("telegram_conviction_rows")
+        frozen_cfg = (market_context or {}).get("telegram_calibration_config")
         telegram_calibration = calibration_for_subnet(
             sn.get("netuid") or sn.get("id"),
             conviction_rows=conviction_rows,
@@ -1956,6 +1963,7 @@ def score_subnet_for_day(
                 "telegram_calibration_health"
             ),
             conviction_index=(market_context or {}).get("telegram_conviction_index"),
+            config_snapshot=frozen_cfg if isinstance(frozen_cfg, dict) else None,
         )
         total = min(100.0, max(0.0, round(total + telegram_calibration["adjustment_points"], 2)))
     except Exception:
@@ -1969,8 +1977,12 @@ def score_subnet_for_day(
             from internal.council.pump_overlay import apply_pump_score_overlay
 
             pump_state = (market_context or {}).get("pump_ladder_state")
+            overlay_alpha = (market_context or {}).get("pump_overlay_alpha")
             total, pump_overlay = apply_pump_score_overlay(
-                total, sn, pump_ladder_state=pump_state
+                total,
+                sn,
+                pump_ladder_state=pump_state,
+                alpha=float(overlay_alpha) if overlay_alpha is not None else None,
             )
         except Exception:
             pass
@@ -1997,6 +2009,10 @@ def score_subnet_for_day(
 
     return {
         "total_score": total,
+        "value_boost": value_boost,
+        "flow_boost": flow_boost,
+        "size_tilt": size_tilt,
+        "memory_adj": memory_adj,
         "expert_contributions": {
             **experts,
             "signal_contributions": tech_score["signal_contributions"],

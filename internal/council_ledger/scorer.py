@@ -215,19 +215,23 @@ def score_subnet_pure(
     mc.setdefault("pump_ladder_state", snapshot.pump_ladder_state or {})
     mc.setdefault("telegram_calibration_config", snapshot.telegram_calibration_config or {})
     mc.setdefault("soul_map_dispositions_by_netuid", snapshot.soul_map_dispositions_by_netuid or {})
-    mc["skip_pump_overlay"] = True
-    score = score_subnet_for_day(dict(subnet), mc)
-    total = float(score.get("total_score") or 0.0)
-    total_after, pump_overlay = _apply_frozen_pump_overlay(total, subnet, snapshot)
-    if pump_overlay:
-        score = {**score, "total_score": total_after, "pump_overlay": pump_overlay}
-    return score
+    if mc.get("skip_pump_overlay") is not True:
+        mc["skip_pump_overlay"] = False
+    return score_subnet_for_day(dict(subnet), mc)
 
 
 def _scored_row_view(subnet: Mapping[str, Any], score: Mapping[str, Any]) -> Dict[str, Any]:
     impact = score.get("signal_impact") if isinstance(score.get("signal_impact"), dict) else {}
     contrib = score.get("expert_contributions") if isinstance(score.get("expert_contributions"), dict) else {}
     netuid = int(subnet.get("netuid") or 0)
+    pump = score.get("pump_overlay") if isinstance(score.get("pump_overlay"), dict) else {}
+    risk = score.get("recovery_risk_adjustment") if isinstance(score.get("recovery_risk_adjustment"), dict) else {}
+    pump_delta = None
+    if pump.get("before") is not None and pump.get("after") is not None:
+        pump_delta = float(pump["after"]) - float(pump["before"])
+    recovery_adj = None
+    if risk.get("applied") and risk.get("score_before") is not None and risk.get("score_after") is not None:
+        recovery_adj = float(risk["score_after"]) - float(risk["score_before"])
     return {
         "netuid": netuid,
         "is_tradable": True,
@@ -238,6 +242,15 @@ def _scored_row_view(subnet: Mapping[str, Any], score: Mapping[str, Any]) -> Dic
         "active_signals": contrib.get("active_signals") if isinstance(contrib.get("active_signals"), list) else [],
         "confidence": score.get("confidence"),
         "weights_used": score.get("weights_used"),
+        "pump_overlay": pump,
+        "recovery_risk_adjustment": risk,
+        "value_boost": score.get("value_boost"),
+        "flow_boost": score.get("flow_boost"),
+        "size_tilt": score.get("size_tilt"),
+        "memory_adj": score.get("memory_adj"),
+        "pump_overlay_delta": pump_delta,
+        "recovery_adj": recovery_adj,
+        "volume_24h": subnet.get("volume") or subnet.get("volume_24h"),
     }
 
 
@@ -329,6 +342,7 @@ def select_daily_decision_pure(
     snapshot: ScoringSnapshot,
     *,
     publish_gate: Optional[float] = None,
+    scored_universe: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     gate = float(publish_gate if publish_gate is not None else snapshot.publish_gate)
     subnets = list(snapshot.subnets)
@@ -343,9 +357,34 @@ def select_daily_decision_pure(
         }
 
     scored: List[Dict[str, Any]] = []
-    for sn in subnets:
-        day_score = score_subnet_pure(snapshot, sn)
-        scored.append({"subnet": dict(sn), "score": day_score})
+    if scored_universe is not None:
+        by_netuid = {int(s.get("netuid") or 0): dict(s) for s in subnets}
+        for row in scored_universe:
+            nu = int(row.get("netuid") or 0)
+            sn = by_netuid.get(nu) or {"netuid": nu}
+            scored.append(
+                {
+                    "subnet": sn,
+                    "score": {
+                        "total_score": row.get("total_score"),
+                        "confidence": row.get("confidence"),
+                        "signal_impact": row.get("signal_impact"),
+                        "expert_contributions": row.get("expert_contributions"),
+                        "weights_used": row.get("weights_used"),
+                        "pump_overlay": row.get("pump_overlay"),
+                        "recovery_risk_adjustment": row.get("recovery_risk_adjustment"),
+                        "telegram_evidence_calibration": row.get("telegram_evidence_calibration"),
+                        "value_boost": row.get("value_boost"),
+                        "flow_boost": row.get("flow_boost"),
+                        "size_tilt": row.get("size_tilt"),
+                        "memory_adj": row.get("memory_adj"),
+                    },
+                }
+            )
+    else:
+        for sn in subnets:
+            day_score = score_subnet_pure(snapshot, sn)
+            scored.append({"subnet": dict(sn), "score": day_score})
     scored.sort(key=lambda x: float(x["score"]["total_score"]), reverse=True)
     top = scored[0]
     candidate = top["subnet"]

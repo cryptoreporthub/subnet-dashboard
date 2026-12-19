@@ -86,9 +86,13 @@ def apply_pump_score_overlay(
     subnet_data: Dict[str, Any],
     *,
     pump_ladder_state: Optional[Dict[str, Any]] = None,
+    alpha: Optional[float] = None,
 ) -> Tuple[float, Optional[Dict[str, Any]]]:
     """Blend council total (0–100) with pump prior. No persistence."""
-    alpha = overlay_alpha()
+    if alpha is None:
+        alpha = overlay_alpha()
+    else:
+        alpha = max(0.0, min(0.25, float(alpha)))
     if alpha <= 0:
         return total_score, None
     netuid = subnet_data.get("netuid") or subnet_data.get("id")

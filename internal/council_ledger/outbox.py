@@ -99,21 +99,11 @@ def drain_outbox_events(
     pending_rows = writer.list_pending_outbox_events()
     pending_rows.sort(key=_prediction_sort_key)
     current_tick = _drain_ticks_seen
-    max_pending_age_ticks = 0
-    still_pending_ids: set[str] = set()
     done_this_pass: set[str] = set()
     for row in pending_rows:
         if row.get("done_at"):
             continue
         event_id = str(row["event_id"])
-        still_pending_ids.add(event_id)
-        if event_id not in _pending_first_seen_tick:
-            _pending_first_seen_tick[event_id] = current_tick
-        max_pending_age_ticks = max(
-            max_pending_age_ticks,
-            current_tick - _pending_first_seen_tick[event_id],
-        )
-        summary["pending"] += 1
         kind = str(row.get("kind") or "")
         payload = _parse_payload(str(row.get("payload_json") or "{}"))
         pick_date = str(payload.get("pick_date_utc") or row.get("pick_date_utc") or "")
@@ -146,10 +136,20 @@ def drain_outbox_events(
         elif outcome.get("pending_reason"):
             writer.mark_outbox_error(event_id, outcome["pending_reason"])
 
+    remaining = [r for r in writer.list_pending_outbox_events() if not r.get("done_at")]
+    still_pending_ids = {str(r["event_id"]) for r in remaining}
     for eid in list(_pending_first_seen_tick):
         if eid not in still_pending_ids:
             del _pending_first_seen_tick[eid]
-
+    max_pending_age_ticks = 0
+    for eid in still_pending_ids:
+        if eid not in _pending_first_seen_tick:
+            _pending_first_seen_tick[eid] = current_tick
+        max_pending_age_ticks = max(
+            max_pending_age_ticks,
+            current_tick - _pending_first_seen_tick[eid],
+        )
+    summary["pending"] = len(still_pending_ids)
     summary["max_pending_age_ticks"] = max_pending_age_ticks
     if summary["pending"] > 0 and max_pending_age_ticks >= _STUCK_AFTER_TICKS:
         summary["stuck"] = True
@@ -174,7 +174,12 @@ def _drain_one(
     if kind in _PREDICTION_KINDS:
         return _drain_prediction(payload, predictions_path=predictions_path, shadow=kind.endswith("_shadow"))
     if kind == _DECISION_KIND:
-        return _drain_decision(payload, pick_date=pick_date, today_utc=today_utc)
+        return _drain_decision(
+            writer,
+            payload,
+            pick_date=pick_date,
+            today_utc=today_utc,
+        )
     if kind == _RETRACTION_KIND:
         return _drain_retraction(payload, predictions_path=predictions_path)
     return {"done": True, "reason": "unknown_kind_skipped"}
@@ -240,7 +245,14 @@ def _persist_to_drain(
                 None,
             )
             if isinstance(row, dict):
-                open_positions_for_prediction(row, {})
+                judge_scores: Dict[str, Any] = {}
+                try:
+                    from internal.judges.tracker import evaluate_prediction
+
+                    judge_scores = evaluate_prediction(row) or {}
+                except Exception:
+                    judge_scores = {}
+                open_positions_for_prediction(row, judge_scores)
                 _opened_positions.add(pred_id)
         except Exception as exc:
             logger.debug("outbox open_positions skipped: %s", exc)
@@ -248,12 +260,21 @@ def _persist_to_drain(
 
 
 def _drain_decision(
+    writer: Any,
     payload: Dict[str, Any],
     *,
     pick_date: str,
     today_utc: str,
 ) -> Dict[str, Any]:
     decision_seq = payload.get("decision_seq")
+    latest_seq = None
+    if pick_date and hasattr(writer, "latest_decision_seq"):
+        try:
+            latest_seq = int(writer.latest_decision_seq(pick_date))
+        except Exception:
+            latest_seq = None
+    if latest_seq is not None and decision_seq is not None and int(decision_seq) < latest_seq:
+        return {"done": True, "reason": "superseded"}
     if payload.get("superseded_by_seq") is not None and int(payload.get("superseded_by_seq")) > int(
         decision_seq or 0
     ):
@@ -307,12 +328,6 @@ def _drain_retraction(
         trigger="retraction_stamp",
     )
     if result.outcome is PersistOutcome.APPLIED:
-        try:
-            from internal.council.resolver import _compute_stats
-
-            _compute_stats()
-        except Exception:
-            pass
         return {"done": True, "reason": "retraction_stamped"}
     return {"pending_reason": f"retraction:{result.reason}"}
 

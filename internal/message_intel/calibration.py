@@ -262,6 +262,7 @@ def calibration_for_subnet(
     conviction_rows: Optional[List[Dict[str, Any]]] = None,
     calibration_health_snapshot: Optional[Dict[str, Any]] = None,
     conviction_index: Optional[Dict[int, List[tuple]]] = None,
+    config_snapshot: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return an additive, bounded score adjustment for one subnet's current calls."""
     rows = conviction_rows if conviction_rows is not None else _conviction_rows(db)
@@ -271,7 +272,7 @@ def calibration_for_subnet(
         else calibration_health(db=db, now=now, conviction_rows=rows)
     )
     now = now or datetime.now(timezone.utc)
-    cfg = _config()
+    cfg = dict(config_snapshot) if isinstance(config_snapshot, dict) and config_snapshot else _config()
     try:
         wanted = int(netuid)
     except (TypeError, ValueError):

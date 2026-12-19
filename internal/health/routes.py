@@ -149,12 +149,17 @@ async def api_ops_data_volume():
 
 
 def _ledger_health_snapshot_sync(db: str) -> dict:
+    import sqlite3
+
     from internal.council_ledger.store import CouncilLedgerReader
 
-    reader = CouncilLedgerReader(db)
-    snap = {"path": db, **reader.ledger_health_snapshot()}
-    snap["ok"] = snap.get("quick_check") == "ok"
-    return snap
+    try:
+        reader = CouncilLedgerReader(db)
+        snap = {"path": db, **reader.ledger_health_snapshot()}
+        snap["ok"] = snap.get("quick_check") == "ok"
+        return snap
+    except (sqlite3.Error, OSError, FileNotFoundError) as exc:
+        return {"ok": False, "path": db, "error": str(exc)}
 
 
 @health_router.get("/api/ops/ledger-health")

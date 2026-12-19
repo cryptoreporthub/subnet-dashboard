@@ -150,6 +150,19 @@ class CouncilLedgerReader:
             row = _latest_decision(conn, pick_date_utc)
             return _row_to_decision(row) if row else None
 
+    def get_active_terminal(self, pick_date_utc: str) -> Optional[DailyDecisionRow]:
+        with contextlib.closing(self._conn()) as conn:
+            row = _active_terminal(conn, pick_date_utc)
+            return _row_to_decision(row) if row else None
+
+    def latest_decision_seq(self, pick_date_utc: str) -> int:
+        with contextlib.closing(self._conn()) as conn:
+            row = conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM daily_decisions WHERE pick_date_utc = ?",
+                (pick_date_utc,),
+            ).fetchone()
+            return int(row[0])
+
     def ledger_health_snapshot(self) -> dict[str, Any]:
         with contextlib.closing(self._conn()) as conn:
             build = conn.execute(
@@ -239,6 +252,20 @@ class CouncilLedgerWriter:
 
     def close(self) -> None:
         self._conn.close()
+
+    def __enter__(self) -> CouncilLedgerWriter:
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    def latest_decision_seq(self, pick_date_utc: str) -> int:
+        with self._lock:
+            row = self._sql(
+                "SELECT COALESCE(MAX(seq), 0) FROM daily_decisions WHERE pick_date_utc = ?",
+                (pick_date_utc,),
+            ).fetchone()
+            return int(row[0])
 
     def connection_foreign_keys(self) -> int:
         row = self._sql("PRAGMA foreign_keys").fetchone()
@@ -776,6 +803,14 @@ class CouncilLedgerWriter:
                     "SELECT * FROM daily_decisions WHERE pick_date_utc = ? AND seq = ?",
                     (pick_date_utc, seq),
                 ).fetchone()
+                self._insert_outbox_event(
+                    pick_date_utc=pick_date_utc,
+                    kind="mirror_retraction_stamp",
+                    payload={
+                        "prediction_id": str(pred["prediction_id"]),
+                        "pick_date_utc": pick_date_utc,
+                    },
+                )
                 self._conn.commit()
                 return CommitBuildResult(
                     ok=True,
@@ -894,7 +929,7 @@ class CouncilLedgerWriter:
                         continue
                     self._sql(
                         """
-                        INSERT INTO scored_row_signals(build_id, netuid, signal, impact)
+                        INSERT OR REPLACE INTO scored_row_signals(build_id, netuid, signal, impact)
                         VALUES (?, ?, ?, ?)
                         """,
                         (
@@ -975,12 +1010,6 @@ class CouncilLedgerWriter:
                 return CommitBuildResult(ok=False, outcome="cancelled")
             guard = owner_guard_reason()
             if guard is not None:
-                self.record_attempt_started(
-                    attempt_id=attempt_id,
-                    pick_date_utc=pick_date_utc,
-                    feed_source_raw=feed_source_raw,
-                )
-                self.finalize_attempt(attempt_id, outcome="error", error=guard)
                 return CommitBuildResult(ok=False, outcome="error", error=guard)
 
             self.record_attempt_started(
@@ -999,9 +1028,7 @@ class CouncilLedgerWriter:
                     return CommitBuildResult(ok=False, outcome="cancelled")
                 if owner_guard_reason() is not None:
                     self._conn.rollback()
-                    err = "owner_guard_lost"
-                    self.finalize_attempt(attempt_id, outcome="error", error=err)
-                    return CommitBuildResult(ok=False, outcome="error", error=err)
+                    return CommitBuildResult(ok=False, outcome="error", error="owner_guard_lost")
 
                 refusal = self._refuse_terminal_if_needed(self._conn, pick_date_utc, kind)
                 if refusal == "refused_terminal":

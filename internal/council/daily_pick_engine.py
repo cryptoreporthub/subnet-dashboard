@@ -332,9 +332,8 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
 
         if council_ledger_enabled():
             pick_date = _today_str()
-            writer = CouncilLedgerWriter(council_db_path())
-            held = writer.record_scheduler_hold(pick_date_utc=pick_date, reason=reason)
-            writer.close()
+            with CouncilLedgerWriter(council_db_path()) as writer:
+                held = writer.record_scheduler_hold(pick_date_utc=pick_date, reason=reason)
             if not held.recorded and held.decision is not None:
                 kind_loaded, records, error = _load_checked()
                 if kind_loaded not in _UNREADABLE_KINDS:
@@ -342,6 +341,13 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
                     if served is not None:
                         return served
                 action = "LONG" if held.decision.kind == "published_long" else "HOLD"
+                served_pick = None
+                if held.decision.kind == "published_long" and held.decision.netuid is not None:
+                    served_pick = {
+                        "netuid": held.decision.netuid,
+                        "action": "LONG",
+                        "decision": held.decision.kind,
+                    }
                 return {
                     "status": "ok",
                     "date": pick_date,
@@ -349,7 +355,7 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
                     "scheduler_hold": True,
                     "served_terminal": True,
                     "reason": reason,
-                    "pick": None,
+                    "pick": served_pick,
                     "netuid": held.decision.netuid,
                 }
     except Exception as exc:

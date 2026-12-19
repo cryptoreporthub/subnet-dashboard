@@ -42,12 +42,22 @@ def _load_disposition(netuid: int) -> Optional[Dict[str, Any]]:
     return None
 
 
-def disposition_score_adjustment(sn: Dict[str, Any]) -> float:
+def disposition_score_adjustment(
+    sn: Dict[str, Any],
+    *,
+    dispositions_by_netuid: Optional[Dict[str, Any]] = None,
+) -> float:
     """Capped ±3 pt tilt from message-intel / pump dispositions."""
     netuid = _netuid_key(sn or {})
     if netuid is None:
         return 0.0
-    disp = _load_disposition(netuid)
+    disp = None
+    if isinstance(dispositions_by_netuid, dict):
+        raw = dispositions_by_netuid.get(str(netuid)) or dispositions_by_netuid.get(netuid)
+        if isinstance(raw, dict):
+            disp = raw
+    if disp is None:
+        disp = _load_disposition(netuid)
     if not disp:
         return 0.0
     action = str(
