@@ -124,11 +124,13 @@ COUNCIL_LEDGER_UNIT1 = (
     "tests/test_council_ledger_owner_guard.py",
     "tests/test_council_ledger_gemini_p2_1751.py",
     "tests/test_council_ledger_parity.py",
+    "tests/test_council_ledger_r4_1751.py",
 )
 
 
 def test_council_ledger_unit1_modules_are_in_gated_script():
-    assert set(COUNCIL_LEDGER_UNIT1) - _listed() == set()
+    listed_cl = {p for p in _listed() if "council_ledger" in p}
+    assert listed_cl == set(COUNCIL_LEDGER_UNIT1)
 
 
 def _argument_lines(text):
