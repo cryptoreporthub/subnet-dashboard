@@ -57,9 +57,11 @@ def test_parity_recorded_days(fixture_dir: Path):
     pure_rows = score_universe_pure(snapshot)
     pure_decision = select_daily_decision_pure(snapshot, publish_gate=publish_gate)
 
+    # Legacy hot path must see the same frozen scoring context as the ledger snapshot
+    # (bare meta["market_context"] + pick_score_cache hits caused CI-only parity skew).
     legacy = select_daily_pick(
         subnets,
-        market_context=meta.get("market_context"),
+        market_context=dict(snapshot.market_context),
         feed_source=feed_source,
     )
     mismatch = first_parity_mismatch(legacy, pure_decision)
