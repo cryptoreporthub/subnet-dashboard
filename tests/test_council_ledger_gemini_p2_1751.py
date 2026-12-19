@@ -196,6 +196,41 @@ def test_snapshot_deepcopies_caller_dispositions():
     assert snap.soul_map_dispositions_by_netuid["82"]["disposition"] == "bullish"
 
 
+def test_snapshot_dispositions_honor_patched_soul_map_path(tmp_path, monkeypatch):
+    """Call-time SOUL_MAP_PATH, not _load_raw's import-time default (Ditto r4989921558)."""
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(
+        json.dumps(
+            {
+                "soul_map_state": {
+                    "message_intel_dispositions": {
+                        "4242": {"recommended_action": "long", "conviction": 99}
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("internal.council.weights.SOUL_MAP_PATH", str(soul))
+    snap = resolve_scoring_snapshot(
+        [],
+        {
+            "market_context": {
+                "weights": {"quant": 0.25, "hype": 0.25, "dark_horse": 0.25, "technical": 0.25},
+                "skip_pump_overlay": True,
+                "telegram_conviction_rows": [],
+            },
+            "snapshot_status": "ok",
+            "snapshot_degraded": False,
+            "signal_weights": {},
+            "impact_strength": 1.0,
+            "telegram_calibration_config": {},
+        },
+        as_of="2026-12-19T00:00:00Z",
+    )
+    assert snap.soul_map_dispositions_by_netuid["4242"]["recommended_action"] == "long"
+
+
 def test_write_scheduler_hold_serves_ledger_long_over_disk_hold(tmp_path, monkeypatch):
     import internal.council.daily_pick_engine as dpe
     import internal.owner_guard as og

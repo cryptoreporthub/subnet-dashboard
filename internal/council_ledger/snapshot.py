@@ -194,9 +194,7 @@ def resolve_scoring_snapshot(
     else:
         dispositions = {}
         try:
-            from internal.council.weights import _load_raw
-
-            raw = _load_raw(copy_blob=False)
+            raw = council_weights._load_raw(council_weights.SOUL_MAP_PATH, copy_blob=False)
             sms = raw.get("soul_map_state") or raw.get("adversarial_state") or {}
             for block_key in ("message_intel_dispositions", "pump_dispositions"):
                 block = sms.get(block_key)

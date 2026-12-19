@@ -30,7 +30,7 @@ def test_snapshot_disposition_merge_message_intel_wins_over_pump(monkeypatch):
 
     shared_long = {"recommended_action": "long", "conviction": 100}
 
-    def fake_load(copy_blob=False):
+    def fake_load(*_a, copy_blob=False, **_k):
         return {
             "soul_map_state": {
                 "message_intel_dispositions": {"7": shared_long},
