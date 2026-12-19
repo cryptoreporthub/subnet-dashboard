@@ -162,7 +162,8 @@ def run_daily_ledger_tick(
     snapshot = resolve_scoring_snapshot(list(subnets or []), meta, as_of=as_of_val)
     writer = CouncilLedgerWriter(council_db_path())
 
-    if not subnets:
+    if not snapshot.subnets:
+        no_tradable = bool(subnets)
         row = _daily_pick_row(
             pick_date=pick_date,
             started=started,
@@ -170,7 +171,7 @@ def run_daily_ledger_tick(
             pure_pick=None,
             market_context=dict(market_context),
             feed_source=feed_source,
-            reason="No subnets available",
+            reason="No tradable subnets available" if no_tradable else "No subnets available",
             hold_kind="data",
         )
         result = writer.commit_daily_build(
@@ -237,7 +238,7 @@ def run_daily_ledger_tick(
         pick_date=pick_date,
         started=started,
         action=action,
-        pure_pick=pure_decision if action.lower() in ("long", "buy") else None,
+        pure_pick=pure_decision,
         market_context=dict(market_context),
         feed_source=feed_source,
         reason=reason,
@@ -261,8 +262,8 @@ def run_daily_ledger_tick(
         horizon_hours=snapshot.day_horizon_hours,
         is_cancelled=is_cancelled,
     )
-    payload = _finalize_tick_payload(commit, row=row)
     _drain_ledger_outbox(writer, pick_date)
+    payload = _finalize_tick_payload(commit, row=row)
     writer.close()
     if not commit.ok and payload is None:
         logger.warning("ledger commit failed outcome=%s error=%s", commit.outcome, commit.error)

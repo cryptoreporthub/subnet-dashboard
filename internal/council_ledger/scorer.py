@@ -339,6 +339,7 @@ def select_daily_decision_pure(
             "confidence": 0.0,
             "action": "HOLD",
             "final_confidence": 0.0,
+            "blockers": ["not_tradable"],
         }
 
     scored: List[Dict[str, Any]] = []

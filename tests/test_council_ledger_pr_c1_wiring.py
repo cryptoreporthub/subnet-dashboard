@@ -18,6 +18,49 @@ def test_kill_switch_off_restores_legacy(monkeypatch, tmp_path):
     assert not db.exists()
 
 
+def test_untradable_only_subnets_commit_data_hold(tmp_path, monkeypatch):
+    import internal.owner_guard as og
+    import sqlite3
+
+    from internal.council_ledger.tick import run_daily_ledger_tick
+
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    og.reset_owner_guard_for_tests()
+    assert og.try_acquire_write_owner_lock()[0]
+
+    day = "2027-02-01"
+    run_daily_ledger_tick(
+        [{"netuid": 0, "name": "root", "price": 1.0, "volume": 0.0}],
+        {"tao_change_24h": 0.0},
+        feed_source="taomarketcap",
+        as_of=f"{day}T00:15:00Z",
+    )
+    kind = sqlite3.connect(tmp_path / "council.db").execute(
+        "SELECT kind FROM daily_decisions WHERE pick_date_utc = ?",
+        (day,),
+    ).fetchone()[0]
+    assert kind == "data_hold"
+    og.reset_owner_guard_for_tests()
+
+
+def test_hold_with_live_feed_keeps_candidate_in_row():
+    from internal.council_ledger.tick import _daily_pick_row
+
+    pure = {"action": "HOLD", "subnet": {"netuid": 3}, "confidence": 0.5}
+    row = _daily_pick_row(
+        pick_date="2027-02-02",
+        started="2027-02-02T00:00:00Z",
+        action="HOLD",
+        pure_pick=pure,
+        market_context={},
+        feed_source="taomarketcap",
+        hold_kind="model",
+    )
+    assert row["candidate"] == pure
+    assert row["pick"] is None
+
+
 def test_empty_subnet_refused_terminal_reloads_daily_json(tmp_path, monkeypatch):
     import internal.owner_guard as og
     from datetime import datetime, timezone
