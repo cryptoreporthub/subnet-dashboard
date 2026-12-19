@@ -188,20 +188,29 @@ def test_impact_strength_explicit(monkeypatch):
         "impact_strength": 1.0,
         "market_context": {
             "weights": {"quant": 0.3, "hype": 0.25, "dark_horse": 0.2, "technical": 0.25},
+            "impact_strength": 1.0,
+            "signal_weights": {"day": {}, "hour": {}},
             "_price_cache_override": {},
             "resolver_hit_rate": None,
             "telegram_conviction_rows": None,
             "scenario_memory_scenarios": [],
+            "skip_pump_overlay": True,
         },
         "_universe_snapshot_read": True,
         "snapshot_status": "ok",
+        "signal_weights": {"day": {}, "hour": {}},
     }
-    monkeypatch.setattr(
-        "internal.council.weights.load_impact_strength",
-        lambda: (_ for _ in ()).throw(AssertionError("load_impact_strength")),
-    )
+    load_calls: list[int] = []
+
+    def _track_load(*_a, **_k):
+        load_calls.append(1)
+        return 1.0
+
+    monkeypatch.setattr("internal.council.weights.load_impact_strength", _track_load)
     snap = resolve_scoring_snapshot([sn], feed_meta, as_of="2026-12-02T00:15:00Z")
+    load_calls.clear()
     score_subnet_pure(snap, sn)
+    assert load_calls == [], "score_subnet_pure must not call load_impact_strength"
 
 
 def test_snapshot_single_feed_read(monkeypatch):
