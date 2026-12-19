@@ -47,6 +47,17 @@ def _force_degraded_homepage_warm(monkeypatch):
     monkeypatch.setattr(srv, "_build_index_context", _degraded_only)
 
 
+def _reset_homepage_warm_state_for_shell_test(srv, *, join_s: float = 3.0) -> None:
+    """Drop stale shell cache and any in-flight homepage-warm-render from earlier tests."""
+    srv._HOMEPAGE_HTML_CACHE["html"] = None
+    srv._HOMEPAGE_HTML_CACHE["at"] = 0.0
+    srv._HOMEPAGE_WARMING = False
+    th = getattr(srv, "_HOMEPAGE_RENDER_THREAD", None)
+    if th is not None and th.is_alive():
+        th.join(timeout=join_s)
+    srv._HOMEPAGE_RENDER_THREAD = None
+
+
 def test_resolve_index_context_falls_back_on_timeout(monkeypatch):
     """Hung full build falls back to degraded shell."""
     import server as srv
@@ -159,8 +170,7 @@ def test_degraded_shell_ssrs_daily_pick_not_blank(monkeypatch):
     )
     monkeypatch.setattr(srv, "_read_shell_daily_pick", lambda: dict(pick))
     _force_degraded_homepage_warm(monkeypatch)
-    srv._HOMEPAGE_HTML_CACHE["html"] = None
-    srv._HOMEPAGE_HTML_CACHE["at"] = 0.0
+    _reset_homepage_warm_state_for_shell_test(srv)
     srv._warm_homepage_cache(None)
     html = client.get("/").text
     assert 'id="k3-dossier"' in html
@@ -189,8 +199,7 @@ def test_degraded_shell_ssrs_pump_and_horizons(monkeypatch):
     import server as srv
 
     _force_degraded_homepage_warm(monkeypatch)
-    srv._HOMEPAGE_HTML_CACHE["html"] = None
-    srv._HOMEPAGE_HTML_CACHE["at"] = 0.0
+    _reset_homepage_warm_state_for_shell_test(srv)
     srv._warm_homepage_cache(None)
     html = client.get("/").text
     assert "Pump desk loads after hydrate" not in html
