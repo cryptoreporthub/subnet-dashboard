@@ -130,6 +130,7 @@ def _get_price_history(
     sn: Dict[str, Any],
     *,
     allow_hydration: bool = True,
+    market_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return {closes, highs, lows, volumes, timestamps, source} for a subnet."""
     if isinstance(netuid, dict):
@@ -139,7 +140,10 @@ def _get_price_history(
     except (TypeError, ValueError):
         netuid_key = str(netuid)
 
-    cache = _load_price_cache()
+    mc = market_context or {}
+    cache = mc.get("_price_cache_override")
+    if not isinstance(cache, dict):
+        cache = _load_price_cache()
     raw = cache.get(str(netuid_key)) or (
         cache.get(netuid_key) if isinstance(netuid_key, int) else None
     )
@@ -1641,6 +1645,7 @@ def _compute_confidence(
     indicators: Dict[str, Any],
     expert_contributions: Dict[str, float],
     total_score: Optional[float] = None,
+    market_context: Optional[Dict[str, Any]] = None,
 ) -> float:
     """Return a 0-1 publishability confidence, calibrated against resolver history.
 
@@ -1654,7 +1659,11 @@ def _compute_confidence(
     )
     from internal.subnets.tradable import subnet_volume
 
-    hit = _resolver_hit_rate()
+    mc = market_context or {}
+    if "resolver_hit_rate" in mc:
+        hit = mc.get("resolver_hit_rate")
+    else:
+        hit = _resolver_hit_rate()
     prior = blended_prior(hit)
 
     vol = subnet_volume(sn)
@@ -1837,6 +1846,7 @@ def score_subnet_for_day(
         sn.get("netuid"),
         sn,
         allow_hydration=False,
+        market_context=market_context,
     )
     recovery_context = build_recovery_context(
         sn,
@@ -1950,7 +1960,9 @@ def score_subnet_for_day(
         total = round(max(0.0, total * (1.0 - risk_adjustment["haircut"])), 2)
         risk_adjustment["score_after"] = total
 
-    confidence = _compute_confidence(sn, indicators, experts, total_score=total)
+    confidence = _compute_confidence(
+        sn, indicators, experts, total_score=total, market_context=market_context
+    )
     tags = _scenario_tags(sn, indicators, market_context)
 
     # Compute weighted technical score for day horizon
