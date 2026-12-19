@@ -173,3 +173,32 @@ def test_hour_pick_single_record_failure_on_failed_write(liveness_real_soul_map,
   out = sched._hour_tick_after_slot(exec_state, reschedule=False)
   assert out.get("error") == "pick_record_failed"
   assert sched.liveness.snapshot()["consecutive_failures"] == 1
+
+
+def test_hour_pick_single_record_failure_on_after_slot_exception(monkeypatch):
+  """Exception in _hour_tick_after_slot must record failure exactly once (tail only)."""
+  pick_scheduler.stop_pick_schedulers()
+  monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
+  sched = pick_scheduler.HourPickScheduler(refresh_minutes=60)
+  record_calls = []
+  real_record_failure = sched.liveness.record_failure
+
+  def spy_record_failure(**kwargs):
+    record_calls.append(kwargs)
+    return real_record_failure(**kwargs)
+
+  monkeypatch.setattr(sched.liveness, "record_failure", spy_record_failure)
+
+  class _WorkOutRaisesOnOutcome(dict):
+    def get(self, key, default=None):
+      if key == "pick_record_outcome":
+        raise RuntimeError("simulated bad work_out")
+      return super().get(key, default)
+
+  exec_state = {
+    "result": {"ok": False, "error": None},
+    "work_out": _WorkOutRaisesOnOutcome(),
+  }
+  out = sched._hour_tick_after_slot(exec_state, reschedule=False)
+  assert "simulated bad work_out" in str(out.get("error") or "")
+  assert len(record_calls) == 1
