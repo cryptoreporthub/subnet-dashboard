@@ -126,7 +126,7 @@ def resolve_scoring_snapshot(
     raw_weights = meta.get("signal_weights")
     if raw_weights is None:
         raw_weights = market_context.get("signal_weights")
-    if isinstance(raw_weights, dict) and raw_weights:
+    if isinstance(raw_weights, dict):
         signal_weights = copy.deepcopy(raw_weights)
     else:
         try:

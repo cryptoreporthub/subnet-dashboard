@@ -230,6 +230,33 @@ def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
     return _terminal_pick_from_decision(pick_date, dec)
 
 
+def _scheduler_hold_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
+    """Serve a ledger scheduler_hold when daily_picks.json has no row."""
+    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+
+    if not council_ledger_enabled():
+        return None
+    try:
+        from internal.council_ledger.store import CouncilLedgerReader
+
+        dec = CouncilLedgerReader(council_db_path()).get_daily_decision(pick_date)
+    except Exception:
+        return None
+    if dec is None or dec.kind != "scheduler_hold":
+        return None
+    return {
+        "status": "ok",
+        "date": pick_date,
+        "action": "HOLD",
+        "reason": "scheduler_hold",
+        "pick": None,
+        "candidate": None,
+        "scheduler_hold": True,
+        "persisted": True,
+        "pending": False,
+    }
+
+
 def _find_today(
     records: List[Dict[str, Any]], target_date: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
@@ -743,6 +770,9 @@ def get_today_pick_readonly() -> Dict[str, Any]:
     row = _find_today(_load())
     if row is not None and _row_is_servable(row):
         return strip_nested_pick_unless_published_action(row)
+    ledger_hold = _scheduler_hold_from_ledger(_today_str())
+    if ledger_hold is not None:
+        return ledger_hold
     blockers = _row_blockers(row) if row is not None else []
     return {
         "status": "ok",

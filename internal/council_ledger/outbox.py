@@ -489,11 +489,8 @@ def _drain_retraction(
                         break
                 if already:
                     break
-            if already:
-                return {"done": True, "reason": "retraction_stamped"}
-            if primary_still_pending:
+            if not already and primary_still_pending:
                 return {"pending_reason": "prediction_not_on_disk"}
-            return {"done": True, "reason": "retraction_stamped"}
         try:
             from internal.judges.portfolios import close_open_positions_for_retracted
 

@@ -592,6 +592,12 @@ def test_write_scheduler_hold_recorded_skips_disk(tmp_path, monkeypatch):
             (day,),
         ).fetchall()
         assert [("scheduler_hold",)] == kinds
+        served = dpe.get_today_pick_readonly()
+        assert served.get("action") == "HOLD"
+        assert served.get("scheduler_hold") is True
+        assert served.get("persisted") is True
+        assert served.get("pending") is not True
+        assert Path(paths["picks"]).read_text(encoding="utf-8") == before
     finally:
         og.reset_owner_guard_for_tests()
 

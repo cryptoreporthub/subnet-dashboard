@@ -644,3 +644,68 @@ def test_retraction_stamp_pending_when_prediction_missing(tmp_path, monkeypatch)
         assert again.get("reason") == "retraction_stamped"
     finally:
         og.reset_owner_guard_for_tests()
+
+
+def test_retraction_missing_row_closes_open_position(tmp_path, monkeypatch):
+    """Replit P2-2: missing prediction row must still close an open judge position."""
+    from internal.council_ledger.outbox import _drain_retraction
+    from internal.judges import portfolios
+
+    paths, _db = _arm_ledger(tmp_path, monkeypatch)
+    try:
+        opened = portfolios.open_position(
+            "oracle",
+            {
+                "id": "pred-missing",
+                "netuid": 7,
+                "name": "ghost",
+                "direction": "up",
+                "predicted_pct": 1.0,
+                "horizon_hours": 24,
+                "reference_price": 10.0,
+            },
+        )
+        assert opened is not None
+        before = portfolios.observe_portfolios()["data"]["oracle"]["open_positions"]
+        assert len(before) == 1
+        out = _drain_retraction(
+            {"prediction_id": "pred-missing", "netuid": 7},
+            predictions_path=paths["predictions"],
+        )
+        after = portfolios.observe_portfolios()["data"]["oracle"]["open_positions"]
+        assert out.get("done") is True
+        assert out.get("reason") == "retraction_stamped"
+        assert after == []
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
+def test_snapshot_preserves_explicit_empty_signal_weights(tmp_path, monkeypatch):
+    """Gemini P2: frozen signal_weights={} must not leak soul_map."""
+    from internal.council_ledger.snapshot import resolve_scoring_snapshot
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(
+        json.dumps({"adversarial_state": {"signal_weights": {"day": {"rsi_crossover": 1.75}}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("internal.council.weights.SOUL_MAP_PATH", str(soul))
+    snap = resolve_scoring_snapshot(
+        [],
+        {
+            "market_context": {
+                "signal_weights": {},
+                "weights": {
+                    "quant": 0.25,
+                    "hype": 0.25,
+                    "dark_horse": 0.25,
+                    "technical": 0.25,
+                },
+                "skip_pump_overlay": True,
+                "telegram_conviction_rows": [],
+            }
+        },
+        as_of="2026-12-19T00:00:00Z",
+    )
+    assert snap.signal_weights == {}
+    assert snap.market_context["signal_weights"] == {}
