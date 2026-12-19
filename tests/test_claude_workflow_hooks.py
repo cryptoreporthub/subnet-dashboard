@@ -860,3 +860,187 @@ def test_workflow_tool_is_denied_and_matched():
     matchers = [m["matcher"] for m in settings["hooks"]["PreToolUse"]]
     assert any(re.fullmatch(m, "Workflow") for m in matchers)
     assert any(re.fullmatch(m, "Agent") for m in matchers)
+
+
+# --- Which Bash calls and MCP tools count as work -----------------------------
+
+def _stop_after(tmp_path, call):
+    """The Stop verdict for a turn whose only tool call is `call`, with no advisor."""
+    path = write_transcript(tmp_path, [user("go"), assistant(call), tool_result()])
+    return stop(path)
+
+
+READ_ONLY_BASH = [
+    "cd /home/user/subnet-dashboard && git show dbb4045a:.claude/hooks/workflow_rules.py"
+    " | sed -n '36,60p;297,368p'",
+    "gh api repos/cryptoreporthub/subnet-dashboard/issues/1604/comments"
+    " --jq '.[] | select(.id>7476035735) | \"\\(.id) \\(.created_at)\"'",
+    "git -C /repo log --oneline | head -n 5",
+    "git diff origin/main --stat 2>&1 | tail -n 3",
+    "git rev-parse HEAD >/dev/null 2>/dev/null",
+    "git ls-remote origin main | cut -f1 | wc -l",
+    'cd /home/user/subnet-dashboard && echo "== PR 1683 ==";'
+    '  gh api repos/cryptoreporthub/subnet-dashboard/pulls/1683 --jq ".title" 2>&1;'
+    ' gh api repos/cryptoreporthub/subnet-dashboard/pulls/1683/files --jq ".[] | .filename" 2>&1'
+    " | head -n 20",
+    'gh api repos/o/r/issues/1/comments --jq ".[] | select(.id>7476035735)" 2>&1; echo done',
+    "git log | uniq -c | head -n 3",
+    "git log | uniq -f 1",
+    "git log | sort -rn | head -n 3",
+    "git show dbb4045a:.claude/hooks/workflow_rules.py",
+    "git log --oneline",
+    'gh api repos/cryptoreporthub/subnet-dashboard/pulls/1683 --jq ".[] | .filename"',
+]
+
+WRITE_BASH = [
+    "git log $OPT",
+    "git log ${OPT}",
+    "gh api *",
+    "gh api -iXDELETE repos/o/r/git/refs/heads/x",
+    "git log -1 --outp=/tmp/x",
+    "git grep -iOtouch x",
+    "git log a#b; rm -rf z",
+    "gh api -X PATCH repos/cryptoreporthub/subnet-dashboard/pulls/1683 -f state=closed",
+    "git push -u origin HEAD",
+    "git checkout -- data/",
+    "gh api repos/x/y/issues/1/comments -F body=@/tmp/a.md",
+    "echo hi > out.txt",
+    "cat x | tee y",
+    "echo $(rm -rf z)",
+    "echo `rm -rf z`",
+    "sed -i s/a/b/ f",
+    "git -c core.fsmonitor=evil status",
+    "python3 -c 'print(1)'",
+    "git log --output=/tmp/o",
+    "git grep -O'sh -c evil' foo",
+    "git diff --ext-diff",
+    "gh api graphql -f query=x",
+    "gh api repos/x/y --method DELETE",
+    "gh api repos/x/y --input body.json",
+    "git log | sed -n '1p;w out'",
+    "git log | sed -n -e '1e id'",
+    "git log | sort -o out.txt",
+    "git log | uniq 1 2",
+    "git log | uniq out.txt",
+    "git log | uniq -f 1 2",
+    "git log | sort -ro out.txt",
+    "git log | sort --o=out.txt",
+    "git log | sort --output=out.txt",
+    "git log | sort -T /tmp x",
+    "git diff *",
+    "git log -- *.py",
+    "git show HEAD:a?b",
+    "git log | xargs rm",
+    "git log | bash",
+    "git log; rm -rf z",
+    "git log & rm -rf z",
+    "git log\nrm -rf z",
+    "git log 'unterminated",
+    "git log >> out.txt",
+    "git log 2>err.txt",
+    "cd /x && rm -rf y",
+    "echo ok; rm -rf x",
+    "git status; git -c core.fsmonitor=evil status",
+    "echo a && gh api -X POST repos/o/r/issues/1/comments -F body=@/tmp/x",
+    "git show a:b || rm -rf z",
+    "rm -rf build",
+    "",
+]
+
+
+@pytest.mark.parametrize("command", READ_ONLY_BASH)
+def test_read_only_bash_is_not_work(tmp_path, command):
+    assert _stop_after(tmp_path, tool_use("Bash", command=command)) is None
+
+
+@pytest.mark.parametrize("command", WRITE_BASH)
+def test_writing_bash_is_work(tmp_path, command):
+    assert _stop_after(tmp_path, tool_use("Bash", command=command))["decision"] == "block"
+
+
+def test_background_bash_is_work_even_when_read_only(tmp_path):
+    call = tool_use("Bash", command="git log --oneline", run_in_background=True)
+    assert _stop_after(tmp_path, call)["decision"] == "block"
+
+
+@pytest.mark.parametrize("odd", [None, 5, ["git", "log"], {}])
+def test_bash_without_a_text_command_is_work(tmp_path, odd):
+    assert _stop_after(tmp_path, tool_use("Bash", command=odd))["decision"] == "block"
+
+
+READ_ONLY_MCP = [
+    "mcp__github__pull_request_read", "mcp__github__issue_read", "mcp__github__get_commit",
+    "mcp__github__list_commits", "mcp__github__get_check_run", "mcp__memory__memory_read",
+    "mcp__memory__memory_list", "mcp__Ditto__search_memories", "mcp__Ditto__fetch_memories",
+    "mcp__Ditto__search_subjects", "mcp__Ditto__search_memories_in_subjects",
+]
+WRITE_MCP = [
+    "mcp__github__create_pull_request", "mcp__github__merge_pull_request",
+    "mcp__github__add_issue_comment", "mcp__github__issue_write",
+    "mcp__github__pull_request_read_and_merge", "mcp__github__get_me",
+    "mcp__Ditto__save_memory", "mcp__Ditto__search_memories_and_delete",
+    "mcp__memory__memory_write", "mcp__Slack__slack_send_message",
+]
+
+
+@pytest.mark.parametrize("name", READ_ONLY_MCP)
+def test_allowlisted_mcp_read_is_not_work(tmp_path, name):
+    assert _stop_after(tmp_path, tool_use(name, owner="x")) is None
+
+
+@pytest.mark.parametrize("name", WRITE_MCP)
+def test_other_mcp_tools_are_work(tmp_path, name):
+    assert _stop_after(tmp_path, tool_use(name, owner="x"))["decision"] == "block"
+
+
+# --- A failing advisor must not trap the turn ---------------------------------
+
+def _errored_advisor():
+    call = {"type": "server_tool_use", "id": "srvtoolu_e", "name": "advisor", "input": {}}
+    result = {"type": "advisor_tool_result", "tool_use_id": "srvtoolu_e",
+              "content": {"type": "advisor_tool_result_error", "error_code": "overloaded"}}
+    return assistant(call, result)
+
+
+def test_stop_ends_unreviewed_once_blocked_and_the_advisor_keeps_erroring(tmp_path):
+    session = uuid.uuid4().hex
+    turn = [user("go"), assistant(tool_use("Bash", command="make")), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), session=session)
+    assert out["decision"] == "block"
+    turn += [block_feedback(out["reason"], "user"), _errored_advisor(), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), active=True, session=session)
+    assert "decision" not in out
+    assert "unreviewed" in out["systemMessage"]
+
+
+def test_stop_still_blocks_a_first_stop_whose_advisor_errored(tmp_path):
+    turn = [user("go"), assistant(tool_use("Bash", command="make")), tool_result(),
+            _errored_advisor(), tool_result()]
+    assert stop(write_transcript(tmp_path, turn))["decision"] == "block"
+
+
+def test_stop_blocks_when_work_followed_the_errored_advisor(tmp_path):
+    session = uuid.uuid4().hex
+    turn = [user("go"), assistant(tool_use("Bash", command="make")), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), session=session)
+    assert out["decision"] == "block"
+    turn += [block_feedback(out["reason"], "user"), _errored_advisor(), tool_result(),
+             assistant(tool_use("Edit", file_path="a.py")), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), active=True, session=session)
+    assert out["decision"] == "block"
+
+
+def test_stop_second_stop_without_any_advisor_call_still_blocks(tmp_path):
+    session = uuid.uuid4().hex
+    turn = [user("go"), assistant(tool_use("Bash", command="make")), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), session=session)
+    turn += [block_feedback(out["reason"], "user"), assistant({"type": "text", "text": "done"})]
+    assert stop(write_transcript(tmp_path, turn), active=True, session=session)["decision"] == "block"
+
+
+def test_stop_second_stop_after_a_good_advisor_ends_silently(tmp_path):
+    session = uuid.uuid4().hex
+    turn = [user("go"), assistant(tool_use("Bash", command="make")), tool_result()]
+    out = stop(write_transcript(tmp_path, turn), session=session)
+    turn += [block_feedback(out["reason"], "user"), advisor(), tool_result()]
+    assert stop(write_transcript(tmp_path, turn), active=True, session=session) is None
