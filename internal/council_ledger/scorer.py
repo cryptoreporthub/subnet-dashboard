@@ -172,11 +172,56 @@ def evaluate_publish_blockers_pure(
     return blockers
 
 
+def _apply_frozen_pump_overlay(
+    total_score: float, subnet: Mapping[str, Any], snapshot: ScoringSnapshot
+) -> tuple[float, Optional[Dict[str, Any]]]:
+    alpha = float(snapshot.pump_overlay_alpha or 0.0)
+    if alpha <= 0:
+        return total_score, None
+    from internal.council.pump_overlay import pump_ladder_entry, pump_prior_0_1
+
+    netuid = subnet.get("netuid") or subnet.get("id")
+    if netuid is None:
+        return total_score, None
+    try:
+        nu = int(netuid)
+    except (TypeError, ValueError):
+        return total_score, None
+    ladder = snapshot.pump_ladder_state or {}
+    entry = pump_ladder_entry(nu, pump_ladder_state=ladder)
+    if not entry:
+        return total_score, None
+    prior = pump_prior_0_1(entry)
+    if prior is None:
+        return total_score, None
+    prior_pct = prior * 100.0
+    blended = round((1.0 - alpha) * float(total_score) + alpha * prior_pct, 2)
+    blended = min(100.0, max(0.0, blended))
+    return blended, {
+        "alpha": alpha,
+        "prior": prior,
+        "phase": str(entry.get("phase") or "").upper(),
+        "composite_score": entry.get("composite_score"),
+        "before": round(float(total_score), 2),
+        "after": blended,
+    }
+
+
 def score_subnet_pure(
     snapshot: ScoringSnapshot, subnet: Mapping[str, Any]
 ) -> Dict[str, Any]:
     mc = dict(snapshot.market_context)
-    return score_subnet_for_day(dict(subnet), mc)
+    mc.setdefault("pump_overlay_alpha", snapshot.pump_overlay_alpha)
+    mc.setdefault("pump_ladder_state", snapshot.pump_ladder_state or {})
+    mc.setdefault("telegram_calibration_config", snapshot.telegram_calibration_config or {})
+    mc.setdefault("soul_map_dispositions_by_netuid", snapshot.soul_map_dispositions_by_netuid or {})
+    mc["skip_pump_overlay"] = True
+    score = score_subnet_for_day(dict(subnet), mc)
+    total = float(score.get("total_score") or 0.0)
+    total_after, pump_overlay = _apply_frozen_pump_overlay(total, subnet, snapshot)
+    if pump_overlay:
+        score = {**score, "total_score": total_after, "pump_overlay": pump_overlay}
+    return score
 
 
 def _scored_row_view(subnet: Mapping[str, Any], score: Mapping[str, Any]) -> Dict[str, Any]:

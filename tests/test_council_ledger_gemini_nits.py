@@ -64,6 +64,18 @@ def test_grade_outcome_pure_handles_non_finite_pick_return():
         returns_by_netuid={1: 0.0},
     )
     assert grade.grade_status == "ungradeable"
+    assert grade.return_pct is None
+    assert grade.excess_return_low is None
+    assert grade.excess_return_high is None
+    for val in (
+        grade.return_pct,
+        grade.excess_return_low,
+        grade.excess_return_high,
+        grade.universe_median_low,
+        grade.universe_median_high,
+    ):
+        if val is not None:
+            assert math.isfinite(val)
 
 
 def test_model_hold_retract_rejects_successor_netuid(ledger_db):

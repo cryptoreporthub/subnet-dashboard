@@ -142,6 +142,59 @@ def resolve_scoring_snapshot(
         {"as_of": as_of, "n": len(tradable), "feed": feed_source_raw, "gate": publish_gate}
     )
 
+    pump_alpha = meta.get("pump_overlay_alpha")
+    pump_ladder = meta.get("pump_ladder_state")
+    if pump_alpha is None:
+        try:
+            from internal.council.pump_overlay import overlay_alpha
+
+            pump_alpha = float(overlay_alpha())
+        except Exception:
+            pump_alpha = 0.0
+    if pump_ladder is None:
+        try:
+            from internal.council.pump_overlay import _readonly_ladder
+
+            pump_ladder = _readonly_ladder()
+        except Exception:
+            pump_ladder = {}
+
+    telegram_cfg = meta.get("telegram_calibration_config")
+    if telegram_cfg is None:
+        try:
+            from internal.message_intel.calibration import _config as _telegram_config
+
+            telegram_cfg = dict(_telegram_config())
+        except Exception:
+            telegram_cfg = {}
+
+    dispositions = meta.get("soul_map_dispositions_by_netuid")
+    if dispositions is None:
+        dispositions = {}
+        try:
+            from internal.council.weights import _load_raw
+
+            raw = _load_raw(copy_blob=False)
+            sms = raw.get("soul_map_state") or raw.get("adversarial_state") or {}
+            for block_key in ("message_intel_dispositions", "pump_dispositions"):
+                block = sms.get(block_key)
+                if not isinstance(block, dict):
+                    continue
+                for key, payload in block.items():
+                    if isinstance(payload, dict):
+                        dispositions[str(key)] = payload
+        except Exception:
+            dispositions = {}
+
+    market_context = {
+        **market_context,
+        "pump_overlay_alpha": float(pump_alpha),
+        "pump_ladder_state": pump_ladder if isinstance(pump_ladder, dict) else {},
+        "telegram_calibration_config": dict(telegram_cfg) if isinstance(telegram_cfg, dict) else {},
+        "soul_map_dispositions_by_netuid": dict(dispositions),
+        "skip_pump_overlay": False,
+    }
+
     return ScoringSnapshot(
         subnets=tradable,
         as_of=as_of,
@@ -162,4 +215,8 @@ def resolve_scoring_snapshot(
         weights_digest=_digest_payload(weights_raw),
         scorer_digest=_digest_payload(weights_applied),
         input_hash=input_hash,
+        pump_overlay_alpha=float(pump_alpha),
+        pump_ladder_state=dict(pump_ladder) if isinstance(pump_ladder, dict) else {},
+        telegram_calibration_config=dict(telegram_cfg) if isinstance(telegram_cfg, dict) else {},
+        soul_map_dispositions_by_netuid=dict(dispositions),
     )

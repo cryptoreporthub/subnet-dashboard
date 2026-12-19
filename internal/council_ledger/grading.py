@@ -151,6 +151,7 @@ def grade_outcome_pure(
     returns_by_netuid: Mapping[int, Optional[float]],
     coverage_threshold: float = 0.8,
 ) -> OutcomeGrade:
+    pick_ret = _finite_or_none(pick_return)
     tradable = [int(r["netuid"]) for r in build_rows if r.get("is_tradable")]
     priced = sum(1 for n in tradable if _finite_or_none(returns_by_netuid.get(n)) is not None)
     coverage = (priced / len(tradable)) if tradable else 0.0
@@ -158,23 +159,19 @@ def grade_outcome_pure(
     if coverage < coverage_threshold:
         return OutcomeGrade(
             grade_status="ungradeable",
-            return_pct=pick_return,
+            return_pct=pick_ret,
             universe_median_low=med_low,
             universe_median_high=med_high,
             excess_return_low=None,
             excess_return_high=None,
             ungradeable_reason="below_coverage_threshold",
         )
-    status = _grade_vs_bounds(pick_return, med_low, med_high)
-    ex_low = (
-        (pick_return - med_low) if pick_return is not None and med_low is not None else None
-    )
-    ex_high = (
-        (pick_return - med_high) if pick_return is not None and med_high is not None else None
-    )
+    status = _grade_vs_bounds(pick_ret, med_low, med_high)
+    ex_low = (pick_ret - med_low) if pick_ret is not None and med_low is not None else None
+    ex_high = (pick_ret - med_high) if pick_ret is not None and med_high is not None else None
     return OutcomeGrade(
         grade_status=status,
-        return_pct=pick_return,
+        return_pct=pick_ret,
         universe_median_low=med_low,
         universe_median_high=med_high,
         excess_return_low=ex_low,

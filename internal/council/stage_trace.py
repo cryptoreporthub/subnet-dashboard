@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-_WORKER_THREAD_PREFIXES = ("daily-pick-work", "daily-pick-prewarm", "dpick-score")
+_WORKER_THREAD_PREFIXES = ("daily-pick-work", "dpick-score")
 _MAX_FRAME_LABELS = 4
 _SOUL_MAP_IO_MODULE = "internal.store.soul_map_io"
 
