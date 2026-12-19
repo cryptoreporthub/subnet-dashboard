@@ -89,6 +89,53 @@ def test_outbox_skip_without_keys_stays_pending(ledger_env, monkeypatch):
     w.close()
 
 
+def test_duplicate_pending_other_id_blocks_decision_mirror(ledger_env, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    from internal.council_ledger.outbox import drain_outbox_events
+
+    db, preds_path = ledger_env
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    picks = tmp_path / "daily_picks.json"
+    picks.write_text("[]")
+    monkeypatch.setattr("internal.council.daily_pick_engine.DAILY_PICKS_PATH", str(picks))
+    legacy = {
+        "id": "legacy-id",
+        "netuid": 7,
+        "horizon_type": "day",
+        "status": "pending",
+        "action": "long",
+        "predicted_pct": 1.0,
+        "horizon_hours": 24,
+        "reference_price": 1.0,
+        "pick_date": day,
+        "created_at": f"{day}T00:00:00Z",
+    }
+    Path(preds_path).write_text(
+        json.dumps({"predictions": [legacy], "resolved": [], "stats": {}})
+    )
+    w = _writer(db)
+    w.commit_daily_build(
+        attempt_id="dup1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        kind="published_long",
+        netuid=7,
+        prediction_id="ledger-id",
+        scored_rows=[{"netuid": 7, "total_score": 1.0, "is_tradable": True}],
+        outbox_decision_row={"date": day, "action": "LONG", "pick": {"netuid": 7}},
+        outbox_prediction={**legacy, "id": "ledger-id"},
+    )
+    summary = drain_outbox_events(w, today_utc=day, predictions_path=preds_path)
+    assert summary["drained"] == 0
+    data = json.loads(Path(preds_path).read_text())
+    assert [p.get("id") for p in data.get("predictions") or []] == ["legacy-id"]
+    assert json.loads(picks.read_text()) == []
+    pending = w.list_pending_outbox_events()
+    assert all(not r.get("done_at") for r in pending)
+    w.close()
+
+
 def test_heal_succeeded_accepts_ledger_owned():
     from internal.learning.ledger_heal import heal_succeeded
 
