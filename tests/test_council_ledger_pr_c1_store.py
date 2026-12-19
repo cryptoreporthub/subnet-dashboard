@@ -145,6 +145,25 @@ def test_refused_terminal_outbox_drained_by_tick_helper(ledger_db, tmp_path, mon
     w.close()
 
 
+def test_scored_rows_for_store_accepts_score_subnet_for_day_blob():
+    from internal.council.state_vector import score_subnet_for_day
+    from internal.council_ledger.tick import _scored_rows_for_store
+
+    sn = {
+        "netuid": 1,
+        "name": "t",
+        "price": 1.0,
+        "change_24h": 1.0,
+        "volume_24h": 1e6,
+    }
+    row = score_subnet_for_day(sn, {"tao_change_24h": 0})
+    pure = [{**row, "netuid": 1, "is_tradable": True}]
+    stored = _scored_rows_for_store(pure)
+    signals = stored[0]["signals"]
+    assert signals
+    assert all(isinstance(s.get("impact"), (int, float)) for s in signals)
+
+
 def test_scored_row_signals_from_active_signals(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     res = w.commit_daily_build(

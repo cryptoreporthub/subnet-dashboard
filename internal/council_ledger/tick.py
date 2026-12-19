@@ -25,20 +25,35 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _coerce_signal_impact(raw: Any) -> float:
+    if isinstance(raw, dict):
+        for key in ("contribution", "score"):
+            val = raw.get(key)
+            if val is not None:
+                return float(val)
+        return 0.0
+    if raw is None:
+        return 0.0
+    return float(raw)
+
+
 def _signals_for_scored_row(
     row: Dict[str, Any],
     impact: Dict[str, Any],
     contrib: Dict[str, Any],
 ) -> List[Dict[str, Any]]:
     if isinstance(impact.get("active_signals"), dict):
-        return [{"signal": k, "impact": v} for k, v in impact["active_signals"].items()]
+        return [
+            {"signal": k, "impact": _coerce_signal_impact(v)}
+            for k, v in impact["active_signals"].items()
+        ]
     names = contrib.get("active_signals")
     if isinstance(names, list) and names:
         sc = contrib.get("signal_contributions")
         if not isinstance(sc, dict):
             sc = {}
         return [
-            {"signal": str(name), "impact": float(sc.get(name) or 0.0)}
+            {"signal": str(name), "impact": _coerce_signal_impact(sc.get(name))}
             for name in names
             if name
         ]
