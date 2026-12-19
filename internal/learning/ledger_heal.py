@@ -482,6 +482,7 @@ def heal_succeeded(summary: Dict[str, Any]) -> bool:
     return bool(summary.get("healed")) or summary.get("reason") in (
         "ledger_present",
         "duplicate_skipped",
+        "ledger_owned",
     )
 
 

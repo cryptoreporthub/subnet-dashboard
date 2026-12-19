@@ -48,6 +48,30 @@ def _parse_payload(raw: str) -> Dict[str, Any]:
         return {}
 
 
+def _primary_prediction_still_pending(
+    pending_rows: Sequence[Dict[str, Any]],
+    *,
+    pick_date: str,
+    decision_seq: Any,
+    done_event_ids: Optional[set[str]] = None,
+) -> bool:
+    done_event_ids = done_event_ids or set()
+    for row in pending_rows:
+        event_id = str(row.get("event_id") or "")
+        if event_id in done_event_ids or row.get("done_at"):
+            continue
+        if str(row.get("kind") or "") != "mirror_prediction_primary":
+            continue
+        payload = _parse_payload(str(row.get("payload_json") or "{}"))
+        row_date = str(payload.get("pick_date_utc") or row.get("pick_date_utc") or "")
+        if row_date != pick_date:
+            continue
+        if decision_seq is not None and payload.get("decision_seq") != decision_seq:
+            continue
+        return True
+    return False
+
+
 def _prediction_sort_key(row: Dict[str, Any]) -> tuple:
     kind = str(row.get("kind") or "")
     order = 0 if kind in _PREDICTION_KINDS else 1 if kind == _DECISION_KIND else 2
@@ -73,6 +97,7 @@ def drain_outbox_events(
     pending_rows = writer.list_pending_outbox_events()
     pending_rows.sort(key=_prediction_sort_key)
     max_pending_age_ticks = 0
+    done_this_pass: set[str] = set()
     for row in pending_rows:
         if row.get("done_at"):
             continue
@@ -82,6 +107,14 @@ def drain_outbox_events(
         kind = str(row.get("kind") or "")
         payload = _parse_payload(str(row.get("payload_json") or "{}"))
         pick_date = str(payload.get("pick_date_utc") or row.get("pick_date_utc") or "")
+        if kind == _DECISION_KIND and _primary_prediction_still_pending(
+            pending_rows,
+            pick_date=pick_date,
+            decision_seq=payload.get("decision_seq"),
+            done_event_ids=done_this_pass,
+        ):
+            writer.mark_outbox_error(event_id, "prediction_mirror_pending")
+            continue
         try:
             outcome = _drain_one(
                 writer,
@@ -98,6 +131,7 @@ def drain_outbox_events(
             continue
         if outcome.get("done"):
             writer.mark_outbox_done(event_id, str(outcome.get("reason") or "ok"))
+            done_this_pass.add(event_id)
             summary["drained"] += 1
         elif outcome.get("pending_reason"):
             writer.mark_outbox_error(event_id, outcome["pending_reason"])

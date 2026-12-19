@@ -235,6 +235,7 @@ def _scored_row_view(subnet: Mapping[str, Any], score: Mapping[str, Any]) -> Dic
         "net_direction": impact.get("net_direction"),
         "signal_impact": impact,
         "expert_contributions": contrib,
+        "active_signals": contrib.get("active_signals") if isinstance(contrib.get("active_signals"), list) else [],
         "confidence": score.get("confidence"),
         "weights_used": score.get("weights_used"),
     }

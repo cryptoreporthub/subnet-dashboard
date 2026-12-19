@@ -89,6 +89,12 @@ def test_outbox_skip_without_keys_stays_pending(ledger_env, monkeypatch):
     w.close()
 
 
+def test_heal_succeeded_accepts_ledger_owned():
+    from internal.learning.ledger_heal import heal_succeeded
+
+    assert heal_succeeded({"healed": False, "reason": "ledger_owned"}) is True
+
+
 def test_heal_skips_while_ledger_owns_day(ledger_env, monkeypatch):
     from datetime import datetime, timezone
 

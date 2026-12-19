@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 import pytest
@@ -94,6 +95,53 @@ def test_empty_snapshot_data_hold_zero_rows(ledger_db):
     assert conn.execute(
         "SELECT kind FROM daily_decisions WHERE pick_date_utc='2027-01-01'"
     ).fetchone()[0] == "data_hold"
+    w.close()
+
+
+def test_refused_terminal_outbox_drained_by_tick_helper(ledger_db, tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    from internal.council_ledger.outbox import drain_outbox_events
+    from internal.council_ledger.tick import _drain_ledger_outbox
+
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    picks = tmp_path / "daily_picks.json"
+    picks.write_text("[]")
+    preds = tmp_path / "predictions.json"
+    preds.write_text(json.dumps({"predictions": [], "resolved": [], "stats": {}}))
+    monkeypatch.setattr("internal.council.daily_pick_engine.DAILY_PICKS_PATH", str(picks))
+    monkeypatch.setattr("internal.learning.predictions_store.PREDICTIONS_PATH", str(preds))
+
+    w = CouncilLedgerWriter(ledger_db)
+    rows = _rows(1)
+    first = w.commit_daily_build(
+        attempt_id="ref1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        kind="published_long",
+        netuid=1,
+        prediction_id="pred-ref1",
+        scored_rows=rows,
+        outbox_decision_row={"date": day, "action": "LONG"},
+        outbox_prediction={"id": "pred-ref1", "netuid": 1, "horizon_type": "day"},
+    )
+    assert first.ok
+    assert len(w.list_pending_outbox_events()) == 2
+    second = w.commit_daily_build(
+        attempt_id="ref2",
+        pick_date_utc=day,
+        as_of=f"{day}T01:00:00Z",
+        kind="published_long",
+        netuid=1,
+        prediction_id="pred-ref2",
+        scored_rows=rows,
+    )
+    assert second.ok is False
+    assert second.outcome == "refused_terminal"
+    assert len(w.list_pending_outbox_events()) == 2
+    _drain_ledger_outbox(w, day)
+    assert len(w.list_pending_outbox_events()) == 0
+    drain_outbox_events(w, today_utc=day)
     w.close()
 
 

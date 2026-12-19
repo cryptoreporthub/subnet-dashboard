@@ -25,6 +25,26 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+def _signals_for_scored_row(
+    row: Dict[str, Any],
+    impact: Dict[str, Any],
+    contrib: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    if isinstance(impact.get("active_signals"), dict):
+        return [{"signal": k, "impact": v} for k, v in impact["active_signals"].items()]
+    names = contrib.get("active_signals")
+    if isinstance(names, list) and names:
+        sc = contrib.get("signal_contributions")
+        if not isinstance(sc, dict):
+            sc = {}
+        return [
+            {"signal": str(name), "impact": float(sc.get(name) or 0.0)}
+            for name in names
+            if name
+        ]
+    return []
+
+
 def _scored_rows_for_store(pure_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     for row in pure_rows:
@@ -42,15 +62,17 @@ def _scored_rows_for_store(pure_rows: List[Dict[str, Any]]) -> List[Dict[str, An
                 "net_direction": impact.get("net_direction"),
                 "volume_24h": row.get("volume_24h"),
                 "inputs": dict(row),
-                "signals": [
-                    {"signal": k, "impact": v}
-                    for k, v in (impact.get("active_signals") or {}).items()
-                ]
-                if isinstance(impact.get("active_signals"), dict)
-                else [],
+                "signals": _signals_for_scored_row(row, impact, contrib),
             }
         )
     return out
+
+
+def _drain_ledger_outbox(writer: CouncilLedgerWriter, pick_date: str) -> None:
+    try:
+        drain_outbox_events(writer, today_utc=pick_date)
+    except Exception as exc:
+        logger.warning("ledger outbox drain failed: %s", exc)
 
 
 def _daily_pick_row(
@@ -134,8 +156,7 @@ def run_daily_ledger_tick(
             outbox_decision_row=row,
             is_cancelled=is_cancelled,
         )
-        if result.ok:
-            drain_outbox_events(writer, today_utc=pick_date)
+        _drain_ledger_outbox(writer, pick_date)
         writer.close()
         return row if result.ok else None
 
@@ -210,9 +231,7 @@ def run_daily_ledger_tick(
         is_cancelled=is_cancelled,
     )
     payload = row if commit.ok else None
-    if commit.ok:
-        drain_outbox_events(writer, today_utc=pick_date)
-    elif commit.outcome == "refused_terminal":
+    if commit.outcome == "refused_terminal":
         try:
             from internal.council import daily_pick_engine as dpe
 
@@ -223,6 +242,7 @@ def run_daily_ledger_tick(
                     payload = existing
         except Exception as exc:
             logger.debug("ledger refused_terminal reload skipped: %s", exc)
+    _drain_ledger_outbox(writer, pick_date)
     writer.close()
     if not commit.ok and payload is None:
         logger.warning("ledger commit failed outcome=%s error=%s", commit.outcome, commit.error)
