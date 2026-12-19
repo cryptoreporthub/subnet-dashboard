@@ -155,7 +155,7 @@ def _ledger_health_snapshot_sync(db: str) -> dict:
 
     try:
         reader = CouncilLedgerReader(db)
-        snap = {"path": db, **reader.ledger_health_snapshot()}
+        snap = dict(reader.ledger_health_snapshot())
         snap["ok"] = snap.get("quick_check") == "ok"
         return snap
     except (sqlite3.Error, OSError, FileNotFoundError):
@@ -174,7 +174,6 @@ async def api_ops_ledger_health():
         return {
             "ok": False,
             "reason": "missing_db",
-            "path": db,
         }
     try:
         return await to_thread_timeout(
@@ -183,7 +182,7 @@ async def api_ops_ledger_health():
             label="ledger-health",
         )
     except asyncio.TimeoutError:
-        return {"ok": False, "reason": "timeout", "path": db}
+        return {"ok": False, "reason": "timeout"}
 
 
 @health_router.get("/api/ops/desearch-spend")

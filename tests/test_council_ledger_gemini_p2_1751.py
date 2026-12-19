@@ -395,3 +395,174 @@ def test_legacy_dedupe_skip_opens_positions_when_pred_unresolved(monkeypatch):
     out = ob._persist_to_drain(result, pred_id="pred-retry", opens_positions=True)
     assert out["reason"] == "legacy_dedupe_skip"
     assert opened == ["pred-retry"]
+
+
+def test_write_scheduler_hold_does_not_serve_retracted_disk_long(tmp_path, monkeypatch):
+    import internal.council.daily_pick_engine as dpe
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    day = "2026-12-19"
+    monkeypatch.setattr(dpe, "_today_str", lambda: day)
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "1")
+    og.reset_owner_guard_for_tests()
+    og.try_acquire_write_owner_lock()
+    try:
+        paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+        db = str(tmp_path / "council.db")
+        monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
+        rich = {
+            "date": day,
+            "action": "LONG",
+            "brief": {"move": "LONG"},
+            "pick": {"netuid": 82, "action": "LONG"},
+            "subnet": {"netuid": 82},
+        }
+        Path(paths["picks"]).write_text(json.dumps([rich]), encoding="utf-8")
+        w = CouncilLedgerWriter(db)
+        w.commit_published_long(
+            attempt_id="sh-ret",
+            pick_date_utc=day,
+            as_of=f"{day}T00:10:00Z",
+            netuid=82,
+            prediction_id="pred-sh-ret",
+            scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
+        )
+        assert w.retract_gate_recheck(
+            pick_date_utc=day,
+            successor_kind="model_hold",
+            successor_netuid=None,
+            successor_attempt_id="sh-ret-h",
+            successor_prediction_id=None,
+            as_of=f"{day}T01:00:00Z",
+            successor_scored_rows=[],
+        ).ok
+        w.close()
+        out = dpe.write_scheduler_hold("tick crashed")
+        assert out.get("action") != "LONG"
+        assert not out.get("pick")
+        assert out.get("netuid") != 82
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
+def test_write_scheduler_hold_skips_stale_data_hold_disk(tmp_path, monkeypatch):
+    import internal.council.daily_pick_engine as dpe
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    day = "2026-12-19"
+    monkeypatch.setattr(dpe, "_today_str", lambda: day)
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "1")
+    og.reset_owner_guard_for_tests()
+    og.try_acquire_write_owner_lock()
+    try:
+        paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+        db = str(tmp_path / "council.db")
+        monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
+        Path(paths["picks"]).write_text(
+            json.dumps(
+                [{"date": day, "action": "HOLD", "hold_kind": "data", "pick": None}]
+            ),
+            encoding="utf-8",
+        )
+        w = CouncilLedgerWriter(db)
+        w.commit_published_long(
+            attempt_id="sh-dh",
+            pick_date_utc=day,
+            as_of=f"{day}T00:10:00Z",
+            netuid=82,
+            prediction_id="pred-sh-dh",
+            scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
+        )
+        w.close()
+        out = dpe.write_scheduler_hold("tick failed")
+        assert out.get("hold_kind") != "data"
+        assert out.get("action") == "LONG"
+        assert out.get("netuid") == 82
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
+def test_drain_retraction_pending_when_close_raises(tmp_path, monkeypatch):
+    from internal.council_ledger import outbox as ob
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+    Path(paths["predictions"]).write_text(
+        json.dumps(
+            {
+                "predictions": [{"id": "pred-c", "netuid": 1}],
+                "resolved": [],
+                "stats": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def boom(*_a, **_k):
+        raise RuntimeError("PortfolioLockTimeout")
+
+    monkeypatch.setattr(
+        "internal.judges.portfolios.close_open_positions_for_retracted", boom
+    )
+    out = ob._drain_retraction(
+        {"prediction_id": "pred-c", "netuid": 1},
+        predictions_path=paths["predictions"],
+    )
+    assert str(out.get("pending_reason") or "").startswith("retract_close_failed:")
+    assert out.get("done") is not True
+
+
+def test_legacy_dedupe_skip_does_not_open_retracted(monkeypatch):
+    from internal.council_ledger import outbox as ob
+    from internal.learning.predictions_store import PersistOutcome, PersistResult
+
+    reset_outbox_drain_state_for_tests()
+    opened: list = []
+    monkeypatch.setattr(
+        "internal.judges.portfolios.open_positions_for_prediction",
+        lambda row, scores: opened.append(row.get("id")),
+    )
+    result = PersistResult(
+        outcome=PersistOutcome.APPLIED,
+        reason=None,
+        conflicts=(),
+        committed_keys=(),
+        ledger={
+            "predictions": [
+                {
+                    "id": "pred-r-real",
+                    "netuid": 3,
+                    "shadow": True,
+                    "shadow_reason": "retracted",
+                }
+            ],
+            "resolved": [],
+        },
+    )
+    out = ob._persist_to_drain(result, pred_id="pred-r-real", opens_positions=True)
+    assert out["reason"] == "legacy_dedupe_skip"
+    assert opened == []
+
+
+def test_finalize_tick_payload_finds_row_date_not_utc_today(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import internal.council.daily_pick_engine as dpe
+    from internal.council_ledger.tick import _finalize_tick_payload
+    from tests.council_ledger_test_isolation import isolate_ledger_data_paths
+
+    paths = isolate_ledger_data_paths(tmp_path, monkeypatch)
+    monkeypatch.setattr(dpe, "_today_str", lambda: "2026-12-20")
+    Path(paths["picks"]).write_text(
+        json.dumps([{"date": "2026-12-19", "action": "LONG", "pick": {"netuid": 1}}]),
+        encoding="utf-8",
+    )
+    commit = SimpleNamespace(ok=False, outcome="refused_terminal")
+    payload = _finalize_tick_payload(
+        commit, row={"date": "2026-12-19", "action": "HOLD"}
+    )
+    assert payload["action"] == "LONG"
+    assert payload["pick"]["netuid"] == 1
+

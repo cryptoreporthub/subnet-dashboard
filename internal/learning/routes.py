@@ -300,6 +300,7 @@ def _build_last5_from_resolved(resolved_payload: Dict[str, Any]) -> Dict[str, An
         and r.get("correct") is not None
         and not is_pump_desk_claim(r)
         and isinstance(r.get("judge_scores_at_creation"), dict)
+        and r.get("shadow_reason") != "retracted"
     ]
     judge_last5: Dict[str, List[Any]] = {}
     for judge in ("oracle", "echo", "pulse"):

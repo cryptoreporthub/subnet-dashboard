@@ -236,3 +236,40 @@ def test_retract_gate_recheck_resolves_horizon_before_begin(ledger_db, monkeypat
     assert "begin" in order
     assert order.index("horizon") < order.index("begin")
     w.close()
+
+
+def test_ledger_health_prefers_later_rowid(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    stamp = "2027-01-09T00:00:00Z"
+    w._sql(
+        """
+        INSERT INTO build_attempts(
+          attempt_id, pick_date_utc, started_at, outcome
+        ) VALUES (?, ?, ?, 'started')
+        """,
+        ("att-old", "2027-01-09", stamp),
+    )
+    w._sql(
+        """
+        INSERT INTO build_attempts(
+          attempt_id, pick_date_utc, started_at, outcome
+        ) VALUES (?, ?, ?, 'error')
+        """,
+        ("att-new", "2027-01-09", stamp),
+    )
+    snap = w.ledger_health_snapshot()
+    assert snap["last_attempt"]["attempt_id"] == "att-new"
+    w.close()
+
+
+def test_supersede_keeps_decision_seq_zero(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    eid = w._insert_outbox_event(
+        pick_date_utc="2027-01-09",
+        kind="mirror_decision",
+        payload={"decision_seq": 0},
+    )
+    w._supersede_pending_outbox_for_decision_seq("2027-01-09", 0)
+    pending_ids = {str(r["event_id"]) for r in w.list_pending_outbox_events()}
+    assert eid not in pending_ids
+    w.close()

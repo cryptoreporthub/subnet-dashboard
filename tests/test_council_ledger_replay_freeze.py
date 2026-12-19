@@ -97,3 +97,52 @@ def test_snapshot_calibration_health_uses_frozen_config_not_env(monkeypatch):
     health = snap.market_context["telegram_calibration_health"]
     assert health["enabled"] is True
     assert "disabled_by_environment" not in (health.get("withheld_reasons") or [])
+
+
+def test_snapshot_calibration_config_matches_health():
+    from internal.council_ledger.snapshot import resolve_scoring_snapshot
+
+    nested = {
+        "version": "telegram-outcomes-v1",
+        "enabled": False,
+        "min_samples": 10,
+        "min_hit_rate": 0.55,
+        "max_age_days": 30,
+        "current_window_hours": 72,
+        "max_adjustment_points": 2.0,
+        "tag": "from-market-ctx",
+        "nested": {"x": 1},
+    }
+    top = {
+        "version": "telegram-outcomes-v1",
+        "enabled": True,
+        "min_samples": 10,
+        "min_hit_rate": 0.55,
+        "max_age_days": 30,
+        "current_window_hours": 72,
+        "max_adjustment_points": 2.0,
+        "tag": "from-meta",
+        "nested": {"x": 1},
+    }
+    snap = resolve_scoring_snapshot(
+        [],
+        {
+            "telegram_calibration_config": top,
+            "market_context": {
+                "weights": {"quant": 0.25, "hype": 0.25, "dark_horse": 0.25, "technical": 0.25},
+                "skip_pump_overlay": True,
+                "telegram_conviction_rows": [],
+                "telegram_calibration_config": nested,
+            },
+            "snapshot_status": "ok",
+            "snapshot_degraded": False,
+        },
+        as_of="2027-01-01T00:00:00Z",
+    )
+    assert snap.telegram_calibration_config["tag"] == "from-meta"
+    assert snap.market_context["telegram_calibration_config"]["tag"] == "from-meta"
+    health = snap.market_context["telegram_calibration_health"]
+    assert health["enabled"] is True
+    snap.market_context["telegram_calibration_config"]["nested"]["x"] = 99
+    assert snap.telegram_calibration_config["nested"]["x"] == 1
+

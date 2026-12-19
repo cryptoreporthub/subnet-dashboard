@@ -226,6 +226,24 @@ def _find_today(
     return None
 
 
+def _disk_agrees_with_held_decision(served: Dict[str, Any], decision: Any) -> bool:
+    kind = getattr(decision, "kind", None)
+    if kind == "model_hold":
+        return (
+            served.get("action") == "HOLD"
+            and not served.get("pick")
+            and served.get("hold_kind") != "data"
+        )
+    if kind == "published_long":
+        pick = served.get("pick") or {}
+        if not isinstance(pick, dict):
+            return False
+        return served.get("action") == "LONG" and pick.get("netuid") == getattr(
+            decision, "netuid", None
+        )
+    return False
+
+
 def _upsert_today(records: List[Dict[str, Any]], payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Replace the row for the payload's own date so regen does not duplicate dates."""
     day = payload.get("date") or _today_str()
@@ -387,8 +405,12 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
             if not held.recorded and held.decision is not None:
                 kind_loaded, records, error = _load_checked()
                 if kind_loaded not in _UNREADABLE_KINDS:
-                    served = _find_today(records)
-                    if served is not None and not served.get("scheduler_hold"):
+                    served = _find_today(records, pick_date)
+                    if (
+                        served is not None
+                        and not served.get("scheduler_hold")
+                        and _disk_agrees_with_held_decision(served, held.decision)
+                    ):
                         return served
                 terminal_row = _terminal_pick_from_ledger(pick_date)
                 if terminal_row is not None:
@@ -408,7 +430,18 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
                 "ledger_write_refused": True,
             }
     except Exception as exc:
-        logger.debug("ledger record_scheduler_hold skipped: %s", exc)
+        logger.warning("ledger record_scheduler_hold failed: %s", exc)
+        if ledger_on:
+            return {
+                "status": "ok",
+                "date": _today_str(),
+                "action": "HOLD",
+                "reason": "ledger_write_failed",
+                "pick": None,
+                "candidate": None,
+                "scheduler_hold": True,
+                "persisted": False,
+            }
     kind, records, error = _load_checked()
     if kind in _UNREADABLE_KINDS:
         return _unreadable_hold(kind, error)

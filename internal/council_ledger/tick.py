@@ -119,7 +119,7 @@ def _finalize_tick_payload(commit: Any, *, row: Dict[str, Any]) -> Optional[Dict
 
             kind_loaded, records, _err = dpe._load_checked()
             if kind_loaded not in dpe._UNREADABLE_KINDS:
-                existing = dpe._find_today(records)
+                existing = dpe._find_today(records, str(row.get("date") or "") or None)
                 if existing is not None:
                     payload = existing
         except Exception as exc:

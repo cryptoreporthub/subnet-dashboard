@@ -84,7 +84,7 @@ def test_ops_ledger_health_timeout(monkeypatch):
                 body = TestClient(app).get("/api/ops/ledger-health").json()
     assert body["ok"] is False
     assert body.get("reason") == "timeout"
-    assert body.get("path") == "/tmp/council.db"
+    assert "path" not in body
 
 
 def test_health_non_blocking_during_slow_ledger_health(monkeypatch):
@@ -131,3 +131,13 @@ def test_ledger_health_snapshot_sync_hides_sqlite_error(tmp_path):
     blob = json.dumps(body)
     assert str(db) not in blob
     assert "file is not a database" not in blob.lower()
+
+
+def test_ledger_health_omits_path(tmp_path):
+    missing = str(tmp_path / "no-such-council.db")
+    with patch("internal.council_ledger.paths.council_db_path", return_value=missing):
+        body = TestClient(app).get("/api/ops/ledger-health").json()
+    assert body["ok"] is False
+    assert body.get("reason") == "missing_db"
+    assert "path" not in body
+

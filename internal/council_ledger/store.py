@@ -211,13 +211,13 @@ class CouncilLedgerReader:
             build = conn.execute(
                 """
                 SELECT build_id, pick_date_utc, as_of, started_at
-                FROM builds ORDER BY started_at DESC LIMIT 1
+                FROM builds ORDER BY started_at DESC, rowid DESC LIMIT 1
                 """
             ).fetchone()
             attempt = conn.execute(
                 """
                 SELECT attempt_id, outcome, finished_at, error
-                FROM build_attempts ORDER BY started_at DESC LIMIT 1
+                FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
                 """
             ).fetchone()
             pending = conn.execute(
@@ -1060,13 +1060,13 @@ class CouncilLedgerWriter:
             build = self._sql(
                 """
                 SELECT build_id, pick_date_utc, as_of, started_at
-                FROM builds ORDER BY started_at DESC LIMIT 1
+                FROM builds ORDER BY started_at DESC, rowid DESC LIMIT 1
                 """
             ).fetchone()
             attempt = self._sql(
                 """
                 SELECT attempt_id, outcome, finished_at, error
-                FROM build_attempts ORDER BY started_at DESC LIMIT 1
+                FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
                 """
             ).fetchone()
             pending = self._sql(
@@ -1160,7 +1160,10 @@ class CouncilLedgerWriter:
                 payload = json.loads(str(row["payload_json"] or "{}"))
             except json.JSONDecodeError:
                 continue
-            if int(payload.get("decision_seq") or -1) != int(decision_seq):
+            raw_seq = payload.get("decision_seq")
+            if raw_seq is None:
+                continue
+            if int(raw_seq) != int(decision_seq):
                 continue
             self._sql(
                 """

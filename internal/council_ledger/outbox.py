@@ -131,7 +131,9 @@ def drain_outbox_events(
             decision_seq=payload.get("decision_seq"),
             done_event_ids=done_this_pass,
         ):
-            writer.mark_outbox_error(event_id, "prediction_mirror_pending")
+            if not writer.mark_outbox_error(event_id, "prediction_mirror_pending"):
+                summary["errors"].append({"error": "owner_guard_lost"})
+                break
             continue
         try:
             outcome = _drain_one(
@@ -144,7 +146,9 @@ def drain_outbox_events(
                 predictions_path=predictions_path,
             )
         except Exception as exc:
-            writer.mark_outbox_error(event_id, str(exc))
+            if not writer.mark_outbox_error(event_id, str(exc)):
+                summary["errors"].append({"error": "owner_guard_lost"})
+                break
             summary["errors"].append({"event_id": event_id, "error": str(exc)})
             continue
         if outcome.get("done"):
@@ -155,7 +159,9 @@ def drain_outbox_events(
             done_this_pass.add(event_id)
             summary["drained"] += 1
         elif outcome.get("pending_reason"):
-            writer.mark_outbox_error(event_id, outcome["pending_reason"])
+            if not writer.mark_outbox_error(event_id, outcome["pending_reason"]):
+                summary["errors"].append({"error": "owner_guard_lost"})
+                break
 
     remaining = [r for r in writer.list_pending_outbox_events() if not r.get("done_at")]
     still_pending_ids = {str(r["event_id"]) for r in remaining}
@@ -260,6 +266,8 @@ def _maybe_open_positions_from_drain(
             None,
         )
         if isinstance(row, dict):
+            if row.get("shadow") or row.get("shadow_reason") == "retracted":
+                return
             judge_scores: Dict[str, Any] = {}
             try:
                 from internal.judges.tracker import evaluate_prediction
@@ -400,7 +408,8 @@ def _drain_retraction(
                 netuid=payload.get("netuid"),
             )
         except Exception as exc:
-            logger.debug("outbox retract close_positions skipped: %s", exc)
+            logger.warning("outbox retract close_positions failed: %s", exc)
+            return {"pending_reason": f"retract_close_failed:{type(exc).__name__}"}
         return {"done": True, "reason": "retraction_stamped"}
     return {"pending_reason": f"retraction:{result.reason}"}
 
