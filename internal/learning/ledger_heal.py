@@ -108,11 +108,12 @@ def heal_daily_pick_ledger(
         if council_ledger_enabled():
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             db = council_db_path()
-            if not dry_run:
-                migrate(db)
+            if os.path.isfile(db):
                 reader = CouncilLedgerReader(db)
                 if reader.get_daily_decision(today) is not None:
                     return {"ok": True, "healed": False, "reason": "ledger_owned"}
+            if not dry_run:
+                migrate(db)
     except FileNotFoundError:
         pass
     except Exception as exc:
