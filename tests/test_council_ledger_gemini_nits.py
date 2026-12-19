@@ -77,7 +77,7 @@ def test_model_hold_retract_rejects_successor_netuid(ledger_db):
         prediction_id="pred-mh1",
         scored_rows=_published_scored_rows(1),
     )
-    with pytest.raises(RetractionError, match="successor_netuid"):
+    with pytest.raises(RetractionError, match="successor_netuid_must_be_none"):
         w.retract_gate_recheck(
             pick_date_utc=day,
             successor_kind="model_hold",

@@ -107,6 +107,8 @@ def universe_median_bounds_pure(
             high_vals.append(max_obs)
         else:
             val = float(ret)
+            if not math.isfinite(val):
+                continue
             low_vals.append(val)
             high_vals.append(val)
     return _median(low_vals), _median(high_vals)
@@ -118,6 +120,8 @@ def _grade_vs_bounds(
     med_high: Optional[float],
 ) -> GradeStatus:
     if pick_return is None:
+        return "ungradeable"
+    if not math.isfinite(float(pick_return)):
         return "ungradeable"
     if med_low is None or med_high is None:
         return "ungradeable"
@@ -218,6 +222,8 @@ def _clean_stats_pool_row(row: Mapping[str, Any]) -> bool:
     if row.get("row_kind") in _ROW_KIND_EXCLUDED:
         return False
     if str(row.get("pick_source") or "").lower() in _PUMP_SOURCES:
+        return False
+    if _excluded_from_learning_eval(row):
         return False
     return True
 
@@ -336,7 +342,11 @@ def compute_expert_rank_ic(
         expert = str(row.get(expert_field) or expert or "")
         if row.get(excess_field) is None or row.get(score_field) is None:
             continue
-        xs.append(float(row[score_field]))
-        ys.append(float(row[excess_field]))
+        x = float(row[score_field])
+        y = float(row[excess_field])
+        if not math.isfinite(x) or not math.isfinite(y):
+            continue
+        xs.append(x)
+        ys.append(y)
     ic = round(_spearman(xs, ys), 4)
     return ExpertIC(expert=expert, ic=ic, n=len(xs))

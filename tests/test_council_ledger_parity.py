@@ -44,19 +44,15 @@ def test_parity_recorded_days(fixture_dir: Path):
 
 
 def test_pure_decision_runtime_no_io(monkeypatch):
-    from internal.council_ledger import scorer
+    import internal.council_ledger.scorer as scorer
 
     def _boom(*_a, **_k):
         raise AssertionError("I/O during pure decision")
 
     monkeypatch.setattr("builtins.open", _boom)
     monkeypatch.setattr(scorer, "score_universe_pure", lambda _snap: [])
-    monkeypatch.setattr(
-        scorer,
-        "select_daily_decision_pure",
-        lambda *_a, **_k: {"action": "HOLD", "subnet": None, "score": 0.0},
-    )
-    scorer.select_daily_decision_pure({})  # type: ignore[arg-type]
+    out = scorer.select_daily_decision_pure({})
+    assert out["action"] == "HOLD"
 
 
 def test_prewarm_not_called_inside_selection(monkeypatch):
@@ -80,12 +76,18 @@ def test_prewarm_not_called_inside_selection(monkeypatch):
 def test_blockers_pure_gate_argument():
     from internal.council_ledger.scorer import evaluate_publish_blockers_pure
 
-    candidate = {"confidence": 0.9}
+    candidate = {
+        "netuid": 1,
+        "tradable": True,
+        "confidence": 0.55,
+        "signal_impact": {"net_direction": "bullish", "net_predicted_pct": 1.0},
+    }
     audit = {"approved": True}
-    blocked_lo = evaluate_publish_blockers_pure(
-        candidate, audit, feed_source_raw="live", price=1.0, publish_gate=0.6
+    blocked_hi_gate = evaluate_publish_blockers_pure(
+        candidate, audit, feed_source_raw="live", price=1.0, publish_gate=0.60
     )
-    clear_hi = evaluate_publish_blockers_pure(
-        candidate, audit, feed_source_raw="live", price=1.0, publish_gate=0.4
+    clear_lo_gate = evaluate_publish_blockers_pure(
+        candidate, audit, feed_source_raw="live", price=1.0, publish_gate=0.50
     )
-    assert blocked_lo != clear_hi
+    assert "confidence_below_gate" in blocked_hi_gate
+    assert "confidence_below_gate" not in clear_lo_gate
