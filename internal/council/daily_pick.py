@@ -145,17 +145,10 @@ def select_daily_pick(
             "active_signals": [],
         }
 
-    # herd-fix: install single-flight TMC refresh and pre-warm caches sequentially
-    # BEFORE workers start, so neither the initial cold miss nor any mid-run TTL
-    # expiry can stampede TaoMarketCap from multiple scoring threads.
     try:
-        from internal.indicators.tmc_singleflight import install_once, prewarm
+        from internal.indicators.tmc_singleflight import install_once
 
         install_once()
-        with stage("tmc_prewarm"):
-            warmed = prewarm()
-        if not warmed:
-            logger.warning("dpick: TMC pre-warm failed; continuing (workers fetch lazily)")
     except Exception as exc:
         logger.warning("dpick: tmc_singleflight unavailable (%s); continuing", exc)
 
@@ -248,7 +241,9 @@ def select_daily_pick(
         runner_up = scored[1]
         score_gap = top["score"]["total_score"] - runner_up["score"]["total_score"]
         if score_gap <= 2.0:
-            tie_break = _apply_tie_break(top, runner_up)
+            from internal.council_ledger.scorer import apply_tie_break_pure
+
+            tie_break = apply_tie_break_pure(top, runner_up)
             if tie_break.get("winner_changed"):
                 candidate = runner_up["subnet"]
                 score_payload = runner_up["score"]
@@ -302,73 +297,7 @@ def select_daily_pick(
     return result
 
 
-def _apply_tie_break(
-    leader: Dict[str, Any], runner_up: Dict[str, Any]
-) -> Dict[str, Any]:
-    l_score = leader["score"]
-    r_score = runner_up["score"]
-    l_sn = leader["subnet"]
-    r_sn = runner_up["subnet"]
+def _apply_tie_break(leader: Dict[str, Any], runner_up: Dict[str, Any]) -> Dict[str, Any]:
+    from internal.council_ledger.scorer import apply_tie_break_pure
 
-    reasons: List[str] = []
-    winner_changed = False
-
-    l_conf = float(l_score.get("confidence", 0) or 0)
-    r_conf = float(r_score.get("confidence", 0) or 0)
-    if r_conf > l_conf + 0.02:
-        reasons.append("Runner-up has higher confidence (" + str(round(r_conf, 3)) + " vs " + str(round(l_conf, 3)) + ")")
-        winner_changed = True
-    elif l_conf > r_conf + 0.02:
-        reasons.append("Leader has higher confidence (" + str(round(l_conf, 3)) + " vs " + str(round(r_conf, 3)) + ")")
-
-    l_contrib = l_score.get("expert_contributions", {})
-    r_contrib = r_score.get("expert_contributions", {})
-    l_qt = float(l_contrib.get("quant", 0)) + float(l_contrib.get("technical", 0))
-    r_qt = float(r_contrib.get("quant", 0)) + float(r_contrib.get("technical", 0))
-    if not winner_changed and r_qt > l_qt + 0.02:
-        reasons.append("Runner-up has higher quant+technical (" + str(round(r_qt, 3)) + " vs " + str(round(l_qt, 3)) + ")")
-        winner_changed = True
-    elif not winner_changed and l_qt > r_qt + 0.02:
-        reasons.append("Leader has higher quant+technical (" + str(round(l_qt, 3)) + " vs " + str(round(r_qt, 3)) + ")")
-
-    if not winner_changed:
-        l_vol = abs(float(l_sn.get("price_change_24h", 0) or 0))
-        r_vol = abs(float(r_sn.get("price_change_24h", 0) or 0))
-        if r_vol < l_vol - 0.5:
-            reasons.append("Runner-up has lower 24h volatility (" + str(round(r_vol, 2)) + "% vs " + str(round(l_vol, 2)) + "%)")
-            winner_changed = True
-        elif l_vol < r_vol - 0.5:
-            reasons.append("Leader has lower 24h volatility (" + str(round(l_vol, 2)) + "% vs " + str(round(r_vol, 2)) + "%)")
-
-    if not winner_changed:
-        from internal.subnets.impact import relative_flow
-
-        l_flow = relative_flow(l_sn)
-        r_flow = relative_flow(r_sn)
-        if r_flow > l_flow * 1.15 and r_flow > 0:
-            reasons.append(
-                "Runner-up has higher relative flow (vol/mcap "
-                + str(round(r_flow, 3))
-                + " vs "
-                + str(round(l_flow, 3))
-                + ")"
-            )
-            winner_changed = True
-        elif l_flow > r_flow * 1.15 and l_flow > 0:
-            reasons.append(
-                "Leader has higher relative flow (vol/mcap "
-                + str(round(l_flow, 3))
-                + " vs "
-                + str(round(r_flow, 3))
-                + ")"
-            )
-
-    if not reasons:
-        reasons.append("Scores within 2.0 but no tie-break rule triggered; leader retained.")
-
-    return {
-        "winner_changed": winner_changed,
-        "reasons": reasons,
-        "leader": {"netuid": l_sn.get("netuid"), "name": l_sn.get("name")},
-        "runner_up": {"netuid": r_sn.get("netuid"), "name": r_sn.get("name")},
-    }
+    return apply_tie_break_pure(leader, runner_up)

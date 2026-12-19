@@ -91,6 +91,31 @@ class ExpertIC:
 
 
 @dataclass(frozen=True)
+class ScoringSnapshot:
+    """Frozen external inputs for one daily scoring pass (PR-B boundary)."""
+
+    subnets: tuple[dict[str, Any], ...]
+    as_of: str
+    market_context: dict[str, Any]
+    feed_source_raw: str
+    snapshot_status: str
+    snapshot_degraded: bool
+    snapshot_resolved_at: Optional[str]
+    publish_gate: float
+    resolver_hit_rate: Optional[float]
+    weights_raw: dict[str, float]
+    weights_applied: dict[str, float]
+    signal_weights: dict[str, float]
+    impact_strength: float
+    day_horizon_hours: int
+    red_team_max_haircut: float
+    code_sha: Optional[str] = None
+    weights_digest: Optional[str] = None
+    scorer_digest: Optional[str] = None
+    input_hash: Optional[str] = None
+
+
+@dataclass(frozen=True)
 class OutcomeGrade:
     grade_status: GradeStatus
     return_pct: Optional[float]

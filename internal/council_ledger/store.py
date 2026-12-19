@@ -37,6 +37,10 @@ def _non_empty_prediction_id(prediction_id: Optional[str]) -> bool:
     return bool(str(prediction_id or "").strip())
 
 
+def _netuid_in_scored_rows(netuid: int, scored_rows: Sequence[dict[str, Any]]) -> bool:
+    return any(int(r.get("netuid", -1)) == int(netuid) for r in scored_rows)
+
+
 class LedgerWriteRefused(Exception):
     pass
 
@@ -470,6 +474,11 @@ class CouncilLedgerWriter:
                         err = "scored_rows_required"
                         self.finalize_attempt(attempt_id, outcome="error", error=err)
                         return CommitBuildResult(ok=False, outcome="error", error=err)
+                    if not _netuid_in_scored_rows(netuid, scored_rows):
+                        self._conn.rollback()
+                        err = "netuid_not_in_scored_rows"
+                        self.finalize_attempt(attempt_id, outcome="error", error=err)
+                        return CommitBuildResult(ok=False, outcome="error", error=err)
 
                 build_id = str(uuid.uuid4())
                 self._sql(
@@ -592,6 +601,8 @@ class CouncilLedgerWriter:
         if successor_kind not in {"published_long", "model_hold"}:
             raise RetractionError("invalid_successor_kind")
         scored_rows = list(successor_scored_rows or [])
+        if successor_kind == "model_hold" and successor_netuid is not None:
+            raise RetractionError("successor_netuid_must_be_none_for_model_hold")
         if successor_kind == "published_long":
             if not scored_rows:
                 raise RetractionError("successor_scored_rows_required")
@@ -599,6 +610,13 @@ class CouncilLedgerWriter:
                 raise RetractionError("successor_prediction_id_required")
             if successor_netuid is None or successor_netuid <= 0:
                 raise RetractionError("successor_netuid_required")
+            if not _netuid_in_scored_rows(successor_netuid, scored_rows):
+                raise RetractionError("netuid_not_in_scored_rows")
+        trimmed_prediction_id = (
+            str(successor_prediction_id).strip()
+            if successor_kind == "published_long" and successor_prediction_id is not None
+            else successor_prediction_id
+        )
         with self._lock:
             self.record_attempt_started(
                 attempt_id=successor_attempt_id,
@@ -695,7 +713,7 @@ class CouncilLedgerWriter:
                         ) VALUES (?, ?, ?, ?, 'primary', 'day', 'pending', 'published', ?)
                         """,
                         (
-                            successor_prediction_id,
+                            trimmed_prediction_id,
                             pick_date_utc,
                             seq,
                             successor_netuid,

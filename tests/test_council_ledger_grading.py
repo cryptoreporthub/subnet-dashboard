@@ -245,6 +245,42 @@ def test_tradable_frozen_at_build():
     assert high == -4.0
 
 
+def test_nan_and_none_returns_treated_as_missing_exits():
+    rows = _tradable_rows(3, {1, 2, 3})
+    returns = {1: float("nan"), 2: 2.0, 3: None}
+    low, high = universe_median_bounds_pure(rows, returns)
+    # Only netuid 2 has a finite exit; 1 (NaN) and 3 (None) fill missing slots at -100 / max_obs.
+    assert low == -100.0
+    assert high == 2.0
+    from internal.council_ledger.grading import _finite_or_none
+
+    assert _finite_or_none(float("nan")) is None
+    priced_finite = sum(1 for n in (1, 2, 3) if _finite_or_none(returns.get(n)) is not None)
+    assert priced_finite == 1
+    grade = grade_outcome_pure(
+        pick_return=2.0,
+        build_rows=rows,
+        returns_by_netuid=returns,
+        coverage_threshold=0.8,
+    )
+    assert grade.grade_status == "ungradeable"
+    assert grade.ungradeable_reason == "below_coverage_threshold"
+
+
+def test_nan_majority_below_coverage_threshold():
+    rows = _tradable_rows(5, {1, 2, 3, 4, 5})
+    nan = float("nan")
+    returns = {1: nan, 2: nan, 3: nan, 4: nan, 5: 5.0}
+    grade = grade_outcome_pure(
+        pick_return=5.0,
+        build_rows=rows,
+        returns_by_netuid=returns,
+        coverage_threshold=0.8,
+    )
+    assert grade.grade_status == "ungradeable"
+    assert grade.ungradeable_reason == "below_coverage_threshold"
+
+
 def test_low_coverage_day_excluded_and_counted():
     rows = _tradable_rows(10, set(range(1, 11)))
     returns = {i: float(i - 5) for i in range(1, 6)}

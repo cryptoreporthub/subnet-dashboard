@@ -23,6 +23,7 @@ from internal.liveness import LivenessTracker, get_tracker
 
 logger = logging.getLogger(__name__)
 
+
 HOUR_PICK_TRACKER_NAME = "hour_pick"
 DAILY_PICK_TRACKER_NAME = "daily_pick"
 
@@ -247,6 +248,56 @@ def _record_ab_benchmark(
         return None
 
 
+def _prewarm_tmc_before_daily_snapshot() -> None:
+    try:
+        from internal.indicators.tmc_singleflight import install_once, prewarm
+
+        install_once()
+        prewarm()
+    except Exception as exc:
+        logger.debug("daily pick tmc prewarm skipped: %s", exc)
+
+
+def _shadow_ledger_parity(
+    subnets: Any,
+    market_context: Dict[str, Any],
+    feed_source: Any,
+    legacy_pick: Optional[Dict[str, Any]],
+) -> None:
+    """Compare pure ledger path to the served pick; never changes the served pick."""
+    if not isinstance(legacy_pick, dict):
+        return
+    try:
+        from internal.council_ledger.scorer import first_parity_mismatch, select_daily_decision_pure
+        from internal.council_ledger.snapshot import resolve_scoring_snapshot
+
+        feed_meta = {
+            "feed_source_raw": feed_source,
+            "market_context": market_context,
+            "_universe_snapshot_read": True,
+            "snapshot_status": market_context.get("snapshot_status", "ok"),
+            "snapshot_degraded": bool(market_context.get("snapshot_degraded")),
+        }
+        snapshot = resolve_scoring_snapshot(
+            list(subnets or []),
+            feed_meta,
+            as_of=_now_iso(),
+        )
+        pure = select_daily_decision_pure(snapshot)
+        mismatch = first_parity_mismatch(legacy_pick, pure)
+        if mismatch:
+            field, legacy_val, pure_val = mismatch
+            logger.warning(
+                "ledger.parity_mismatch field=%s legacy=%r pure=%r netuid=%s",
+                field,
+                legacy_val,
+                pure_val,
+                (legacy_pick.get("subnet") or {}).get("netuid"),
+            )
+    except Exception as exc:
+        logger.debug("ledger parity shadow skipped: %s", exc)
+
+
 def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
     """Best-effort reconcile; a lock timeout must not drop the pick."""
     from internal.judges.portfolios import PortfolioLockTimeout
@@ -381,44 +432,49 @@ class DailyPickScheduler:
         work_output: Optional[Dict[str, Any]] = None
         with self._work_lock:
             self._work_generation += 1
+            tick_gen = self._work_generation
 
         def _run_pick() -> Dict[str, Any]:
-                import contextlib
+            import contextlib
 
-                scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
-                try:
-                    from internal.process_memory import heavy_job_rss_scope
+            scope: contextlib.AbstractContextManager[None] = contextlib.nullcontext()
+            try:
+                from internal.process_memory import heavy_job_rss_scope
 
-                    scope = heavy_job_rss_scope("daily_pick_scheduler")
-                except ImportError:
-                    pass
-                with scope:
-                    with self._work_lock:
-                        tick_gen = self._work_generation
-                    work_meta: Dict[str, Any] = {}
-                    _reconcile_judge_positions_for_tick(work_meta)
-                    with _rss_bookend("daily_pick_scheduler:load_subnets"):
-                        subnets, feed_source = _load_subnets_with_source()
-                    with _rss_bookend("daily_pick_scheduler:market_context"):
-                        ctx = _market_context(subnets)
-                    pick_payload = get_or_create_today_pick(
-                        subnets,
-                        ctx,
-                        False,
-                        is_cancelled=lambda: self._work_generation != tick_gen,
-                        feed_source=feed_source,
-                    )
-                    ab_benchmark = None
-                    if isinstance(pick_payload, dict):
-                        with _rss_bookend("daily_pick_scheduler:ab_benchmark"):
-                            ab_benchmark = _record_ab_benchmark(
-                                subnets, ctx, "daily-pick-scheduler", feed_source
-                            )
-                    return {
-                        "payload": pick_payload,
-                        "meta": work_meta,
-                        "ab_benchmark": ab_benchmark,
-                    }
+                scope = heavy_job_rss_scope("daily_pick_scheduler")
+            except ImportError:
+                pass
+            with scope:
+                with stage_trace.stage("tmc_prewarm"):
+                    with _rss_bookend("daily_pick_scheduler:tmc_prewarm"):
+                        _prewarm_tmc_before_daily_snapshot()
+                work_meta: Dict[str, Any] = {}
+                _reconcile_judge_positions_for_tick(work_meta)
+                with _rss_bookend("daily_pick_scheduler:load_subnets"):
+                    subnets, feed_source = _load_subnets_with_source()
+                with _rss_bookend("daily_pick_scheduler:market_context"):
+                    ctx = _market_context(subnets)
+                pick_payload = get_or_create_today_pick(
+                    subnets,
+                    ctx,
+                    False,
+                    is_cancelled=lambda: self._work_generation != tick_gen,
+                    feed_source=feed_source,
+                )
+                ab_benchmark = None
+                if isinstance(pick_payload, dict):
+                    with _rss_bookend("daily_pick_scheduler:ab_benchmark"):
+                        ab_benchmark = _record_ab_benchmark(
+                            subnets, ctx, "daily-pick-scheduler", feed_source
+                        )
+                return {
+                    "payload": pick_payload,
+                    "meta": work_meta,
+                    "ab_benchmark": ab_benchmark,
+                    "subnets": subnets,
+                    "ctx": ctx,
+                    "feed_source": feed_source,
+                }
 
         with self._submit_lock:
             inflight = self._inflight_future
@@ -468,6 +524,14 @@ class DailyPickScheduler:
                     result[k] = v
             tick_succeeded = isinstance(payload, dict)
             if tick_succeeded:
+                pick_payload = payload.get("pick") if isinstance(payload.get("pick"), dict) else None
+                if pick_payload is not None and isinstance(work_output, dict):
+                    _shadow_ledger_parity(
+                        work_output.get("subnets"),
+                        work_output.get("ctx") or {},
+                        work_output.get("feed_source"),
+                        pick_payload,
+                    )
                 result["ok"] = True
                 result["action"] = payload.get("action")
                 result["date"] = payload.get("date")

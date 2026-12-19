@@ -17,8 +17,10 @@ from typing import Any, Dict, List, Optional
 from internal.subnets.tradable import is_tradable_subnet, subnet_netuid, subnet_volume
 
 
-def _max_haircut_fraction() -> float:
+def _max_haircut_fraction(frozen: Optional[float] = None) -> float:
     """Max confidence reduction from stacked audit multipliers (default 12%)."""
+    if frozen is not None:
+        return float(frozen)
     raw = os.environ.get("RED_TEAM_MAX_HAIRCUT", "0.12").strip()
     try:
         val = float(raw)
@@ -27,15 +29,19 @@ def _max_haircut_fraction() -> float:
     return max(0.05, min(0.35, val))
 
 
-def _apply_multiplier(multiplier: float, factor: float) -> float:
+def _apply_multiplier(
+    multiplier: float, factor: float, *, max_haircut: Optional[float] = None
+) -> float:
     """Soft haircut limited by the floor; never lifts a multiplier already below it."""
-    floor = 1.0 - _max_haircut_fraction()
+    floor = 1.0 - _max_haircut_fraction(max_haircut)
     return min(multiplier, max(floor, multiplier * factor))
 
 
 def audit_daily_pick(
     candidate: Dict[str, Any],
     all_subnets: Optional[List[Dict[str, Any]]] = None,
+    *,
+    max_haircut_fraction: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
     Audit a candidate daily pick and return an approval verdict.
@@ -76,41 +82,50 @@ def audit_daily_pick(
     volume = subnet_volume(candidate)
     if volume < 100:
         concerns.append(f"Very thin volume: ${volume:,.0f} < $100")
-        confidence_multiplier = _apply_multiplier(confidence_multiplier, 0.97)
+        confidence_multiplier = _apply_multiplier(
+            confidence_multiplier, 0.97, max_haircut=max_haircut_fraction)
     elif volume < 500:
         concerns.append(f"Low liquidity: volume ${volume:,.0f} < $500")
-        confidence_multiplier = _apply_multiplier(confidence_multiplier, 0.98)
+        confidence_multiplier = _apply_multiplier(
+            confidence_multiplier, 0.98, max_haircut=max_haircut_fraction)
     elif volume < 5_000:
         concerns.append(f"Thin volume: ${volume:,.0f} < $5k")
-        confidence_multiplier = _apply_multiplier(confidence_multiplier, 0.99)
+        confidence_multiplier = _apply_multiplier(
+            confidence_multiplier, 0.99, max_haircut=max_haircut_fraction)
 
     # Volatility — momentum can be the edge; haircuts are mild notes.
     chg24 = float(candidate.get("price_change_24h", 0) or 0)
     chg7 = float(candidate.get("price_change_7d", 0) or 0)
     if abs(chg24) > 20:
         concerns.append(f"Extreme 24h volatility: {chg24:+.1f}%")
-        confidence_multiplier = _apply_multiplier(confidence_multiplier, 0.92)
+        confidence_multiplier = _apply_multiplier(
+            confidence_multiplier, 0.92, max_haircut=max_haircut_fraction)
     elif abs(chg24) > 12:
         concerns.append(f"Elevated 24h volatility: {chg24:+.1f}%")
-        confidence_multiplier = _apply_multiplier(confidence_multiplier, 0.98)
+        confidence_multiplier = _apply_multiplier(
+            confidence_multiplier, 0.98, max_haircut=max_haircut_fraction)
 
     if abs(chg7) > 50:
         concerns.append(f"Extreme 7d volatility: {chg7:+.1f}%")
-        confidence_multiplier = _apply_multiplier(confidence_multiplier, 0.95)
+        confidence_multiplier = _apply_multiplier(
+            confidence_multiplier, 0.95, max_haircut=max_haircut_fraction)
 
     # Real risk — keep meaningful, but never stack to a second HOLD via audit alone.
     risk_flags = candidate.get("risk_flags") or []
     if risk_flags:
         concerns.append(f"Risk flags present: {risk_flags}")
-        confidence_multiplier = _apply_multiplier(confidence_multiplier, 0.95)
+        confidence_multiplier = _apply_multiplier(
+            confidence_multiplier, 0.95, max_haircut=max_haircut_fraction)
 
     if candidate.get("is_overvalued"):
         concerns.append("Subnet flagged as overvalued")
-        confidence_multiplier = _apply_multiplier(confidence_multiplier, 0.92)
+        confidence_multiplier = _apply_multiplier(
+            confidence_multiplier, 0.92, max_haircut=max_haircut_fraction)
 
     if str(candidate.get("status", "active")).lower() in ("deprecated", "at-risk", "inactive"):
         concerns.append(f"Non-active status: {candidate.get('status')}")
-        confidence_multiplier = _apply_multiplier(confidence_multiplier, 0.90)
+        confidence_multiplier = _apply_multiplier(
+            confidence_multiplier, 0.90, max_haircut=max_haircut_fraction)
 
     # Emission-rank mismatch: note only — did not predict misses in graded sample.
     if all_subnets and len(all_subnets) > 1:
@@ -129,7 +144,9 @@ def audit_daily_pick(
                 concerns.append(
                     f"Unstable rank: score pick but emission rank #{emission_rank}"
                 )
-                confidence_multiplier = _apply_multiplier(confidence_multiplier, 0.98)
+                confidence_multiplier = _apply_multiplier(
+                    confidence_multiplier, 0.98, max_haircut=max_haircut_fraction
+                )
         except Exception:
             pass
 
@@ -148,5 +165,5 @@ def audit_daily_pick(
         "concerns": concerns,
         "adjusted_confidence": adjusted,
         "confidence_multiplier": round(confidence_multiplier, 4),
-        "max_haircut": _max_haircut_fraction(),
+        "max_haircut": _max_haircut_fraction(max_haircut_fraction),
     }
