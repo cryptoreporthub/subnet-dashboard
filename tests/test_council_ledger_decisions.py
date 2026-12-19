@@ -86,6 +86,31 @@ def test_terminal_refuses_non_retraction(ledger_db):
     w.close()
 
 
+@pytest.mark.parametrize("terminal_kind", ["published_long", "model_hold"])
+def test_terminal_refuses_data_hold(ledger_db, terminal_kind):
+    day = "2026-12-18"
+    w = _w(ledger_db)
+    if terminal_kind == "published_long":
+        w.commit_published_long(
+            attempt_id="dh1",
+            pick_date_utc=day,
+            as_of="2026-12-18T00:15:00Z",
+            netuid=1,
+            prediction_id="pred-dh1",
+        )
+    else:
+        w.commit_model_hold(
+            attempt_id="dh1", pick_date_utc=day, as_of="2026-12-18T00:15:00Z"
+        )
+    r = w.commit_data_hold(
+        attempt_id="dh2", pick_date_utc=day, as_of="2026-12-18T00:30:00Z"
+    )
+    assert r.ok is False and r.outcome == "refused_terminal"
+    served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
+    assert served and served.kind == terminal_kind
+    w.close()
+
+
 def test_data_hold_retriable(ledger_db):
     day = "2026-12-07"
     w = _w(ledger_db)
@@ -193,6 +218,7 @@ def test_gate_recheck_retraction_allows_new_canonical(ledger_db):
         successor_attempt_id="pub2",
         successor_prediction_id="pred-second",
         as_of="2026-12-08T01:00:00Z",
+        successor_scored_rows=[{"netuid": 12, "total_score": 5.0, "is_tradable": True}],
     )
     assert succ.ok is True
     conn = sqlite3.connect(ledger_db)

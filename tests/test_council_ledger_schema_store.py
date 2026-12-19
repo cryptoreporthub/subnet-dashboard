@@ -82,9 +82,6 @@ def test_day_primary_unique(ledger_db):
         netuid=1,
         prediction_id="p1",
     )
-    w.commit_data_hold(
-        attempt_id="a2", pick_date_utc=day, as_of="2026-12-01T00:20:00Z"
-    )
     dec = CouncilLedgerReader(ledger_db).get_daily_decision(day)
     assert dec is not None
     with pytest.raises(sqlite3.IntegrityError):
@@ -150,17 +147,24 @@ def test_decisions_append_only(ledger_db):
     assert len(updates) == 1
     w = _writer(ledger_db)
     day = "2026-12-03"
-    w.commit_published_long(
-        attempt_id="b1",
+    first = w.commit_data_hold(
+        attempt_id="b1", pick_date_utc=day, as_of="2026-12-03T00:10:00Z"
+    )
+    second = w.commit_published_long(
+        attempt_id="b2",
         pick_date_utc=day,
         as_of="2026-12-03T00:15:00Z",
         netuid=3,
         prediction_id="pred1",
     )
-    w.commit_data_hold(attempt_id="b2", pick_date_utc=day, as_of="2026-12-03T01:00:00Z")
+    assert first.ok and second.ok
     r = CouncilLedgerReader(ledger_db)
     latest = r.get_daily_decision(day)
-    assert latest and latest.seq == 2
+    assert latest and latest.seq == 2 and latest.kind == "published_long"
+    n = sqlite3.connect(ledger_db).execute(
+        "SELECT COUNT(*) FROM daily_decisions WHERE pick_date_utc=?", (day,)
+    ).fetchone()[0]
+    assert n == 2
     w.close()
 
 
@@ -217,6 +221,36 @@ def test_writer_refuses_open_transaction(ledger_db):
                 assert "fetchers" not in alias.name
         if isinstance(node, ast.ImportFrom):
             assert node.module is None or not node.module.startswith("fetchers")
+    w.close()
+
+
+def test_attempt_outcome_committed_inside_build_txn(ledger_db, monkeypatch):
+    w = _writer(ledger_db)
+
+    def _poison_committed_finalize(attempt_id: str, *, outcome: str, error=None):
+        if outcome == "committed":
+            raise AssertionError("committed must be set inside BEGIN IMMEDIATE")
+        return CouncilLedgerWriter.finalize_attempt(w, attempt_id, outcome=outcome, error=error)
+
+    monkeypatch.setattr(
+        w,
+        "finalize_attempt",
+        lambda attempt_id, *, outcome, error=None: _poison_committed_finalize(
+            attempt_id, outcome=outcome, error=error
+        ),
+    )
+    res = w.commit_published_long(
+        attempt_id="atomic1",
+        pick_date_utc="2026-12-21",
+        as_of="2026-12-21T00:15:00Z",
+        netuid=1,
+        prediction_id="pred-atomic",
+    )
+    assert res.ok
+    row = sqlite3.connect(ledger_db).execute(
+        "SELECT outcome FROM build_attempts WHERE attempt_id='atomic1'"
+    ).fetchone()
+    assert row[0] == "committed"
     w.close()
 
 
