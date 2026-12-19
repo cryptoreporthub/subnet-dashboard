@@ -61,6 +61,66 @@ def test_hold_with_live_feed_keeps_candidate_in_row():
     assert row["pick"] is None
 
 
+def test_hold_tick_mirrors_candidate_to_daily_json(tmp_path, monkeypatch):
+    import internal.owner_guard as og
+    from internal.council_ledger import tick as tick_mod
+    from internal.council_ledger.tick import run_daily_ledger_tick
+
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    og.reset_owner_guard_for_tests()
+    assert og.try_acquire_write_owner_lock()[0]
+
+    picks = tmp_path / "daily_picks.json"
+    picks.write_text("[]")
+    monkeypatch.setattr("internal.council.daily_pick_engine.DAILY_PICKS_PATH", str(picks))
+
+    pure_decision = {
+        "action": "HOLD",
+        "subnet": {"netuid": 3, "name": "sn3"},
+        "confidence": 0.5,
+        "blockers": ["confidence_below_gate"],
+    }
+    subnet = {
+        "netuid": 3,
+        "name": "sn3",
+        "price": 1.0,
+        "volume": 1e6,
+        "change_24h": 1.0,
+    }
+
+    def fake_score(_snapshot):
+        return [
+            {
+                "netuid": 3,
+                "total_score": 0.5,
+                "is_tradable": True,
+                "expert_contributions": {"active_signals": []},
+                "signal_impact": {},
+            }
+        ]
+
+    monkeypatch.setattr(tick_mod, "score_universe_pure", fake_score)
+    monkeypatch.setattr(
+        tick_mod, "select_daily_decision_pure", lambda *_a, **_k: pure_decision
+    )
+
+    from datetime import datetime, timezone
+
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    run_daily_ledger_tick(
+        [subnet],
+        {"tao_change_24h": 0},
+        feed_source="taomarketcap",
+        as_of=f"{day}T00:15:00Z",
+    )
+
+    data = json.loads(picks.read_text())
+    assert len(data) == 1
+    assert data[0]["candidate"]["subnet"]["netuid"] == 3
+    og.reset_owner_guard_for_tests()
+
+
 def test_empty_subnet_refused_terminal_reloads_daily_json(tmp_path, monkeypatch):
     import internal.owner_guard as og
     from datetime import datetime, timezone
