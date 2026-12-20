@@ -743,6 +743,7 @@ class CouncilLedgerWriter:
         pick_date_utc: str,
         as_of: str,
         feed_source_raw: Optional[str] = None,
+        outbox_decision_row: Optional[dict[str, Any]] = None,
     ) -> CommitBuildResult:
         return self._commit_build(
             attempt_id=attempt_id,
@@ -751,6 +752,7 @@ class CouncilLedgerWriter:
             kind="data_hold",
             netuid=None,
             feed_source_raw=feed_source_raw,
+            outbox_decision_row=outbox_decision_row,
             scored_rows=[],
         )
 
@@ -761,6 +763,7 @@ class CouncilLedgerWriter:
         pick_date_utc: str,
         as_of: str,
         feed_source_raw: Optional[str] = None,
+        outbox_decision_row: Optional[dict[str, Any]] = None,
     ) -> CommitBuildResult:
         return self._commit_build(
             attempt_id=attempt_id,
@@ -769,6 +772,7 @@ class CouncilLedgerWriter:
             kind="model_hold",
             netuid=None,
             feed_source_raw=feed_source_raw,
+            outbox_decision_row=outbox_decision_row,
             scored_rows=[],
         )
 
@@ -782,6 +786,7 @@ class CouncilLedgerWriter:
         prediction_id: str,
         feed_source_raw: Optional[str] = None,
         scored_rows: Optional[Sequence[dict[str, Any]]] = None,
+        outbox_decision_row: Optional[dict[str, Any]] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
     ) -> CommitBuildResult:
         guard = owner_guard_reason()
@@ -803,6 +808,7 @@ class CouncilLedgerWriter:
             netuid=netuid,
             prediction_id=prediction_id,
             feed_source_raw=feed_source_raw,
+            outbox_decision_row=outbox_decision_row,
             scored_rows=scored_rows or [],
             is_cancelled=is_cancelled,
         )
@@ -852,6 +858,7 @@ class CouncilLedgerWriter:
         netuid: Optional[int],
         prediction_id: Optional[str] = None,
         feed_source_raw: Optional[str] = None,
+        outbox_decision_row: Optional[dict[str, Any]] = None,
         scored_rows: Sequence[dict[str, Any]],
         is_cancelled: Optional[Callable[[], bool]] = None,
     ) -> CommitBuildResult:
@@ -934,7 +941,7 @@ class CouncilLedgerWriter:
                     """,
                     (pick_date_utc, seq, decision_id, kind, build_id, netuid),
                 )
-                self._insert_display_blob(pick_date_utc, seq, None)
+                self._insert_display_blob(pick_date_utc, seq, outbox_decision_row)
 
                 if kind == "published_long":
                     stored_prediction_id = str(prediction_id or "").strip()
@@ -946,6 +953,17 @@ class CouncilLedgerWriter:
                         ) VALUES (?, ?, ?, ?, 'primary', 'day', 'pending', 'published', ?)
                         """,
                         (stored_prediction_id, pick_date_utc, seq, netuid, _utc_now_iso()),
+                    )
+
+                if outbox_decision_row:
+                    self._insert_outbox_event(
+                        pick_date_utc=pick_date_utc,
+                        kind="mirror_decision",
+                        payload={
+                            "pick_date_utc": pick_date_utc,
+                            "decision_seq": seq,
+                            "daily_pick_row": outbox_decision_row,
+                        },
                     )
 
                 self._sql(

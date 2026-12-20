@@ -211,3 +211,86 @@ def test_commit_non_long_rejects_netuid(ledger_db):
     ).fetchone()[0]
     assert count == 0
     w.close()
+
+
+def _served_row(pick_date: str, action: str, netuid: int = 19, hold_kind: str = None):
+    """A display row shaped like tick._daily_pick_row for the public commit helpers."""
+    return {
+        "status": "ok",
+        "date": pick_date,
+        "timestamp_utc": f"{pick_date}T00:15:00Z",
+        "action": action,
+        "reason": None,
+        "pick": {"netuid": netuid, "action": "LONG"} if action == "LONG" else None,
+        "candidate": None,
+        "hold_kind": hold_kind,
+        "feed_source": "live",
+        "market_context": {"sentiment": "neutral"},
+        "build_started_at": f"{pick_date}T00:01:00Z",
+        "regime": "calm",
+        "rotation_summary": {},
+    }
+
+
+def test_commit_published_long_writes_display_row_and_mirror_event(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2026-12-25"
+    res = w.commit_published_long(
+        attempt_id="dl1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        netuid=19,
+        prediction_id="pred-dl1",
+        scored_rows=_rows(19),
+        outbox_decision_row=_served_row(day, "LONG"),
+    )
+    assert res.ok
+    served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    assert served is not None
+    assert served.get("is_servable") is True
+    assert served.get("pick", {}).get("netuid") == 19
+    conn = sqlite3.connect(ledger_db)
+    kinds = [r[0] for r in conn.execute("SELECT kind FROM outbox_events WHERE pick_date_utc=?", (day,))]
+    conn.close()
+    assert "mirror_decision" in kinds
+    w.close()
+
+
+def test_commit_model_hold_writes_display_row_and_mirror_event(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2026-12-26"
+    res = w.commit_model_hold(
+        attempt_id="mh-dl1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        outbox_decision_row=_served_row(day, "HOLD", hold_kind="model"),
+    )
+    assert res.ok
+    served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    assert served.get("is_servable") is True
+    assert served.get("hold_kind") == "model"
+    conn = sqlite3.connect(ledger_db)
+    kinds = [r[0] for r in conn.execute("SELECT kind FROM outbox_events WHERE pick_date_utc=?", (day,))]
+    conn.close()
+    assert "mirror_decision" in kinds
+    w.close()
+
+
+def test_commit_data_hold_writes_display_row_and_mirror_event(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2026-12-27"
+    res = w.commit_data_hold(
+        attempt_id="dh-dl1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        outbox_decision_row=_served_row(day, "HOLD", hold_kind="data"),
+    )
+    assert res.ok
+    served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    assert served.get("is_servable") is True
+    assert served.get("hold_kind") == "data"
+    conn = sqlite3.connect(ledger_db)
+    kinds = [r[0] for r in conn.execute("SELECT kind FROM outbox_events WHERE pick_date_utc=?", (day,))]
+    conn.close()
+    assert "mirror_decision" in kinds
+    w.close()
