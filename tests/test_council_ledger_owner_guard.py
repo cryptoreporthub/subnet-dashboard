@@ -58,11 +58,7 @@ def test_drain_outbox_skips_legacy_writes_when_owner_guard_lost(ledger_db, tmp_p
 def test_insert_pending_prediction_refused_without_owner_lock(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     day = "2027-04-01"
-    assert w.commit_data_hold(
-        attempt_id="ip1",
-        pick_date_utc=day,
-        as_of=f"{day}T00:15:00Z",
-    ).ok
+    assert w.commit_daily_build(attempt_id="ip1", pick_date_utc=day, as_of=f"{day}T00:15:00Z", kind='data_hold', netuid=None, prediction_id=None, scored_rows=[]).ok
     og._release_write_owner_lock()
     from internal.council_ledger.store import LedgerWriteRefused
 
@@ -83,14 +79,7 @@ def test_insert_pending_prediction_refused_without_owner_lock(ledger_db):
 def test_insert_outcome_refused_without_owner_lock(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     day = "2027-04-02"
-    res = w.commit_published_long(
-        attempt_id="io1",
-        pick_date_utc=day,
-        as_of=f"{day}T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-io1",
-        scored_rows=[{"netuid": 1, "is_tradable": True, "total_score": 1.0}],
-    )
+    res = w.commit_daily_build(attempt_id="io1", pick_date_utc=day, as_of=f"{day}T00:15:00Z", netuid=1, prediction_id="pred-io1", scored_rows=[{"netuid": 1, "is_tradable": True, "total_score": 1.0}], kind='published_long')
     assert res.ok
     build_id = res.decision.build_id
     og._release_write_owner_lock()
@@ -144,14 +133,7 @@ def test_write_scheduler_hold_refused_serves_existing_ledger_long(tmp_path, monk
         db = str(tmp_path / "council.db")
         monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
         w = CouncilLedgerWriter(db)
-        assert w.commit_published_long(
-            attempt_id="sh-refused-long",
-            pick_date_utc=day,
-            as_of=f"{day}T00:10:00Z",
-            netuid=82,
-            prediction_id="pred-sh-refused",
-            scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
-        ).ok
+        assert w.commit_daily_build(attempt_id="sh-refused-long", pick_date_utc=day, as_of=f"{day}T00:10:00Z", netuid=82, prediction_id="pred-sh-refused", scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}], kind='published_long').ok
         w.close()
         og._release_write_owner_lock()
         out = dpe.write_scheduler_hold("tick failed")
@@ -217,14 +199,10 @@ def test_record_scheduler_hold_refused_when_owner_guard_lost(ledger_db):
     w.close()
 
 
-def test_commit_data_hold_refused_when_owner_guard_lost(ledger_db):
+def test_data_hold_refused_when_owner_guard_lost(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     og._release_write_owner_lock()
-    result = w.commit_data_hold(
-        attempt_id="dh1",
-        pick_date_utc="2027-08-01",
-        as_of="2027-08-01T00:00:00Z",
-    )
+    result = w.commit_daily_build(attempt_id="dh1", pick_date_utc="2027-08-01", as_of="2027-08-01T00:00:00Z", kind='data_hold', netuid=None, prediction_id=None, scored_rows=[])
     assert result.ok is False
     assert result.error
     count = sqlite3.connect(ledger_db).execute(
@@ -442,14 +420,7 @@ def test_write_scheduler_hold_exception_serves_existing_ledger_long(tmp_path, mo
         db = str(tmp_path / "council.db")
         monkeypatch.setattr("internal.council_ledger.paths.council_db_path", lambda: db)
         w = CouncilLedgerWriter(db)
-        assert w.commit_published_long(
-            attempt_id="sh-exc-long",
-            pick_date_utc=day,
-            as_of=f"{day}T00:10:00Z",
-            netuid=19,
-            prediction_id="pred-sh-exc",
-            scored_rows=[{"netuid": 19, "is_tradable": True, "total_score": 1.0}],
-        ).ok
+        assert w.commit_daily_build(attempt_id="sh-exc-long", pick_date_utc=day, as_of=f"{day}T00:10:00Z", netuid=19, prediction_id="pred-sh-exc", scored_rows=[{"netuid": 19, "is_tradable": True, "total_score": 1.0}], kind='published_long').ok
         w.close()
 
         def boom(self, **_k):

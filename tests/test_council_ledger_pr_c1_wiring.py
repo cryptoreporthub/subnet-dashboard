@@ -56,7 +56,7 @@ def test_kill_switch_off_restores_legacy(monkeypatch, tmp_path):
     assert not db.exists()
 
 
-def test_untradable_only_subnets_commit_data_hold(tmp_path, monkeypatch):
+def test_untradable_only_subnets_record_data_hold(tmp_path, monkeypatch):
     import internal.owner_guard as og
     import sqlite3
 

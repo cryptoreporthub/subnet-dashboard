@@ -736,83 +736,6 @@ class CouncilLedgerWriter:
                     self._conn.rollback()
                 raise
 
-    def commit_data_hold(
-        self,
-        *,
-        attempt_id: str,
-        pick_date_utc: str,
-        as_of: str,
-        feed_source_raw: Optional[str] = None,
-        outbox_decision_row: Optional[dict[str, Any]] = None,
-    ) -> CommitBuildResult:
-        return self._commit_build(
-            attempt_id=attempt_id,
-            pick_date_utc=pick_date_utc,
-            as_of=as_of,
-            kind="data_hold",
-            netuid=None,
-            feed_source_raw=feed_source_raw,
-            outbox_decision_row=outbox_decision_row,
-            scored_rows=[],
-        )
-
-    def commit_model_hold(
-        self,
-        *,
-        attempt_id: str,
-        pick_date_utc: str,
-        as_of: str,
-        feed_source_raw: Optional[str] = None,
-        outbox_decision_row: Optional[dict[str, Any]] = None,
-    ) -> CommitBuildResult:
-        return self._commit_build(
-            attempt_id=attempt_id,
-            pick_date_utc=pick_date_utc,
-            as_of=as_of,
-            kind="model_hold",
-            netuid=None,
-            feed_source_raw=feed_source_raw,
-            outbox_decision_row=outbox_decision_row,
-            scored_rows=[],
-        )
-
-    def commit_published_long(
-        self,
-        *,
-        attempt_id: str,
-        pick_date_utc: str,
-        as_of: str,
-        netuid: int,
-        prediction_id: str,
-        feed_source_raw: Optional[str] = None,
-        scored_rows: Optional[Sequence[dict[str, Any]]] = None,
-        outbox_decision_row: Optional[dict[str, Any]] = None,
-        is_cancelled: Optional[Callable[[], bool]] = None,
-    ) -> CommitBuildResult:
-        guard = owner_guard_reason()
-        if guard is not None:
-            return CommitBuildResult(ok=False, outcome="error", error=guard)
-        if is_cancelled and is_cancelled():
-            self.record_attempt_started(
-                attempt_id=attempt_id,
-                pick_date_utc=pick_date_utc,
-                feed_source_raw=feed_source_raw,
-            )
-            self.finalize_attempt(attempt_id, outcome="cancelled")
-            return CommitBuildResult(ok=False, outcome="cancelled")
-        return self._commit_build(
-            attempt_id=attempt_id,
-            pick_date_utc=pick_date_utc,
-            as_of=as_of,
-            kind="published_long",
-            netuid=netuid,
-            prediction_id=prediction_id,
-            feed_source_raw=feed_source_raw,
-            outbox_decision_row=outbox_decision_row,
-            scored_rows=scored_rows or [],
-            is_cancelled=is_cancelled,
-        )
-
     def _insert_scored_rows(
         self, build_id: str, scored_rows: Sequence[dict[str, Any]]
     ) -> None:
@@ -1036,8 +959,14 @@ class CouncilLedgerWriter:
 
     def mark_stale_boot_hold(self, *, pick_date_utc: str, as_of: str, attempt_id: str) -> CommitBuildResult:
         """Stale boot path records data_hold (14e)."""
-        return self.commit_data_hold(
-            attempt_id=attempt_id, pick_date_utc=pick_date_utc, as_of=as_of
+        return self.commit_daily_build(
+            attempt_id=attempt_id,
+            pick_date_utc=pick_date_utc,
+            as_of=as_of,
+            kind="data_hold",
+            netuid=None,
+            prediction_id=None,
+            scored_rows=[],
         )
 
     def retract_gate_recheck(

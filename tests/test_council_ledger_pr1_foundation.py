@@ -33,14 +33,7 @@ def test_reader_uri_hash_in_path_opens_real_db(tmp_path, monkeypatch):
     hashed = tmp_path / "unit#hash" / "council.db"
     hashed.parent.mkdir(parents=True)
     w = CouncilLedgerWriter(str(hashed))
-    assert w.commit_published_long(
-        attempt_id="uri1",
-        pick_date_utc="2026-12-19",
-        as_of="2026-12-19T00:15:00Z",
-        netuid=19,
-        prediction_id="pred-uri1",
-        scored_rows=_rows(19),
-    ).ok
+    assert w.commit_daily_build(attempt_id="uri1", pick_date_utc="2026-12-19", as_of="2026-12-19T00:15:00Z", netuid=19, prediction_id="pred-uri1", scored_rows=_rows(19), kind='published_long').ok
     w.close()
     served = CouncilLedgerReader(str(hashed)).get_served_daily_pick("2026-12-19")
     assert served is not None
@@ -73,23 +66,14 @@ def test_blob_insert_failure_rolls_back_decision(ledger_db, monkeypatch):
 def test_five_kinds_serve_contract(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     day = "2026-12-19"
-    assert w.commit_data_hold(
-        attempt_id="h1", pick_date_utc=day, as_of=f"{day}T00:01:00Z"
-    ).ok
+    assert w.commit_daily_build(attempt_id="h1", pick_date_utc=day, as_of=f"{day}T00:01:00Z", kind='data_hold', netuid=None, prediction_id=None, scored_rows=[]).ok
     hold = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
     assert hold["action"] == "HOLD"
     assert hold["hold_kind"] == "data"
     assert hold["scheduler_hold"] is False
     assert hold["netuid"] is None
 
-    assert w.commit_published_long(
-        attempt_id="p1",
-        pick_date_utc=day,
-        as_of=f"{day}T00:15:00Z",
-        netuid=19,
-        prediction_id="pred-19",
-        scored_rows=_rows(19),
-    ).ok
+    assert w.commit_daily_build(attempt_id="p1", pick_date_utc=day, as_of=f"{day}T00:15:00Z", netuid=19, prediction_id="pred-19", scored_rows=_rows(19), kind='published_long').ok
     long = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
     assert long["action"] == "LONG"
     assert long["netuid"] == 19
@@ -109,9 +93,7 @@ def test_five_kinds_serve_contract(ledger_db):
     w.close()
     w = CouncilLedgerWriter(ledger_db)
     day3 = "2026-12-21"
-    assert w.commit_model_hold(
-        attempt_id="m1", pick_date_utc=day3, as_of=f"{day3}T00:15:00Z"
-    ).ok
+    assert w.commit_daily_build(attempt_id="m1", pick_date_utc=day3, as_of=f"{day3}T00:15:00Z", kind='model_hold', netuid=None, prediction_id=None, scored_rows=[]).ok
     model = CouncilLedgerReader(ledger_db).get_served_daily_pick(day3)
     assert model["action"] == "HOLD"
     assert model["hold_kind"] == "model"
@@ -121,14 +103,7 @@ def test_five_kinds_serve_contract(ledger_db):
 def test_retraction_is_not_served(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     day = "2026-12-22"
-    assert w.commit_published_long(
-        attempt_id="r0",
-        pick_date_utc=day,
-        as_of=f"{day}T00:15:00Z",
-        netuid=19,
-        prediction_id="pred-r0",
-        scored_rows=_rows(19),
-    ).ok
+    assert w.commit_daily_build(attempt_id="r0", pick_date_utc=day, as_of=f"{day}T00:15:00Z", netuid=19, prediction_id="pred-r0", scored_rows=_rows(19), kind='published_long').ok
     result = w.retract_gate_recheck(
         pick_date_utc=day,
         successor_kind="model_hold",
@@ -157,9 +132,7 @@ def test_retraction_is_not_served(ledger_db):
 def test_latest_retraction_without_successor_serves_none(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     day = "2026-12-25"
-    assert w.commit_data_hold(
-        attempt_id="hs1", pick_date_utc=day, as_of=f"{day}T00:01:00Z"
-    ).ok
+    assert w.commit_daily_build(attempt_id="hs1", pick_date_utc=day, as_of=f"{day}T00:01:00Z", kind='data_hold', netuid=None, prediction_id=None, scored_rows=[]).ok
     conn = sqlite3.connect(ledger_db)
     conn.execute(
         """
@@ -178,14 +151,7 @@ def test_latest_retraction_without_successor_serves_none(ledger_db):
 def test_published_long_missing_blob_is_degraded_shell(ledger_db, monkeypatch):
     w = CouncilLedgerWriter(ledger_db)
     monkeypatch.setattr(w, "_insert_display_blob", lambda *a, **k: None, raising=False)
-    assert w.commit_published_long(
-        attempt_id="empty",
-        pick_date_utc="2026-12-23",
-        as_of="2026-12-23T00:15:00Z",
-        netuid=19,
-        prediction_id="pred-empty",
-        scored_rows=_rows(19),
-    ).ok
+    assert w.commit_daily_build(attempt_id="empty", pick_date_utc="2026-12-23", as_of="2026-12-23T00:15:00Z", netuid=19, prediction_id="pred-empty", scored_rows=_rows(19), kind='published_long').ok
     served = CouncilLedgerReader(ledger_db).get_served_daily_pick("2026-12-23")
     assert served is not None
     assert served.get("is_servable") is False
@@ -232,18 +198,10 @@ def _served_row(pick_date: str, action: str, netuid: int = 19, hold_kind: str = 
     }
 
 
-def test_commit_published_long_writes_display_row_and_mirror_event(ledger_db):
+def test_published_long_writes_display_row_and_mirror_event(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     day = "2026-12-25"
-    res = w.commit_published_long(
-        attempt_id="dl1",
-        pick_date_utc=day,
-        as_of=f"{day}T00:15:00Z",
-        netuid=19,
-        prediction_id="pred-dl1",
-        scored_rows=_rows(19),
-        outbox_decision_row=_served_row(day, "LONG"),
-    )
+    res = w.commit_daily_build(attempt_id="dl1", pick_date_utc=day, as_of=f"{day}T00:15:00Z", netuid=19, prediction_id="pred-dl1", scored_rows=_rows(19), outbox_decision_row=_served_row(day, "LONG"), kind='published_long')
     assert res.ok
     served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
     assert served is not None
@@ -256,15 +214,10 @@ def test_commit_published_long_writes_display_row_and_mirror_event(ledger_db):
     w.close()
 
 
-def test_commit_model_hold_writes_display_row_and_mirror_event(ledger_db):
+def test_model_hold_writes_display_row_and_mirror_event(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     day = "2026-12-26"
-    res = w.commit_model_hold(
-        attempt_id="mh-dl1",
-        pick_date_utc=day,
-        as_of=f"{day}T00:15:00Z",
-        outbox_decision_row=_served_row(day, "HOLD", hold_kind="model"),
-    )
+    res = w.commit_daily_build(attempt_id="mh-dl1", pick_date_utc=day, as_of=f"{day}T00:15:00Z", outbox_decision_row=_served_row(day, "HOLD", hold_kind="model"), kind='model_hold', netuid=None, prediction_id=None, scored_rows=[])
     assert res.ok
     served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
     assert served.get("is_servable") is True
@@ -276,15 +229,10 @@ def test_commit_model_hold_writes_display_row_and_mirror_event(ledger_db):
     w.close()
 
 
-def test_commit_data_hold_writes_display_row_and_mirror_event(ledger_db):
+def test_data_hold_writes_display_row_and_mirror_event(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     day = "2026-12-27"
-    res = w.commit_data_hold(
-        attempt_id="dh-dl1",
-        pick_date_utc=day,
-        as_of=f"{day}T00:15:00Z",
-        outbox_decision_row=_served_row(day, "HOLD", hold_kind="data"),
-    )
+    res = w.commit_daily_build(attempt_id="dh-dl1", pick_date_utc=day, as_of=f"{day}T00:15:00Z", outbox_decision_row=_served_row(day, "HOLD", hold_kind="data"), kind='data_hold', netuid=None, prediction_id=None, scored_rows=[])
     assert res.ok
     served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
     assert served.get("is_servable") is True
@@ -294,3 +242,5 @@ def test_commit_data_hold_writes_display_row_and_mirror_event(ledger_db):
     conn.close()
     assert "mirror_decision" in kinds
     w.close()
+
+
