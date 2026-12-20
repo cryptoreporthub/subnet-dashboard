@@ -1,0 +1,213 @@
+"""Helium PR 1 proving tests — mapper, URI, atomic blob. No HTTP cutover."""
+from __future__ import annotations
+
+import sqlite3
+from urllib.request import pathname2url
+
+import pytest
+
+import internal.owner_guard as og
+from internal.council_ledger.store import CouncilLedgerReader, CouncilLedgerWriter
+
+
+@pytest.fixture
+def ledger_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    og.reset_owner_guard_for_tests()
+    ok, _ = og.try_acquire_write_owner_lock()
+    assert ok
+    yield str(tmp_path / "council.db")
+    og.reset_owner_guard_for_tests()
+
+
+def _rows(netuid: int = 19):
+    return [{"netuid": netuid, "total_score": 9.0, "is_tradable": True}]
+
+
+def test_reader_uri_hash_in_path_opens_real_db(tmp_path, monkeypatch):
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    og.reset_owner_guard_for_tests()
+    ok, _ = og.try_acquire_write_owner_lock()
+    assert ok
+    hashed = tmp_path / "unit#hash" / "council.db"
+    hashed.parent.mkdir(parents=True)
+    w = CouncilLedgerWriter(str(hashed))
+    assert w.commit_published_long(
+        attempt_id="uri1",
+        pick_date_utc="2026-12-19",
+        as_of="2026-12-19T00:15:00Z",
+        netuid=19,
+        prediction_id="pred-uri1",
+        scored_rows=_rows(19),
+    ).ok
+    w.close()
+    served = CouncilLedgerReader(str(hashed)).get_served_daily_pick("2026-12-19")
+    assert served is not None
+    assert served["action"] == "LONG"
+    assert served["netuid"] == 19
+    uri = f"file:{pathname2url(str(hashed.resolve()))}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True)
+    assert conn.execute("SELECT netuid FROM daily_decisions").fetchone()[0] == 19
+    conn.close()
+    og.reset_owner_guard_for_tests()
+
+
+def test_blob_insert_failure_rolls_back_decision(ledger_db, monkeypatch):
+    w = CouncilLedgerWriter(ledger_db)
+
+    def boom(*_a, **_k):
+        raise sqlite3.OperationalError("simulated_after_decision")
+
+    monkeypatch.setattr(w, "_insert_display_blob", boom, raising=False)
+    with pytest.raises(sqlite3.OperationalError):
+        w.record_scheduler_hold(pick_date_utc="2026-12-19", reason="tick timeout")
+    conn = sqlite3.connect(ledger_db)
+    assert conn.execute("SELECT COUNT(*) FROM daily_decisions").fetchone()[0] == 0
+    names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "decision_display_blobs" in names:
+        assert conn.execute("SELECT COUNT(*) FROM decision_display_blobs").fetchone()[0] == 0
+    conn.close()
+
+
+def test_five_kinds_serve_contract(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2026-12-19"
+    assert w.commit_data_hold(
+        attempt_id="h1", pick_date_utc=day, as_of=f"{day}T00:01:00Z"
+    ).ok
+    hold = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    assert hold["action"] == "HOLD"
+    assert hold["hold_kind"] == "data"
+    assert hold["scheduler_hold"] is False
+    assert hold["netuid"] is None
+
+    assert w.commit_published_long(
+        attempt_id="p1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        netuid=19,
+        prediction_id="pred-19",
+        scored_rows=_rows(19),
+    ).ok
+    long = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    assert long["action"] == "LONG"
+    assert long["netuid"] == 19
+    assert long["hold_kind"] is None
+    assert "action" not in (long.get("pick") or {}) or long["pick"]["action"] == "LONG"
+
+    w.close()
+    w = CouncilLedgerWriter(ledger_db)
+    day2 = "2026-12-20"
+    w.record_scheduler_hold(pick_date_utc=day2, reason="timeout")
+    sched = CouncilLedgerReader(ledger_db).get_served_daily_pick(day2)
+    assert sched["action"] == "HOLD"
+    assert sched["hold_kind"] == "scheduler"
+    assert sched["scheduler_hold"] is True
+    assert sched["reason"] == "timeout"
+
+    w.close()
+    w = CouncilLedgerWriter(ledger_db)
+    day3 = "2026-12-21"
+    assert w.commit_model_hold(
+        attempt_id="m1", pick_date_utc=day3, as_of=f"{day3}T00:15:00Z"
+    ).ok
+    model = CouncilLedgerReader(ledger_db).get_served_daily_pick(day3)
+    assert model["action"] == "HOLD"
+    assert model["hold_kind"] == "model"
+    assert model["netuid"] is None
+
+
+def test_retraction_is_not_served(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2026-12-22"
+    assert w.commit_published_long(
+        attempt_id="r0",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        netuid=19,
+        prediction_id="pred-r0",
+        scored_rows=_rows(19),
+    ).ok
+    result = w.retract_gate_recheck(
+        pick_date_utc=day,
+        successor_kind="model_hold",
+        successor_netuid=None,
+        successor_attempt_id="r1",
+        successor_prediction_id=None,
+        as_of=f"{day}T01:00:00Z",
+        successor_scored_rows=[],
+    )
+    assert result.ok
+    served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    assert served["action"] == "HOLD"
+    assert served["hold_kind"] == "model"
+    assert served["netuid"] is None
+    assert served.get("decision") != "retraction"
+    kinds = [
+        r[0]
+        for r in sqlite3.connect(ledger_db).execute(
+            "SELECT kind FROM daily_decisions WHERE pick_date_utc=? ORDER BY seq",
+            (day,),
+        )
+    ]
+    assert "retraction" in kinds
+
+
+def test_latest_retraction_without_successor_serves_none(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2026-12-25"
+    assert w.commit_data_hold(
+        attempt_id="hs1", pick_date_utc=day, as_of=f"{day}T00:01:00Z"
+    ).ok
+    conn = sqlite3.connect(ledger_db)
+    conn.execute(
+        """
+        INSERT INTO daily_decisions(pick_date_utc, seq, decision_id, kind, build_id, netuid)
+        VALUES (?, 3, ?, 'retraction', NULL, NULL)
+        """,
+        (day, "dec-ret-hs"),
+    )
+    conn.commit()
+    conn.close()
+    w.close()
+    served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    assert served is None
+
+
+def test_published_long_missing_blob_is_degraded_shell(ledger_db, monkeypatch):
+    w = CouncilLedgerWriter(ledger_db)
+    monkeypatch.setattr(w, "_insert_display_blob", lambda *a, **k: None, raising=False)
+    assert w.commit_published_long(
+        attempt_id="empty",
+        pick_date_utc="2026-12-23",
+        as_of="2026-12-23T00:15:00Z",
+        netuid=19,
+        prediction_id="pred-empty",
+        scored_rows=_rows(19),
+    ).ok
+    served = CouncilLedgerReader(ledger_db).get_served_daily_pick("2026-12-23")
+    assert served is not None
+    assert served.get("is_servable") is False
+    assert served.get("pick") in (None, {})
+
+
+def test_commit_non_long_rejects_netuid(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    res = w.commit_daily_build(
+        attempt_id="nuid",
+        pick_date_utc="2026-12-24",
+        as_of="2026-12-24T00:15:00Z",
+        kind="model_hold",
+        netuid=19,
+        prediction_id=None,
+        scored_rows=[],
+    )
+    assert res.ok is False
+    assert "netuid" in (res.error or "")
+    count = sqlite3.connect(ledger_db).execute(
+        "SELECT COUNT(*) FROM daily_decisions WHERE pick_date_utc=?",
+        ("2026-12-24",),
+    ).fetchone()[0]
+    assert count == 0
+    w.close()
