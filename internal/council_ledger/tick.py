@@ -434,7 +434,7 @@ def _run_daily_ledger_tick_with_writer(
     elif kind == "model_hold":
         sn = pure_decision.get("subnet") if isinstance(pure_decision.get("subnet"), dict) else {}
         hold_netuid = int(sn.get("netuid") or 0) or None
-        if hold_netuid is not None:
+        if hold_netuid is not None and hold_netuid > 0:
             shadow_pred = pure_decision.get("prediction") if isinstance(pure_decision.get("prediction"), dict) else {}
             full_sn = _winning_full_subnet(snapshot, subnets, sn)
             outbox_shadow = _enrich_outbox_prediction(

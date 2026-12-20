@@ -125,6 +125,7 @@ COUNCIL_LEDGER_UNIT1 = (
     "tests/test_council_ledger_gemini_p2_1751.py",
     "tests/test_council_ledger_parity.py",
     "tests/test_council_ledger_r4_1751.py",
+    "tests/test_council_ledger_ditto_62497619.py",
 )
 
 

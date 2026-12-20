@@ -112,6 +112,43 @@ def test_score_universe_pure_cancel_raises_and_is_not_ranked():
         score_universe_pure(snap, is_cancelled=cancel_after_first)
 
 
+def test_tick_one_shot_cancel_commits_empty_data_hold(tmp_path, monkeypatch):
+    from internal.council_ledger import tick as tick_mod
+    from internal.council_ledger.scorer import ScoringCancelled
+    from internal.council_ledger.tick import run_daily_ledger_tick
+
+    _paths, db = _arm(tmp_path, monkeypatch)
+    n = {"i": 0}
+
+    def one_shot():
+        n["i"] += 1
+        return n["i"] == 2
+
+    def score(_snapshot, is_cancelled=None):
+        if callable(is_cancelled) and is_cancelled():
+            raise ScoringCancelled()
+        return [{"netuid": 1, "total_score": 70.0, "is_tradable": True}]
+
+    monkeypatch.setattr(tick_mod, "score_universe_pure", score)
+    day = "2027-01-01"
+    try:
+        run_daily_ledger_tick(
+            [{"netuid": 1, "name": "A", "price": 1.0, "volume": 1}],
+            {"tao_change_24h": 0.0},
+            feed_source="taomarketcap",
+            as_of=f"{day}T00:15:00Z",
+            is_cancelled=one_shot,
+        )
+        conn = sqlite3.connect(db)
+        scored = conn.execute("SELECT COUNT(*) FROM scored_rows").fetchone()[0]
+        kinds = [r[0] for r in conn.execute("SELECT kind FROM daily_decisions").fetchall()]
+        conn.close()
+        assert scored == 0
+        assert kinds == ["data_hold"]
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
 def test_select_daily_decision_pure_empty_scored_universe_holds():
     from internal.council.publish_gate import hold_kind_for
     from internal.council_ledger.scorer import select_daily_decision_pure
@@ -125,8 +162,10 @@ def test_select_daily_decision_pure_empty_scored_universe_holds():
     none_score = select_daily_decision_pure(
         snap, scored_universe=[{"netuid": 1, "total_score": None, "confidence": 0.1}]
     )
-    assert none_score["action"] in {"HOLD", "long"}
-    assert none_score.get("score") is not None
+    assert none_score["action"] == "HOLD"
+    assert none_score["score"] == 0.0
+    assert "direction_not_bullish" in (none_score.get("blockers") or [])
+    assert "confidence_below_gate" in (none_score.get("blockers") or [])
 
 
 def test_commit_daily_build_default_horizon_follows_day_horizon_hours(tmp_path, monkeypatch):
@@ -165,7 +204,7 @@ def test_model_hold_without_netuid_skips_shadow_outbox(tmp_path, monkeypatch):
         "select_daily_decision_pure",
         lambda *_a, **_k: {
             "action": "HOLD",
-            "subnet": {"netuid": 0},
+            "subnet": {"netuid": -1},
             "score": 1.0,
             "confidence": 0.2,
             "final_confidence": 0.2,
