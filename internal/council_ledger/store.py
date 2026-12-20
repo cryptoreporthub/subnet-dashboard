@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -24,6 +25,22 @@ from internal.owner_guard import owner_guard_reason
 _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 _MIGRATE_LOCKS: dict[str, threading.Lock] = {}
 _MIGRATE_LOCKS_GUARD = threading.Lock()
+logger = logging.getLogger(__name__)
+_COLUMN_OWNED = frozenset(
+    {"action", "hold_kind", "scheduler_hold", "netuid", "date", "decision", "is_servable"}
+)
+_BLOB_EXTRAS = (
+    "pick",
+    "candidate",
+    "market_context",
+    "regime",
+    "rotation_summary",
+    "reason",
+    "feed_source",
+    "timestamp_utc",
+    "build_started_at",
+    "status",
+)
 
 
 def _migrate_lock(db_path: str) -> threading.Lock:
@@ -137,6 +154,128 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
     }
 
 
+def _sanitize_json_dumps(obj: Any) -> str:
+    return json.dumps(obj, allow_nan=False, sort_keys=True, default=str)
+
+
+def _blob_extras(row: Optional[dict[str, Any]]) -> dict[str, Any]:
+    if not isinstance(row, dict):
+        return {}
+    return {
+        k: v
+        for k, v in row.items()
+        if k not in _COLUMN_OWNED and not str(k).startswith("_")
+    }
+
+
+def _hold_kind_from_decision_kind(kind: str) -> Optional[str]:
+    if kind == "data_hold":
+        return "data"
+    if kind == "scheduler_hold":
+        return "scheduler"
+    if kind == "model_hold":
+        return "model"
+    return None
+
+
+def _display_from_decision(row: sqlite3.Row, blob: dict[str, Any]) -> dict[str, Any]:
+    kind = row["kind"]
+    netuid = row["netuid"]
+    pick_date = row["pick_date_utc"]
+    extras = {k: blob[k] for k in _BLOB_EXTRAS if k in blob} if isinstance(blob, dict) else {}
+    action = "LONG" if kind == "published_long" else "HOLD"
+    pick = extras.get("pick") if isinstance(extras.get("pick"), dict) else None
+    if kind == "published_long":
+        shown_netuid = int(netuid) if netuid is not None else None
+        if pick:
+            pick = dict(pick)
+            if shown_netuid is not None:
+                pick.setdefault("netuid", shown_netuid)
+            servable = True
+        else:
+            pick = None
+            servable = False
+    else:
+        shown_netuid = None
+        servable = True
+        pick = dict(pick) if pick else None
+    out: dict[str, Any] = dict(extras)
+    out.update(
+        {
+            "status": extras.get("status") or "ok",
+            "date": pick_date,
+            "action": action,
+            "decision": kind,
+            "netuid": shown_netuid,
+            "hold_kind": _hold_kind_from_decision_kind(kind),
+            "scheduler_hold": kind == "scheduler_hold",
+            "persisted": True,
+            "pending": False,
+            "is_servable": servable,
+            "pick": pick,
+        }
+    )
+    return out
+
+
+def _blob_table_exists(conn: sqlite3.Connection) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='decision_display_blobs'"
+    ).fetchone()
+    return row is not None
+
+
+def _schema_max_version(conn: sqlite3.Connection) -> int:
+    row = conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()
+    return int(row[0])
+
+
+def _backfill_display_blobs_v2(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        """
+        SELECT o.pick_date_utc, json_extract(o.payload_json, '$.decision_seq') AS seq,
+               o.payload_json
+        FROM outbox_events o
+        INNER JOIN daily_decisions d
+          ON d.pick_date_utc = o.pick_date_utc
+         AND d.seq = json_extract(o.payload_json, '$.decision_seq')
+        WHERE o.kind = 'mirror_decision'
+          AND json_valid(o.payload_json)
+        ORDER BY o.rowid ASC
+        """
+    ).fetchall()
+    for pick_date, seq, payload_json in rows:
+        if seq is None:
+            continue
+        try:
+            parsed = json.loads(payload_json)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(parsed, dict):
+            continue
+        daily = parsed.get("daily_pick_row")
+        if not isinstance(daily, dict):
+            continue
+        try:
+            dumped = _sanitize_json_dumps(_blob_extras(daily))
+        except (TypeError, ValueError):
+            continue
+        try:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO decision_display_blobs(pick_date_utc, seq, payload_json)
+                VALUES (?, ?, ?)
+                """,
+                (pick_date, int(seq), dumped),
+            )
+        except sqlite3.IntegrityError:
+            continue
+    conn.execute(
+        "INSERT INTO schema_migrations(version, applied_at) VALUES (2, ?)",
+        (_utc_now_iso(),),
+    )
+
+
 def migrate(db_path: str) -> None:
     with _migrate_lock(db_path):
         Path(db_path).parent.mkdir(parents=True, exist_ok=True)
@@ -148,8 +287,23 @@ def migrate(db_path: str) -> None:
                 "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (1, ?)",
                 (_utc_now_iso(),),
             )
+            if _schema_max_version(conn) < 2:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    _backfill_display_blobs_v2(conn)
+                    conn.commit()
+                except Exception:
+                    if conn.in_transaction:
+                        conn.rollback()
+                    raise
         finally:
             conn.close()
+
+
+def _non_long_netuid_error(kind: str, netuid: Optional[int]) -> Optional[str]:
+    if kind != "published_long" and netuid is not None:
+        return "netuid_must_be_none_for_non_long"
+    return None
 
 
 def _row_to_decision(row: sqlite3.Row) -> DailyDecisionRow:
@@ -272,6 +426,75 @@ class CouncilLedgerReader:
                 return (payload.get("daily_pick_row") or {}).get("reason")
         return None
 
+    def _blob_for(self, conn: sqlite3.Connection, pick_date_utc: str, seq: int) -> dict[str, Any]:
+        if not _blob_table_exists(conn):
+            logger.warning("decision_display_blobs missing; serving column identity only")
+            return {}
+        blob_row = conn.execute(
+            """
+            SELECT payload_json FROM decision_display_blobs
+            WHERE pick_date_utc = ? AND seq = ?
+            """,
+            (pick_date_utc, seq),
+        ).fetchone()
+        if blob_row is None:
+            return {}
+        raw = blob_row[0]
+        if not raw:
+            return {}
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+
+    def _served_row_for_date(
+        self, conn: sqlite3.Connection, pick_date_utc: str
+    ) -> Optional[sqlite3.Row]:
+        latest = _latest_decision(conn, pick_date_utc)
+        if latest is None:
+            return None
+        if latest["kind"] == "retraction":
+            return None
+        terminal = _active_terminal(conn, pick_date_utc)
+        if terminal is not None:
+            return terminal
+        return conn.execute(
+            """
+            SELECT * FROM daily_decisions
+            WHERE pick_date_utc = ?
+              AND kind IN ('data_hold', 'scheduler_hold')
+              AND retracted_at IS NULL
+            ORDER BY seq DESC LIMIT 1
+            """,
+            (pick_date_utc,),
+        ).fetchone()
+
+    def get_served_daily_pick(self, pick_date_utc: str) -> Optional[dict[str, Any]]:
+        with contextlib.closing(self._conn()) as conn:
+            row = self._served_row_for_date(conn, pick_date_utc)
+            if row is None:
+                return None
+            blob = self._blob_for(conn, row["pick_date_utc"], int(row["seq"]))
+            return _display_from_decision(row, blob)
+
+    def list_served_daily_picks(self) -> List[dict[str, Any]]:
+        with contextlib.closing(self._conn()) as conn:
+            dates = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT DISTINCT pick_date_utc FROM daily_decisions ORDER BY pick_date_utc"
+                ).fetchall()
+            ]
+            out: List[dict[str, Any]] = []
+            for pick_date in dates:
+                row = self._served_row_for_date(conn, pick_date)
+                if row is None:
+                    continue
+                blob = self._blob_for(conn, row["pick_date_utc"], int(row["seq"]))
+                out.append(_display_from_decision(row, blob))
+            return out
+
     def latest_decision_seq(self, pick_date_utc: str) -> int:
         with contextlib.closing(self._conn()) as conn:
             row = conn.execute(
@@ -361,6 +584,21 @@ class CouncilLedgerWriter:
     def _begin(self) -> None:
         self._ensure_idle_transaction()
         self._sql("BEGIN IMMEDIATE")
+
+    def _insert_display_blob(
+        self,
+        pick_date_utc: str,
+        seq: int,
+        payload: Optional[dict[str, Any]],
+    ) -> None:
+        extras = _blob_extras(payload)
+        self._sql(
+            """
+            INSERT INTO decision_display_blobs(pick_date_utc, seq, payload_json)
+            VALUES (?, ?, ?)
+            """,
+            (pick_date_utc, seq, _sanitize_json_dumps(extras)),
+        )
 
     def record_attempt_started(
         self,
@@ -476,6 +714,15 @@ class CouncilLedgerWriter:
                             "daily_pick_row": outbox_decision_row,
                         },
                     )
+                self._insert_display_blob(
+                    pick_date_utc,
+                    seq,
+                    {
+                        "reason": reason,
+                        "timestamp_utc": _utc_now_iso(),
+                        "status": "ok",
+                    },
+                )
                 row = self._sql(
                     "SELECT * FROM daily_decisions WHERE pick_date_utc = ? AND seq = ?",
                     (pick_date_utc, seq),
@@ -642,6 +889,12 @@ class CouncilLedgerWriter:
                     self.finalize_attempt(attempt_id, outcome="refused_terminal")
                     return CommitBuildResult(ok=False, outcome="refused_terminal")
 
+                netuid_err = _non_long_netuid_error(kind, netuid)
+                if netuid_err is not None:
+                    self._conn.rollback()
+                    self.finalize_attempt(attempt_id, outcome="error", error=netuid_err)
+                    return CommitBuildResult(ok=False, outcome="error", error=netuid_err)
+
                 if kind == "published_long":
                     if not _non_empty_prediction_id(prediction_id) or netuid is None or netuid <= 0:
                         self._conn.rollback()
@@ -681,6 +934,7 @@ class CouncilLedgerWriter:
                     """,
                     (pick_date_utc, seq, decision_id, kind, build_id, netuid),
                 )
+                self._insert_display_blob(pick_date_utc, seq, None)
 
                 if kind == "published_long":
                     stored_prediction_id = str(prediction_id or "").strip()
@@ -870,6 +1124,7 @@ class CouncilLedgerWriter:
                     """,
                     (pick_date_utc, seq_ret, str(uuid.uuid4())),
                 )
+                self._insert_display_blob(pick_date_utc, seq_ret, {})
 
                 prov = successor_build_provenance or {}
                 code_sha = str(prov.get("code_sha") or os.environ.get("DEPLOY_SHA") or "unknown")
@@ -1027,6 +1282,7 @@ class CouncilLedgerWriter:
                     "action": "LONG" if successor_kind == "published_long" else "HOLD",
                     "netuid": successor_netuid,
                 }
+                self._insert_display_blob(pick_date_utc, seq, successor_outbox_decision_row)
                 self._insert_outbox_event(
                     pick_date_utc=pick_date_utc,
                     kind="mirror_decision",
@@ -1291,6 +1547,12 @@ class CouncilLedgerWriter:
                     self.finalize_attempt(attempt_id, outcome="refused_terminal")
                     return CommitBuildResult(ok=False, outcome="refused_terminal")
 
+                netuid_err = _non_long_netuid_error(kind, netuid)
+                if netuid_err is not None:
+                    self._conn.rollback()
+                    self.finalize_attempt(attempt_id, outcome="error", error=netuid_err)
+                    return CommitBuildResult(ok=False, outcome="error", error=netuid_err)
+
                 if kind == "published_long":
                     if not _non_empty_prediction_id(prediction_id) or netuid is None or netuid <= 0:
                         self._conn.rollback()
@@ -1386,6 +1648,7 @@ class CouncilLedgerWriter:
                         red_team_json,
                     ),
                 )
+                self._insert_display_blob(pick_date_utc, seq, outbox_decision_row)
 
                 if kind == "published_long":
                     stored_prediction_id = str(prediction_id or "").strip()

@@ -64,6 +64,15 @@ CREATE TABLE IF NOT EXISTS daily_decisions (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_decision_terminal ON daily_decisions (pick_date_utc)
 WHERE kind IN ('published_long', 'model_hold') AND retracted_at IS NULL;
 
+-- extras only; derived fields live in daily_decisions columns
+CREATE TABLE IF NOT EXISTS decision_display_blobs (
+  pick_date_utc TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
+  PRIMARY KEY (pick_date_utc, seq),
+  FOREIGN KEY (pick_date_utc, seq) REFERENCES daily_decisions (pick_date_utc, seq)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS predictions (
   prediction_id TEXT NOT NULL PRIMARY KEY,
   pick_date_utc TEXT NOT NULL,

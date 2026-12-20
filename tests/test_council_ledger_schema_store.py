@@ -82,6 +82,7 @@ def test_council_db_schema_strict_wal(ledger_db):
         "build_attempts",
         "builds",
         "daily_decisions",
+        "decision_display_blobs",
         "predictions",
         "scored_rows",
         "scored_row_inputs",
