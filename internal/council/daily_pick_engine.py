@@ -26,6 +26,8 @@ from internal.council.publish_gate import (
     publish_blockers,
 )
 from internal.subnets.tradable import is_tradable_subnet, subnet_netuid, subnet_volume, tradable_subnets
+from internal.council_ledger import paths as council_ledger_paths
+from internal.council_ledger.store import CouncilLedgerWriter, LedgerWriteRefused
 
 logger = logging.getLogger(__name__)
 
@@ -217,14 +219,12 @@ def _terminal_pick_from_decision(pick_date: str, dec: Any) -> Optional[Dict[str,
 
 def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
     """Serve an active ledger terminal instead of a stale scheduler_hold on disk."""
-    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
-
-    if not council_ledger_enabled():
+    if not council_ledger_paths.council_ledger_enabled():
         return None
     try:
         from internal.council_ledger.store import CouncilLedgerReader
 
-        dec = CouncilLedgerReader(council_db_path()).get_active_terminal(pick_date)
+        dec = CouncilLedgerReader(council_ledger_paths.council_db_path()).get_active_terminal(pick_date)
     except Exception:
         return None
     return _terminal_pick_from_decision(pick_date, dec)
@@ -232,14 +232,12 @@ def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
 
 def _scheduler_hold_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
     """Serve a ledger scheduler_hold when daily_picks.json has no row."""
-    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
-
-    if not council_ledger_enabled():
+    if not council_ledger_paths.council_ledger_enabled():
         return None
     try:
         from internal.council_ledger.store import CouncilLedgerReader
 
-        dec = CouncilLedgerReader(council_db_path()).get_daily_decision(pick_date)
+        dec = CouncilLedgerReader(council_ledger_paths.council_db_path()).get_daily_decision(pick_date)
     except Exception:
         return None
     if dec is None or dec.kind != "scheduler_hold":
@@ -441,15 +439,11 @@ def _after_refused_save() -> Dict[str, Any]:
 def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     """Persist an honest HOLD when the background tick cannot finish scoring."""
     reason = (reason or "daily pick scheduler failed").strip() or "daily pick scheduler failed"
-    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
-
-    ledger_on = council_ledger_enabled()
+    ledger_on = council_ledger_paths.council_ledger_enabled()
     try:
-        from internal.council_ledger.store import CouncilLedgerWriter, LedgerWriteRefused
-
         if ledger_on:
             pick_date = _today_str()
-            with CouncilLedgerWriter(council_db_path()) as writer:
+            with CouncilLedgerWriter(council_ledger_paths.council_db_path()) as writer:
                 held = writer.record_scheduler_hold(pick_date_utc=pick_date, reason=reason)
             if not held.recorded and held.decision is None:
                 return {
@@ -548,9 +542,6 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
         "market_context": {},
         "build_started_at": started,
     }
-    ledger_terminal = _terminal_pick_from_ledger(op_date)
-    if ledger_terminal is not None:
-        return ledger_terminal
     existing = _find_today(records, op_date)
     if isinstance(existing, dict) and not existing.get("scheduler_hold") and existing.get("pick"):
         # Never clobber a real published pick.

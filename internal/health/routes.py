@@ -159,7 +159,7 @@ def _ledger_health_snapshot_sync(db: str) -> dict:
         snap["ok"] = snap.get("quick_check") == "ok"
         return snap
     except (sqlite3.Error, OSError, FileNotFoundError):
-        return {"ok": False, "error": "ledger_unreadable"}
+        return {"ok": False, "reason": "ledger_unreadable"}
 
 
 @health_router.get("/api/ops/ledger-health")

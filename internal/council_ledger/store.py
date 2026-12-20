@@ -1017,13 +1017,13 @@ class CouncilLedgerWriter:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def mark_outbox_done(self, event_id: str, reason: str) -> bool:
+    def mark_outbox_done(self, event_id: str, reason: str) -> str:
         with self._lock:
             if owner_guard_reason() is not None:
-                return False
+                return "owner_guard_lost"
             self._begin()
             try:
-                self._sql(
+                cur = self._sql(
                     """
                     UPDATE outbox_events
                     SET done_at = ?, last_error = ?
@@ -1032,7 +1032,7 @@ class CouncilLedgerWriter:
                     (_utc_now_iso(), f"done:{reason}", event_id),
                 )
                 self._conn.commit()
-                return True
+                return "marked" if cur.rowcount == 1 else "not_pending"
             except Exception:
                 if self._conn.in_transaction:
                     self._conn.rollback()
@@ -1045,7 +1045,7 @@ class CouncilLedgerWriter:
             self._begin()
             try:
                 self._sql(
-                    "UPDATE outbox_events SET last_error = ? WHERE event_id = ?",
+                    "UPDATE outbox_events SET last_error = ? WHERE event_id = ? AND done_at IS NULL",
                     (message, event_id),
                 )
                 self._conn.commit()
@@ -1214,7 +1214,7 @@ class CouncilLedgerWriter:
         outbox_decision_row: Optional[dict[str, Any]] = None,
         outbox_prediction: Optional[dict[str, Any]] = None,
         outbox_shadow_prediction: Optional[dict[str, Any]] = None,
-        horizon_hours: int = 24,
+        horizon_hours: Optional[int] = None,
         is_cancelled: Optional[Callable[[], bool]] = None,
         build_provenance: Optional[dict[str, Any]] = None,
         decision_audit: Optional[dict[str, Any]] = None,
@@ -1234,6 +1234,10 @@ class CouncilLedgerWriter:
                 )
                 self.finalize_attempt(attempt_id, outcome="cancelled")
                 return CommitBuildResult(ok=False, outcome="cancelled")
+            if horizon_hours is None:
+                from internal.learning.pick_horizon import day_horizon_hours
+
+                horizon_hours = day_horizon_hours()
 
             self.record_attempt_started(
                 attempt_id=attempt_id,

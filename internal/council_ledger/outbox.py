@@ -202,9 +202,11 @@ def drain_outbox_events(
             continue
         if outcome.get("done"):
             marked = writer.mark_outbox_done(event_id, str(outcome.get("reason") or "ok"))
-            if not marked:
+            if marked == "owner_guard_lost":
                 summary["errors"].append({"event_id": event_id, "error": "owner_guard_lost"})
                 break
+            if marked == "not_pending":
+                continue
             done_this_pass.add(event_id)
             summary["drained"] += 1
         elif outcome.get("pending_reason"):

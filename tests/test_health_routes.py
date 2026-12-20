@@ -126,7 +126,7 @@ def test_ledger_health_snapshot_sync_hides_sqlite_error(tmp_path):
     db.write_bytes(b"not a sqlite database")
     body = health_routes._ledger_health_snapshot_sync(str(db))
     assert body["ok"] is False
-    assert body["error"] == "ledger_unreadable"
+    assert body["reason"] == "ledger_unreadable"
     assert "path" not in body
     blob = json.dumps(body)
     assert str(db) not in blob

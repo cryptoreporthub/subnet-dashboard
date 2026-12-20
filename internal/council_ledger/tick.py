@@ -10,7 +10,11 @@ from typing import Any, Callable, Dict, List, Optional
 from internal.council.publish_gate import hold_kind_for, hold_reason_for, is_live_feed
 from internal.council_ledger.outbox import drain_outbox_events
 from internal.council_ledger.paths import council_db_path
-from internal.council_ledger.scorer import score_universe_pure, select_daily_decision_pure
+from internal.council_ledger.scorer import (
+    ScoringCancelled,
+    score_universe_pure,
+    select_daily_decision_pure,
+)
 from internal.council_ledger.snapshot import resolve_scoring_snapshot
 from internal.council_ledger.store import (
     CouncilLedgerWriter,
@@ -388,9 +392,10 @@ def _run_daily_ledger_tick_with_writer(
 
     if callable(is_cancelled) and is_cancelled():
         return _cancelled_payload()
-    pure_rows = score_universe_pure(snapshot, is_cancelled=is_cancelled)
-    if callable(is_cancelled) and is_cancelled():
-        return _cancelled_payload(pure_rows)
+    try:
+        pure_rows = score_universe_pure(snapshot, is_cancelled=is_cancelled)
+    except ScoringCancelled:
+        return _cancelled_payload()
     pure_decision = select_daily_decision_pure(snapshot, scored_universe=pure_rows)
     blockers = pure_decision.get("blockers") or []
     action = str(pure_decision.get("action") or "HOLD")
@@ -429,17 +434,18 @@ def _run_daily_ledger_tick_with_writer(
     elif kind == "model_hold":
         sn = pure_decision.get("subnet") if isinstance(pure_decision.get("subnet"), dict) else {}
         hold_netuid = int(sn.get("netuid") or 0) or None
-        shadow_pred = pure_decision.get("prediction") if isinstance(pure_decision.get("prediction"), dict) else {}
-        full_sn = _winning_full_subnet(snapshot, subnets, sn)
-        outbox_shadow = _enrich_outbox_prediction(
-            {**shadow_pred, "id": str(uuid.uuid4()), "netuid": hold_netuid},
-            pure_decision=pure_decision,
-            snapshot=snapshot,
-            full_subnet=full_sn,
-            pick_date=pick_date,
-            as_of=as_of_val,
-            shadow=True,
-        )
+        if hold_netuid is not None:
+            shadow_pred = pure_decision.get("prediction") if isinstance(pure_decision.get("prediction"), dict) else {}
+            full_sn = _winning_full_subnet(snapshot, subnets, sn)
+            outbox_shadow = _enrich_outbox_prediction(
+                {**shadow_pred, "id": str(uuid.uuid4()), "netuid": hold_netuid},
+                pure_decision=pure_decision,
+                snapshot=snapshot,
+                full_subnet=full_sn,
+                pick_date=pick_date,
+                as_of=as_of_val,
+                shadow=True,
+            )
 
     row = _daily_pick_row(
         pick_date=pick_date,

@@ -553,7 +553,19 @@ def close_position(
             for pos in open_positions
             if normalize_prediction_id(pos.get("id")) != pred_id
         ]
-        if len(remaining) != len(open_positions):
+        changed = len(remaining) != len(open_positions)
+        if outcome == "retracted":
+            for pos in judge.get("closed_positions", []):
+                if normalize_prediction_id(pos.get("id")) != pred_id:
+                    continue
+                if pos.get("outcome") == "retracted":
+                    continue
+                pos["retracted_from_outcome"] = pos.get("outcome")
+                pos["retracted_from_pnl_pct"] = pos.get("pnl_pct")
+                pos["outcome"] = "retracted"
+                pos["pnl_pct"] = 0.0
+                changed = True
+        if changed:
             judge["open_positions"] = remaining
             _recompute_summary(judge)
             _save(data)

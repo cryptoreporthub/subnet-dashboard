@@ -186,20 +186,24 @@ def _resolved_receipts(rows: List[Dict[str, Any]], now: datetime) -> List[Dict[s
 
 
 def _cfg_from_snapshot(config_snapshot: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """Treat any dict (including {}) as frozen; fill defaults for an empty freeze."""
-    if isinstance(config_snapshot, dict):
-        if config_snapshot:
-            return dict(config_snapshot)
-        return {
-            "version": VERSION,
-            "enabled": False,
-            "min_samples": DEFAULT_MIN_SAMPLES,
-            "min_hit_rate": DEFAULT_MIN_HIT_RATE,
-            "max_age_days": DEFAULT_MAX_AGE_DAYS,
-            "current_window_hours": DEFAULT_CURRENT_WINDOW_HOURS,
-            "max_adjustment_points": DEFAULT_MAX_ADJUSTMENT_POINTS,
-        }
-    return _config()
+    """Treat any dict (including {}) as frozen; fill defaults for missing keys."""
+    if not isinstance(config_snapshot, dict):
+        return _config()
+    defaults = {
+        "version": VERSION,
+        "enabled": False,
+        "min_samples": DEFAULT_MIN_SAMPLES,
+        "min_hit_rate": DEFAULT_MIN_HIT_RATE,
+        "max_age_days": DEFAULT_MAX_AGE_DAYS,
+        "current_window_hours": DEFAULT_CURRENT_WINDOW_HOURS,
+        "max_adjustment_points": DEFAULT_MAX_ADJUSTMENT_POINTS,
+    }
+    for key, value in config_snapshot.items():
+        if value is not None:
+            defaults[key] = value
+    defaults["min_hit_rate"] = min(1.0, float(defaults["min_hit_rate"]))
+    defaults["max_adjustment_points"] = min(5.0, float(defaults["max_adjustment_points"]))
+    return defaults
 
 
 def calibration_health(

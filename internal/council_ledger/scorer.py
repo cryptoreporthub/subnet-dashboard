@@ -18,6 +18,10 @@ from internal.council.state_vector import (
 from internal.council.red_team import audit_daily_pick
 
 
+class ScoringCancelled(Exception):
+    """Raised when scoring aborts mid-universe so partial rows are never ranked."""
+
+
 def apply_tie_break_pure(
     leader: Dict[str, Any], runner_up: Dict[str, Any]
 ) -> Dict[str, Any]:
@@ -229,7 +233,7 @@ def score_universe_pure(
     rows: List[Dict[str, Any]] = []
     for sn in snapshot.subnets:
         if callable(is_cancelled) and is_cancelled():
-            break
+            raise ScoringCancelled()
         day_score = score_subnet_pure(snapshot, sn)
         rows.append(_scored_row_view(sn, day_score))
     rows.sort(key=lambda r: float(r.get("total_score") or 0), reverse=True)
@@ -335,11 +339,13 @@ def select_daily_decision_pure(
         for row in scored_universe:
             nu = int(row.get("netuid") or 0)
             sn = by_netuid.get(nu) or {"netuid": nu}
+            raw_total = row.get("total_score")
+            total = 0.0 if raw_total is None else float(raw_total)
             scored.append(
                 {
                     "subnet": sn,
                     "score": {
-                        "total_score": row.get("total_score"),
+                        "total_score": total,
                         "confidence": row.get("confidence"),
                         "signal_impact": row.get("signal_impact"),
                         "expert_contributions": row.get("expert_contributions"),
@@ -359,7 +365,16 @@ def select_daily_decision_pure(
         for sn in subnets:
             day_score = score_subnet_pure(snapshot, sn)
             scored.append({"subnet": dict(sn), "score": day_score})
-    scored.sort(key=lambda x: float(x["score"]["total_score"]), reverse=True)
+    if not scored:
+        return {
+            "subnet": None,
+            "score": 0.0,
+            "confidence": 0.0,
+            "action": "HOLD",
+            "final_confidence": 0.0,
+            "blockers": ["not_tradable"],
+        }
+    scored.sort(key=lambda x: float(x["score"]["total_score"] or 0), reverse=True)
     top = scored[0]
     candidate = top["subnet"]
     score_payload = top["score"]
