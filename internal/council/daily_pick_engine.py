@@ -775,9 +775,3 @@ def get_today_pick_readonly() -> Dict[str, Any]:
         "persisted": False,
         "pending": row is None,
     }
-
-
-def load_past_picks(limit: int = 7) -> List[Dict[str, Any]]:
-    """Return the most recent ``limit`` daily-pick records."""
-    records = _load()
-    return records[-limit:] if limit else records

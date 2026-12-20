@@ -12,6 +12,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, List, Optional, Sequence, Tuple
+from urllib.request import pathname2url
 
 from internal.council_ledger.types import (
     CommitBuildResult,
@@ -82,13 +83,58 @@ def _connect_writer(db_path: str) -> sqlite3.Connection:
 
 
 def _connect_reader(db_path: str) -> sqlite3.Connection:
-    uri = f"file:{db_path}?mode=ro"
+    abs_path = str(Path(db_path).resolve())
+    uri = f"file:{pathname2url(abs_path)}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=5, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA query_only=ON")
     conn.execute("PRAGMA busy_timeout=5000")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
+    build = run(
+        """
+        SELECT build_id, pick_date_utc, as_of, started_at
+        FROM builds ORDER BY started_at DESC, rowid DESC LIMIT 1
+        """
+    ).fetchone()
+    attempt = run(
+        """
+        SELECT attempt_id, outcome, finished_at, error
+        FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
+        """
+    ).fetchone()
+    pending = run("SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL").fetchone()[0]
+    dead = run(
+        "SELECT COUNT(*) FROM outbox_events WHERE last_error LIKE 'dead_letter:%'"
+    ).fetchone()[0]
+    oldest = run(
+        """
+        SELECT created_at FROM outbox_events
+        WHERE done_at IS NULL ORDER BY created_at LIMIT 1
+        """
+    ).fetchone()
+    quick = run("PRAGMA quick_check").fetchone()[0]
+    now = datetime.now(timezone.utc)
+    max_age_s = None
+    oldest_at = oldest[0] if oldest else None
+    if oldest_at:
+        try:
+            ts = str(oldest_at).replace("Z", "+00:00")
+            created = datetime.fromisoformat(ts)
+            max_age_s = (now - created.astimezone(timezone.utc)).total_seconds()
+        except (TypeError, ValueError):
+            max_age_s = None
+    return {
+        "last_build": dict(build) if build else None,
+        "last_attempt": dict(attempt) if attempt else None,
+        "outbox_pending": int(pending),
+        "outbox_dead_letters": int(dead),
+        "outbox_max_age_s": max_age_s,
+        "quick_check": quick,
+    }
 
 
 def migrate(db_path: str) -> None:
@@ -236,48 +282,7 @@ class CouncilLedgerReader:
 
     def ledger_health_snapshot(self) -> dict[str, Any]:
         with contextlib.closing(self._conn()) as conn:
-            build = conn.execute(
-                """
-                SELECT build_id, pick_date_utc, as_of, started_at
-                FROM builds ORDER BY started_at DESC, rowid DESC LIMIT 1
-                """
-            ).fetchone()
-            attempt = conn.execute(
-                """
-                SELECT attempt_id, outcome, finished_at, error
-                FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
-                """
-            ).fetchone()
-            pending = conn.execute(
-                "SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL"
-            ).fetchone()[0]
-            dead = conn.execute(
-                "SELECT COUNT(*) FROM outbox_events WHERE last_error LIKE 'dead_letter:%'"
-            ).fetchone()[0]
-            oldest = conn.execute(
-                """
-                SELECT created_at FROM outbox_events
-                WHERE done_at IS NULL ORDER BY created_at LIMIT 1
-                """
-            ).fetchone()
-            quick = conn.execute("PRAGMA quick_check").fetchone()[0]
-        now = datetime.now(timezone.utc)
-        max_age_s = None
-        if oldest and oldest[0]:
-            try:
-                ts = oldest[0].replace("Z", "+00:00")
-                created = datetime.fromisoformat(ts)
-                max_age_s = (now - created.astimezone(timezone.utc)).total_seconds()
-            except (TypeError, ValueError):
-                max_age_s = None
-        return {
-            "last_build": dict(build) if build else None,
-            "last_attempt": dict(attempt) if attempt else None,
-            "outbox_pending": int(pending),
-            "outbox_dead_letters": int(dead),
-            "outbox_max_age_s": max_age_s,
-            "quick_check": quick,
-        }
+            return _health_snapshot(conn.execute)
 
     def iter_canonical_days(
         self,
@@ -1121,48 +1126,7 @@ class CouncilLedgerWriter:
 
     def ledger_health_snapshot(self) -> dict[str, Any]:
         with self._lock:
-            build = self._sql(
-                """
-                SELECT build_id, pick_date_utc, as_of, started_at
-                FROM builds ORDER BY started_at DESC, rowid DESC LIMIT 1
-                """
-            ).fetchone()
-            attempt = self._sql(
-                """
-                SELECT attempt_id, outcome, finished_at, error
-                FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
-                """
-            ).fetchone()
-            pending = self._sql(
-                "SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL"
-            ).fetchone()[0]
-            dead = self._sql(
-                "SELECT COUNT(*) FROM outbox_events WHERE last_error LIKE 'dead_letter:%'"
-            ).fetchone()[0]
-            oldest = self._sql(
-                """
-                SELECT created_at FROM outbox_events
-                WHERE done_at IS NULL ORDER BY created_at LIMIT 1
-                """
-            ).fetchone()
-            quick = self._sql("PRAGMA quick_check").fetchone()[0]
-        now = datetime.now(timezone.utc)
-        max_age_s = None
-        if oldest and oldest[0]:
-            try:
-                ts = oldest[0].replace("Z", "+00:00")
-                created = datetime.fromisoformat(ts)
-                max_age_s = (now - created.astimezone(timezone.utc)).total_seconds()
-            except (TypeError, ValueError):
-                max_age_s = None
-        return {
-            "last_build": dict(build) if build else None,
-            "last_attempt": dict(attempt) if attempt else None,
-            "outbox_pending": int(pending),
-            "outbox_dead_letters": int(dead),
-            "outbox_max_age_s": max_age_s,
-            "quick_check": quick,
-        }
+            return _health_snapshot(self._sql)
 
     def _insert_row_extras(
         self,
