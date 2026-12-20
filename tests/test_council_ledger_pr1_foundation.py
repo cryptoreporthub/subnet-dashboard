@@ -78,7 +78,8 @@ def test_five_kinds_serve_contract(ledger_db):
     assert long["action"] == "LONG"
     assert long["netuid"] == 19
     assert long["hold_kind"] is None
-    assert "action" not in (long.get("pick") or {}) or long["pick"]["action"] == "LONG"
+    assert long["pick"] is None
+    assert long["is_servable"] is False
 
     w.close()
     w = CouncilLedgerWriter(ledger_db)
@@ -241,6 +242,188 @@ def test_data_hold_writes_display_row_and_mirror_event(ledger_db):
     kinds = [r[0] for r in conn.execute("SELECT kind FROM outbox_events WHERE pick_date_utc=?", (day,))]
     conn.close()
     assert "mirror_decision" in kinds
+    w.close()
+
+
+def test_v2_backfill_keeps_newest_duplicate_and_skips_bool_and_overflow(tmp_path):
+    from internal.council_ledger.store import migrate
+
+    db = str(tmp_path / "council.db")
+    migrate(db)
+    conn = sqlite3.connect(db)
+    conn.execute("DELETE FROM schema_migrations WHERE version = 2")
+    conn.execute("DELETE FROM decision_display_blobs")
+    for i, date in enumerate(["2026-12-10", "2026-12-12", "2026-12-13"]):
+        conn.execute(
+            "INSERT INTO daily_decisions(pick_date_utc, seq, decision_id, kind, netuid)"
+            " VALUES (?, 1, ?, 'published_long', 19)",
+            (date, f"d{i}"),
+        )
+    dup = '{"pick_date_utc":"2026-12-10","decision_seq":1,"daily_pick_row":{"status":%s}}'
+    conn.execute(
+        "INSERT INTO outbox_events(event_id, pick_date_utc, kind, payload_json, created_at)"
+        " VALUES ('a1', '2026-12-10', 'mirror_decision', ?, 't')",
+        (dup % '"stale_first"',),
+    )
+    conn.execute(
+        "INSERT INTO outbox_events(event_id, pick_date_utc, kind, payload_json, created_at)"
+        " VALUES ('a2', '2026-12-10', 'mirror_decision', ?, 't')",
+        (dup % '"newest"',),
+    )
+    conn.execute(
+        "INSERT INTO outbox_events(event_id, pick_date_utc, kind, payload_json, created_at)"
+        " VALUES ('b1', '2026-12-12', 'mirror_decision', ?, 't')",
+        ('{"pick_date_utc":"2026-12-12","decision_seq":true,"daily_pick_row":{"status":"from_bool"}}',),
+    )
+    conn.execute(
+        "INSERT INTO outbox_events(event_id, pick_date_utc, kind, payload_json, created_at)"
+        " VALUES ('c1', '2026-12-13', 'mirror_decision', ?, 't')",
+        ('{"pick_date_utc":"2026-12-13","decision_seq":1,"daily_pick_row":{"status":"inf","regime":1e400}}',),
+    )
+    conn.commit()
+    conn.close()
+
+    migrate(db)
+
+    conn = sqlite3.connect(db)
+    rows = conn.execute(
+        "SELECT pick_date_utc, seq, payload_json FROM decision_display_blobs ORDER BY pick_date_utc"
+    ).fetchall()
+    conn.close()
+    assert rows == [("2026-12-10", 1, '{"status": "newest"}')]
+
+
+def test_served_long_requires_feed_source_and_column_netuid_wins(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2026-12-28"
+    row = _served_row(day, "LONG")
+    row["feed_source"] = None
+    row["pick"] = {"netuid": 99, "action": "LONG"}
+    assert w.commit_daily_build(
+        attempt_id="ns1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        kind="published_long",
+        netuid=19,
+        prediction_id="pred-ns1",
+        scored_rows=_rows(19),
+        outbox_decision_row=row,
+    ).ok
+    served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    assert served["is_servable"] is False
+    assert served["netuid"] == 19
+    assert served["pick"] is None
+    w.close()
+
+
+def test_served_long_column_netuid_overrides_blob_pick(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2026-12-31"
+    row = _served_row(day, "LONG")
+    row["pick"] = {"netuid": 99, "action": "LONG"}
+    assert w.commit_daily_build(
+        attempt_id="ns2",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        kind="published_long",
+        netuid=19,
+        prediction_id="pred-ns2",
+        scored_rows=_rows(19),
+        outbox_decision_row=row,
+    ).ok
+    served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    assert served["is_servable"] is True
+    assert served["pick"]["netuid"] == 19
+    w.close()
+
+
+def test_hold_never_carries_a_pick(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2026-12-29"
+    row = _served_row(day, "HOLD", hold_kind="data")
+    row["pick"] = {"netuid": 19}
+    assert w.commit_daily_build(
+        attempt_id="hp1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        kind="data_hold",
+        netuid=None,
+        prediction_id=None,
+        scored_rows=[],
+        outbox_decision_row=row,
+    ).ok
+    served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    assert served["action"] == "HOLD"
+    assert served["pick"] is None
+    w.close()
+
+
+def test_unknown_display_keys_are_not_persisted(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2026-12-30"
+    row = _served_row(day, "LONG")
+    row["custom_extra"] = "dropped"
+    assert w.commit_daily_build(
+        attempt_id="uk1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        kind="published_long",
+        netuid=19,
+        prediction_id="pred-uk1",
+        scored_rows=_rows(19),
+        outbox_decision_row=row,
+    ).ok
+    conn = sqlite3.connect(ledger_db)
+    raw = conn.execute(
+        "SELECT payload_json FROM decision_display_blobs WHERE pick_date_utc=?", (day,)
+    ).fetchone()[0]
+    conn.close()
+    assert "custom_extra" not in raw
+    w.close()
+
+
+def test_retract_successor_blob_matches_outbox_row_when_row_omitted(ledger_db):
+    w = CouncilLedgerWriter(ledger_db)
+    day = "2027-01-02"
+    assert w.commit_daily_build(
+        attempt_id="rt1",
+        pick_date_utc=day,
+        as_of=f"{day}T00:15:00Z",
+        kind="published_long",
+        netuid=19,
+        prediction_id="pred-rt1",
+        scored_rows=_rows(19),
+        outbox_decision_row=_served_row(day, "LONG"),
+    ).ok
+    res = w.retract_gate_recheck(
+        pick_date_utc=day,
+        successor_kind="model_hold",
+        successor_netuid=None,
+        successor_attempt_id="rt2",
+        successor_prediction_id=None,
+        as_of=f"{day}T01:00:00Z",
+        successor_scored_rows=[],
+    )
+    assert res.ok
+    conn = sqlite3.connect(ledger_db)
+    seq = res.decision.seq
+    import json as _json
+    blob = _json.loads(
+        conn.execute(
+            "SELECT payload_json FROM decision_display_blobs WHERE pick_date_utc=? AND seq=?",
+            (day, seq),
+        ).fetchone()[0]
+    )
+    outbox = _json.loads(
+        conn.execute(
+            "SELECT payload_json FROM outbox_events WHERE pick_date_utc=? AND kind='mirror_decision'"
+            " ORDER BY rowid DESC LIMIT 1",
+            (day,),
+        ).fetchone()[0]
+    )
+    conn.close()
+    assert outbox["daily_pick_row"]["netuid"] is None
+    assert blob == {}
     w.close()
 
 

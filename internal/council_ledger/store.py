@@ -26,9 +26,6 @@ _SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 _MIGRATE_LOCKS: dict[str, threading.Lock] = {}
 _MIGRATE_LOCKS_GUARD = threading.Lock()
 logger = logging.getLogger(__name__)
-_COLUMN_OWNED = frozenset(
-    {"action", "hold_kind", "scheduler_hold", "netuid", "date", "decision", "is_servable"}
-)
 _BLOB_EXTRAS = (
     "pick",
     "candidate",
@@ -161,11 +158,7 @@ def _sanitize_json_dumps(obj: Any) -> str:
 def _blob_extras(row: Optional[dict[str, Any]]) -> dict[str, Any]:
     if not isinstance(row, dict):
         return {}
-    return {
-        k: v
-        for k, v in row.items()
-        if k not in _COLUMN_OWNED and not str(k).startswith("_")
-    }
+    return {k: row[k] for k in _BLOB_EXTRAS if k in row}
 
 
 def _hold_kind_from_decision_kind(kind: str) -> Optional[str]:
@@ -185,12 +178,16 @@ def _display_from_decision(row: sqlite3.Row, blob: dict[str, Any]) -> dict[str, 
     extras = {k: blob[k] for k in _BLOB_EXTRAS if k in blob} if isinstance(blob, dict) else {}
     action = "LONG" if kind == "published_long" else "HOLD"
     pick = extras.get("pick") if isinstance(extras.get("pick"), dict) else None
-    if kind == "published_long":
+    if kind == "retraction":
+        shown_netuid = None
+        servable = False
+        pick = None
+    elif kind == "published_long":
         shown_netuid = int(netuid) if netuid is not None else None
-        if pick:
+        if pick and extras.get("feed_source"):
             pick = dict(pick)
             if shown_netuid is not None:
-                pick.setdefault("netuid", shown_netuid)
+                pick["netuid"] = shown_netuid
             servable = True
         else:
             pick = None
@@ -198,7 +195,7 @@ def _display_from_decision(row: sqlite3.Row, blob: dict[str, Any]) -> dict[str, 
     else:
         shown_netuid = None
         servable = True
-        pick = dict(pick) if pick else None
+        pick = None
     out: dict[str, Any] = dict(extras)
     out.update(
         {
@@ -241,11 +238,12 @@ def _backfill_display_blobs_v2(conn: sqlite3.Connection) -> None:
          AND d.seq = json_extract(o.payload_json, '$.decision_seq')
         WHERE o.kind = 'mirror_decision'
           AND json_valid(o.payload_json)
-        ORDER BY o.rowid ASC
+          AND json_type(o.payload_json, '$.decision_seq') = 'integer'
+        ORDER BY o.rowid DESC
         """
     ).fetchall()
     for pick_date, seq, payload_json in rows:
-        if seq is None:
+        if seq is None or isinstance(seq, bool):
             continue
         try:
             parsed = json.loads(payload_json)
@@ -271,7 +269,7 @@ def _backfill_display_blobs_v2(conn: sqlite3.Connection) -> None:
         except sqlite3.IntegrityError:
             continue
     conn.execute(
-        "INSERT INTO schema_migrations(version, applied_at) VALUES (2, ?)",
+        "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, ?)",
         (_utc_now_iso(),),
     )
 
@@ -290,7 +288,8 @@ def migrate(db_path: str) -> None:
             if _schema_max_version(conn) < 2:
                 conn.execute("BEGIN IMMEDIATE")
                 try:
-                    _backfill_display_blobs_v2(conn)
+                    if _schema_max_version(conn) < 2:
+                        _backfill_display_blobs_v2(conn)
                     conn.commit()
                 except Exception:
                     if conn.in_transaction:
@@ -1229,7 +1228,7 @@ class CouncilLedgerWriter:
                     "action": "LONG" if successor_kind == "published_long" else "HOLD",
                     "netuid": successor_netuid,
                 }
-                self._insert_display_blob(pick_date_utc, seq, successor_outbox_decision_row)
+                self._insert_display_blob(pick_date_utc, seq, dec_row)
                 self._insert_outbox_event(
                     pick_date_utc=pick_date_utc,
                     kind="mirror_decision",
