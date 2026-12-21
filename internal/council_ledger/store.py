@@ -270,7 +270,7 @@ def _backfill_display_blobs_v2(conn: sqlite3.Connection) -> None:
             skipped += 1
             continue
         try:
-            dumped = _sanitize_json_dumps(_blob_extras(daily))
+            dumped = _sanitize_json_dumps(_finite_or_none(_blob_extras(daily)))
         except (TypeError, ValueError):
             skipped += 1
             continue
@@ -1283,7 +1283,7 @@ class CouncilLedgerWriter:
                 event_id,
                 pick_date_utc,
                 kind,
-                json.dumps(payload, sort_keys=True, default=str),
+                _sanitize_json_dumps(_finite_or_none(payload)),
                 _utc_now_iso(),
             ),
         )

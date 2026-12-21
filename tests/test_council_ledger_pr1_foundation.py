@@ -268,7 +268,7 @@ def test_data_hold_writes_display_row_and_mirror_event(ledger_db):
     w.close()
 
 
-def test_v2_backfill_keeps_newest_duplicate_and_skips_bool_and_overflow(tmp_path):
+def test_v2_backfill_keeps_newest_duplicate_nulls_overflow_and_skips_bool(tmp_path):
     from internal.council_ledger.store import migrate
 
     db = str(tmp_path / "council.db")
@@ -313,7 +313,10 @@ def test_v2_backfill_keeps_newest_duplicate_and_skips_bool_and_overflow(tmp_path
         "SELECT pick_date_utc, seq, payload_json FROM decision_display_blobs ORDER BY pick_date_utc"
     ).fetchall()
     conn.close()
-    assert rows == [("2026-12-10", 1, '{"status": "newest"}')]
+    assert rows == [
+        ("2026-12-10", 1, '{"status": "newest"}'),
+        ("2026-12-13", 1, '{"regime": null, "status": "inf"}'),
+    ]
 
 
 def test_served_long_requires_feed_source_and_column_netuid_wins(ledger_db):
@@ -580,6 +583,19 @@ def test_non_finite_market_context_does_not_roll_back_daily_pick(ledger_db, bad)
         try:
             assert conn.execute("SELECT COUNT(*) FROM daily_decisions").fetchone()[0] == 1
             assert conn.execute("SELECT COUNT(*) FROM outbox_events").fetchone()[0] > 0
+            outbox = conn.execute(
+                "SELECT json_valid(payload_json), payload_json FROM outbox_events"
+                " WHERE kind='mirror_decision'"
+            ).fetchall()
+            assert outbox
+            for valid, payload in outbox:
+                assert valid == 1
+                row_json = json.loads(payload)["daily_pick_row"]
+                assert row_json["market_context"] == {
+                    "sentiment": "neutral",
+                    "subnet_change_pct": None,
+                    "nested": [None, 1.5],
+                }
             blob = conn.execute(
                 "SELECT payload_json FROM decision_display_blobs WHERE pick_date_utc=?", (day,)
             ).fetchone()[0]
