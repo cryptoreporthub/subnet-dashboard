@@ -198,6 +198,22 @@ class CouncilLedgerReader:
             row = _active_terminal(conn, pick_date_utc)
             return _row_to_decision(row) if row else None
 
+    def get_mirrored_reason(self, pick_date_utc: str, decision_seq: int) -> Optional[str]:
+        """Reason on the daily-pick row queued with a decision, drained or not."""
+        with contextlib.closing(self._conn()) as conn:
+            rows = conn.execute(
+                """
+                SELECT payload_json FROM outbox_events
+                WHERE pick_date_utc = ? AND kind = 'mirror_decision'
+                """,
+                (pick_date_utc,),
+            ).fetchall()
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            if payload.get("decision_seq") == decision_seq:
+                return (payload.get("daily_pick_row") or {}).get("reason")
+        return None
+
     def latest_decision_seq(self, pick_date_utc: str) -> int:
         with contextlib.closing(self._conn()) as conn:
             row = conn.execute(
@@ -405,6 +421,7 @@ class CouncilLedgerWriter:
         *,
         pick_date_utc: str,
         reason: str = "scheduler",
+        outbox_decision_row: Optional[dict[str, Any]] = None,
     ) -> RecordSchedulerHoldResult:
         with self._lock:
             guard = owner_guard_reason()
@@ -432,6 +449,16 @@ class CouncilLedgerWriter:
                     """,
                     (pick_date_utc, seq, decision_id),
                 )
+                if outbox_decision_row:
+                    self._insert_outbox_event(
+                        pick_date_utc=pick_date_utc,
+                        kind="mirror_decision",
+                        payload={
+                            "pick_date_utc": pick_date_utc,
+                            "decision_seq": seq,
+                            "daily_pick_row": outbox_decision_row,
+                        },
+                    )
                 row = self._sql(
                     "SELECT * FROM daily_decisions WHERE pick_date_utc = ? AND seq = ?",
                     (pick_date_utc, seq),

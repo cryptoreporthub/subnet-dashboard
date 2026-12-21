@@ -523,6 +523,15 @@ def _drain_decision(
 
     records = dpe._load()
     op_date = str(row.get("date") or pick_date)
+    if row.get("scheduler_hold"):
+        # A hold is a placeholder: it may replace only another hold or a data HOLD.
+        current = dpe._find_today(records, op_date)
+        if (
+            current is not None
+            and not current.get("scheduler_hold")
+            and (current.get("pick") or current.get("hold_kind") != "data")
+        ):
+            return {"done": True, "reason": "hold_skipped_real_row"}
     records = dpe._upsert_today(records, row)
     if not dpe._save(records, target_date=op_date, source="ledger_outbox"):
         return {"pending_reason": "daily_pick_save_refused"}

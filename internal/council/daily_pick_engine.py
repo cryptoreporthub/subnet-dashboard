@@ -239,16 +239,18 @@ def _scheduler_hold_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
     try:
         from internal.council_ledger.store import CouncilLedgerReader
 
-        dec = CouncilLedgerReader(council_db_path()).get_daily_decision(pick_date)
+        reader = CouncilLedgerReader(council_db_path())
+        dec = reader.get_daily_decision(pick_date)
+        if dec is None or dec.kind != "scheduler_hold":
+            return None
+        reason = reader.get_mirrored_reason(pick_date, dec.seq)
     except Exception:
-        return None
-    if dec is None or dec.kind != "scheduler_hold":
         return None
     return {
         "status": "ok",
         "date": pick_date,
         "action": "HOLD",
-        "reason": "scheduler_hold",
+        "reason": reason or "scheduler_hold",
         "pick": None,
         "candidate": None,
         "scheduler_hold": True,
@@ -438,6 +440,23 @@ def _after_refused_save() -> Dict[str, Any]:
     return row if row is not None else _save_refused_hold()
 
 
+def _scheduler_hold_row(reason: str, pick_date: str, started: str) -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "date": pick_date,
+        "timestamp_utc": started,
+        "action": "HOLD",
+        "reason": reason,
+        "pick": None,
+        "candidate": None,
+        "scheduler_hold": True,
+        "regime": "unknown",
+        "rotation_summary": {},
+        "market_context": {},
+        "build_started_at": started,
+    }
+
+
 def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     """Persist an honest HOLD when the background tick cannot finish scoring."""
     reason = (reason or "daily pick scheduler failed").strip() or "daily pick scheduler failed"
@@ -445,12 +464,23 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
 
     ledger_on = council_ledger_enabled()
     try:
+        from internal.council_ledger.outbox import drain_outbox_events
         from internal.council_ledger.store import CouncilLedgerWriter, LedgerWriteRefused
 
         if ledger_on:
             pick_date = _today_str()
             with CouncilLedgerWriter(council_db_path()) as writer:
-                held = writer.record_scheduler_hold(pick_date_utc=pick_date, reason=reason)
+                held = writer.record_scheduler_hold(
+                    pick_date_utc=pick_date,
+                    reason=reason,
+                    outbox_decision_row=_scheduler_hold_row(reason, pick_date, _now_stamp()),
+                )
+                if held.recorded:
+                    # A failed tick never reaches its own drain; web reads only the JSON mirror.
+                    try:
+                        drain_outbox_events(writer)
+                    except Exception as exc:
+                        logger.warning("scheduler hold mirror drain failed: %s", exc)
             if not held.recorded and held.decision is None:
                 return {
                     "status": "ok",
@@ -534,20 +564,7 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
         return _unreadable_hold(kind, error)
     started = _now_stamp()
     op_date = started[:10]
-    payload: Dict[str, Any] = {
-        "status": "ok",
-        "date": op_date,
-        "timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-        "action": "HOLD",
-        "reason": reason,
-        "pick": None,
-        "candidate": None,
-        "scheduler_hold": True,
-        "regime": "unknown",
-        "rotation_summary": {},
-        "market_context": {},
-        "build_started_at": started,
-    }
+    payload = _scheduler_hold_row(reason, op_date, started)
     ledger_terminal = _terminal_pick_from_ledger(op_date)
     if ledger_terminal is not None:
         return ledger_terminal
