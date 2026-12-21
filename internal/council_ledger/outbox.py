@@ -39,10 +39,6 @@ def _utc_today() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
-
-
 def _parse_payload(raw: str) -> Dict[str, Any]:
     try:
         data = json.loads(raw)
@@ -351,6 +347,17 @@ def _drain_one(
     return {"done": True, "reason": "unknown_kind_skipped"}
 
 
+def _is_superseded(writer: Any, pick_date: str, payload: Dict[str, Any]) -> bool:
+    decision_seq = payload.get("decision_seq")
+    latest_seq = None
+    if pick_date and hasattr(writer, "latest_decision_seq"):
+        try:
+            latest_seq = int(writer.latest_decision_seq(pick_date))
+        except Exception:
+            latest_seq = None
+    return latest_seq is not None and decision_seq is not None and int(decision_seq) < latest_seq
+
+
 def _drain_prediction(
     writer: Any,
     payload: Dict[str, Any],
@@ -360,14 +367,7 @@ def _drain_prediction(
     predictions_path: Optional[str],
     shadow: bool,
 ) -> Dict[str, Any]:
-    decision_seq = payload.get("decision_seq")
-    latest_seq = None
-    if pick_date and hasattr(writer, "latest_decision_seq"):
-        try:
-            latest_seq = int(writer.latest_decision_seq(pick_date))
-        except Exception:
-            latest_seq = None
-    if latest_seq is not None and decision_seq is not None and int(decision_seq) < latest_seq:
+    if _is_superseded(writer, pick_date, payload):
         return {"done": True, "reason": "superseded"}
     prediction = payload.get("prediction")
     if not isinstance(prediction, dict):
@@ -505,14 +505,7 @@ def _drain_decision(
     pick_date: str,
     today_utc: str,
 ) -> Dict[str, Any]:
-    decision_seq = payload.get("decision_seq")
-    latest_seq = None
-    if pick_date and hasattr(writer, "latest_decision_seq"):
-        try:
-            latest_seq = int(writer.latest_decision_seq(pick_date))
-        except Exception:
-            latest_seq = None
-    if latest_seq is not None and decision_seq is not None and int(decision_seq) < latest_seq:
+    if _is_superseded(writer, pick_date, payload):
         return {"done": True, "reason": "superseded"}
     if pick_date and pick_date < today_utc:
         return {"done": True, "reason": "past_date_mirror_skipped"}
@@ -601,12 +594,3 @@ def _drain_retraction(
             return {"pending_reason": f"retract_close_failed:{type(exc).__name__}"}
         return {"done": True, "reason": "retraction_stamped"}
     return {"pending_reason": f"retraction:{result.reason}"}
-
-
-def outbox_event_kinds() -> Sequence[str]:
-    return (
-        "mirror_prediction_primary",
-        "mirror_prediction_shadow",
-        "mirror_decision",
-        "mirror_retraction_stamp",
-    )
