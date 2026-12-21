@@ -472,6 +472,59 @@ def test_large_cap_enriched_outbox_nudge_lowers_impact_strength(tmp_path, monkey
         og.reset_owner_guard_for_tests()
 
 
+def test_outbox_row_weights_at_creation_are_raw_weights(tmp_path, monkeypatch):
+    """Parity with prediction_loop: weights_at_creation is the raw expert weights."""
+    from internal.council_ledger.snapshot import resolve_scoring_snapshot
+    from internal.council_ledger.tick import run_daily_ledger_tick
+    from internal.learning.predictions_store import load_predictions
+
+    paths, _db = _arm_ledger(tmp_path, monkeypatch)
+    day = _today()
+    as_of = f"{day}T00:15:00Z"
+    _patch_long_tick(monkeypatch, day)
+    market = {"tao_change_24h": -4.0, "breadth": "weak"}
+    try:
+        run_daily_ledger_tick([dict(_SN)], market, feed_source="taomarketcap", as_of=as_of)
+        snap = resolve_scoring_snapshot(
+            [dict(_SN)],
+            {
+                "feed_source_raw": "taomarketcap",
+                "market_context": {**market, "_subnets": [dict(_SN)]},
+                "snapshot_status": "ok",
+                "_universe_snapshot_read": True,
+            },
+            as_of=as_of,
+        )
+        assert snap.weights_applied != snap.weights_raw
+        rows = [r for r in (load_predictions().get("predictions") or []) if isinstance(r, dict)]
+        assert rows, "drain must mirror a pending prediction"
+        row = rows[0]
+        assert row["weights_at_creation"] == dict(snap.weights_raw)
+        assert row["weights_at_creation"] != dict(snap.weights_applied)
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
+def test_outbox_daily_pick_magnitude_source_is_preattached(tmp_path, monkeypatch):
+    from internal.council_ledger.tick import run_daily_ledger_tick
+    from internal.learning.predictions_store import load_predictions
+
+    _arm_ledger(tmp_path, monkeypatch)
+    day = _today()
+    _patch_long_tick(monkeypatch, day)
+    try:
+        run_daily_ledger_tick(
+            [dict(_SN)], {"tao_change_24h": 0.0},
+            feed_source="taomarketcap", as_of=f"{day}T00:15:00Z",
+        )
+        rows = [r for r in (load_predictions().get("predictions") or []) if isinstance(r, dict)]
+        assert rows, "drain must mirror a pending prediction"
+        assert rows[0]["predicted_pct"] == 3.0
+        assert rows[0]["magnitude_source"] == "preattached"
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
 def test_disk_scheduler_hold_does_not_block_older_ledger_outbox_long(tmp_path, monkeypatch):
     """P1 hold-stamp: on-disk scheduler_hold must not refuse an older published LONG."""
     from internal.council_ledger.tick import run_daily_ledger_tick

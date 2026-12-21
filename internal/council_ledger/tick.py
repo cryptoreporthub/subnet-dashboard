@@ -173,7 +173,7 @@ def _enrich_outbox_prediction(
     out["horizon_type"] = "day"
     if as_of:
         out["created_at"] = as_of
-    weights = dict(getattr(snapshot, "weights_applied", None) or {})
+    weights = dict(getattr(snapshot, "weights_raw", None) or {})
     out["weights_at_creation"] = weights
     out["signal_impact"] = pure_decision.get("signal_impact")
     out["pick_score"] = pure_decision.get("score")
@@ -182,7 +182,7 @@ def _enrich_outbox_prediction(
     )
     out["subnet_snapshot"] = _subnet_snapshot(full_subnet) if isinstance(full_subnet, dict) else {}
     nested_pred = pure_decision.get("prediction") if isinstance(pure_decision.get("prediction"), dict) else {}
-    out["magnitude_source"] = nested_pred.get("signal_source") or out.get("signal_source")
+    out["magnitude_source"] = nested_pred.get("magnitude_source") or "preattached"
     scores = canonical_expert_contributions(pure_decision.get("expert_contributions"))
     if scores:
         out["experts_involved"] = [
