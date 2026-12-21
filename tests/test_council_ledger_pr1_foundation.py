@@ -427,3 +427,105 @@ def test_retract_successor_blob_matches_outbox_row_when_row_omitted(ledger_db):
     w.close()
 
 
+
+
+def _blob_rows(db: str):
+    conn = sqlite3.connect(db)
+    try:
+        return conn.execute(
+            "SELECT pick_date_utc, seq, payload_json FROM decision_display_blobs ORDER BY pick_date_utc, seq"
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("first_call_only", [True, False], ids=["first_call_only", "every_call"])
+def test_migrate_v2_race_leaves_existing_blobs_unchanged(ledger_db, monkeypatch, first_call_only):
+    from internal.council_ledger import store
+
+    day = "2026-12-29"
+    w = CouncilLedgerWriter(ledger_db)
+    assert w.commit_daily_build(attempt_id="race1", pick_date_utc=day, as_of=f"{day}T00:15:00Z", netuid=19, prediction_id="pred-race1", scored_rows=_rows(19), outbox_decision_row=_served_row(day, "LONG"), kind='published_long').ok
+    w.close()
+    before = _blob_rows(ledger_db)
+    assert len(before) == 1
+
+    real = store._schema_max_version
+    calls = []
+
+    def fake(conn):
+        calls.append(1)
+        if not first_call_only or len(calls) == 1:
+            return 1
+        return real(conn)
+
+    monkeypatch.setattr(store, "_schema_max_version", fake)
+    store.migrate(ledger_db)
+
+    assert len(calls) == 2
+    assert _blob_rows(ledger_db) == before
+
+
+def test_v2_backfill_warns_once_with_skipped_count(tmp_path, caplog):
+    import logging
+
+    from internal.council_ledger.store import migrate
+
+    db = str(tmp_path / "council.db")
+    migrate(db)
+    conn = sqlite3.connect(db)
+    conn.execute("DELETE FROM schema_migrations WHERE version = 2")
+    conn.execute("DELETE FROM decision_display_blobs")
+    for i, date in enumerate(["2026-12-10", "2026-12-11", "2026-12-12"]):
+        conn.execute(
+            "INSERT INTO daily_decisions(pick_date_utc, seq, decision_id, kind, netuid)"
+            " VALUES (?, 1, ?, 'published_long', 19)",
+            (date, f"d{i}"),
+        )
+    conn.execute(
+        "INSERT INTO outbox_events(event_id, pick_date_utc, kind, payload_json, created_at)"
+        " VALUES ('bad', '2026-12-10', 'mirror_decision', ?, 't')",
+        ('{"pick_date_utc":"2026-12-10","decision_seq":1,"daily_pick_row":"not_a_dict"}',),
+    )
+    conn.execute(
+        "INSERT INTO outbox_events(event_id, pick_date_utc, kind, payload_json, created_at)"
+        " VALUES ('ok', '2026-12-11', 'mirror_decision', ?, 't')",
+        ('{"pick_date_utc":"2026-12-11","decision_seq":1,"daily_pick_row":{"status":"good"}}',),
+    )
+    conn.execute(
+        "INSERT INTO outbox_events(event_id, pick_date_utc, kind, payload_json, created_at)"
+        " VALUES ('malformed', '2026-12-12', 'mirror_decision', ?, 't')",
+        ("{not json",),
+    )
+    conn.commit()
+    conn.close()
+
+    with caplog.at_level(logging.WARNING, logger="internal.council_ledger.store"):
+        migrate(db)
+
+    assert _blob_rows(db) == [("2026-12-11", 1, '{"status": "good"}')]
+    warnings = [r for r in caplog.records if "backfill skipped" in r.getMessage()]
+    assert len(warnings) == 1
+    assert " 1 " in warnings[0].getMessage()
+
+
+def test_v1_state_db_without_blob_table_serves_column_identity(ledger_db):
+    day = "2026-12-30"
+    w = CouncilLedgerWriter(ledger_db)
+    assert w.commit_daily_build(attempt_id="v1", pick_date_utc=day, as_of=f"{day}T00:15:00Z", netuid=19, prediction_id="pred-v1", scored_rows=_rows(19), outbox_decision_row=_served_row(day, "LONG"), kind='published_long').ok
+    w.close()
+    expected = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+    conn = sqlite3.connect(ledger_db)
+    conn.execute("DROP TABLE decision_display_blobs")
+    conn.execute("DELETE FROM schema_migrations WHERE version = 2")
+    conn.commit()
+    conn.close()
+
+    served = CouncilLedgerReader(ledger_db).get_served_daily_pick(day)
+
+    assert served is not None
+    assert served["action"] == "LONG"
+    assert served["netuid"] == 19
+    assert served["is_servable"] is False
+    assert served["pick"] is None
+    assert expected["is_servable"] is True

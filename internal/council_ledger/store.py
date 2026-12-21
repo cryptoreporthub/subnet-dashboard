@@ -242,21 +242,26 @@ def _backfill_display_blobs_v2(conn: sqlite3.Connection) -> None:
         ORDER BY o.rowid DESC
         """
     ).fetchall()
+    skipped = 0
     for pick_date, seq, payload_json in rows:
         if seq is None or isinstance(seq, bool):
             continue
         try:
             parsed = json.loads(payload_json)
         except (TypeError, ValueError):
+            skipped += 1
             continue
         if not isinstance(parsed, dict):
+            skipped += 1
             continue
         daily = parsed.get("daily_pick_row")
         if not isinstance(daily, dict):
+            skipped += 1
             continue
         try:
             dumped = _sanitize_json_dumps(_blob_extras(daily))
         except (TypeError, ValueError):
+            skipped += 1
             continue
         try:
             conn.execute(
@@ -267,7 +272,10 @@ def _backfill_display_blobs_v2(conn: sqlite3.Connection) -> None:
                 (pick_date, int(seq), dumped),
             )
         except sqlite3.IntegrityError:
+            skipped += 1
             continue
+    if skipped:
+        logger.warning("display blob v2 backfill skipped %d unusable outbox rows", skipped)
     conn.execute(
         "INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES (2, ?)",
         (_utc_now_iso(),),
@@ -476,23 +484,6 @@ class CouncilLedgerReader:
                 return None
             blob = self._blob_for(conn, row["pick_date_utc"], int(row["seq"]))
             return _display_from_decision(row, blob)
-
-    def list_served_daily_picks(self) -> List[dict[str, Any]]:
-        with contextlib.closing(self._conn()) as conn:
-            dates = [
-                r[0]
-                for r in conn.execute(
-                    "SELECT DISTINCT pick_date_utc FROM daily_decisions ORDER BY pick_date_utc"
-                ).fetchall()
-            ]
-            out: List[dict[str, Any]] = []
-            for pick_date in dates:
-                row = self._served_row_for_date(conn, pick_date)
-                if row is None:
-                    continue
-                blob = self._blob_for(conn, row["pick_date_utc"], int(row["seq"]))
-                out.append(_display_from_decision(row, blob))
-            return out
 
     def latest_decision_seq(self, pick_date_utc: str) -> int:
         with contextlib.closing(self._conn()) as conn:
