@@ -604,3 +604,34 @@ def test_non_finite_market_context_does_not_roll_back_daily_pick(ledger_db, bad)
             conn.close()
     finally:
         w.close()
+
+
+def test_non_finite_decision_audit_is_stored_as_valid_json(ledger_db):
+    w = _writer(ledger_db)
+    day = "2027-01-04"
+    try:
+        res = w.commit_daily_build(
+            attempt_id="nan2",
+            pick_date_utc=day,
+            as_of=f"{day}T00:15:00Z",
+            kind="published_long",
+            netuid=19,
+            prediction_id="pred-nan2",
+            scored_rows=_rows(19),
+            outbox_decision_row=_served_row(day, "LONG"),
+            decision_audit={"confidence_components": {"x": float("nan"), "y": 1.5}},
+        )
+        assert res.ok
+        conn = _connect(ledger_db)
+        try:
+            valid, text = conn.execute(
+                "SELECT json_valid(confidence_components_json), confidence_components_json"
+                " FROM daily_decisions WHERE pick_date_utc=?",
+                (day,),
+            ).fetchone()
+            assert valid == 1
+            assert json.loads(text) == {"x": None, "y": 1.5}
+        finally:
+            conn.close()
+    finally:
+        w.close()

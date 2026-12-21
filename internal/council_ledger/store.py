@@ -362,7 +362,7 @@ def _latest_decision(conn: sqlite3.Connection, pick_date_utc: str) -> Optional[s
 def _json_column(value: Any, *, default: Any) -> str:
     if value is None:
         value = default
-    return json.dumps(value, sort_keys=True, default=str)
+    return _sanitize_json_dumps(_finite_or_none(value))
 
 
 def build_provenance_from_snapshot(snapshot: Any) -> dict[str, Any]:
