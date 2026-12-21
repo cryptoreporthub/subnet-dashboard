@@ -398,6 +398,36 @@ def test_cancelled_tick_does_not_score(tmp_path, monkeypatch):
         og.reset_owner_guard_for_tests()
 
 
+def test_cancel_latches_when_signal_clears_mid_tick(tmp_path, monkeypatch):
+    from internal.council_ledger import tick as tick_mod
+    from internal.council_ledger.tick import run_daily_ledger_tick
+
+    _, db = _arm_ledger(tmp_path, monkeypatch)
+    answers = iter([False, True])
+
+    def flapping():
+        return next(answers, False)
+
+    def cancelled_mid_scoring(_snapshot, is_cancelled=None):
+        assert is_cancelled()
+        return []
+
+    monkeypatch.setattr(tick_mod, "score_universe_pure", cancelled_mid_scoring)
+    try:
+        run_daily_ledger_tick(
+            [dict(_SN)],
+            {"tao_change_24h": 0.0},
+            feed_source="taomarketcap",
+            is_cancelled=flapping,
+            as_of=f"{_today()}T00:15:00Z",
+        )
+        con = sqlite3.connect(db)
+        assert con.execute("SELECT COUNT(*) FROM daily_decisions").fetchone()[0] == 0
+        assert con.execute("SELECT COUNT(*) FROM builds").fetchone()[0] == 0
+    finally:
+        og.reset_owner_guard_for_tests()
+
+
 def test_select_daily_decision_pure_uses_snapshot_as_of(monkeypatch):
     from internal.council_ledger.scorer import select_daily_decision_pure
     from internal.council_ledger.snapshot import resolve_scoring_snapshot

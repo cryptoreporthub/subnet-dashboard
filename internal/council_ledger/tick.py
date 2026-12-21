@@ -352,7 +352,15 @@ def _run_daily_ledger_tick_with_writer(
         _drain_ledger_outbox(writer, pick_date, result)
         return _finalize_tick_payload(result, row=row)
 
-    def _cancelled_payload(scored_rows: Optional[List[Dict[str, Any]]] = None):
+    cancel_latched = False
+
+    def _cancelled() -> bool:
+        nonlocal cancel_latched
+        if not cancel_latched and callable(is_cancelled) and is_cancelled():
+            cancel_latched = True
+        return cancel_latched
+
+    def _cancelled_payload():
         row = _daily_pick_row(
             pick_date=pick_date,
             started=started,
@@ -371,12 +379,12 @@ def _run_daily_ledger_tick_with_writer(
             kind="data_hold",
             netuid=None,
             prediction_id=None,
-            scored_rows=list(scored_rows or []),
+            scored_rows=[],
             feed_source_raw=str(feed_source or ""),
             snapshot_status=snapshot.snapshot_status,
             snapshot_degraded=snapshot.snapshot_degraded,
             outbox_decision_row=row,
-            is_cancelled=is_cancelled,
+            is_cancelled=lambda: True,
             build_provenance=build_provenance_from_snapshot(snapshot),
             decision_audit=decision_audit_from_pure(
                 {"confidence": 0.0, "blockers": ["cancelled"]},
@@ -386,11 +394,11 @@ def _run_daily_ledger_tick_with_writer(
         _drain_ledger_outbox(writer, pick_date, result)
         return _finalize_tick_payload(result, row=row)
 
-    if callable(is_cancelled) and is_cancelled():
+    if _cancelled():
         return _cancelled_payload()
-    pure_rows = score_universe_pure(snapshot, is_cancelled=is_cancelled)
-    if callable(is_cancelled) and is_cancelled():
-        return _cancelled_payload(pure_rows)
+    pure_rows = score_universe_pure(snapshot, is_cancelled=_cancelled)
+    if _cancelled():
+        return _cancelled_payload()
     pure_decision = select_daily_decision_pure(snapshot, scored_universe=pure_rows)
     blockers = pure_decision.get("blockers") or []
     action = str(pure_decision.get("action") or "HOLD")
@@ -468,7 +476,7 @@ def _run_daily_ledger_tick_with_writer(
         outbox_prediction=outbox_pred,
         outbox_shadow_prediction=outbox_shadow,
         horizon_hours=snapshot.day_horizon_hours,
-        is_cancelled=is_cancelled,
+        is_cancelled=_cancelled,
         build_provenance=build_provenance_from_snapshot(snapshot),
         decision_audit=decision_audit_from_pure(pure_decision, snapshot.publish_gate),
     )
