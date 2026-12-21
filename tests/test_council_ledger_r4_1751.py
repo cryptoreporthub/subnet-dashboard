@@ -408,7 +408,10 @@ def test_cancel_latches_when_signal_clears_mid_tick(tmp_path, monkeypatch):
     def flapping():
         return next(answers, False)
 
+    scoring_calls = []
+
     def cancelled_mid_scoring(_snapshot, is_cancelled=None):
+        scoring_calls.append(1)
         assert is_cancelled()
         return []
 
@@ -421,6 +424,7 @@ def test_cancel_latches_when_signal_clears_mid_tick(tmp_path, monkeypatch):
             is_cancelled=flapping,
             as_of=f"{_today()}T00:15:00Z",
         )
+        assert len(scoring_calls) == 1
         con = sqlite3.connect(db)
         assert con.execute("SELECT COUNT(*) FROM daily_decisions").fetchone()[0] == 0
         assert con.execute("SELECT COUNT(*) FROM builds").fetchone()[0] == 0
