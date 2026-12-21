@@ -141,3 +141,32 @@ def test_ledger_health_omits_path(tmp_path):
     assert body.get("reason") == "missing_db"
     assert "path" not in body
 
+
+
+def test_ledger_health_response_omits_attempt_error_text(tmp_path, monkeypatch):
+    import internal.owner_guard as og
+    from internal.council_ledger.store import CouncilLedgerWriter
+
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    og.reset_owner_guard_for_tests()
+    ok, _ = og.try_acquire_write_owner_lock()
+    assert ok
+    db = str(tmp_path / "council.db")
+    writer = CouncilLedgerWriter(db)
+    writer.record_attempt_started(attempt_id="att-err", pick_date_utc="2027-01-09")
+    writer.finalize_attempt("att-err", outcome="error", error="SECRET_ERR_TEXT_12345")
+    writer.close()
+    og.reset_owner_guard_for_tests()
+
+    with patch("internal.council_ledger.paths.council_db_path", return_value=db):
+        response = TestClient(app).get("/api/ops/ledger-health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["last_attempt"]["attempt_id"] == "att-err"
+    assert body["last_attempt"]["outcome"] == "error"
+    assert "SECRET_ERR_TEXT_12345" not in response.text
+    internal = health_routes._ledger_health_snapshot_sync(db)
+    assert internal["last_attempt"]["error"] == "SECRET_ERR_TEXT_12345"

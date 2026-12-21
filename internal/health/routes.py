@@ -176,13 +176,18 @@ async def api_ops_ledger_health():
             "reason": "missing_db",
         }
     try:
-        return await to_thread_timeout(
+        snap = await to_thread_timeout(
             lambda: _ledger_health_snapshot_sync(db),
             OPS_LIVE_HANDLER_TIMEOUT,
             label="ledger-health",
         )
     except asyncio.TimeoutError:
         return {"ok": False, "reason": "timeout"}
+    attempt = snap.get("last_attempt")
+    if attempt:
+        # Raw exception text; this route is unauthenticated.
+        snap = {**snap, "last_attempt": {k: v for k, v in attempt.items() if k != "error"}}
+    return snap
 
 
 @health_router.get("/api/ops/desearch-spend")
