@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -153,6 +154,16 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
 
 def _sanitize_json_dumps(obj: Any) -> str:
     return json.dumps(obj, allow_nan=False, sort_keys=True, default=str)
+
+
+def _finite_or_none(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    if isinstance(value, dict):
+        return {k: _finite_or_none(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_finite_or_none(v) for v in value]
+    return value
 
 
 def _blob_extras(row: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -581,7 +592,7 @@ class CouncilLedgerWriter:
         seq: int,
         payload: Optional[dict[str, Any]],
     ) -> None:
-        extras = _blob_extras(payload)
+        extras = _finite_or_none(_blob_extras(payload))
         self._sql(
             """
             INSERT INTO decision_display_blobs(pick_date_utc, seq, payload_json)
@@ -760,151 +771,6 @@ class CouncilLedgerWriter:
                     row.get("volume_24h"),
                 ),
             )
-
-    def _commit_build(
-        self,
-        *,
-        attempt_id: str,
-        pick_date_utc: str,
-        as_of: str,
-        kind: str,
-        netuid: Optional[int],
-        prediction_id: Optional[str] = None,
-        feed_source_raw: Optional[str] = None,
-        outbox_decision_row: Optional[dict[str, Any]] = None,
-        scored_rows: Sequence[dict[str, Any]],
-        is_cancelled: Optional[Callable[[], bool]] = None,
-    ) -> CommitBuildResult:
-        with self._lock:
-            guard = owner_guard_reason()
-            if guard is not None:
-                return CommitBuildResult(ok=False, outcome="error", error=guard)
-            if is_cancelled and is_cancelled():
-                self.record_attempt_started(
-                    attempt_id=attempt_id,
-                    pick_date_utc=pick_date_utc,
-                    feed_source_raw=feed_source_raw,
-                )
-                self.finalize_attempt(attempt_id, outcome="cancelled")
-                return CommitBuildResult(ok=False, outcome="cancelled")
-            self.record_attempt_started(
-                attempt_id=attempt_id,
-                pick_date_utc=pick_date_utc,
-                feed_source_raw=feed_source_raw,
-            )
-            self._ensure_idle_transaction()
-            self._begin()
-            try:
-                if is_cancelled and is_cancelled():
-                    self._conn.rollback()
-                    self.finalize_attempt(attempt_id, outcome="cancelled")
-                    return CommitBuildResult(ok=False, outcome="cancelled")
-                if owner_guard_reason() is not None:
-                    self._conn.rollback()
-                    return CommitBuildResult(ok=False, outcome="error", error="owner_guard_lost")
-
-                refusal = self._refuse_terminal_if_needed(self._conn, pick_date_utc, kind)
-                if refusal == "refused_terminal":
-                    self._conn.rollback()
-                    self.finalize_attempt(attempt_id, outcome="refused_terminal")
-                    return CommitBuildResult(ok=False, outcome="refused_terminal")
-
-                netuid_err = _non_long_netuid_error(kind, netuid)
-                if netuid_err is not None:
-                    self._conn.rollback()
-                    self.finalize_attempt(attempt_id, outcome="error", error=netuid_err)
-                    return CommitBuildResult(ok=False, outcome="error", error=netuid_err)
-
-                if kind == "published_long":
-                    if not _non_empty_prediction_id(prediction_id) or netuid is None or netuid <= 0:
-                        self._conn.rollback()
-                        err = "primary_prediction_required"
-                        self.finalize_attempt(attempt_id, outcome="error", error=err)
-                        return CommitBuildResult(ok=False, outcome="error", error=err)
-                    if not scored_rows:
-                        self._conn.rollback()
-                        err = "scored_rows_required"
-                        self.finalize_attempt(attempt_id, outcome="error", error=err)
-                        return CommitBuildResult(ok=False, outcome="error", error=err)
-                    if not _netuid_in_scored_rows(netuid, scored_rows):
-                        self._conn.rollback()
-                        err = "netuid_not_in_scored_rows"
-                        self.finalize_attempt(attempt_id, outcome="error", error=err)
-                        return CommitBuildResult(ok=False, outcome="error", error=err)
-
-                build_id = str(uuid.uuid4())
-                self._sql(
-                    """
-                    INSERT INTO builds(
-                      build_id, attempt_id, pick_date_utc, as_of, started_at,
-                      feed_source_raw
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (build_id, attempt_id, pick_date_utc, as_of, _utc_now_iso(), feed_source_raw),
-                )
-                self._insert_scored_rows(build_id, scored_rows)
-
-                seq = _next_seq(self._conn, pick_date_utc)
-                decision_id = str(uuid.uuid4())
-                self._sql(
-                    """
-                    INSERT INTO daily_decisions(
-                      pick_date_utc, seq, decision_id, kind, build_id, netuid, row_kind
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'published')
-                    """,
-                    (pick_date_utc, seq, decision_id, kind, build_id, netuid),
-                )
-                self._insert_display_blob(pick_date_utc, seq, outbox_decision_row)
-
-                if kind == "published_long":
-                    stored_prediction_id = str(prediction_id or "").strip()
-                    self._sql(
-                        """
-                        INSERT INTO predictions(
-                          prediction_id, pick_date_utc, decision_seq, netuid, kind,
-                          horizon_type, status, row_kind, created_at
-                        ) VALUES (?, ?, ?, ?, 'primary', 'day', 'pending', 'published', ?)
-                        """,
-                        (stored_prediction_id, pick_date_utc, seq, netuid, _utc_now_iso()),
-                    )
-
-                if outbox_decision_row:
-                    self._insert_outbox_event(
-                        pick_date_utc=pick_date_utc,
-                        kind="mirror_decision",
-                        payload={
-                            "pick_date_utc": pick_date_utc,
-                            "decision_seq": seq,
-                            "daily_pick_row": outbox_decision_row,
-                        },
-                    )
-
-                self._sql(
-                    """
-                    UPDATE build_attempts
-                    SET finished_at = ?, outcome = 'committed', error = NULL
-                    WHERE attempt_id = ?
-                    """,
-                    (_utc_now_iso(), attempt_id),
-                )
-                decision_row = self._sql(
-                    "SELECT * FROM daily_decisions WHERE pick_date_utc = ? AND seq = ?",
-                    (pick_date_utc, seq),
-                ).fetchone()
-                self._conn.commit()
-                return CommitBuildResult(
-                    ok=True,
-                    outcome="committed",
-                    decision=_row_to_decision(decision_row),
-                )
-            except Exception as exc:
-                if self._conn.in_transaction:
-                    self._conn.rollback()
-                try:
-                    self.finalize_attempt(attempt_id, outcome="error", error=str(exc))
-                except Exception:
-                    pass
-                raise
 
     def insert_pending_prediction(
         self,
