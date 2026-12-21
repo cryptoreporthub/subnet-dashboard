@@ -240,6 +240,7 @@ def drain_outbox_events(
             if not writer.mark_outbox_error(event_id, str(exc)):
                 summary["errors"].append({"error": "owner_guard_lost"})
                 break
+            row["last_error"] = str(exc)
             summary["errors"].append({"event_id": event_id, "error": str(exc)})
             continue
         if outcome.get("done"):
@@ -280,6 +281,7 @@ def drain_outbox_events(
             if not writer.mark_outbox_error(event_id, outcome["pending_reason"]):
                 summary["errors"].append({"error": "owner_guard_lost"})
                 break
+            row["last_error"] = outcome["pending_reason"]
 
     remaining = [r for r in writer.list_pending_outbox_events() if not r.get("done_at")]
     still_pending_ids = {str(r["event_id"]) for r in remaining}
@@ -323,6 +325,7 @@ def _drain_one(
             writer,
             payload,
             pick_date=pick_date,
+            today_utc=today_utc,
             predictions_path=predictions_path,
             shadow=kind.endswith("_shadow"),
         )
@@ -353,6 +356,7 @@ def _drain_prediction(
     payload: Dict[str, Any],
     *,
     pick_date: str,
+    today_utc: str,
     predictions_path: Optional[str],
     shadow: bool,
 ) -> Dict[str, Any]:
@@ -372,12 +376,17 @@ def _drain_prediction(
     result = append_prediction_result(
         prediction, path=predictions_path, trigger="council_ledger_outbox"
     )
-    return _persist_to_drain(
+    opens_positions = not shadow and payload.get("open_positions")
+    past_date = bool(pick_date) and pick_date < today_utc
+    outcome = _persist_to_drain(
         result,
         pred_id=pred_id,
-        opens_positions=not shadow and payload.get("open_positions"),
+        opens_positions=opens_positions and not past_date,
         prediction=prediction,
     )
+    if opens_positions and past_date and outcome.get("reason") in ("mirrored", "legacy_dedupe_skip"):
+        return {"done": True, "reason": "past_date_positions_skipped"}
+    return outcome
 
 
 def _maybe_open_positions_from_drain(

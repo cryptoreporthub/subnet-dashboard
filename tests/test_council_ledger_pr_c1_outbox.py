@@ -608,3 +608,57 @@ def test_persistent_open_positions_failure_does_not_park_decision(ledger_env, mo
     assert list(pending) == ["mirror_prediction_primary"]
     assert pending["mirror_prediction_primary"].startswith("open_positions_failed:")
     w.close()
+
+
+def test_later_refusal_in_same_pass_blocks_decision(ledger_env, monkeypatch):
+    from datetime import datetime, timezone
+
+    from internal.council import daily_pick_engine as dpe
+
+    db, preds_path = ledger_env
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    picks = Path(preds_path).parent / "daily_picks.json"
+
+    def boom(*_a, **_k):
+        raise RuntimeError("portfolio down")
+
+    monkeypatch.setattr("internal.judges.portfolios.open_positions_for_prediction", boom)
+    w = _writer(db)
+    _commit_long_for_netuid_7(w, day, _day_row(day))
+    with monkeypatch.context() as m:
+        m.setattr(dpe, "_save", lambda *a, **k: False)
+        drain_outbox_events(w, today_utc=day, predictions_path=preds_path)
+    pending = {r["kind"]: r["last_error"] for r in w.list_pending_outbox_events()}
+    assert pending["mirror_prediction_primary"].startswith("open_positions_failed:")
+    assert "mirror_decision" in pending
+    Path(preds_path).write_text('{"predictions": "corrupt"}')
+    drain_outbox_events(w, today_utc=day, predictions_path=preds_path)
+    assert json.loads(picks.read_text()) == []
+    assert {r["kind"] for r in w.list_pending_outbox_events()} == {
+        "mirror_prediction_primary",
+        "mirror_decision",
+    }
+    w.close()
+
+
+def test_past_date_primary_is_mirrored_without_opening_positions(ledger_env, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    db, preds_path = ledger_env
+    now = datetime.now(timezone.utc)
+    today = now.strftime("%Y-%m-%d")
+    yesterday = (now - timedelta(days=1)).strftime("%Y-%m-%d")
+    opened: list = []
+    monkeypatch.setattr(
+        "internal.judges.portfolios.open_positions_for_prediction",
+        lambda *a, **k: opened.append(a),
+    )
+    w = _writer(db)
+    _commit_long_for_netuid_7(w, yesterday, _day_row(yesterday))
+    drain_outbox_events(w, today_utc=today, predictions_path=preds_path)
+    assert opened == []
+    assert [p["id"] for p in json.loads(Path(preds_path).read_text())["predictions"]] == ["ledger-id"]
+    done_at, reason = _outbox_rows(db)["mirror_prediction_primary"]
+    assert done_at is not None
+    assert reason == "done:past_date_positions_skipped"
+    w.close()
