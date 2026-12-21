@@ -482,7 +482,9 @@ def test_outbox_row_weights_at_creation_are_raw_weights(tmp_path, monkeypatch):
     day = _today()
     as_of = f"{day}T00:15:00Z"
     _patch_long_tick(monkeypatch, day)
-    market = {"tao_change_24h": -4.0, "breadth": "weak"}
+    # Bearish breadth reaches risk_off on its own (weights.detect_regime breadth branch);
+    # "weak" fell through to chop and left the regime-adjusted weights untested.
+    market = {"tao_change_24h": -4.0, "breadth": "bearish"}
     try:
         run_daily_ledger_tick([dict(_SN)], market, feed_source="taomarketcap", as_of=as_of)
         snap = resolve_scoring_snapshot(
@@ -495,6 +497,17 @@ def test_outbox_row_weights_at_creation_are_raw_weights(tmp_path, monkeypatch):
             },
             as_of=as_of,
         )
+        import pytest
+
+        from internal.council.weights import detect_regime, effective_weights
+
+        bearish = {"avg_change_24h": -4.0, "breadth": "bearish", "volatility": 0, "gainers": 0, "losers": 0}
+        chop = {**bearish, "breadth": "weak"}
+        assert detect_regime(bearish) == "risk_off"
+        assert detect_regime(chop) == "chop"
+        # snap.weights_raw is the regime-adjusted weight set; it must reach risk_off, not chop.
+        assert snap.weights_raw == pytest.approx(effective_weights(bearish))
+        assert snap.weights_raw != pytest.approx(effective_weights(chop))
         assert snap.weights_applied != snap.weights_raw
         rows = [r for r in (load_predictions().get("predictions") or []) if isinstance(r, dict)]
         assert rows, "drain must mirror a pending prediction"
