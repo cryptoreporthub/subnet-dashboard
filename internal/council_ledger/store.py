@@ -223,6 +223,9 @@ class CouncilLedgerReader:
             pending = conn.execute(
                 "SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL"
             ).fetchone()[0]
+            dead = conn.execute(
+                "SELECT COUNT(*) FROM outbox_events WHERE last_error LIKE 'dead_letter:%'"
+            ).fetchone()[0]
             oldest = conn.execute(
                 """
                 SELECT created_at FROM outbox_events
@@ -243,6 +246,7 @@ class CouncilLedgerReader:
             "last_build": dict(build) if build else None,
             "last_attempt": dict(attempt) if attempt else None,
             "outbox_pending": int(pending),
+            "outbox_dead_letters": int(dead),
             "outbox_max_age_s": max_age_s,
             "quick_check": quick,
         }
@@ -1038,6 +1042,27 @@ class CouncilLedgerWriter:
                     self._conn.rollback()
                 raise
 
+    def mark_outbox_dead_letter(self, event_id: str, reason: str) -> bool:
+        with self._lock:
+            if owner_guard_reason() is not None:
+                return False
+            self._begin()
+            try:
+                self._sql(
+                    """
+                    UPDATE outbox_events
+                    SET done_at = ?, last_error = ?
+                    WHERE event_id = ? AND done_at IS NULL
+                    """,
+                    (_utc_now_iso(), f"dead_letter:{reason}", event_id),
+                )
+                self._conn.commit()
+                return True
+            except Exception:
+                if self._conn.in_transaction:
+                    self._conn.rollback()
+                raise
+
     def mark_outbox_error(self, event_id: str, message: str) -> bool:
         with self._lock:
             if owner_guard_reason() is not None:
@@ -1072,6 +1097,9 @@ class CouncilLedgerWriter:
             pending = self._sql(
                 "SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL"
             ).fetchone()[0]
+            dead = self._sql(
+                "SELECT COUNT(*) FROM outbox_events WHERE last_error LIKE 'dead_letter:%'"
+            ).fetchone()[0]
             oldest = self._sql(
                 """
                 SELECT created_at FROM outbox_events
@@ -1092,6 +1120,7 @@ class CouncilLedgerWriter:
             "last_build": dict(build) if build else None,
             "last_attempt": dict(attempt) if attempt else None,
             "outbox_pending": int(pending),
+            "outbox_dead_letters": int(dead),
             "outbox_max_age_s": max_age_s,
             "quick_check": quick,
         }

@@ -11,6 +11,7 @@ from internal.learning.predictions_store import (
     PersistOutcome,
     PersistReason,
     PersistResult,
+    _day_pick_date,
     append_prediction_result,
 )
 
@@ -21,6 +22,7 @@ _PREDICTION_KINDS = frozenset({"mirror_prediction_primary", "mirror_prediction_s
 _DECISION_KIND = "mirror_decision"
 _RETRACTION_KIND = "mirror_retraction_stamp"
 _STUCK_AFTER_TICKS = 2
+_PERMANENT_REFUSALS = frozenset({PersistReason.SCHEMA_INVALID, PersistReason.REVOKED})
 
 _opened_positions: set[str] = set()
 _drain_ticks_seen = 0
@@ -102,6 +104,45 @@ def _primary_prediction_still_pending(
     return False
 
 
+def _dependent_decision_ids(
+    pending_rows: Sequence[Dict[str, Any]],
+    pick_date: str,
+    decision_seq: Any,
+) -> List[str]:
+    ids: List[str] = []
+    for row in pending_rows:
+        if row.get("done_at") or str(row.get("kind") or "") != _DECISION_KIND:
+            continue
+        payload = _parse_payload(str(row.get("payload_json") or "{}"))
+        row_date = str(payload.get("pick_date_utc") or row.get("pick_date_utc") or "")
+        if row_date != pick_date:
+            continue
+        if decision_seq is not None and payload.get("decision_seq") != decision_seq:
+            continue
+        ids.append(str(row["event_id"]))
+    return ids
+
+
+def _legacy_day_duplicate(prediction: Optional[Dict[str, Any]], ledger: Dict[str, Any]) -> bool:
+    """Mirror append_prediction_result's own dedupe rule for day rows."""
+    if not isinstance(prediction, dict):
+        return False
+    day = _day_pick_date(prediction)
+    netuid = prediction.get("netuid")
+    if day is None or netuid is None:
+        return False
+    shadow = bool(prediction.get("shadow") or prediction.get("counterfactual"))
+    return any(
+        isinstance(row, dict)
+        and row.get("netuid") == netuid
+        and row.get("horizon_type", "hour") == "day"
+        and row.get("status") == "pending"
+        and bool(row.get("shadow") or row.get("counterfactual")) == shadow
+        and _day_pick_date(row) == day
+        for row in ledger.get("predictions") or []
+    )
+
+
 def _present_prediction_ids(predictions_path: Optional[str]) -> set[str]:
     from internal.learning.predictions_store import load_predictions
 
@@ -166,7 +207,7 @@ def drain_outbox_events(
         if owner_guard_reason() is not None:
             summary["errors"].append({"error": "owner_guard_lost"})
             break
-        if row.get("done_at"):
+        if row.get("done_at") or str(row["event_id"]) in done_this_pass:
             continue
         event_id = str(row["event_id"])
         kind = str(row.get("kind") or "")
@@ -207,6 +248,33 @@ def drain_outbox_events(
                 break
             done_this_pass.add(event_id)
             summary["drained"] += 1
+        elif outcome.get("dead_letter"):
+            reason = str(outcome["dead_letter"])
+            # Dependents first, primary last: a partial failure leaves the primary
+            # pending, so the next tick re-derives the same dead-letter instead of
+            # mirroring a decision whose primary was already closed out.
+            dependents = (
+                _dependent_decision_ids(pending_rows, pick_date, payload.get("decision_seq"))
+                if kind == "mirror_prediction_primary"
+                else []
+            )
+            dead = dependents + [event_id]
+            logger.warning(
+                "ledger.outbox_dead_letter kind=%s reason=%s event_id=%s",
+                kind,
+                reason,
+                event_id,
+            )
+            lost = False
+            for dead_id in dead:
+                dead_reason = reason if dead_id == event_id else "primary_dead_lettered"
+                if not writer.mark_outbox_dead_letter(dead_id, dead_reason):
+                    lost = True
+                    break
+                done_this_pass.add(dead_id)
+            if lost:
+                summary["errors"].append({"error": "owner_guard_lost"})
+                break
         elif outcome.get("pending_reason"):
             if not writer.mark_outbox_error(event_id, outcome["pending_reason"]):
                 summary["errors"].append({"error": "owner_guard_lost"})
@@ -298,12 +366,17 @@ def _drain_prediction(
         return {"done": True, "reason": "superseded"}
     prediction = payload.get("prediction")
     if not isinstance(prediction, dict):
-        return {"pending_reason": "missing_prediction_payload"}
+        return {"dead_letter": "missing_prediction_payload"}
     pred_id = str(prediction.get("id") or payload.get("prediction_id") or "")
     result = append_prediction_result(
         prediction, path=predictions_path, trigger="council_ledger_outbox"
     )
-    return _persist_to_drain(result, pred_id=pred_id, opens_positions=not shadow and payload.get("open_positions"))
+    return _persist_to_drain(
+        result,
+        pred_id=pred_id,
+        opens_positions=not shadow and payload.get("open_positions"),
+        prediction=prediction,
+    )
 
 
 def _maybe_open_positions_from_drain(
@@ -370,6 +443,7 @@ def _persist_to_drain(
     *,
     pred_id: str,
     opens_positions: Any,
+    prediction: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     if result.outcome is PersistOutcome.REFUSED:
         if result.reason is PersistReason.CONFLICT_ONLY:
@@ -379,6 +453,9 @@ def _persist_to_drain(
             )
             if own_id:
                 return {"done": True, "reason": "resolved_own_id_conflict"}
+            return {"dead_letter": PersistReason.CONFLICT_ONLY.value}
+        if result.reason in _PERMANENT_REFUSALS:
+            return {"dead_letter": result.reason.value}
         return {"pending_reason": f"refused:{result.reason}"}
     if result.outcome is not PersistOutcome.APPLIED:
         return {"pending_reason": f"outcome:{result.outcome}"}
@@ -400,7 +477,9 @@ def _persist_to_drain(
                 if open_fail:
                     return open_fail
             return {"done": True, "reason": "legacy_dedupe_skip"}
-        return {"pending_reason": "empty_committed_keys"}
+        if _legacy_day_duplicate(prediction, ledger):
+            return {"done": True, "reason": "legacy_duplicate"}
+        return {"dead_letter": "empty_committed_keys"}
     open_fail = _maybe_open_positions_from_drain(
         result, pred_id=pred_id, opens_positions=opens_positions
     )
@@ -429,7 +508,7 @@ def _drain_decision(
         return {"done": True, "reason": "past_date_mirror_skipped"}
     row = payload.get("daily_pick_row")
     if not isinstance(row, dict):
-        return {"pending_reason": "missing_daily_pick_row"}
+        return {"dead_letter": "missing_daily_pick_row"}
     from internal.council import daily_pick_engine as dpe
 
     records = dpe._load()
