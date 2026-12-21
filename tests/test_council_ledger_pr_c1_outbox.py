@@ -428,8 +428,6 @@ def _refusal(reason, conflicts=()):
 @pytest.mark.parametrize(
     "case, expected",
     [
-        ("schema_invalid", "dead_letter:schema_invalid"),
-        ("revoked", "dead_letter:revoked"),
         ("foreign_conflict", "dead_letter:conflict_only"),
         ("empty_keys_no_netuid", "dead_letter:empty_committed_keys"),
     ],
@@ -447,8 +445,6 @@ def test_permanent_failure_primary_is_dead_lettered_with_its_decision(
     assert json.loads(picks.read_text()) == []
     netuid = 7
     refusals = {
-        "schema_invalid": _refusal(PersistReason.SCHEMA_INVALID),
-        "revoked": _refusal(PersistReason.REVOKED),
         "foreign_conflict": _refusal(PersistReason.CONFLICT_ONLY, (("id", "someone-else"),)),
     }
     if case in refusals:
@@ -486,7 +482,7 @@ def test_guard_loss_between_dead_letter_writes_leaves_primary_pending(ledger_env
     picks = Path(preds_path).parent / "daily_picks.json"
     monkeypatch.setattr(
         "internal.council_ledger.outbox.append_prediction_result",
-        _refusal(PersistReason.SCHEMA_INVALID),
+        _refusal(PersistReason.CONFLICT_ONLY, (("id", "someone-else"),)),
     )
     w = _writer(db)
     _commit_long_for_netuid_7(
@@ -518,4 +514,97 @@ def test_malformed_decision_payload_is_dead_lettered(ledger_env):
     drain_outbox_events(w, today_utc="2099-01-01", predictions_path=preds_path)
     assert w.list_pending_outbox_events() == []
     assert _outbox_rows(db)["mirror_decision"][1] == "dead_letter:missing_daily_pick_row"
+    w.close()
+
+
+_DAY_LEGACY = {"id": "ledger-id", "netuid": 7, "horizon_type": "day", "status": "pending",
+               "action": "long", "predicted_pct": 1.0, "horizon_hours": 24,
+               "reference_price": 1.0}
+
+
+def _day_row(day: str) -> dict:
+    return {**_DAY_LEGACY, "pick_date": day, "created_at": f"{day}T00:00:00Z"}
+
+
+@pytest.mark.parametrize("corrupt", ['{"predictions": "not-a-list"}', '{"predictions": [], "resolved": 5}'])
+def test_disk_schema_refusal_keeps_primary_and_decision_pending_until_repaired(ledger_env, corrupt):
+    from datetime import datetime, timezone
+
+    db, preds_path = ledger_env
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    picks = Path(preds_path).parent / "daily_picks.json"
+    good = Path(preds_path).read_text() if Path(preds_path).exists() else ""
+    Path(preds_path).write_text(corrupt)
+    w = _writer(db)
+    _commit_long_for_netuid_7(w, day, _day_row(day))
+    for _ in range(3):
+        summary = drain_outbox_events(w, today_utc=day, predictions_path=preds_path)
+    assert summary["stuck"] is True
+    assert {r["kind"] for r in w.list_pending_outbox_events()} == {
+        "mirror_prediction_primary",
+        "mirror_decision",
+    }
+    assert w.ledger_health_snapshot()["outbox_dead_letters"] == 0
+    assert json.loads(picks.read_text()) == []
+    Path(preds_path).write_text(good or json.dumps({"predictions": [], "resolved": [], "stats": {}}))
+    drain_outbox_events(w, today_utc=day, predictions_path=preds_path)
+    drain_outbox_events(w, today_utc=day, predictions_path=preds_path)
+    assert w.list_pending_outbox_events() == []
+    assert [r["action"] for r in json.loads(picks.read_text())] == ["LONG"]
+    assert [p["id"] for p in json.loads(Path(preds_path).read_text())["predictions"]] == ["ledger-id"]
+    w.close()
+
+
+def test_unidentified_row_conflict_stays_pending_and_drains_after_repair(ledger_env, monkeypatch):
+    from datetime import datetime, timezone
+
+    from internal.council_ledger import outbox
+    from internal.learning.predictions_store import PersistReason
+
+    db, preds_path = ledger_env
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    picks = Path(preds_path).parent / "daily_picks.json"
+    real = outbox.append_prediction_result
+    monkeypatch.setattr(
+        outbox,
+        "append_prediction_result",
+        _refusal(PersistReason.CONFLICT_ONLY, (("unidentified", "predictions"),)),
+    )
+    w = _writer(db)
+    _commit_long_for_netuid_7(w, day, _day_row(day))
+    for _ in range(3):
+        summary = drain_outbox_events(w, today_utc=day, predictions_path=preds_path)
+    assert summary["stuck"] is True
+    assert {r["kind"] for r in w.list_pending_outbox_events()} == {
+        "mirror_prediction_primary",
+        "mirror_decision",
+    }
+    assert w.ledger_health_snapshot()["outbox_dead_letters"] == 0
+    monkeypatch.setattr(outbox, "append_prediction_result", real)
+    drain_outbox_events(w, today_utc=day, predictions_path=preds_path)
+    drain_outbox_events(w, today_utc=day, predictions_path=preds_path)
+    assert w.list_pending_outbox_events() == []
+    assert [r["action"] for r in json.loads(picks.read_text())] == ["LONG"]
+    w.close()
+
+
+def test_persistent_open_positions_failure_does_not_park_decision(ledger_env, monkeypatch):
+    from datetime import datetime, timezone
+
+    db, preds_path = ledger_env
+    day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    picks = Path(preds_path).parent / "daily_picks.json"
+
+    def boom(*_a, **_k):
+        raise RuntimeError("portfolio down")
+
+    monkeypatch.setattr("internal.judges.portfolios.open_positions_for_prediction", boom)
+    w = _writer(db)
+    _commit_long_for_netuid_7(w, day, _day_row(day))
+    for _ in range(2):
+        drain_outbox_events(w, today_utc=day, predictions_path=preds_path)
+    assert [r["action"] for r in json.loads(picks.read_text())] == ["LONG"]
+    pending = {r["kind"]: r["last_error"] for r in w.list_pending_outbox_events()}
+    assert list(pending) == ["mirror_prediction_primary"]
+    assert pending["mirror_prediction_primary"].startswith("open_positions_failed:")
     w.close()

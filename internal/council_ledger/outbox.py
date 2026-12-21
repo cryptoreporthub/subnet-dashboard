@@ -22,7 +22,6 @@ _PREDICTION_KINDS = frozenset({"mirror_prediction_primary", "mirror_prediction_s
 _DECISION_KIND = "mirror_decision"
 _RETRACTION_KIND = "mirror_retraction_stamp"
 _STUCK_AFTER_TICKS = 2
-_PERMANENT_REFUSALS = frozenset({PersistReason.SCHEMA_INVALID, PersistReason.REVOKED})
 
 _opened_positions: set[str] = set()
 _drain_ticks_seen = 0
@@ -93,6 +92,8 @@ def _primary_prediction_still_pending(
         if event_id in done_event_ids or row.get("done_at"):
             continue
         if str(row.get("kind") or "") != "mirror_prediction_primary":
+            continue
+        if str(row.get("last_error") or "").startswith("open_positions_failed:"):
             continue
         payload = _parse_payload(str(row.get("payload_json") or "{}"))
         row_date = str(payload.get("pick_date_utc") or row.get("pick_date_utc") or "")
@@ -453,9 +454,9 @@ def _persist_to_drain(
             )
             if own_id:
                 return {"done": True, "reason": "resolved_own_id_conflict"}
+            if any(c[0] == "unidentified" for c in conflicts if isinstance(c, tuple)):
+                return {"pending_reason": f"refused:{result.reason}"}
             return {"dead_letter": PersistReason.CONFLICT_ONLY.value}
-        if result.reason in _PERMANENT_REFUSALS:
-            return {"dead_letter": result.reason.value}
         return {"pending_reason": f"refused:{result.reason}"}
     if result.outcome is not PersistOutcome.APPLIED:
         return {"pending_reason": f"outcome:{result.outcome}"}
