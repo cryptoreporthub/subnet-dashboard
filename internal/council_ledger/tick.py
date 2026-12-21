@@ -23,10 +23,6 @@ from internal.subnets.impact import impact_profile
 logger = logging.getLogger(__name__)
 
 
-def _today_utc() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
-
-
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -317,41 +313,6 @@ def _run_daily_ledger_tick_with_writer(
     feed_source: Optional[str],
     is_cancelled: Optional[Callable[[], bool]],
 ) -> Optional[Dict[str, Any]]:
-    if not snapshot.subnets:
-        no_tradable = bool(subnets)
-        row = _daily_pick_row(
-            pick_date=pick_date,
-            started=started,
-            action="HOLD",
-            pure_pick=None,
-            market_context=dict(market_context),
-            subnets=list(subnets or []),
-            feed_source=feed_source,
-            reason="No tradable subnets available" if no_tradable else "No subnets available",
-            hold_kind="data",
-        )
-        result = writer.commit_daily_build(
-            attempt_id=attempt_id,
-            pick_date_utc=pick_date,
-            as_of=as_of_val,
-            kind="data_hold",
-            netuid=None,
-            prediction_id=None,
-            scored_rows=[],
-            feed_source_raw=str(feed_source or ""),
-            snapshot_status=snapshot.snapshot_status,
-            snapshot_degraded=snapshot.snapshot_degraded,
-            outbox_decision_row=row,
-            is_cancelled=is_cancelled,
-            build_provenance=build_provenance_from_snapshot(snapshot),
-            decision_audit=decision_audit_from_pure(
-                {"confidence": 0.0, "blockers": ["no_tradable"]},
-                snapshot.publish_gate,
-            ),
-        )
-        _drain_ledger_outbox(writer, result)
-        return _finalize_tick_payload(result, row=row)
-
     cancel_latched = False
 
     def _cancelled() -> bool:
@@ -360,7 +321,58 @@ def _run_daily_ledger_tick_with_writer(
             cancel_latched = True
         return cancel_latched
 
-    def _cancelled_payload():
+    def _commit_and_drain(
+        *,
+        kind: str,
+        row: Dict[str, Any],
+        scored_rows: List[Dict[str, Any]],
+        audit_source: Dict[str, Any],
+        netuid: Optional[int] = None,
+        prediction_id: Optional[str] = None,
+        outbox_pred: Optional[Dict[str, Any]] = None,
+        outbox_shadow: Optional[Dict[str, Any]] = None,
+        horizon_hours: int = 24,
+        cancel_fn: Optional[Callable[[], bool]] = None,
+        warn_on_failure: bool = False,
+    ) -> Optional[Dict[str, Any]]:
+        commit = writer.commit_daily_build(
+            attempt_id=attempt_id,
+            pick_date_utc=pick_date,
+            as_of=as_of_val,
+            kind=kind,
+            netuid=netuid,
+            prediction_id=prediction_id,
+            scored_rows=scored_rows,
+            feed_source_raw=str(feed_source or ""),
+            snapshot_status=snapshot.snapshot_status,
+            snapshot_degraded=snapshot.snapshot_degraded,
+            outbox_decision_row=row,
+            outbox_prediction=outbox_pred,
+            outbox_shadow_prediction=outbox_shadow,
+            horizon_hours=horizon_hours,
+            is_cancelled=cancel_fn,
+            build_provenance=build_provenance_from_snapshot(snapshot),
+            decision_audit=decision_audit_from_pure(audit_source, snapshot.publish_gate),
+        )
+        _drain_ledger_outbox(writer, commit)
+        payload = _finalize_tick_payload(commit, row=row)
+        if warn_on_failure and not commit.ok and payload is None:
+            logger.warning("ledger commit failed outcome=%s error=%s", commit.outcome, commit.error)
+        return payload
+
+    def _record_cancelled() -> None:
+        if owner_guard_reason() is None:
+            writer.record_attempt_started(
+                attempt_id=attempt_id,
+                pick_date_utc=pick_date,
+                feed_source_raw=str(feed_source or ""),
+                snapshot_status=snapshot.snapshot_status,
+                snapshot_degraded=snapshot.snapshot_degraded,
+            )
+            writer.finalize_attempt(attempt_id, outcome="cancelled")
+        return None
+
+    if not snapshot.subnets:
         row = _daily_pick_row(
             pick_date=pick_date,
             started=started,
@@ -369,85 +381,50 @@ def _run_daily_ledger_tick_with_writer(
             market_context=dict(market_context),
             subnets=list(subnets or []),
             feed_source=feed_source,
-            reason="cancelled",
+            reason="No tradable subnets available" if subnets else "No subnets available",
             hold_kind="data",
         )
-        result = writer.commit_daily_build(
-            attempt_id=attempt_id,
-            pick_date_utc=pick_date,
-            as_of=as_of_val,
+        return _commit_and_drain(
             kind="data_hold",
-            netuid=None,
-            prediction_id=None,
+            row=row,
             scored_rows=[],
-            feed_source_raw=str(feed_source or ""),
-            snapshot_status=snapshot.snapshot_status,
-            snapshot_degraded=snapshot.snapshot_degraded,
-            outbox_decision_row=row,
-            is_cancelled=lambda: True,
-            build_provenance=build_provenance_from_snapshot(snapshot),
-            decision_audit=decision_audit_from_pure(
-                {"confidence": 0.0, "blockers": ["cancelled"]},
-                snapshot.publish_gate,
-            ),
+            audit_source={"confidence": 0.0, "blockers": ["no_tradable"]},
+            cancel_fn=is_cancelled,
         )
-        _drain_ledger_outbox(writer, result)
-        return _finalize_tick_payload(result, row=row)
 
     if _cancelled():
-        return _cancelled_payload()
+        return _record_cancelled()
     pure_rows = score_universe_pure(snapshot, is_cancelled=_cancelled)
     if _cancelled():
-        return _cancelled_payload()
+        return _record_cancelled()
     pure_decision = select_daily_decision_pure(snapshot, scored_universe=pure_rows)
     blockers = pure_decision.get("blockers") or []
-    action = str(pure_decision.get("action") or "HOLD")
-    hold_kind = None
-    reason = None
-    if blockers:
-        action = "HOLD"
-        hold_kind = hold_kind_for(blockers)
-        reason = hold_reason_for(pure_decision, blockers)
+    action = "HOLD" if blockers else str(pure_decision.get("action") or "HOLD")
+    hold_kind = hold_kind_for(blockers) if blockers else None
+    reason = hold_reason_for(pure_decision, blockers) if blockers else None
+    kind = ("model_hold" if hold_kind != "data" else "data_hold") if action.upper() == "HOLD" else "published_long"
 
-    if action.upper() == "HOLD":
-        kind = "model_hold" if hold_kind != "data" else "data_hold"
-    else:
-        kind = "published_long"
-
-    netuid = None
-    prediction_id = None
-    outbox_pred = None
-    outbox_shadow = None
-    if kind == "published_long":
+    netuid = prediction_id = outbox_pred = outbox_shadow = None
+    if kind in ("published_long", "model_hold"):
         sn = pure_decision.get("subnet") if isinstance(pure_decision.get("subnet"), dict) else {}
-        netuid = int(sn.get("netuid") or 0) or None
-        prediction_id = str(uuid.uuid4())
+        picked_netuid = int(sn.get("netuid") or 0) or None
         pred = pure_decision.get("prediction")
-        if isinstance(pred, dict):
-            full_sn = _winning_full_subnet(snapshot, subnets, sn)
-            outbox_pred = _enrich_outbox_prediction(
-                {**pred, "id": prediction_id, "netuid": netuid},
-                pure_decision=pure_decision,
-                snapshot=snapshot,
-                full_subnet=full_sn,
-                pick_date=pick_date,
-                as_of=as_of_val,
-                shadow=False,
-            )
-    elif kind == "model_hold":
-        sn = pure_decision.get("subnet") if isinstance(pure_decision.get("subnet"), dict) else {}
-        hold_netuid = int(sn.get("netuid") or 0) or None
-        shadow_pred = pure_decision.get("prediction") if isinstance(pure_decision.get("prediction"), dict) else {}
         full_sn = _winning_full_subnet(snapshot, subnets, sn)
-        outbox_shadow = _enrich_outbox_prediction(
-            {**shadow_pred, "id": str(uuid.uuid4()), "netuid": hold_netuid},
-            pure_decision=pure_decision,
-            snapshot=snapshot,
-            full_subnet=full_sn,
-            pick_date=pick_date,
-            as_of=as_of_val,
-            shadow=True,
-        )
+        if kind == "published_long":
+            netuid = picked_netuid
+            prediction_id = str(uuid.uuid4())
+            if isinstance(pred, dict):
+                outbox_pred = _enrich_outbox_prediction(
+                    {**pred, "id": prediction_id, "netuid": netuid},
+                    pure_decision=pure_decision, snapshot=snapshot, full_subnet=full_sn,
+                    pick_date=pick_date, as_of=as_of_val, shadow=False,
+                )
+        else:
+            outbox_shadow = _enrich_outbox_prediction(
+                {**(pred if isinstance(pred, dict) else {}), "id": str(uuid.uuid4()), "netuid": picked_netuid},
+                pure_decision=pure_decision, snapshot=snapshot, full_subnet=full_sn,
+                pick_date=pick_date, as_of=as_of_val, shadow=True,
+            )
 
     row = _daily_pick_row(
         pick_date=pick_date,
@@ -460,28 +437,16 @@ def _run_daily_ledger_tick_with_writer(
         reason=reason,
         hold_kind=hold_kind,
     )
-    scored_store_rows = _scored_rows_for_store(pure_rows)
-    commit = writer.commit_daily_build(
-        attempt_id=attempt_id,
-        pick_date_utc=pick_date,
-        as_of=as_of_val,
+    return _commit_and_drain(
         kind=kind,
+        row=row,
+        scored_rows=_scored_rows_for_store(pure_rows),
+        audit_source=pure_decision,
         netuid=netuid,
         prediction_id=prediction_id,
-        scored_rows=scored_store_rows,
-        feed_source_raw=str(feed_source or ""),
-        snapshot_status=snapshot.snapshot_status,
-        snapshot_degraded=snapshot.snapshot_degraded,
-        outbox_decision_row=row,
-        outbox_prediction=outbox_pred,
-        outbox_shadow_prediction=outbox_shadow,
+        outbox_pred=outbox_pred,
+        outbox_shadow=outbox_shadow,
         horizon_hours=snapshot.day_horizon_hours,
-        is_cancelled=_cancelled,
-        build_provenance=build_provenance_from_snapshot(snapshot),
-        decision_audit=decision_audit_from_pure(pure_decision, snapshot.publish_gate),
+        cancel_fn=_cancelled,
+        warn_on_failure=True,
     )
-    _drain_ledger_outbox(writer, commit)
-    payload = _finalize_tick_payload(commit, row=row)
-    if not commit.ok and payload is None:
-        logger.warning("ledger commit failed outcome=%s error=%s", commit.outcome, commit.error)
-    return payload
