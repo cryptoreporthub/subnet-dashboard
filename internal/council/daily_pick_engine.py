@@ -215,6 +215,18 @@ def _terminal_pick_from_decision(pick_date: str, dec: Any) -> Optional[Dict[str,
     return None
 
 
+def _hold_payload(pick_date: str, reason: str, **extra: Any) -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "date": pick_date,
+        "action": "HOLD",
+        "reason": reason,
+        "pick": None,
+        "candidate": None,
+        **extra,
+    }
+
+
 def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
     """Serve an active ledger terminal instead of a stale scheduler_hold on disk."""
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
@@ -246,17 +258,9 @@ def _scheduler_hold_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
         reason = reader.get_mirrored_reason(pick_date, dec.seq)
     except Exception:
         return None
-    return {
-        "status": "ok",
-        "date": pick_date,
-        "action": "HOLD",
-        "reason": reason or "scheduler_hold",
-        "pick": None,
-        "candidate": None,
-        "scheduler_hold": True,
-        "persisted": True,
-        "pending": False,
-    }
+    return _hold_payload(
+        pick_date, reason or "scheduler_hold", scheduler_hold=True, persisted=True, pending=False
+    )
 
 
 def _find_today(
@@ -462,13 +466,12 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     reason = (reason or "daily pick scheduler failed").strip() or "daily pick scheduler failed"
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 
-    ledger_on = council_ledger_enabled()
-    try:
+    if council_ledger_enabled():
+        pick_date = _today_str()
         from internal.council_ledger.outbox import drain_outbox_events
         from internal.council_ledger.store import CouncilLedgerWriter, LedgerWriteRefused
 
-        if ledger_on:
-            pick_date = _today_str()
+        try:
             with CouncilLedgerWriter(council_db_path()) as writer:
                 held = writer.record_scheduler_hold(
                     pick_date_utc=pick_date,
@@ -481,84 +484,46 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
                         drain_outbox_events(writer)
                     except Exception as exc:
                         logger.warning("scheduler hold mirror drain failed: %s", exc)
-            if not held.recorded and held.decision is None:
-                return {
-                    "status": "ok",
-                    "date": pick_date,
-                    "action": "HOLD",
-                    "reason": held.reason or "scheduler_hold_not_recorded",
-                    "pick": None,
-                    "candidate": None,
-                    "persisted": False,
-                }
-            if not held.recorded and held.decision is not None:
-                kind_loaded, records, error = _load_checked()
-                if kind_loaded not in _UNREADABLE_KINDS:
-                    served = _find_today(records, pick_date)
-                    if (
-                        served is not None
-                        and not served.get("scheduler_hold")
-                        and _disk_agrees_with_held_decision(served, held.decision)
-                    ):
-                        return served
-                terminal_row = _terminal_pick_from_decision(pick_date, held.decision)
-                if terminal_row is not None:
-                    return terminal_row
-                return {
-                    "status": "ok",
-                    "date": pick_date,
-                    "action": "HOLD",
-                    "reason": "ledger_terminal_unreadable",
-                    "pick": None,
-                    "candidate": None,
-                    "persisted": False,
-                }
             if held.recorded:
-                return {
-                    "status": "ok",
-                    "date": pick_date,
-                    "action": "HOLD",
-                    "reason": held.reason or reason,
-                    "pick": None,
-                    "candidate": None,
-                    "scheduler_hold": True,
-                    "persisted": True,
-                }
-    except LedgerWriteRefused as exc:
-        logger.debug("ledger record_scheduler_hold refused: %s", exc)
-        if ledger_on:
+                return _hold_payload(
+                    pick_date, held.reason or reason, scheduler_hold=True, persisted=True
+                )
+            if held.decision is None:
+                return _hold_payload(
+                    pick_date, held.reason or "scheduler_hold_not_recorded", persisted=False
+                )
+            kind_loaded, records, _err = _load_checked()
+            if kind_loaded not in _UNREADABLE_KINDS:
+                served = _find_today(records, pick_date)
+                if (
+                    served is not None
+                    and not served.get("scheduler_hold")
+                    and _disk_agrees_with_held_decision(served, held.decision)
+                ):
+                    return served
+            terminal_row = _terminal_pick_from_decision(pick_date, held.decision)
+            return terminal_row or _hold_payload(
+                pick_date, "ledger_terminal_unreadable", persisted=False
+            )
+        except Exception as exc:
+            refused = isinstance(exc, LedgerWriteRefused)
+            (logger.debug if refused else logger.warning)(
+                "ledger record_scheduler_hold %s: %s",
+                "refused" if refused else "failed",
+                exc,
+            )
             pick_date = _today_str()
             terminal = _terminal_pick_from_ledger(pick_date)
             if terminal is not None:
                 return terminal
-            return {
-                "status": "ok",
-                "date": pick_date,
-                "action": "HOLD",
-                "reason": "ledger_write_refused",
-                "pick": None,
-                "candidate": None,
-                "scheduler_hold": True,
-                "persisted": False,
-                "ledger_write_refused": True,
-            }
-    except Exception as exc:
-        logger.warning("ledger record_scheduler_hold failed: %s", exc)
-        if ledger_on:
-            pick_date = _today_str()
-            terminal = _terminal_pick_from_ledger(pick_date)
-            if terminal is not None:
-                return terminal
-            return {
-                "status": "ok",
-                "date": pick_date,
-                "action": "HOLD",
-                "reason": "ledger_write_failed",
-                "pick": None,
-                "candidate": None,
-                "scheduler_hold": True,
-                "persisted": False,
-            }
+            extra = {"ledger_write_refused": True} if refused else {}
+            return _hold_payload(
+                pick_date,
+                "ledger_write_refused" if refused else "ledger_write_failed",
+                scheduler_hold=True,
+                persisted=False,
+                **extra,
+            )
     kind, records, error = _load_checked()
     if kind in _UNREADABLE_KINDS:
         return _unreadable_hold(kind, error)
