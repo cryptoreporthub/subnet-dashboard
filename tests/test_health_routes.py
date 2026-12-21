@@ -142,7 +142,6 @@ def test_ledger_health_omits_path(tmp_path):
     assert "path" not in body
 
 
-
 def test_ledger_health_response_omits_attempt_error_text(tmp_path, monkeypatch):
     import internal.owner_guard as og
     from internal.council_ledger.store import CouncilLedgerWriter
