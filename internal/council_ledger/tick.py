@@ -103,11 +103,11 @@ def _commit_allows_outbox_drain(commit: Any) -> bool:
     return commit.outcome == "refused_terminal"
 
 
-def _drain_ledger_outbox(writer: CouncilLedgerWriter, pick_date: str, commit: Any) -> None:
+def _drain_ledger_outbox(writer: CouncilLedgerWriter, commit: Any) -> None:
     if not _commit_allows_outbox_drain(commit):
         return
     try:
-        drain_outbox_events(writer, today_utc=pick_date)
+        drain_outbox_events(writer)
     except Exception as exc:
         logger.warning("ledger outbox drain failed: %s", exc)
 
@@ -276,9 +276,9 @@ def run_daily_ledger_tick(
     as_of: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Return scheduler payload dict compatible with legacy ``get_or_create_today_pick``."""
-    pick_date = (as_of or _now_iso())[:10]
     started = as_of or _now_iso()
-    as_of_val = as_of or started
+    pick_date = started[:10]
+    as_of_val = started
     attempt_id = str(uuid.uuid4())
     meta = {
         "feed_source_raw": feed_source,
@@ -349,7 +349,7 @@ def _run_daily_ledger_tick_with_writer(
                 snapshot.publish_gate,
             ),
         )
-        _drain_ledger_outbox(writer, pick_date, result)
+        _drain_ledger_outbox(writer, result)
         return _finalize_tick_payload(result, row=row)
 
     cancel_latched = False
@@ -391,7 +391,7 @@ def _run_daily_ledger_tick_with_writer(
                 snapshot.publish_gate,
             ),
         )
-        _drain_ledger_outbox(writer, pick_date, result)
+        _drain_ledger_outbox(writer, result)
         return _finalize_tick_payload(result, row=row)
 
     if _cancelled():
@@ -480,7 +480,7 @@ def _run_daily_ledger_tick_with_writer(
         build_provenance=build_provenance_from_snapshot(snapshot),
         decision_audit=decision_audit_from_pure(pure_decision, snapshot.publish_gate),
     )
-    _drain_ledger_outbox(writer, pick_date, commit)
+    _drain_ledger_outbox(writer, commit)
     payload = _finalize_tick_payload(commit, row=row)
     if not commit.ok and payload is None:
         logger.warning("ledger commit failed outcome=%s error=%s", commit.outcome, commit.error)

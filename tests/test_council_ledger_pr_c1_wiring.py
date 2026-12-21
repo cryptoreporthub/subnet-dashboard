@@ -41,7 +41,6 @@ def test_drain_ledger_outbox_skips_when_commit_cancelled(monkeypatch):
     )
     _drain_ledger_outbox(
         object(),
-        "2027-03-01",
         CommitBuildResult(ok=False, outcome="cancelled"),
     )
     assert calls == []
