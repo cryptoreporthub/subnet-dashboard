@@ -190,6 +190,17 @@ def test_scheduler_hold_replaces_a_data_hold_row(tmp_path, monkeypatch):
     assert (served.get("scheduler_hold"), served.get("reason")) == (True, "tick timed out")
 
 
+# The writer refuses a hold once a terminal exists, so seed the row directly.
+@pytest.mark.parametrize("kind", ["scheduler_hold", "data_hold"])
+def test_hold_over_a_published_long_serves_the_ledger_long(ledger, kind):
+    ledger.sql(
+        "INSERT INTO daily_decisions(pick_date_utc, seq, decision_id, kind) "
+        "VALUES (?, 99, 'test', ?)",
+        (ledger.day, kind),
+    )
+    assert _served() == ("LONG", 19)
+
+
 def test_daily_letter_for_today_uses_the_ledger(ledger):
     letter = build_daily_letter(date=ledger.day, daily_picks_path=ledger.paths["picks"])
     assert [p["summary"] for p in letter["picks"]] == ["SN19 SN19"]
