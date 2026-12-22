@@ -122,14 +122,7 @@ def test_successor_retract_persists_build_provenance_without_outbox_prediction(l
     db, preds = ledger_env
     w = _writer(db)
     scored = [_published_scored(3, signals=[{"signal": "hype", "impact": 0.2}])]
-    w.commit_published_long(
-        attempt_id="prov1",
-        pick_date_utc=today,
-        as_of=f"{today}T00:10:00Z",
-        netuid=3,
-        prediction_id="pred-p1",
-        scored_rows=scored,
-    )
+    w.commit_daily_build(attempt_id="prov1", pick_date_utc=today, as_of=f"{today}T00:10:00Z", netuid=3, prediction_id="pred-p1", scored_rows=scored, kind='published_long')
     w.retract_gate_recheck(
         pick_date_utc=today,
         successor_kind="published_long",
@@ -261,14 +254,7 @@ def test_write_scheduler_hold_serves_ledger_long_over_disk_hold(tmp_path, monkey
             encoding="utf-8",
         )
         w = CouncilLedgerWriter(db)
-        w.commit_published_long(
-            attempt_id="sh1",
-            pick_date_utc=day,
-            as_of=f"{day}T00:10:00Z",
-            netuid=82,
-            prediction_id="pred-sh1",
-            scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
-        )
+        w.commit_daily_build(attempt_id="sh1", pick_date_utc=day, as_of=f"{day}T00:10:00Z", netuid=82, prediction_id="pred-sh1", scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}], kind='published_long')
         w.close()
         out = dpe.write_scheduler_hold("tick failed")
         assert out["action"] == "LONG"
@@ -361,14 +347,7 @@ def test_write_scheduler_hold_preserves_rich_disk_pick_over_ledger_stub(
         }
         Path(paths["picks"]).write_text(json.dumps([rich]), encoding="utf-8")
         w = CouncilLedgerWriter(db)
-        w.commit_published_long(
-            attempt_id="sh-rich",
-            pick_date_utc=day,
-            as_of=f"{day}T00:10:00Z",
-            netuid=82,
-            prediction_id="pred-sh-rich",
-            scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
-        )
+        w.commit_daily_build(attempt_id="sh-rich", pick_date_utc=day, as_of=f"{day}T00:10:00Z", netuid=82, prediction_id="pred-sh-rich", scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}], kind='published_long')
         w.close()
         out = dpe.write_scheduler_hold("tick failed")
         assert out["brief"] == rich["brief"]
@@ -455,14 +434,7 @@ def test_write_scheduler_hold_does_not_serve_retracted_disk_long(tmp_path, monke
         }
         Path(paths["picks"]).write_text(json.dumps([rich]), encoding="utf-8")
         w = CouncilLedgerWriter(db)
-        w.commit_published_long(
-            attempt_id="sh-ret",
-            pick_date_utc=day,
-            as_of=f"{day}T00:10:00Z",
-            netuid=82,
-            prediction_id="pred-sh-ret",
-            scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
-        )
+        w.commit_daily_build(attempt_id="sh-ret", pick_date_utc=day, as_of=f"{day}T00:10:00Z", netuid=82, prediction_id="pred-sh-ret", scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}], kind='published_long')
         assert w.retract_gate_recheck(
             pick_date_utc=day,
             successor_kind="model_hold",
@@ -502,14 +474,7 @@ def test_write_scheduler_hold_skips_stale_data_hold_disk(tmp_path, monkeypatch):
             encoding="utf-8",
         )
         w = CouncilLedgerWriter(db)
-        w.commit_published_long(
-            attempt_id="sh-dh",
-            pick_date_utc=day,
-            as_of=f"{day}T00:10:00Z",
-            netuid=82,
-            prediction_id="pred-sh-dh",
-            scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}],
-        )
+        w.commit_daily_build(attempt_id="sh-dh", pick_date_utc=day, as_of=f"{day}T00:10:00Z", netuid=82, prediction_id="pred-sh-dh", scored_rows=[{"netuid": 82, "is_tradable": True, "total_score": 1.0}], kind='published_long')
         w.close()
         out = dpe.write_scheduler_hold("tick failed")
         assert out.get("hold_kind") != "data"
@@ -635,4 +600,6 @@ def test_write_scheduler_hold_recorded_skips_disk(tmp_path, monkeypatch):
         assert Path(paths["picks"]).read_text(encoding="utf-8") == before
     finally:
         og.reset_owner_guard_for_tests()
+
+
 

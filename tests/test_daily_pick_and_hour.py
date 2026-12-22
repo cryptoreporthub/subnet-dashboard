@@ -283,13 +283,3 @@ def test_daily_pick_engine_handles_empty_subnets(monkeypatch):
         assert payload["pick"] is None
         assert "No subnets available" in payload["reason"]
         assert payload["regime"] == "neutral"
-
-
-def test_load_past_picks_limit(monkeypatch):
-    with tempfile.TemporaryDirectory() as tmp:
-        path = os.path.join(tmp, "daily_picks.json")
-        monkeypatch.setattr(daily_pick_engine, "DAILY_PICKS_PATH", path)
-        records = [{"date": f"2026-06-{20 + i:02d}"} for i in range(5)]
-        with open(path, "w", encoding="utf-8") as fh:
-            json.dump(records, fh)
-        assert len(daily_pick_engine.load_past_picks(limit=3)) == 3

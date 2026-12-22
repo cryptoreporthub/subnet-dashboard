@@ -52,14 +52,7 @@ def test_reader_closes_connection_after_read(ledger_db, monkeypatch):
 
     monkeypatch.setattr(council_store, "_connect_reader", track_reader)
     w = _writer(ledger_db)
-    assert w.commit_published_long(
-        attempt_id="ro1",
-        pick_date_utc="2026-12-24",
-        as_of="2026-12-24T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-ro1",
-        scored_rows=_published_scored_rows(1),
-    ).ok
+    assert w.commit_daily_build(attempt_id="ro1", pick_date_utc="2026-12-24", as_of="2026-12-24T00:15:00Z", netuid=1, prediction_id="pred-ro1", scored_rows=_published_scored_rows(1), kind='published_long').ok
     w.close()
     reader = CouncilLedgerReader(ledger_db)
     reader.get_daily_decision("2026-12-24")
@@ -82,6 +75,7 @@ def test_council_db_schema_strict_wal(ledger_db):
         "build_attempts",
         "builds",
         "daily_decisions",
+        "decision_display_blobs",
         "predictions",
         "scored_rows",
         "scored_row_inputs",
@@ -107,14 +101,7 @@ def test_council_db_schema_strict_wal(ledger_db):
 def test_day_primary_unique(ledger_db):
     w = _writer(ledger_db)
     day = "2026-12-01"
-    w.commit_published_long(
-        attempt_id="a1",
-        pick_date_utc=day,
-        as_of="2026-12-01T00:15:00Z",
-        netuid=1,
-        prediction_id="p1",
-    scored_rows=_published_scored_rows(1),
-    )
+    w.commit_daily_build(attempt_id="a1", pick_date_utc=day, as_of="2026-12-01T00:15:00Z", netuid=1, prediction_id="p1", scored_rows=_published_scored_rows(1), kind='published_long')
     dec = CouncilLedgerReader(ledger_db).get_daily_decision(day)
     assert dec is not None
     with pytest.raises(sqlite3.IntegrityError):
@@ -132,7 +119,7 @@ def test_day_primary_unique(ledger_db):
 def test_pending_nonday_unique(ledger_db):
     w = _writer(ledger_db)
     day = "2026-12-02"
-    w.commit_data_hold(attempt_id="h1", pick_date_utc=day, as_of="2026-12-02T00:15:00Z")
+    w.commit_daily_build(attempt_id="h1", pick_date_utc=day, as_of="2026-12-02T00:15:00Z", kind='data_hold', netuid=None, prediction_id=None, scored_rows=[])
     dec = CouncilLedgerReader(ledger_db).get_daily_decision(day)
     w.insert_pending_prediction(
         prediction_id="hour1",
@@ -180,17 +167,8 @@ def test_decisions_append_only(ledger_db):
     assert len(updates) == 1
     w = _writer(ledger_db)
     day = "2026-12-03"
-    first = w.commit_data_hold(
-        attempt_id="b1", pick_date_utc=day, as_of="2026-12-03T00:10:00Z"
-    )
-    second = w.commit_published_long(
-        attempt_id="b2",
-        pick_date_utc=day,
-        as_of="2026-12-03T00:15:00Z",
-        netuid=3,
-        prediction_id="pred1",
-    scored_rows=_published_scored_rows(3),
-    )
+    first = w.commit_daily_build(attempt_id="b1", pick_date_utc=day, as_of="2026-12-03T00:10:00Z", kind='data_hold', netuid=None, prediction_id=None, scored_rows=[])
+    second = w.commit_daily_build(attempt_id="b2", pick_date_utc=day, as_of="2026-12-03T00:15:00Z", netuid=3, prediction_id="pred1", scored_rows=_published_scored_rows(3), kind='published_long')
     assert first.ok and second.ok
     r = CouncilLedgerReader(ledger_db)
     latest = r.get_daily_decision(day)
@@ -273,14 +251,7 @@ def test_attempt_outcome_committed_inside_build_txn(ledger_db, monkeypatch):
             attempt_id, outcome=outcome, error=error
         ),
     )
-    res = w.commit_published_long(
-        attempt_id="atomic1",
-        pick_date_utc="2026-12-21",
-        as_of="2026-12-21T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-atomic",
-    scored_rows=_published_scored_rows(1),
-    )
+    res = w.commit_daily_build(attempt_id="atomic1", pick_date_utc="2026-12-21", as_of="2026-12-21T00:15:00Z", netuid=1, prediction_id="pred-atomic", scored_rows=_published_scored_rows(1), kind='published_long')
     assert res.ok
     row = sqlite3.connect(ledger_db).execute(
         "SELECT outcome FROM build_attempts WHERE attempt_id='atomic1'"
@@ -300,14 +271,7 @@ def test_attempt_started_row_survives_crash(ledger_db, monkeypatch):
 
     monkeypatch.setattr(w, "_sql", _fail_on_build)
     with pytest.raises(sqlite3.OperationalError):
-        w.commit_published_long(
-            attempt_id="crash1",
-            pick_date_utc="2026-12-04",
-            as_of="2026-12-04T00:15:00Z",
-            netuid=1,
-            prediction_id="pred-crash",
-        scored_rows=_published_scored_rows(1),
-        )
+        w.commit_daily_build(attempt_id="crash1", pick_date_utc="2026-12-04", as_of="2026-12-04T00:15:00Z", netuid=1, prediction_id="pred-crash", scored_rows=_published_scored_rows(1), kind='published_long')
     row = sqlite3.connect(ledger_db).execute(
         "SELECT outcome, error FROM build_attempts WHERE attempt_id='crash1'"
     ).fetchone()
