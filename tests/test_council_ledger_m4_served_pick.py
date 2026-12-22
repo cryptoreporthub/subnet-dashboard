@@ -195,6 +195,23 @@ def test_daily_letter_for_today_uses_the_ledger(ledger):
     assert [p["summary"] for p in letter["picks"]] == ["SN19 SN19"]
 
 
+def test_flag_off_daily_letter_keeps_every_same_day_row(tmp_path, monkeypatch):
+    older = {"date": _today(), "action": "HOLD", "pick": None, "reason": "first run held"}
+    db = _json_only(tmp_path, monkeypatch, older)
+    picks = tmp_path / "two_rows.json"
+    picks.write_text(json.dumps([older, _old_long(_today())]), encoding="utf-8")
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "off")
+
+    letter = build_daily_letter(date=_today(), daily_picks_path=str(picks))
+
+    assert [(p["action"], p["reason"]) for p in letter["picks"]] == [
+        ("HOLD", "first run held"),
+        ("long", None),
+    ]
+    assert letter["stats"]["pick_count"] == 2
+    assert not Path(db).exists()
+
+
 def test_daily_letter_for_an_earlier_day_keeps_json(ledger):
     ledger.seed(_old_long("2020-01-01"))
     letter = build_daily_letter(date="2020-01-01", daily_picks_path=ledger.paths["picks"])
