@@ -306,3 +306,19 @@ def test_daily_letter_serves_json_when_a_ledger_confidence_overflows(ledger):
 def test_learning_health_survives_an_unreadable_ledger_file(ledger, monkeypatch):
     _deny_ledger_file_check(monkeypatch)
     assert _health(ledger)["daily_pick"]["pick_netuid"] == 7
+
+
+def _boom(*_a, **_k):
+    raise RuntimeError("boom")
+
+
+def test_daily_letter_serves_json_when_the_ledger_read_raises_anything(ledger, monkeypatch):
+    monkeypatch.setattr(CouncilLedgerReader, "get_daily_decision", _boom)
+    assert _letter_netuids(ledger) == ["SN7"]
+
+
+def test_learning_health_survives_any_mirror_check_error(tmp_path, monkeypatch):
+    ledger = _Ledger(tmp_path, monkeypatch, predictions_fail=True)
+    monkeypatch.setattr(CouncilLedgerReader, "has_pending_prediction_mirror", _boom)
+    health = _health(ledger)
+    assert (health["ledger"]["gap"], health["ledger"]["netuid"]) == (True, 19)
