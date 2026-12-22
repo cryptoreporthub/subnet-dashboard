@@ -669,14 +669,20 @@ class DailyPickScheduler:
                     from internal.council.daily_pick_engine import write_scheduler_hold
 
                     hold = write_scheduler_hold(str(result["error"]))
-                    result["scheduler_hold"] = True
+                    if hold.get("scheduler_hold") and hold.get("persisted") is not False:
+                        result["scheduler_hold"] = True
                     result["action"] = hold.get("action")
                     result["date"] = hold.get("date")
                 except Exception as hold_exc:
                     logger.warning("scheduler hold write failed: %s", hold_exc)
             elif result["ok"] and not today_ready:
                 # Placeholder HOLD still counts as progress for GET, but keep retrying.
-                result["error"] = result.get("error") or "today pick not ready (scheduler_hold)"
+                label = (
+                    "today pick mirror pending"
+                    if _today_mirror_pending()
+                    else "today pick not ready (scheduler_hold)"
+                )
+                result["error"] = result.get("error") or label
         except Exception as exc:
             result["error"] = str(exc)
             logger.warning("daily pick scheduler tick failed: %s", exc)
@@ -685,8 +691,9 @@ class DailyPickScheduler:
                 try:
                     from internal.council.daily_pick_engine import write_scheduler_hold
 
-                    write_scheduler_hold(str(exc))
-                    result["scheduler_hold"] = True
+                    hold = write_scheduler_hold(str(exc))
+                    if hold.get("scheduler_hold") and hold.get("persisted") is not False:
+                        result["scheduler_hold"] = True
                 except Exception as hold_exc:
                     logger.warning("scheduler hold write failed: %s", hold_exc)
 

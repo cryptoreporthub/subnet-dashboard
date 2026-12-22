@@ -1109,7 +1109,7 @@ class CouncilLedgerWriter:
             self._begin()
             try:
                 self._sql(
-                    "UPDATE outbox_events SET last_error = ? WHERE event_id = ?",
+                    "UPDATE outbox_events SET last_error = ? WHERE event_id = ? AND done_at IS NULL",
                     (message, event_id),
                 )
                 self._conn.commit()

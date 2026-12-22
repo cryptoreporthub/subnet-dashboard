@@ -13,12 +13,14 @@ import internal.owner_guard as og
 from internal.council import daily_pick_engine as dpe
 from internal.council import pick_scheduler as ps
 from internal.council_ledger import tick as tick_mod
+from internal.council_ledger.store import CouncilLedgerWriter
 from internal.heavy_job_gate import heavy_job_slot
 from internal.liveness import LivenessTracker
 from tests.test_council_ledger_r4_1751 import _SN, _arm_ledger, _patch_long_tick
 
 _DAY = "2026-12-20"
 _NEXT = "2026-12-21"
+_MIRRORED = "done:decision_mirrored"
 _RETRY_S = ps.DAILY_PICK_RETRY_MINUTES * 60
 _STALE_ROW = {
     "date": _DAY,
@@ -93,7 +95,8 @@ class _Harness:
 
     def mirror_state(self) -> list:
         return self.sql(
-            "SELECT pick_date_utc, done_at IS NOT NULL FROM outbox_events "
+            "SELECT pick_date_utc, CASE WHEN done_at IS NULL THEN 0 ELSE last_error END "
+            "FROM outbox_events "
             "WHERE kind = 'mirror_decision' ORDER BY pick_date_utc"
         )
 
@@ -122,7 +125,7 @@ def test_hold_after_terminal_drains_the_pending_mirror(harness):
     harness.commit_with_failed_mirror()
     harness.heal_disk()
     served = dpe.write_scheduler_hold("tick timed out")
-    assert harness.mirror_state() == [(_DAY, 1)]
+    assert harness.mirror_state() == [(_DAY, _MIRRORED)]
     assert [r["action"] for r in harness.picks()] == ["long"]
     assert served["action"] == "long"
 
@@ -141,7 +144,7 @@ def test_stale_same_day_pick_with_pending_mirror_gets_a_drain_only_retry(harness
 
     assert (harness.scored, harness.prewarmed) == (0, 0)
     assert harness.build_rows() == rows
-    assert harness.mirror_state() == [(_DAY, 1)]
+    assert harness.mirror_state() == [(_DAY, _MIRRORED)]
     assert [r["action"] for r in harness.picks()] == ["long"]
     assert harness.delays == [_RETRY_S, 86_000.0]
 
@@ -157,10 +160,12 @@ def test_errored_tick_still_mirrors_the_decision_it_committed(harness, monkeypat
         raise RuntimeError("worker died after commit")
 
     monkeypatch.setattr(tick_mod, "run_daily_ledger_tick", _commit_then_die)
-    harness.scheduler._tick()
+    result = harness.scheduler._tick()
 
-    assert harness.mirror_state() == [(_DAY, 1)]
+    assert harness.mirror_state() == [(_DAY, _MIRRORED)]
     assert [r["action"] for r in harness.picks()] == ["long"]
+    assert result.get("scheduler_hold") is not True
+    assert "worker died after commit" in harness.scheduler.liveness.snapshot()["last_error"]
 
 
 def test_retry_that_still_fails_stays_pending_without_a_new_build(harness):
@@ -196,7 +201,7 @@ def test_yesterdays_pending_mirror_does_not_block_today(harness, monkeypatch):
 
     harness.scheduler._tick()
 
-    assert harness.mirror_state() == [(_DAY, 1), (_NEXT, 1)]
+    assert harness.mirror_state() == [(_DAY, "done:past_date_mirror_skipped"), (_NEXT, _MIRRORED)]
     assert [r["date"] for r in harness.picks()] == [_DAY, _NEXT]
     assert harness.delays == [86_000.0]
 
@@ -227,7 +232,7 @@ def test_pending_hold_mirror_without_a_ready_row_is_rescored(harness, hold):
 
     assert harness.scored == 1
     assert [r["action"] for r in harness.picks()] == ["long"]
-    assert harness.mirror_state() == [(_DAY, 1), (_DAY, 1)]
+    assert harness.mirror_state() == [(_DAY, "done:superseded"), (_DAY, _MIRRORED)]
 
 
 def test_pending_hold_mirror_with_a_ready_row_is_drain_only(harness):
@@ -240,7 +245,7 @@ def test_pending_hold_mirror_with_a_ready_row_is_drain_only(harness):
     harness.scheduler._tick()
 
     assert (harness.scored, harness.prewarmed) == (0, 0)
-    assert harness.mirror_state() == [(_DAY, 1)]
+    assert harness.mirror_state() == [(_DAY, "done:hold_skipped_real_row")]
     assert harness.picks() == [_STALE_ROW]
 
 
@@ -268,3 +273,40 @@ def test_drain_only_retry_after_utc_midnight_runs_a_full_tick(harness, monkeypat
 
     assert [r["date"] for r in harness.picks()][-1] == _NEXT
     assert harness.delays == [_RETRY_S, 86_000.0]
+
+
+def test_lagging_mirror_is_labelled_mirror_pending(harness):
+    harness.break_disk()
+
+    result = harness.scheduler._tick()
+
+    assert harness.mirror_state() == [(_DAY, 0)]
+    assert result["error"] == "today pick mirror pending"
+
+
+def test_late_mirror_error_keeps_the_done_reason(harness):
+    harness.commit_with_failed_mirror()
+    harness.heal_disk()
+    harness.scheduler._tick()
+    [(event_id,)] = harness.sql("SELECT event_id FROM outbox_events WHERE kind = 'mirror_decision'")
+
+    with CouncilLedgerWriter(harness.db) as writer:
+        writer.mark_outbox_error(event_id, "late failure")
+
+    assert harness.mirror_state() == [(_DAY, _MIRRORED)]
+
+
+def test_drain_only_gate_falls_back_when_the_terminal_read_raises(harness, monkeypatch):
+    harness.commit_with_failed_mirror()
+    harness.heal_disk()
+    Path(harness.paths["picks"]).write_text("[]", encoding="utf-8")
+    calls = []
+
+    def _boom(day):
+        calls.append(day)
+        raise RuntimeError("council.db locked")
+
+    monkeypatch.setattr(dpe, "_terminal_pick_from_ledger", _boom)
+
+    assert ps._today_drain_only() is False
+    assert calls == [_DAY]
