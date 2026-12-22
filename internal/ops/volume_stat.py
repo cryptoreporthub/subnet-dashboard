@@ -13,6 +13,8 @@ WATCH_FILES = (
     "pick_score_cache.json",
     "pick_scheduler_state.json",
     "soul_map.json",  # resolver stage truth (R4f/R4g); mtime fallback for liveness-gap completeness
+    "council.db",
+    "council.db-wal",
 )
 
 

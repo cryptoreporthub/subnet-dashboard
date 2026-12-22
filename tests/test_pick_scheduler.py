@@ -19,6 +19,12 @@ def isolate_liveness_persistence(liveness_real_soul_map):
     return liveness_real_soul_map
 
 
+@pytest.fixture(autouse=True)
+def legacy_daily_pick_path(monkeypatch):
+    """These tests exercise the pre-PR-C1 tick via get_or_create_today_pick."""
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "off")
+
+
 def test_pick_scheduler_disabled(monkeypatch):
     monkeypatch.setenv("PICK_SCHEDULER_ENABLED", "off")
     pick_scheduler.stop_pick_schedulers()

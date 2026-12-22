@@ -101,4 +101,17 @@ exec python -m pytest --rootdir=. -c /dev/null -o pythonpath="$ROOT" -q \
   tests/test_manual_rebalance_gated_on_unpublished_epoch.py \
   tests/test_sb36_boot_rebalance_thread_gate.py \
   tests/test_manual_rebalance_corrects_saved_weights.py \
-  tests/test_graded_chat.py
+  tests/test_graded_chat.py \
+  tests/test_council_ledger_pr_c1_store.py \
+  tests/test_council_ledger_pr_c1_wiring.py \
+  tests/test_council_ledger_pr_c1_outbox.py \
+  tests/test_council_ledger_replay_freeze.py \
+  tests/test_council_ledger_owner_guard.py \
+  tests/test_council_ledger_gemini_p2_1751.py \
+  tests/test_council_ledger_parity.py \
+  tests/test_council_ledger_r4_1751.py \
+  tests/test_council_ledger_pr1751_hold_midnight.py \
+  tests/test_council_ledger_gemini_residuals.py \
+  tests/test_council_ledger_gemini_nits.py \
+  tests/test_council_ledger_pr1751_readiness_drain.py \
+  tests/test_health_routes.py

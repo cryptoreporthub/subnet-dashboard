@@ -146,11 +146,19 @@ def _save(
             return False
         incoming_stamp = _row_stamp(incoming_today)
         disk_stamp = _row_stamp(disk_today)
+        disk_hold = isinstance(disk_today, dict) and bool(disk_today.get("scheduler_hold"))
+        incoming_hold = isinstance(incoming_today, dict) and bool(
+            incoming_today.get("scheduler_hold")
+        )
+        ledger_replaces_hold = (
+            source == "ledger_outbox" and disk_hold and not incoming_hold
+        )
         if (
             incoming_today is not None
             and incoming_stamp is not None
             and disk_stamp is not None
             and incoming_stamp < disk_stamp
+            and not ledger_replaces_hold
         ):
             logger.info(
                 "daily pick publish skipped: incoming %s is older than on-disk %s",
@@ -178,6 +186,83 @@ def _today_str() -> str:
     return datetime.now(timezone.utc).date().isoformat()
 
 
+def _terminal_pick_from_decision(pick_date: str, dec: Any) -> Optional[Dict[str, Any]]:
+    if dec is None:
+        return None
+    kind = getattr(dec, "kind", None)
+    netuid = getattr(dec, "netuid", None)
+    if kind == "published_long" and netuid is not None:
+        return {
+            "status": "ok",
+            "date": pick_date,
+            "action": "LONG",
+            "decision": kind,
+            "netuid": netuid,
+            "pick": {
+                "netuid": netuid,
+                "action": "LONG",
+                "decision": kind,
+            },
+        }
+    if kind == "model_hold":
+        return {
+            "status": "ok",
+            "date": pick_date,
+            "action": "HOLD",
+            "decision": kind,
+            "pick": None,
+        }
+    return None
+
+
+def _hold_payload(pick_date: str, reason: str, **extra: Any) -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "date": pick_date,
+        "action": "HOLD",
+        "reason": reason,
+        "pick": None,
+        "candidate": None,
+        **extra,
+    }
+
+
+def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
+    """Serve an active ledger terminal instead of a stale scheduler_hold on disk."""
+    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+
+    if not council_ledger_enabled():
+        return None
+    try:
+        from internal.council_ledger.store import CouncilLedgerReader
+
+        dec = CouncilLedgerReader(council_db_path()).get_active_terminal(pick_date)
+    except Exception:
+        return None
+    return _terminal_pick_from_decision(pick_date, dec)
+
+
+def _scheduler_hold_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
+    """Serve a ledger scheduler_hold when daily_picks.json has no row."""
+    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+
+    if not council_ledger_enabled():
+        return None
+    try:
+        from internal.council_ledger.store import CouncilLedgerReader
+
+        reader = CouncilLedgerReader(council_db_path())
+        dec = reader.get_daily_decision(pick_date)
+        if dec is None or dec.kind != "scheduler_hold":
+            return None
+        reason = reader.get_mirrored_reason(pick_date, dec.seq)
+    except Exception:
+        return None
+    return _hold_payload(
+        pick_date, reason or "scheduler_hold", scheduler_hold=True, persisted=True, pending=False
+    )
+
+
 def _find_today(
     records: List[Dict[str, Any]], target_date: Optional[str] = None
 ) -> Optional[Dict[str, Any]]:
@@ -186,6 +271,42 @@ def _find_today(
         if isinstance(rec, dict) and rec.get("date") == today:
             return rec
     return None
+
+
+def _served_pick_netuid(pick: Dict[str, Any]) -> Optional[int]:
+    n = subnet_netuid(pick)
+    if n is None:
+        nested = pick.get("subnet") if isinstance(pick.get("subnet"), dict) else {}
+        n = subnet_netuid(nested)
+    if n is None:
+        raw = pick.get("netuid")
+        if raw is None and isinstance(pick.get("subnet"), dict):
+            raw = pick["subnet"].get("netuid")
+        try:
+            n = int(raw) if raw is not None else None
+        except (TypeError, ValueError):
+            n = None
+    return n
+
+
+def _disk_agrees_with_held_decision(served: Dict[str, Any], decision: Any) -> bool:
+    kind = getattr(decision, "kind", None)
+    action = str(served.get("action") or "").upper()
+    if kind == "model_hold":
+        return (
+            action == "HOLD"
+            and not served.get("pick")
+            and served.get("hold_kind") != "data"
+        )
+    if kind == "published_long":
+        pick = served.get("pick") if isinstance(served.get("pick"), dict) else {}
+        held = getattr(decision, "netuid", None)
+        try:
+            held_n = int(held) if held is not None else None
+        except (TypeError, ValueError):
+            held_n = None
+        return action in ("LONG", "BUY") and _served_pick_netuid(pick) == held_n
+    return False
 
 
 def _upsert_today(records: List[Dict[str, Any]], payload: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -323,18 +444,11 @@ def _after_refused_save() -> Dict[str, Any]:
     return row if row is not None else _save_refused_hold()
 
 
-def write_scheduler_hold(reason: str) -> Dict[str, Any]:
-    """Persist an honest HOLD when the background tick cannot finish scoring."""
-    reason = (reason or "daily pick scheduler failed").strip() or "daily pick scheduler failed"
-    kind, records, error = _load_checked()
-    if kind in _UNREADABLE_KINDS:
-        return _unreadable_hold(kind, error)
-    started = _now_stamp()
-    op_date = started[:10]
-    payload: Dict[str, Any] = {
+def _scheduler_hold_row(reason: str, pick_date: str, started: str) -> Dict[str, Any]:
+    return {
         "status": "ok",
-        "date": op_date,
-        "timestamp_utc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "date": pick_date,
+        "timestamp_utc": started,
         "action": "HOLD",
         "reason": reason,
         "pick": None,
@@ -345,6 +459,79 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
         "market_context": {},
         "build_started_at": started,
     }
+
+
+def write_scheduler_hold(reason: str) -> Dict[str, Any]:
+    """Persist an honest HOLD when the background tick cannot finish scoring."""
+    reason = (reason or "daily pick scheduler failed").strip() or "daily pick scheduler failed"
+    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+
+    if council_ledger_enabled():
+        pick_date = _today_str()
+        from internal.council_ledger.outbox import drain_outbox_events
+        from internal.council_ledger.store import CouncilLedgerWriter, LedgerWriteRefused
+
+        try:
+            with CouncilLedgerWriter(council_db_path()) as writer:
+                held = writer.record_scheduler_hold(
+                    pick_date_utc=pick_date,
+                    reason=reason,
+                    outbox_decision_row=_scheduler_hold_row(reason, pick_date, _now_stamp()),
+                )
+                # A failed tick never reaches its own drain, even when a terminal already won.
+                try:
+                    drain_outbox_events(writer)
+                except Exception as exc:
+                    logger.warning("scheduler hold mirror drain failed: %s", exc)
+            if held.recorded:
+                return _hold_payload(
+                    pick_date, held.reason or reason, scheduler_hold=True, persisted=True
+                )
+            if held.decision is None:
+                return _hold_payload(
+                    pick_date, held.reason or "scheduler_hold_not_recorded", persisted=False
+                )
+            kind_loaded, records, _err = _load_checked()
+            if kind_loaded not in _UNREADABLE_KINDS:
+                served = _find_today(records, pick_date)
+                if (
+                    served is not None
+                    and not served.get("scheduler_hold")
+                    and _disk_agrees_with_held_decision(served, held.decision)
+                ):
+                    return served
+            terminal_row = _terminal_pick_from_decision(pick_date, held.decision)
+            return terminal_row or _hold_payload(
+                pick_date, "ledger_terminal_unreadable", persisted=False
+            )
+        except Exception as exc:
+            refused = isinstance(exc, LedgerWriteRefused)
+            (logger.debug if refused else logger.warning)(
+                "ledger record_scheduler_hold %s: %s",
+                "refused" if refused else "failed",
+                exc,
+            )
+            pick_date = _today_str()
+            terminal = _terminal_pick_from_ledger(pick_date)
+            if terminal is not None:
+                return terminal
+            extra = {"ledger_write_refused": True} if refused else {}
+            return _hold_payload(
+                pick_date,
+                "ledger_write_refused" if refused else "ledger_write_failed",
+                scheduler_hold=True,
+                persisted=False,
+                **extra,
+            )
+    kind, records, error = _load_checked()
+    if kind in _UNREADABLE_KINDS:
+        return _unreadable_hold(kind, error)
+    started = _now_stamp()
+    op_date = started[:10]
+    payload = _scheduler_hold_row(reason, op_date, started)
+    ledger_terminal = _terminal_pick_from_ledger(op_date)
+    if ledger_terminal is not None:
+        return ledger_terminal
     existing = _find_today(records, op_date)
     if isinstance(existing, dict) and not existing.get("scheduler_hold") and existing.get("pick"):
         # Never clobber a real published pick.
@@ -572,6 +759,9 @@ def get_today_pick_readonly() -> Dict[str, Any]:
     row = _find_today(_load())
     if row is not None and _row_is_servable(row):
         return strip_nested_pick_unless_published_action(row)
+    ledger_hold = _scheduler_hold_from_ledger(_today_str())
+    if ledger_hold is not None:
+        return ledger_hold
     blockers = _row_blockers(row) if row is not None else []
     return {
         "status": "ok",

@@ -83,6 +83,7 @@ def test_should_proxy_learning_health(monkeypatch):
     assert should_proxy_path("/api/mindmap/trail") is True
     assert should_proxy_path("/api/mindmap/graph") is True
     assert should_proxy_path("/api/council/weights") is True
+    assert should_proxy_path("/api/ops/ledger-health") is True
     assert should_proxy_path("/api/council") is False
 
 

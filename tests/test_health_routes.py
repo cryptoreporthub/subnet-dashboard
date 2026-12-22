@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from unittest.mock import patch
@@ -68,3 +69,103 @@ def test_health_non_blocking_during_slow_ops_live(monkeypatch):
     assert api_health.json() == {"status": "ok"}
     assert elapsed < 1.0
     assert result["resp"].status_code == 200
+
+
+def test_ops_ledger_health_timeout(monkeypatch):
+    monkeypatch.setattr(health_routes, "OPS_LIVE_HANDLER_TIMEOUT", 0.05)
+
+    def _slow(_db: str):
+        time.sleep(0.2)
+        return {"path": _db, "ok": True, "quick_check": "ok"}
+
+    with patch.object(health_routes, "_ledger_health_snapshot_sync", side_effect=_slow):
+        with patch("internal.council_ledger.paths.council_db_path", return_value="/tmp/council.db"):
+            with patch("pathlib.Path.is_file", return_value=True):
+                body = TestClient(app).get("/api/ops/ledger-health").json()
+    assert body["ok"] is False
+    assert body.get("reason") == "timeout"
+    assert "path" not in body
+
+
+def test_health_non_blocking_during_slow_ledger_health(monkeypatch):
+    """ledger-health sync work must not wedge the event loop like ops/live."""
+    monkeypatch.setattr(health_routes, "OPS_LIVE_HANDLER_TIMEOUT", 2.0)
+    release = threading.Event()
+
+    def _slow(_db: str):
+        release.wait(timeout=2.0)
+        return {"path": _db, "ok": True, "quick_check": "ok"}
+
+    with patch.object(health_routes, "_ledger_health_snapshot_sync", side_effect=_slow):
+        with patch("internal.council_ledger.paths.council_db_path", return_value="/tmp/council.db"):
+            with patch("pathlib.Path.is_file", return_value=True):
+                with TestClient(app) as client:
+                    result = {}
+
+                    def _call_ledger():
+                        result["resp"] = client.get("/api/ops/ledger-health")
+
+                    t = threading.Thread(target=_call_ledger, daemon=True)
+                    t.start()
+                    time.sleep(0.2)
+
+                    t0 = time.monotonic()
+                    health = client.get("/health")
+                    elapsed = time.monotonic() - t0
+
+                    release.set()
+                    t.join(timeout=3.0)
+
+    assert health.status_code == 200
+    assert elapsed < 1.0
+    assert result["resp"].status_code == 200
+
+
+def test_ledger_health_snapshot_sync_hides_sqlite_error(tmp_path):
+    db = tmp_path / "corrupt.db"
+    db.write_bytes(b"not a sqlite database")
+    body = health_routes._ledger_health_snapshot_sync(str(db))
+    assert body["ok"] is False
+    assert body["error"] == "ledger_unreadable"
+    assert "path" not in body
+    blob = json.dumps(body)
+    assert str(db) not in blob
+    assert "file is not a database" not in blob.lower()
+
+
+def test_ledger_health_omits_path(tmp_path):
+    missing = str(tmp_path / "no-such-council.db")
+    with patch("internal.council_ledger.paths.council_db_path", return_value=missing):
+        body = TestClient(app).get("/api/ops/ledger-health").json()
+    assert body["ok"] is False
+    assert body.get("reason") == "missing_db"
+    assert "path" not in body
+
+
+def test_ledger_health_response_omits_attempt_error_text(tmp_path, monkeypatch):
+    import internal.owner_guard as og
+    from internal.council_ledger.store import CouncilLedgerWriter
+
+    monkeypatch.setenv("OWNER_GUARD_SKIP", "1")
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    og.reset_owner_guard_for_tests()
+    ok, _ = og.try_acquire_write_owner_lock()
+    assert ok
+    db = str(tmp_path / "council.db")
+    writer = CouncilLedgerWriter(db)
+    writer.record_attempt_started(attempt_id="att-err", pick_date_utc="2027-01-09")
+    writer.finalize_attempt("att-err", outcome="error", error="SECRET_ERR_TEXT_12345")
+    writer.close()
+    og.reset_owner_guard_for_tests()
+
+    with patch("internal.council_ledger.paths.council_db_path", return_value=db):
+        response = TestClient(app).get("/api/ops/ledger-health")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["last_attempt"]["attempt_id"] == "att-err"
+    assert body["last_attempt"]["outcome"] == "error"
+    assert "SECRET_ERR_TEXT_12345" not in response.text
+    internal = health_routes._ledger_health_snapshot_sync(db)
+    assert internal["last_attempt"]["error"] == "SECRET_ERR_TEXT_12345"

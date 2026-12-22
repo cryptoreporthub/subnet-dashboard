@@ -148,6 +148,48 @@ async def api_ops_data_volume():
     return build_data_volume_readiness_local()
 
 
+def _ledger_health_snapshot_sync(db: str) -> dict:
+    import sqlite3
+
+    from internal.council_ledger.store import CouncilLedgerReader
+
+    try:
+        reader = CouncilLedgerReader(db)
+        snap = dict(reader.ledger_health_snapshot())
+        snap["ok"] = snap.get("quick_check") == "ok"
+        return snap
+    except (sqlite3.Error, OSError, FileNotFoundError):
+        return {"ok": False, "error": "ledger_unreadable"}
+
+
+@health_router.get("/api/ops/ledger-health")
+async def api_ops_ledger_health():
+    """Read-only council.db health: last build, attempts, outbox pending, quick_check."""
+    from pathlib import Path
+
+    from internal.council_ledger.paths import council_db_path
+
+    db = council_db_path()
+    if not Path(db).is_file():
+        return {
+            "ok": False,
+            "reason": "missing_db",
+        }
+    try:
+        snap = await to_thread_timeout(
+            lambda: _ledger_health_snapshot_sync(db),
+            OPS_LIVE_HANDLER_TIMEOUT,
+            label="ledger-health",
+        )
+    except asyncio.TimeoutError:
+        return {"ok": False, "reason": "timeout"}
+    attempt = snap.get("last_attempt")
+    if attempt:
+        # Raw exception text; this route is unauthenticated.
+        snap = {**snap, "last_attempt": {k: v for k, v in attempt.items() if k != "error"}}
+    return snap
+
+
 @health_router.get("/api/ops/desearch-spend")
 async def api_desearch_spend(recent: int = 25):
     """Rolling DeSearch API spend from X-Desearch-* response headers."""

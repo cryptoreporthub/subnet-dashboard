@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from typing import Any, Dict, List, Mapping, Optional
 
+from internal.council import weights as council_weights
 from internal.council_ledger.types import ScoringSnapshot
 from internal.subnets.tradable import tradable_subnets
 
@@ -75,6 +77,22 @@ def resolve_scoring_snapshot(
         weights_raw = dict(meta.get("weights_raw") or _weights_for_context(base_ctx))
     base_ctx.setdefault("weights", dict(meta.get("weights_applied") or weights_raw))
 
+    telegram_cfg = meta.get("telegram_calibration_config")
+    if telegram_cfg is None:
+        telegram_cfg = base_ctx.get("telegram_calibration_config")
+    if telegram_cfg is None:
+        try:
+            from internal.message_intel.calibration import _config as _telegram_config
+
+            telegram_cfg = copy.deepcopy(_telegram_config())
+        except Exception:
+            telegram_cfg = {}
+    elif isinstance(telegram_cfg, dict):
+        telegram_cfg = copy.deepcopy(telegram_cfg)
+    else:
+        telegram_cfg = {}
+    base_ctx["telegram_calibration_config"] = copy.deepcopy(telegram_cfg)
+
     from internal.council.scoring_context import enrich_scoring_market_context
 
     market_context = enrich_scoring_market_context(base_ctx)
@@ -105,7 +123,18 @@ def resolve_scoring_snapshot(
         except Exception:
             market_context["_price_cache_override"] = {}
 
-    signal_weights = dict(meta.get("signal_weights") or market_context.get("signal_weights") or {})
+    raw_weights = meta.get("signal_weights")
+    if raw_weights is None:
+        raw_weights = market_context.get("signal_weights")
+    if isinstance(raw_weights, dict):
+        signal_weights = copy.deepcopy(raw_weights)
+    else:
+        try:
+            signal_weights = copy.deepcopy(
+                council_weights.load_signal_weights(council_weights.SOUL_MAP_PATH)
+            )
+        except Exception:
+            signal_weights = {}
     market_context["signal_weights"] = signal_weights
 
     from internal.council.state_vector import selection_weights
@@ -142,6 +171,53 @@ def resolve_scoring_snapshot(
         {"as_of": as_of, "n": len(tradable), "feed": feed_source_raw, "gate": publish_gate}
     )
 
+    pump_alpha = meta.get("pump_overlay_alpha")
+    pump_ladder = meta.get("pump_ladder_state")
+    if pump_alpha is None:
+        try:
+            from internal.council.pump_overlay import overlay_alpha
+
+            pump_alpha = float(overlay_alpha())
+        except Exception:
+            pump_alpha = 0.0
+    if pump_ladder is None:
+        try:
+            from internal.council.pump_overlay import _readonly_ladder
+
+            pump_ladder = _readonly_ladder()
+        except Exception:
+            pump_ladder = {}
+
+    dispositions = meta.get("soul_map_dispositions_by_netuid")
+    if dispositions is not None:
+        dispositions = copy.deepcopy(dispositions) if isinstance(dispositions, dict) else {}
+    else:
+        dispositions = {}
+        try:
+            raw = council_weights._load_raw(council_weights.SOUL_MAP_PATH, copy_blob=False)
+            sms = raw.get("soul_map_state") or raw.get("adversarial_state") or {}
+            for block_key in ("message_intel_dispositions", "pump_dispositions"):
+                block = sms.get(block_key)
+                if not isinstance(block, dict):
+                    continue
+                for key, payload in block.items():
+                    if isinstance(payload, dict):
+                        dispositions.setdefault(str(key), copy.deepcopy(payload))
+        except Exception:
+            dispositions = {}
+
+    skip_overlay = market_context.get("skip_pump_overlay")
+    if skip_overlay is not True:
+        skip_overlay = False
+    market_context = {
+        **market_context,
+        "pump_overlay_alpha": float(pump_alpha),
+        "pump_ladder_state": copy.deepcopy(pump_ladder) if isinstance(pump_ladder, dict) else {},
+        "telegram_calibration_config": copy.deepcopy(telegram_cfg) if isinstance(telegram_cfg, dict) else {},
+        "soul_map_dispositions_by_netuid": copy.deepcopy(dispositions),
+        "skip_pump_overlay": skip_overlay,
+    }
+
     return ScoringSnapshot(
         subnets=tradable,
         as_of=as_of,
@@ -154,7 +230,7 @@ def resolve_scoring_snapshot(
         resolver_hit_rate=market_context.get("resolver_hit_rate"),
         weights_raw=weights_raw,
         weights_applied=weights_applied,
-        signal_weights=signal_weights,
+        signal_weights=copy.deepcopy(signal_weights),
         impact_strength=float(impact),
         day_horizon_hours=day_horizon,
         red_team_max_haircut=red_team_max,
@@ -162,4 +238,8 @@ def resolve_scoring_snapshot(
         weights_digest=_digest_payload(weights_raw),
         scorer_digest=_digest_payload(weights_applied),
         input_hash=input_hash,
+        pump_overlay_alpha=float(pump_alpha),
+        pump_ladder_state=copy.deepcopy(pump_ladder) if isinstance(pump_ladder, dict) else {},
+        telegram_calibration_config=copy.deepcopy(telegram_cfg) if isinstance(telegram_cfg, dict) else {},
+        soul_map_dispositions_by_netuid=copy.deepcopy(dispositions),
     )

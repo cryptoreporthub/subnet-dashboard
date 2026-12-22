@@ -105,6 +105,53 @@ def _today_pick_ready() -> bool:
         return False
 
 
+def _today_mirror_pending() -> bool:
+    """True when a ledger decision for today has not reached daily_picks.json."""
+    try:
+        from internal.council.daily_pick_engine import _today_str
+        from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+        from internal.council_ledger.store import CouncilLedgerReader
+
+        if not council_ledger_enabled():
+            return False
+        return CouncilLedgerReader(council_db_path()).has_pending_mirror_decision(_today_str())
+    except FileNotFoundError:
+        return False
+    except Exception as exc:
+        logger.warning("ledger pending mirror check failed: %s", exc)
+        return False
+
+
+def _today_drain_only() -> bool:
+    """A pending mirror skips re-scoring only when today's decision is already final.
+
+    A pending hold mirror must not: the hold exists to be re-scored.
+    """
+    if not _today_mirror_pending():
+        return False
+    try:
+        from internal.council.daily_pick_engine import _terminal_pick_from_ledger, _today_str
+
+        return _today_pick_ready() or _terminal_pick_from_ledger(_today_str()) is not None
+    except Exception as exc:
+        # Fall back to the full tick, which re-arms the timer itself.
+        logger.warning("drain-only gate check failed: %s", exc)
+        return False
+
+
+def _drain_ledger_outbox_now() -> None:
+    try:
+        from internal.council_ledger.outbox import drain_outbox_events
+        from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+        from internal.council_ledger.store import CouncilLedgerWriter
+
+        if council_ledger_enabled():
+            with CouncilLedgerWriter(council_db_path()) as writer:
+                drain_outbox_events(writer)
+    except Exception as exc:
+        logger.warning("ledger outbox drain skipped: %s", exc)
+
+
 def _write_scheduler_state(
     extra: Optional[Dict[str, Any]] = None, *, trigger: str = "daily_pick_tick"
 ) -> None:
@@ -265,6 +312,13 @@ def _shadow_ledger_parity(
     legacy_pick: Optional[Dict[str, Any]],
 ) -> None:
     """Compare pure ledger path to the served pick; never changes the served pick."""
+    try:
+        from internal.council_ledger.paths import council_ledger_enabled
+
+        if council_ledger_enabled():
+            return
+    except Exception:
+        pass
     if not isinstance(legacy_pick, dict):
         return
     try:
@@ -336,6 +390,7 @@ class DailyPickScheduler:
                 _daily is self and self.liveness.snapshot().get("lifecycle") == "started"
             )
         self.liveness.start()
+        _drain_ledger_outbox_now()
         if immediate:
             threading.Thread(target=self._tick, daemon=True, name="daily-pick-tick").start()
         else:
@@ -419,10 +474,37 @@ class DailyPickScheduler:
                         schedule_in_seconds(DAILY_JOB_ID, self._tick, delay)
                         result["next_delay_seconds"] = delay
                 return result
+            if _today_drain_only():
+                return self._drain_only_tick()
             exec_state = self._daily_tick_exec(reschedule)
             if exec_state.get("return_now") is not None:
                 return exec_state["return_now"]
         return self._daily_tick_after_slot(exec_state, reschedule)
+
+    def _drain_only_tick(self) -> Dict[str, Any]:
+        """Retry a pending mirror without scoring or writing a new ledger row."""
+        _drain_ledger_outbox_now()
+        pending = _today_mirror_pending()
+        today_ready = not pending and _today_pick_ready()
+        result: Dict[str, Any] = {
+            "ok": not pending,
+            "drain_only": True,
+            "run_at": _now_iso(),
+            "error": "today pick mirror pending" if pending else None,
+            "today_ready": today_ready,
+        }
+        if today_ready:
+            self.liveness.record_success(evidence={"op": "daily_pick_mirror_drain"})
+        else:
+            self.liveness.record_failure(error=result["error"] or "today pick not ready")
+        with _lock:
+            still_scheduled = _daily is self
+        if still_scheduled:
+            delay = _seconds_until_next_daily_tick(today_ready=today_ready)
+            schedule_in_seconds(DAILY_JOB_ID, self._tick, delay)
+            result["next_delay_seconds"] = delay
+        _write_scheduler_state({"last_tick": result})
+        return result
 
     def _daily_tick_exec(self, reschedule: bool) -> Dict[str, Any]:
         result: Dict[str, Any] = {"ok": False, "run_at": _now_iso(), "error": None}
@@ -448,19 +530,54 @@ class DailyPickScheduler:
                 with stage_trace.stage("tmc_prewarm"):
                     with _rss_bookend("daily_pick_scheduler:tmc_prewarm"):
                         _prewarm_tmc_before_daily_snapshot()
+                with self._work_lock:
+                    cancelled = self._work_generation != tick_gen
+                if cancelled:
+                    return {"payload": None, "meta": {}}
                 work_meta: Dict[str, Any] = {}
                 _reconcile_judge_positions_for_tick(work_meta)
                 with _rss_bookend("daily_pick_scheduler:load_subnets"):
                     subnets, feed_source = _load_subnets_with_source()
                 with _rss_bookend("daily_pick_scheduler:market_context"):
                     ctx = _market_context(subnets)
-                pick_payload = get_or_create_today_pick(
-                    subnets,
-                    ctx,
-                    False,
-                    is_cancelled=lambda: self._work_generation != tick_gen,
-                    feed_source=feed_source,
-                )
+                ledger_on = False
+                try:
+                    from internal.council_ledger.paths import council_ledger_enabled
+
+                    ledger_on = council_ledger_enabled()
+                except Exception:
+                    ledger_on = False
+                if ledger_on:
+                    try:
+                        from internal.owner_guard import owner_guard_reason
+
+                        if owner_guard_reason() is not None:
+                            return {
+                                "payload": None,
+                                "meta": {
+                                    **work_meta,
+                                    "ledger_refused": "write_owner_lock_not_held",
+                                },
+                            }
+                    except Exception:
+                        pass
+                if ledger_on:
+                    from internal.council_ledger.tick import run_daily_ledger_tick
+
+                    pick_payload = run_daily_ledger_tick(
+                        list(subnets or []),
+                        ctx,
+                        feed_source=feed_source,
+                        is_cancelled=lambda: self._work_generation != tick_gen,
+                    )
+                else:
+                    pick_payload = get_or_create_today_pick(
+                        subnets,
+                        ctx,
+                        False,
+                        is_cancelled=lambda: self._work_generation != tick_gen,
+                        feed_source=feed_source,
+                    )
                 ab_benchmark = None
                 if isinstance(pick_payload, dict):
                     with _rss_bookend("daily_pick_scheduler:ab_benchmark"):
@@ -552,14 +669,20 @@ class DailyPickScheduler:
                     from internal.council.daily_pick_engine import write_scheduler_hold
 
                     hold = write_scheduler_hold(str(result["error"]))
-                    result["scheduler_hold"] = True
+                    if hold.get("scheduler_hold") and hold.get("persisted") is not False:
+                        result["scheduler_hold"] = True
                     result["action"] = hold.get("action")
                     result["date"] = hold.get("date")
                 except Exception as hold_exc:
                     logger.warning("scheduler hold write failed: %s", hold_exc)
             elif result["ok"] and not today_ready:
                 # Placeholder HOLD still counts as progress for GET, but keep retrying.
-                result["error"] = result.get("error") or "today pick not ready (scheduler_hold)"
+                label = (
+                    "today pick mirror pending"
+                    if _today_mirror_pending()
+                    else "today pick not ready (scheduler_hold)"
+                )
+                result["error"] = result.get("error") or label
         except Exception as exc:
             result["error"] = str(exc)
             logger.warning("daily pick scheduler tick failed: %s", exc)
@@ -568,8 +691,9 @@ class DailyPickScheduler:
                 try:
                     from internal.council.daily_pick_engine import write_scheduler_hold
 
-                    write_scheduler_hold(str(exc))
-                    result["scheduler_hold"] = True
+                    hold = write_scheduler_hold(str(exc))
+                    if hold.get("scheduler_hold") and hold.get("persisted") is not False:
+                        result["scheduler_hold"] = True
                 except Exception as hold_exc:
                     logger.warning("scheduler hold write failed: %s", hold_exc)
 
@@ -599,8 +723,9 @@ class DailyPickScheduler:
             }
             still_scheduled = _daily is self
 
-        if still_scheduled and (reschedule or tick_ok):
-            delay = _seconds_until_next_daily_tick(today_ready=today_ready)
+        mirror_pending = _today_mirror_pending()
+        if still_scheduled and (reschedule or tick_ok or mirror_pending):
+            delay = _seconds_until_next_daily_tick(today_ready=today_ready and not mirror_pending)
             schedule_in_seconds(DAILY_JOB_ID, self._tick, delay)
             result["next_delay_seconds"] = delay
             result["today_ready"] = today_ready

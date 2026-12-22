@@ -395,7 +395,11 @@ def _bucket(horizon_hours: Optional[int]) -> str:
     return "hourly" if horizon_hours < 24 else "daily"
 
 def _recompute_summary(judge_data: Dict[str, Any]) -> None:
-    closed = judge_data.get("closed_positions", [])
+    closed = [
+        p
+        for p in judge_data.get("closed_positions", [])
+        if p.get("outcome") != "retracted"
+    ]
     wins = [p for p in closed if p.get("pnl_pct", 0) > 0]
     losses = [p for p in closed if p.get("pnl_pct", 0) <= 0]
 
@@ -452,6 +456,20 @@ def _open_position(data, judge_name, prediction, size):
     judge.setdefault("open_positions", []).append(position)
     _recompute_summary(judge)
     return position
+
+
+def close_open_positions_for_retracted(
+    prediction_id: str,
+    *,
+    netuid: Optional[int] = None,
+) -> None:
+    """Cancel judge paper positions when a council prediction is retracted."""
+    pred_id = normalize_prediction_id(prediction_id)
+    if pred_id is None:
+        return
+    stub = {"id": pred_id, "netuid": netuid}
+    for name in ("oracle", "echo", "pulse"):
+        close_position(name, stub, actual_pct=0.0, outcome="retracted")
 
 
 def open_positions_for_prediction(prediction: Dict[str, Any], scores: Dict[str, Any]) -> None:

@@ -963,8 +963,12 @@ def build_tribunal_view(
         )
 
     gate_label, action_label = verdict_pills(pick, kind)
+    brief = pick.get("brief") if isinstance(pick.get("brief"), dict) else {}
+    brief_move = brief.get("move")
     headline = center_label(pick, kind)
-    if gauge is not None:
+    if brief_move and kind != "sealed":
+        headline = str(brief_move)
+    elif gauge is not None:
         headline = f"{headline} — {format_gauge_pct(gauge)} conviction"
 
     epoch_raw = pick.get("epoch") or pick.get("bittensor_epoch")

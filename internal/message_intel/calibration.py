@@ -185,12 +185,33 @@ def _resolved_receipts(rows: List[Dict[str, Any]], now: datetime) -> List[Dict[s
     return receipts
 
 
+def _cfg_from_snapshot(config_snapshot: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Treat any dict (including {}) as frozen; fill defaults for an empty freeze."""
+    if isinstance(config_snapshot, dict):
+        if config_snapshot:
+            return dict(config_snapshot)
+        return {
+            "version": VERSION,
+            "enabled": False,
+            "min_samples": DEFAULT_MIN_SAMPLES,
+            "min_hit_rate": DEFAULT_MIN_HIT_RATE,
+            "max_age_days": DEFAULT_MAX_AGE_DAYS,
+            "current_window_hours": DEFAULT_CURRENT_WINDOW_HOURS,
+            "max_adjustment_points": DEFAULT_MAX_ADJUSTMENT_POINTS,
+        }
+    return _config()
+
+
 def calibration_health(
-    *, db=None, now: Optional[datetime] = None, conviction_rows: Optional[List[Dict[str, Any]]] = None
+    *,
+    db=None,
+    now: Optional[datetime] = None,
+    conviction_rows: Optional[List[Dict[str, Any]]] = None,
+    config_snapshot: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return reproducible outcome health and all activation/withhold reasons."""
     now = now or datetime.now(timezone.utc)
-    cfg = _config()
+    cfg = _cfg_from_snapshot(config_snapshot)
     rows = conviction_rows if conviction_rows is not None else _conviction_rows(db)
     receipts = _resolved_receipts(rows, now)
     scored = [r for r in receipts if r["_proof"]["status"] in {"hit", "miss"}]
@@ -262,16 +283,19 @@ def calibration_for_subnet(
     conviction_rows: Optional[List[Dict[str, Any]]] = None,
     calibration_health_snapshot: Optional[Dict[str, Any]] = None,
     conviction_index: Optional[Dict[int, List[tuple]]] = None,
+    config_snapshot: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return an additive, bounded score adjustment for one subnet's current calls."""
     rows = conviction_rows if conviction_rows is not None else _conviction_rows(db)
     health = (
         calibration_health_snapshot
         if calibration_health_snapshot is not None
-        else calibration_health(db=db, now=now, conviction_rows=rows)
+        else calibration_health(
+            db=db, now=now, conviction_rows=rows, config_snapshot=config_snapshot
+        )
     )
     now = now or datetime.now(timezone.utc)
-    cfg = _config()
+    cfg = _cfg_from_snapshot(config_snapshot)
     try:
         wanted = int(netuid)
     except (TypeError, ValueError):

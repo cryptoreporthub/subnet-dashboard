@@ -116,6 +116,27 @@ def test_modules_added_by_the_1578_stack_are_in_the_test_list():
     assert set(STACK_MODULES) - _listed() == set()
 
 
+COUNCIL_LEDGER_UNIT1 = (
+    "tests/test_council_ledger_pr_c1_store.py",
+    "tests/test_council_ledger_pr_c1_wiring.py",
+    "tests/test_council_ledger_pr_c1_outbox.py",
+    "tests/test_council_ledger_replay_freeze.py",
+    "tests/test_council_ledger_owner_guard.py",
+    "tests/test_council_ledger_gemini_p2_1751.py",
+    "tests/test_council_ledger_parity.py",
+    "tests/test_council_ledger_r4_1751.py",
+    "tests/test_council_ledger_pr1751_hold_midnight.py",
+    "tests/test_council_ledger_gemini_residuals.py",
+    "tests/test_council_ledger_gemini_nits.py",
+    "tests/test_council_ledger_pr1751_readiness_drain.py",
+)
+
+
+def test_council_ledger_unit1_modules_are_in_gated_script():
+    listed_cl = {p for p in _listed() if "council_ledger" in p}
+    assert listed_cl == set(COUNCIL_LEDGER_UNIT1)
+
+
 def _argument_lines(text):
     return [i for i, line in enumerate(text.split("\n")) if ARGUMENT.match(line)]
 
@@ -276,6 +297,21 @@ def test_the_real_script_passes_the_pin():
     _script_guard(_gated())
 
 
+def _inject_forwards_script_args(text: str) -> str:
+    """Append "$@" after the last listed test path (bypass attempt must mutate the script)."""
+    last_path = None
+    for line in _command_block(text)[1:]:
+        match = ARGUMENT.match(line)
+        if match is not None and match.group(2) is None:
+            last_path = match.group(1)
+    assert last_path is not None, "no bare test path in pytest argument list"
+    needle = f"{last_path}\n"
+    repl = f'{last_path} \\\n  "$@"\n'
+    broken = text.replace(needle, repl, 1)
+    assert broken != text, f"forwards-script-args bypass missed needle {last_path!r}"
+    return broken
+
+
 SCRIPT_BYPASSES = {
     "exit-0-before-pytest": (lambda t: t.replace(SCRIPT_COMMAND + "\n", "exit 0\n" + SCRIPT_COMMAND + "\n", 1), "forbidden"),
     "no-set-euo-pipefail": (lambda t: t.replace("set -euo pipefail\n", "", 1), "preamble"),
@@ -288,7 +324,7 @@ SCRIPT_BYPASSES = {
     "no-rm-of-stale-junit": (lambda t: t.replace("rm -f reports/unit1-junit.xml\n", "", 1), "preamble"),
     "junit-written-elsewhere": (lambda t: t.replace("--junitxml=reports/unit1-junit.xml", "--junitxml=/dev/null", 1), "junit line"),
     "no-junit-flag": (lambda t: t.replace(SCRIPT_JUNIT + "\n", "", 1), "junit line"),
-    "forwards-script-args": (lambda t: t.replace("tests/test_graded_chat.py\n", 'tests/test_graded_chat.py \\\n  "$@"\n', 1), "unexpected content"),
+    "forwards-script-args": (_inject_forwards_script_args, "unexpected content"),
     "no-unset-of-pytest-env": (lambda t: t.replace("unset PYTEST_ADDOPTS PYTEST_PLUGINS\n", "", 1), "preamble"),
     "no-null-config": (lambda t: t.replace(" -c /dev/null", "", 1), "exactly"),
     "second-env-export": (lambda t: t.replace("export DISABLE_BACKGROUND_SCANS=1\n", "export DISABLE_BACKGROUND_SCANS=1\nexport PYTEST_ADDOPTS=--co\n", 1), "preamble"),
