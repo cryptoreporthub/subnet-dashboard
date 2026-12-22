@@ -243,7 +243,7 @@ def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
     return _terminal_pick_from_decision(pick_date, dec)
 
 
-# Public reads cannot wait out the writer's 5s: PICK_READ_TIMEOUT is 0.5s and one resolve opens twice.
+# Public reads cannot wait out the writer's 5s: PICK_READ_TIMEOUT is 0.5s and one resolve opens up to three times.
 _LEDGER_SERVE_WAIT_S = 0.15
 
 
@@ -274,7 +274,8 @@ def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Opt
 
     The council ledger wins over the JSON mirror, which can lag it. ``row`` comes
     back unchanged when the ledger is off, unreadable, or has no decision, and
-    when a scheduler hold is newer than a real, servable pick.
+    when a scheduler hold is newer than a real, servable pick and the day has no
+    active terminal.
     """
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 
@@ -292,6 +293,7 @@ def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Opt
             and row is not None
             and _is_real_row(row)
             and _row_is_servable(row)
+            and reader.get_active_terminal(pick_date) is None
         ):
             return row
         view = reader.get_served_daily_pick(pick_date)
