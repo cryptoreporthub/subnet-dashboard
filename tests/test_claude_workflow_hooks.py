@@ -72,7 +72,7 @@ def agent_call(**tool_input):
 
 
 def denied(out):
-    return bool(out) and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+    return bool(out) and out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
 
 
 def test_prompt_mode_restates_rules():
@@ -953,6 +953,114 @@ def test_prompt_mode_tells_briefs_to_name_playbook_and_principles():
     assert "playbooks/<name>.md" in context and "principle-*" in context
 
 
+# --- no advisor reminder while a helper is still running ----------------------
+
+
+def launch(agent_id):
+    return {
+        **tool_result(),
+        "toolUseResult": {"isAsync": True, "status": "async_launched", "agentId": agent_id},
+    }
+
+
+def notification(agent_id, status):
+    return (
+        f"<task-notification>\n<task-id>{agent_id}</task-id>\n"
+        f"<status>{status}</status>\n</task-notification>"
+    )
+
+
+# The places Claude Code writes a finished helper's notification.
+CARRIERS = {
+    "user": lambda text: {**user(text), "origin": {"kind": "task-notification"}},
+    "queue": lambda text: {"type": "queue-operation", "operation": "enqueue", "content": text},
+    "queued_command": lambda text: {
+        "type": "attachment",
+        "attachment": {"type": "queued_command", "prompt": text},
+    },
+    "reminder": lambda text: {
+        "type": "attachment",
+        "attachment": {"type": "critical_system_reminder", "content": text},
+    },
+}
+
+
+def stop_after_launches(tmp_path, *later, agents=("a1",)):
+    entries = [user("fix it")]
+    for agent_id in agents:
+        entries += [assistant(tool_use("Agent", prompt="go")), launch(agent_id)]
+    path = write_transcript(tmp_path, entries + list(later))
+    return run_hook("stop", {"transcript_path": path, "stop_hook_active": False})
+
+
+def test_stop_waits_while_a_helper_is_running(tmp_path):
+    assert stop_after_launches(tmp_path) is None
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+def test_stop_asks_once_the_helper_completed(tmp_path, carrier):
+    done = CARRIERS[carrier](notification("a1", "completed"))
+    assert stop_after_launches(tmp_path, done)["decision"] == "block"
+
+
+@pytest.mark.parametrize("status", ["killed", "stopped", "failed"])
+def test_stop_asks_once_the_helper_ended_without_completing(tmp_path, status):
+    done = CARRIERS["queue"](notification("a1", status))
+    assert stop_after_launches(tmp_path, done)["decision"] == "block"
+
+
+def test_stop_asks_after_the_helper_was_stopped_by_task_stop(tmp_path):
+    stopped = {**tool_result(), "toolUseResult": {"task_id": "a1", "task_type": "local_agent"}}
+    assert stop_after_launches(tmp_path, stopped)["decision"] == "block"
+
+
+def test_stop_keeps_waiting_on_a_pending_notification(tmp_path):
+    assert stop_after_launches(tmp_path, CARRIERS["queue"](notification("a1", "pending"))) is None
+
+
+def test_stop_waits_again_for_a_resumed_helper(tmp_path):
+    done = CARRIERS["queue"](notification("a1", "completed"))
+    resumed = {**tool_result(), "toolUseResult": {"success": True, "resumedAgentId": "a1"}}
+    assert stop_after_launches(tmp_path, done, resumed) is None
+
+
+def test_stop_waits_while_any_helper_is_still_running(tmp_path):
+    done = CARRIERS["queue"](notification("a1", "completed"))
+    assert stop_after_launches(tmp_path, done, agents=("a1", "a2")) is None
+
+
+def test_launch_text_in_a_tool_result_is_not_a_running_helper(tmp_path):
+    echoed = {
+        "type": "user",
+        "message": {
+            "content": [
+                {"type": "tool_result", "content": "Async agent launched successfully.\nagentId: a1"}
+            ]
+        },
+        "toolUseResult": {"stdout": "Async agent launched successfully.\nagentId: a1"},
+    }
+    path = write_transcript(
+        tmp_path, [user("fix it"), assistant(tool_use("Bash", command="cat t.jsonl")), echoed]
+    )
+    out = run_hook("stop", {"transcript_path": path, "stop_hook_active": False})
+    assert out["decision"] == "block"
+
+
+def test_waiting_on_a_helper_does_not_use_up_the_block_cap(tmp_path):
+    session = {"session_id": uuid.uuid4().hex, "stop_hook_active": False}
+    entries = [user("fix it"), assistant(tool_use("Agent", prompt="go")), launch("a1")]
+    path = write_transcript(tmp_path, entries)
+    for _ in range(4):
+        assert run_hook("stop", {**session, "transcript_path": path}) is None
+    write_transcript(tmp_path, entries + [CARRIERS["queue"](notification("a1", "completed"))])
+    assert run_hook("stop", {**session, "transcript_path": path})["decision"] == "block"
+
+
+def test_stop_with_an_unreadable_transcript_allows_as_before(tmp_path):
+    missing = str(tmp_path / "gone.jsonl")
+    assert run_hook("stop", {"transcript_path": missing, "stop_hook_active": False}) is None
+
+
 # --- the helper loaded what its brief named -----------------------------------
 
 PLAYBOOK_READ = "1\t### Feature\n2\t\n3\t1. Build from a named data shape.\n"
@@ -1176,7 +1284,7 @@ def test_helper_checks_are_off_outside_cloud(tmp_path):
 def test_settings_wire_the_helper_check(event, tool):
     settings = json.loads((SCRIPT.parent.parent / "settings.json").read_text())
     assert any(
-        "workflow_rules.py\" helper" in hook["command"]
+        "workflow_rules.py helper" in hook["command"]
         for group in settings["hooks"].get(event, [])
         if tool is None or re.fullmatch(group["matcher"], tool)
         for hook in group["hooks"]
