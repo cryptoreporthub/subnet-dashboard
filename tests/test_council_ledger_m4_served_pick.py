@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 import internal.owner_guard as og
+from internal.conviction_alerts.evaluate import run_conviction_evaluation
 from internal.council import daily_pick_engine as dpe
+from internal.council import pick_selection_audit as audit
+from internal.council_ledger import store as store_mod
 from internal.council_ledger import tick as tick_mod
 from internal.council_ledger.store import CouncilLedgerReader, CouncilLedgerWriter
 from internal.letter.brain_letter import build_brain_letter
@@ -18,6 +21,7 @@ from internal.letter.generator import build_daily_letter, build_weekly_letter
 from internal.learning.loop_health import build_learning_loop_health
 from internal.learning.routes import _learning_health_degraded
 from internal.ops.readiness import _daily_pick_summary
+from internal.signals.alerts import AlertEngine
 from tests.test_council_ledger_pr1751_readiness_drain import _DAY, _RETRY_S, _Harness
 from tests.test_council_ledger_r4_1751 import _SN, _arm_ledger, _long_decision, _patch_long_tick
 from tests.test_fail_closed_a_1729_publish_gate import published_row
@@ -32,9 +36,13 @@ def _old_long(day: str) -> dict:
     return {**published_row(), "date": day}
 
 
+def _yesterday() -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+
+
 def _patch_publishable_tick(monkeypatch, day: str) -> None:
     decision = _long_decision(day)
-    decision["audit"] = {"approved": True}
+    decision["audit"] = {"approved": True, "concerns": ["thin liquidity"]}
     decision["signal_impact"] = {**decision["signal_impact"], "net_direction": "bullish"}
     _patch_long_tick(monkeypatch, day)
     monkeypatch.setattr(tick_mod, "select_daily_decision_pure", lambda *_a, **_k: decision)
@@ -47,19 +55,26 @@ def _fail(*_a, **_k):
 class _Ledger:
     """A ledger holding a newer SN19 LONG whose daily_picks.json write failed."""
 
-    def __init__(self, tmp_path, monkeypatch, *, predictions_fail: bool = False) -> None:
+    def __init__(
+        self, tmp_path, monkeypatch, *, predictions_fail: bool = False, day: str | None = None
+    ) -> None:
         self.paths, self.db = _arm_ledger(tmp_path, monkeypatch)
-        self.day = _today()
+        self.day = day or _today()
         self.seed(_old_long(self.day))
         _patch_publishable_tick(monkeypatch, self.day)
         with monkeypatch.context() as broken:
             broken.setattr(dpe, "safe_write_json", _fail)
             if predictions_fail:
                 broken.setattr("internal.learning.predictions_store.mutate_predictions", _fail)
-            tick_mod.run_daily_ledger_tick([dict(_SN)], {}, feed_source="taomarketcap")
+            tick_mod.run_daily_ledger_tick(
+                [dict(_SN)],
+                {},
+                feed_source="taomarketcap",
+                as_of=f"{day}T00:15:00Z" if day else None,
+            )
 
-    def seed(self, row: dict) -> None:
-        Path(self.paths["picks"]).write_text(json.dumps([row]), encoding="utf-8")
+    def seed(self, *rows: dict) -> None:
+        Path(self.paths["picks"]).write_text(json.dumps(list(rows)), encoding="utf-8")
 
     def sql(self, query: str, args: tuple = ()) -> None:
         conn = sqlite3.connect(self.db)
@@ -330,3 +345,210 @@ def test_learning_health_survives_any_mirror_check_error(tmp_path, monkeypatch):
     monkeypatch.setattr(CouncilLedgerReader, "has_pending_prediction_mirror", _boom)
     health = _health(ledger)
     assert (health["ledger"]["gap"], health["ledger"]["netuid"]) == (True, 19)
+
+
+@pytest.mark.parametrize("stale_row", [True, False], ids=["stale_json_row", "no_json_row"])
+def test_default_daily_letter_serves_yesterdays_ledger_pick(tmp_path, monkeypatch, stale_row):
+    day = _yesterday()
+    ledger = _Ledger(tmp_path, monkeypatch, day=day)
+    ledger.seed(*([_old_long(day)] if stale_row else []))
+
+    letter = build_daily_letter(daily_picks_path=ledger.paths["picks"])
+
+    assert [p["summary"] for p in letter["picks"]] == ["SN19 SN19"]
+
+
+@pytest.mark.parametrize(
+    "json_day", [None, "2020-01-01"], ids=["stale_row_that_day", "no_row_that_day"]
+)
+def test_weekly_letter_serves_yesterdays_ledger_pick(tmp_path, monkeypatch, json_day):
+    day = _yesterday()
+    ledger = _Ledger(tmp_path, monkeypatch, day=day)
+    ledger.seed(_old_long(json_day or day))
+
+    top = build_weekly_letter(daily_picks_path=ledger.paths["picks"])["top_pick"]
+
+    assert (top.get("netuid"), top.get("date")) == (19, day)
+
+
+def test_weekly_letter_keeps_a_json_row_newer_than_the_ledger(tmp_path, monkeypatch):
+    ledger = _Ledger(tmp_path, monkeypatch, day=_yesterday())
+    ledger.seed(_old_long(_today()))
+
+    top = build_weekly_letter(daily_picks_path=ledger.paths["picks"])["top_pick"]
+
+    assert (top.get("netuid"), top.get("date")) == (7, _today())
+
+
+def _retract_to_model_hold(ledger) -> None:
+    with CouncilLedgerWriter(ledger.db) as writer:
+        result = writer.retract_gate_recheck(
+            pick_date_utc=ledger.day,
+            successor_kind="model_hold",
+            successor_netuid=None,
+            successor_attempt_id="recheck",
+            successor_prediction_id=None,
+            as_of=f"{ledger.day}T01:00:00Z",
+        )
+    assert result.ok, result
+
+
+def test_model_hold_retraction_stays_a_hold_when_a_lock_lands_mid_read(ledger, monkeypatch):
+    _retract_to_model_hold(ledger)
+    connect = store_mod._connect_reader
+    opened: list = []
+    locks: list = []
+
+    def connect_after_lock(path):
+        if opened and not locks:
+            lock = sqlite3.connect(ledger.db, timeout=0, isolation_level=None)
+            lock.execute("PRAGMA locking_mode=EXCLUSIVE")
+            lock.execute("BEGIN EXCLUSIVE")
+            lock.execute("PRAGMA user_version=1")
+            lock.execute("COMMIT")
+            locks.append(lock)
+        conn = connect(path)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(store_mod, "_connect_reader", connect_after_lock)
+    try:
+        assert _served() == ("HOLD", None)
+        # A dead hook would leave the read unexercised.
+        assert opened
+    finally:
+        for lock in locks:
+            lock.close()
+
+
+def test_write_committed_mid_read_does_not_mix_ledger_states(ledger, monkeypatch):
+    # State A serves LONG SN19. State B, after the retraction, is the unpersisted HOLD.
+    ledger.sql(
+        "INSERT INTO daily_decisions(pick_date_utc, seq, decision_id, kind) "
+        "VALUES (?, 99, 'held', 'data_hold')",
+        (ledger.day,),
+    )
+    connect = store_mod._connect_reader
+    fired: list = []
+    landed: list = []
+
+    def retract() -> None:
+        conn = sqlite3.connect(ledger.db)
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE daily_decisions SET retracted_at = ? WHERE kind = 'published_long'",
+                    (f"{ledger.day}T01:00:00Z",),
+                )
+                conn.execute(
+                    "INSERT INTO daily_decisions(pick_date_utc, seq, decision_id, kind) "
+                    "VALUES (?, 100, 'gone', 'retraction')",
+                    (ledger.day,),
+                )
+            landed.append(True)
+        finally:
+            conn.close()
+
+    def before_statement(sql: str) -> None:
+        if not fired and "'published_long', 'model_hold'" in sql:
+            fired.append(True)
+            retract()
+
+    def traced_connect(path):
+        conn = connect(path)
+        conn.set_trace_callback(before_statement)
+        return conn
+
+    monkeypatch.setattr(store_mod, "_connect_reader", traced_connect)
+    served = dpe.get_today_pick_readonly()
+
+    # sqlite swallows callback errors, so prove the write happened.
+    assert landed
+    netuid = ((served.get("pick") or {}).get("subnet") or {}).get("netuid")
+    assert (served["action"].upper(), netuid, served["persisted"]) in [
+        ("LONG", 19, True),
+        ("HOLD", None, False),
+    ]
+
+
+def _daily_pick_alert_netuids(ledger, tmp_path, monkeypatch) -> list:
+    alerts = tmp_path / "alerts.json"
+    subscriptions = tmp_path / "subscriptions.json"
+    alerts.write_text(json.dumps({"alerts": []}), encoding="utf-8")
+    subscriptions.write_text(json.dumps({"webhooks": []}), encoding="utf-8")
+    monkeypatch.setenv("CONVICTION_ALERTS_ENABLED", "on")
+    monkeypatch.setenv("CONVICTION_ALERT_MIN", "50")
+    monkeypatch.delenv("CONVICTION_ALERT_DELIVERY", raising=False)
+    monkeypatch.setenv("ALERTS_PATH", str(alerts))
+    monkeypatch.setenv("ALERT_SUBSCRIPTIONS_PATH", str(subscriptions))
+    monkeypatch.setenv("SOUL_MAP_PATH", str(tmp_path / "no_soul_map.json"))
+    monkeypatch.setenv("PREDICTIONS_PATH", ledger.paths["predictions"])
+    engine = AlertEngine(alerts_path=str(alerts), subscriptions_path=str(subscriptions))
+    result = run_conviction_evaluation(engine)
+    return [
+        a["details"]["netuid"]
+        for a in result["created"]
+        if a["details"].get("source") == "daily_pick"
+    ]
+
+
+def test_alerts_follow_a_newer_ledger_pick(ledger, tmp_path, monkeypatch):
+    assert _daily_pick_alert_netuids(ledger, tmp_path, monkeypatch) == [19]
+
+
+def test_alerts_drop_a_retracted_pick(ledger, tmp_path, monkeypatch):
+    _retract_to_model_hold(ledger)
+    assert _daily_pick_alert_netuids(ledger, tmp_path, monkeypatch) == []
+
+
+def test_alerts_see_a_ledger_long_with_no_json_row(ledger, tmp_path, monkeypatch):
+    ledger.seed()
+    assert _daily_pick_alert_netuids(ledger, tmp_path, monkeypatch) == [19]
+
+
+def _stub_oracle(monkeypatch) -> None:
+    def oracle(_subnets, _ctx, policy):
+        return {"policy": policy, "pick": {"netuid": 40, "name": "SN40", "final_confidence": 0.9}}
+
+    monkeypatch.setattr(audit, "oracle_for_policy", oracle)
+
+
+def test_audit_of_a_mirrored_pick_matches_the_json_row(tmp_path, monkeypatch):
+    paths, _db = _arm_ledger(tmp_path, monkeypatch)
+    day = _today()
+    _patch_publishable_tick(monkeypatch, day)
+    tick_mod.run_daily_ledger_tick([dict(_SN)], {}, feed_source="taomarketcap")
+    assert json.loads(Path(paths["picks"]).read_text(encoding="utf-8"))
+    _stub_oracle(monkeypatch)
+
+    with_ledger = audit.run_audit_for_date([], {}, day, save=False)
+    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "off")
+    json_only = audit.run_audit_for_date([], {}, day, save=False)
+
+    assert (json_only["published_netuid"], json_only["published"]["total_score"]) == (19, 70.0)
+    assert json_only["published"]["audit_concerns"] == ["thin liquidity"]
+    assert (with_ledger["published_netuid"], with_ledger["published"]) == (
+        json_only["published_netuid"],
+        json_only["published"],
+    )
+
+
+def test_audit_treats_a_ledger_long_failing_the_publish_gate_as_a_hold(tmp_path, monkeypatch):
+    _paths, db = _arm_ledger(tmp_path, monkeypatch)
+    day = _today()
+    _patch_publishable_tick(monkeypatch, day)
+    tick_mod.run_daily_ledger_tick([dict(_SN)], {}, feed_source="taomarketcap")
+    conn = sqlite3.connect(db)
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE decision_display_blobs SET payload_json = "
+                "json_set(payload_json, '$.pick.final_confidence', 0.01)"
+            )
+    finally:
+        conn.close()
+    _stub_oracle(monkeypatch)
+
+    payload = audit.run_audit_for_date([], {}, day, save=False)
+
+    assert payload["action"] == "HOLD"
