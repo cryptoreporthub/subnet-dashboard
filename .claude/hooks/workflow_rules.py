@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Claude Code hooks that enforce this repo's session workflow.
 
-One script, three modes, picked by the first argument:
+One script, four modes, picked by the first argument:
 
   prompt    UserPromptSubmit: restate the workflow rules every turn.
   subagent  PreToolUse on Agent/Task: deny a subagent that would not run on
             Sonnet or Haiku. The opus-advisor agent is denied too: reviews use
-            the built-in advisor tool.
+            the built-in advisor tool. Also deny a brief that doesn't name a
+            playbook file and the principle-* skills.
+  helper    PreToolUse on SubagentHandback and SubagentStop: block a helper
+            once if it hasn't loaded what its brief named. PostToolUse on
+            Agent/Task: tell the main session what it still hadn't loaded.
   stop      Stop: block the end of a turn whose last tool work came after
             the last advisor call. Re-checks after each block (so work done on
             the advisor's FIX FIRST is reviewed too), up to MAX_STOP_BLOCKS
@@ -21,9 +25,11 @@ never wedges a session.
 
 from __future__ import annotations
 
+import glob
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
@@ -35,6 +41,9 @@ WORKER_AGENT = "pstack-worker"
 # would run on its own model. Fine for a workflow guard, not a security boundary.
 SONNET_AGENTS = {WORKER_AGENT, "architect", "pr-review"}
 AGENT_TOOLS = {"Agent", "Task"}
+# Built-in helpers whose briefs the harness writes: no playbook applies.
+EXEMPT_AGENTS = {"web-fetch", "claude-code-guide", "statusline-setup"}
+HANDBACK_TOOL = "SubagentHandback"
 # Workflow starts agents from a script, which this gate can't check: it is
 # denied, so agents go through the Agent tool and its model check. (The other
 # known route, a skill with context: fork, is in the ponytail below.)
@@ -87,7 +96,9 @@ RULES = (
     "(a lookup, a git read, a one-line or one-file edit) you do yourself, or "
     "with a haiku subagent (model: haiku). "
     "Background runs are denied. This overrides poteto mode's "
-    "`run_in_background: true` default.\n"
+    "`run_in_background: true` default. Every subagent brief must name its "
+    "playbook file (poteto-mode/playbooks/<name>.md) and the principle-* skills "
+    "to load.\n"
     "3. Before you end a turn that did work, call the built-in `advisor` tool "
     "(no parameters; it sees the whole transcript). Do not start the "
     f"`{ADVISOR_AGENT}` agent: it is not the advisor for this repo.\n"
@@ -127,10 +138,66 @@ def _field(tool_input: dict, key: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _skill_dirs() -> list[str]:
+    """Where pstack skills can be: the user's install, then a repo copy."""
+    roots = [os.path.expanduser("~")]
+    if os.environ.get("CLAUDE_PROJECT_DIR"):
+        roots.append(os.environ["CLAUDE_PROJECT_DIR"])
+    return [os.path.join(glob.escape(root), ".claude", "skills") for root in roots]
+
+
+def _installed() -> tuple[dict[str, str], set[str]]:
+    """(playbook name -> file, principle names) found on disk."""
+    playbooks: dict[str, str] = {}
+    principles: set[str] = set()
+    for skills in _skill_dirs():
+        for path in glob.glob(os.path.join(skills, "poteto-mode", "playbooks", "*.md")):
+            playbooks.setdefault(os.path.basename(path)[: -len(".md")], path)
+        for path in glob.glob(os.path.join(skills, "principle-*", "SKILL.md")):
+            name = os.path.basename(os.path.dirname(path))
+            principles.add(name.removeprefix("principle-"))
+    return playbooks, principles
+
+
+def brief_requirements(brief: str) -> tuple[set[str], set[str]]:
+    """The installed playbooks and principles a brief asks its helper to load.
+
+    `principle-*` requires every installed one. Otherwise named principles are
+    required as listed, and a brief that names none but asks for them
+    generically (principle-<name>, "principle skills") requires every one.
+    """
+    playbooks, principles = _installed()
+    asked_playbooks = set(re.findall(r"playbooks/([a-z0-9-]+)\.md", brief)) & set(playbooks)
+    asked = set(re.findall(r"\bprinciple-([a-z0-9-]*[a-z0-9])", brief)) & principles
+    if "principle-*" in brief or (
+        not asked and re.search(r"principle-<|\bprinciple skills\b", brief, re.IGNORECASE)
+    ):
+        asked = principles
+    return asked_playbooks, asked
+
+
+def _brief_verdict(tool_input: dict) -> str | None:
+    if _field(tool_input, "subagent_type") in EXEMPT_AGENTS or not all(_installed()):
+        return None
+    if all(brief_requirements(_field(tool_input, "prompt"))):
+        return None
+    return (
+        "Denied: the brief must name what the subagent loads. Add its playbook file "
+        "(poteto-mode/playbooks/<name>.md, one of: "
+        f"{', '.join(sorted(_installed()[0]))}) and the principle skills to load "
+        "(principle-<name> for each, or principle-* for all)."
+    )
+
+
 def subagent_verdict(tool_input: dict) -> str | None:
     """Return a deny reason, or None when the subagent call is allowed."""
     if not isinstance(tool_input, dict):
         tool_input = {}
+    return _model_verdict(tool_input) or _brief_verdict(tool_input)
+
+
+def _model_verdict(tool_input: dict) -> str | None:
+    """The deny reason for a call that wouldn't run as a foreground Sonnet or Haiku."""
     # null reads as omitted, as JSON tools commonly send an unset optional
     # field; the call then runs on the agent file's model (sonnet for the
     # pinned workers). Any other non-text value is denied.
@@ -200,8 +267,13 @@ def on_subagent(event: dict) -> None:
         reason = subagent_verdict(event.get("tool_input") or {})
     else:
         return
-    if reason is None:
-        return
+    if reason is not None:
+        _deny(reason)
+    elif not all(_installed()):
+        _warn("pstack skills are not installed, so the subagent brief was not checked")
+
+
+def _deny(reason: str) -> None:
     _emit(
         {
             "hookSpecificOutput": {
@@ -211,6 +283,11 @@ def on_subagent(event: dict) -> None:
             }
         }
     )
+
+
+def _warn(text: str) -> None:
+    sys.stderr.write(f"workflow_rules: {text}\n")
+    _emit({"systemMessage": f"Workflow check: {text}."})
 
 
 def _message(entry: dict) -> dict:
@@ -408,6 +485,23 @@ def _state_path(event: dict) -> str:
     return os.path.join(_state_dir(), name)
 
 
+def _read_state(path: str) -> dict | None:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, encoding="utf-8") as fh:
+            state = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def _write_state(path: str, state: dict) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+    with os.fdopen(os.open(path + ".tmp", flags, 0o600), "w", encoding="utf-8") as fh:
+        json.dump(state, fh)
+    os.replace(path + ".tmp", path)
+
+
 def _chain_state(event: dict, entries: list[dict]) -> tuple[int, int] | None:
     """(turn start index, blocks made so far) for this Stop, or None if unknown.
 
@@ -422,12 +516,10 @@ def _chain_state(event: dict, entries: list[dict]) -> tuple[int, int] | None:
     if not event.get("stop_hook_active"):
         return turn_start(entries), 0
     try:
-        fd = os.open(_state_path(event), os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, encoding="utf-8") as fh:
-            state = json.load(fh)
-    except (OSError, ValueError):
+        state = _read_state(_state_path(event))
+    except OSError:
         return None
-    if not isinstance(state, dict):
+    if state is None:
         return None
     start_uuid, count = state.get("start_uuid"), state.get("blocks")
     if not isinstance(count, int):
@@ -441,11 +533,7 @@ def _chain_state(event: dict, entries: list[dict]) -> tuple[int, int] | None:
 def _record_block(event: dict, entries: list[dict], start: int, count: int) -> bool:
     start_uuid = entries[start].get("uuid") if start >= 0 else None
     try:
-        path = _state_path(event)
-        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
-        with os.fdopen(os.open(path + ".tmp", flags, 0o600), "w", encoding="utf-8") as fh:
-            json.dump({"start_uuid": start_uuid, "blocks": count}, fh)
-        os.replace(path + ".tmp", path)
+        _write_state(_state_path(event), {"start_uuid": start_uuid, "blocks": count})
         return True
     except OSError:
         return False
@@ -483,7 +571,173 @@ def on_stop(event: dict) -> None:
     )
 
 
-MODES = {"prompt": on_prompt, "subagent": on_subagent, "stop": on_stop}
+def _helper_state_path(event: dict, agent_id: str) -> str:
+    key = f"{event.get('session_id')}:{agent_id}"
+    name = hashlib.sha256(key.encode()).hexdigest()[:32] + ".helper.json"
+    return os.path.join(_state_dir(), name)
+
+
+def _helper_transcript(event: dict, agent_id: str) -> str:
+    """SubagentStop names the helper's transcript; PreToolUse only the session's."""
+    path = event.get("agent_transcript_path")
+    if path:
+        return path
+    path = event["transcript_path"]
+    name = f"agent-{agent_id}.jsonl"
+    if os.path.basename(path) == name:
+        return path
+    return os.path.join(path.removesuffix(".jsonl"), "subagents", name)
+
+
+def _text(content) -> str:
+    """Message or tool-result content as text: a plain string or text blocks."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        b["text"] for b in content if isinstance(b, dict) and isinstance(b.get("text"), str)
+    )
+
+
+def _loaded(entries: list[dict]) -> tuple[list[str], set[str]]:
+    """(texts of successful tool results, principles loaded with the Skill tool).
+
+    Only results count: a command that merely names a file loaded nothing.
+    """
+    calls: dict = {}
+    texts: list[str] = []
+    skills: set[str] = set()
+    for entry in entries:
+        for block in _blocks(entry):
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "tool_use":
+                calls[block.get("id")] = block
+            elif block.get("type") == "tool_result" and not block.get("is_error"):
+                call = calls.get(block.get("tool_use_id"))
+                if call is None:
+                    continue
+                if call.get("name") == "Skill":
+                    name = str((call.get("input") or {}).get("skill")).removeprefix("pstack:")
+                    if name.startswith("principle-"):
+                        skills.add(name.removeprefix("principle-"))
+                else:
+                    texts.append(_text(block.get("content")))
+    return texts, skills
+
+
+def _has_line(texts: list[str], line: str) -> bool:
+    """A whole line of some result, with or without Read's line-number prefix."""
+    pattern = re.compile(rf"^(?:\s*\d+\t)?{re.escape(line)}\s*$", re.MULTILINE)
+    return any(pattern.search(text) for text in texts)
+
+
+def _missing(path: str) -> list[str]:
+    """What the helper's brief named and it hasn't loaded. Raises if unreadable."""
+    entries = _read_transcript(path)
+    brief = next(
+        (
+            text
+            for e in entries
+            if e.get("type") == "user" and not e.get("isMeta")
+            and (text := _text(_message(e).get("content")))
+        ),
+        None,
+    )
+    if brief is None:
+        raise ValueError(f"no brief in {path}")
+    playbooks, principles = brief_requirements(brief)
+    files = _installed()[0]
+    texts, skills = _loaded(entries)
+    missing = []
+    for name in sorted(playbooks):
+        with open(files[name], encoding="utf-8") as fh:
+            title = next(line.strip() for line in fh if line.strip())
+        if not _has_line(texts, title):
+            missing.append(f"playbooks/{name}.md")
+    for name in sorted(principles - skills):
+        if not _has_line(texts, f"name: principle-{name}"):
+            missing.append(f"principle-{name}")
+    return missing
+
+
+def _tell_main(event: dict) -> None:
+    response = event.get("tool_response")
+    agent_id = response.get("agentId") if isinstance(response, dict) else None
+    if not isinstance(agent_id, str):
+        return
+    path = _helper_state_path(event, agent_id)
+    state = _read_state(path)
+    if not state or not state.get("missing"):
+        return
+    _emit(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": (
+                    "Workflow check: that subagent finished without loading "
+                    f"{', '.join(state['missing'])}. Treat its report as not following them."
+                ),
+            }
+        }
+    )
+
+
+def on_helper(event: dict) -> None:
+    name = event.get("hook_event_name")
+    if name == "PostToolUse":
+        if event.get("tool_name") in AGENT_TOOLS:
+            _tell_main(event)
+        return
+    agent_id = event.get("agent_id")
+    handback = name == "PreToolUse" and event.get("tool_name") == HANDBACK_TOOL
+    # No agent_id is the main thread, which has no brief to check.
+    if not (handback or name == "SubagentStop") or not isinstance(agent_id, str):
+        return
+    if event.get("agent_type") in EXEMPT_AGENTS:
+        return
+    try:
+        if not all(_installed()):
+            raise ValueError("pstack skills are not installed")
+        missing = _missing(_helper_transcript(event, agent_id))
+        state_path = _helper_state_path(event, agent_id)
+        blocked = bool((_read_state(state_path) or {}).get("blocks"))
+        if missing or blocked:
+            # Written before blocking: without a counter there is no block, so
+            # a broken state dir can't loop the helper.
+            _write_state(state_path, {"blocks": 1, "missing": missing})
+    except Exception as exc:  # fail open, but never as a silent pass
+        _warn(f"subagent {agent_id} was not checked ({exc})")
+        return
+    if not missing:
+        return
+    listed = ", ".join(missing)
+    if not blocked:
+        reason = (
+            f"Before you report, load what your brief named. Missing: {listed}. Read each "
+            "playbook with the Read tool and load each principle with the Skill tool or "
+            "Read its SKILL.md (long `cat` output is cut to a preview and doesn't count)."
+        )
+        if handback:
+            _deny(reason)
+        else:
+            _emit({"decision": "block", "reason": reason})
+        return
+    note = f"Workflow check: this subagent did not load {listed}."
+    payload: dict = {"systemMessage": note}
+    tool_input = event.get("tool_input")
+    if handback and isinstance(tool_input, dict):
+        # The report is the text the main session reads. No permissionDecision:
+        # the handback keeps its normal permission flow.
+        payload["hookSpecificOutput"] = {
+            "hookEventName": "PreToolUse",
+            "updatedInput": {**tool_input, "message": f"{note}\n\n{tool_input.get('message', '')}"},
+        }
+    _emit(payload)
+
+
+MODES = {"prompt": on_prompt, "subagent": on_subagent, "helper": on_helper, "stop": on_stop}
 
 
 def main() -> int:

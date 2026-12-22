@@ -1098,6 +1098,21 @@ def test_generic_principle_brief_requires_every_installed_one(tmp_path):
     assert "principle-prove-it-works" in helper.stop()["reason"]
 
 
+def test_principle_wildcard_beside_a_named_one_requires_all(tmp_path):
+    brief = "playbooks/feature.md, every principle-* skill, above all principle-fix-root-causes"
+    helper = Helper(tmp_path, ALL_LOADED[:4], brief=brief)
+    assert "principle-prove-it-works" in helper.stop()["reason"]
+
+
+def test_second_handback_puts_what_is_missing_on_the_report(tmp_path):
+    # An async Agent call returns before the helper ends, so the report itself
+    # has to carry the note.
+    helper = Helper(tmp_path, ALL_LOADED[:4])
+    assert denied(helper.handback())
+    message = helper.handback()["hookSpecificOutput"]["updatedInput"]["message"]
+    assert "principle-prove-it-works" in message and message.endswith("done")
+
+
 @pytest.mark.parametrize(("first", "second"), [("handback", "handback"), ("handback", "stop"),
                                                ("stop", "stop")])
 def test_helper_is_blocked_once_and_the_main_session_is_told(tmp_path, first, second):
