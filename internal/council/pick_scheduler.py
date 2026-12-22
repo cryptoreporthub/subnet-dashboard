@@ -129,9 +129,14 @@ def _today_drain_only() -> bool:
     """
     if not _today_mirror_pending():
         return False
-    from internal.council.daily_pick_engine import _terminal_pick_from_ledger, _today_str
+    try:
+        from internal.council.daily_pick_engine import _terminal_pick_from_ledger, _today_str
 
-    return _today_pick_ready() or _terminal_pick_from_ledger(_today_str()) is not None
+        return _today_pick_ready() or _terminal_pick_from_ledger(_today_str()) is not None
+    except Exception as exc:
+        # Fall back to the full tick, which re-arms the timer itself.
+        logger.warning("drain-only gate check failed: %s", exc)
+        return False
 
 
 def _drain_ledger_outbox_now() -> None:
