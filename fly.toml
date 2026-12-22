@@ -36,6 +36,8 @@ primary_region = "sjc"
   INLINE_WORKER = "1"
   ENABLE_INLINE_WORKER = "1"
   WORKER_SPLIT_V2 = "off"
+  # Keep council ledger off in prod until PR #1751 (#1743) follow-up Medium items land.
+  COUNCIL_LEDGER_ENABLED = "off"
   # essential = pump/resolver/whale on worker; full enables live-subnet sync (heavier).
   WORKER_HEAVY = "essential"
   # auto: start Telethon listener when session exists on worker volume (see DEPLOY.md).
