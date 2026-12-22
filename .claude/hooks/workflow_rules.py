@@ -502,19 +502,31 @@ def _write_state(path: str, state: dict) -> None:
     os.replace(path + ".tmp", path)
 
 
+def _window_start(entries: list[dict]) -> int:
+    """The current turn's start, widened past messages typed while a helper ran.
+
+    Such a message doesn't close the work that launched the helper, which would
+    otherwise drop out of the window before it was ever reviewed.
+    """
+    start = turn_start(entries)
+    while start >= 0 and helpers_running(entries[:start]):
+        start = turn_start(entries[:start])
+    return start
+
+
 def _chain_state(event: dict, entries: list[dict]) -> tuple[int, int] | None:
-    """(turn start index, blocks made so far) for this Stop, or None if unknown.
+    """(window start index, blocks made so far) for this Stop, or None if unknown.
 
     A chain is the run of Stops that Claude Code marks stop_hook_active, so it
     starts over with each new turn whatever the transcript holds. The first
-    Stop finds the turn start; later Stops in the chain find the same entry by
+    Stop finds the window start; later Stops in the chain find the same entry by
     the uuid it stored, so however the block reason is written back, it can't
     move the window. If that entry is gone (the transcript was rewritten, as by
     compaction) or had no uuid, the window is the whole transcript, which can
     only add a block.
     """
     if not event.get("stop_hook_active"):
-        return turn_start(entries), 0
+        return _window_start(entries), 0
     try:
         state = _read_state(_state_path(event))
     except OSError:
