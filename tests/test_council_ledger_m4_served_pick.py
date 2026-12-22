@@ -450,9 +450,12 @@ def test_write_committed_mid_read_does_not_mix_ledger_states(ledger, monkeypatch
             conn.close()
 
     def before_statement(sql: str) -> None:
-        if not fired and "'published_long', 'model_hold'" in sql:
+        # Fire before the second terminal query: the one inside _served_view, after the
+        # snapshot has already read the decision and the terminal from state A.
+        if "'published_long', 'model_hold'" in sql:
             fired.append(True)
-            retract()
+            if len(fired) == 2:
+                retract()
 
     def traced_connect(path):
         conn = connect(path)
@@ -552,3 +555,15 @@ def test_audit_treats_a_ledger_long_failing_the_publish_gate_as_a_hold(tmp_path,
     payload = audit.run_audit_for_date([], {}, day, save=False)
 
     assert payload["action"] == "HOLD"
+
+
+def test_audit_of_a_served_hold_with_no_json_long_is_not_a_miss(ledger, monkeypatch):
+    _retract_to_model_hold(ledger)
+    ledger.seed()
+    _stub_oracle(monkeypatch)
+
+    payload = audit.run_audit_for_date([], {}, ledger.day, save=False)
+
+    assert (payload["action"], payload["published_netuid"]) == ("HOLD", None)
+    assert (payload["verdict"], payload["category"]) == ("SKIP", "served_hold")
+    assert payload["reason"]
