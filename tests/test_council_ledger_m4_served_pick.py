@@ -267,3 +267,42 @@ def test_degraded_learning_health_uses_the_ledger(ledger):
 def test_ops_readiness_uses_the_ledger(ledger):
     summary = _daily_pick_summary()
     assert (summary["action"], summary.get("pick_netuid")) == ("LONG", 19)
+
+
+def _deny_ledger_file_check(monkeypatch) -> None:
+    real = Path.is_file
+
+    def is_file(self):
+        if self.name == "council.db":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+
+
+def _letter_netuids(ledger) -> list:
+    letter = build_daily_letter(date=ledger.day, daily_picks_path=ledger.paths["picks"])
+    return [p["summary"].split()[0] for p in letter["picks"]]
+
+
+def test_daily_letter_serves_json_when_the_ledger_file_is_not_readable(ledger, monkeypatch):
+    _deny_ledger_file_check(monkeypatch)
+    assert _letter_netuids(ledger) == ["SN7"]
+
+
+def test_daily_letter_serves_json_when_a_ledger_confidence_overflows(ledger):
+    conn = sqlite3.connect(ledger.db)
+    try:
+        (raw,) = conn.execute("SELECT payload_json FROM decision_display_blobs").fetchone()
+    finally:
+        conn.close()
+    blob = json.loads(raw)
+    blob["pick"]["final_confidence"] = 10**400
+    ledger.sql("UPDATE decision_display_blobs SET payload_json = ?", (json.dumps(blob),))
+
+    assert _letter_netuids(ledger) == ["SN7"]
+
+
+def test_learning_health_survives_an_unreadable_ledger_file(ledger, monkeypatch):
+    _deny_ledger_file_check(monkeypatch)
+    assert _health(ledger)["daily_pick"]["pick_netuid"] == 7
