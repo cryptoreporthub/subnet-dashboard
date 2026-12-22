@@ -297,12 +297,14 @@ def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Opt
         ):
             return row
         view = reader.get_served_daily_pick(pick_date)
-    except (FileNotFoundError, sqlite3.Error) as exc:
+        # Inside the try: the gate overflows on a ledger blob with a huge number.
+        servable = view is not None and view["is_servable"] and _row_is_servable(view)
+    except (OSError, sqlite3.Error, OverflowError) as exc:
         logger.warning("ledger pick read failed, serving daily_picks.json: %s", exc)
         return row
     if view is None:
         return _unpersisted_hold(pick_date, "pick retracted", "model")
-    if not (view["is_servable"] and _row_is_servable(view)):
+    if not servable:
         blockers = _row_blockers(view)
         return _unpersisted_hold(
             pick_date, hold_reason_for(view["pick"] or {}, blockers), hold_kind_for(blockers)
