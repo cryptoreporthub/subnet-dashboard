@@ -478,12 +478,11 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
                     reason=reason,
                     outbox_decision_row=_scheduler_hold_row(reason, pick_date, _now_stamp()),
                 )
-                if held.recorded:
-                    # A failed tick never reaches its own drain; web reads only the JSON mirror.
-                    try:
-                        drain_outbox_events(writer)
-                    except Exception as exc:
-                        logger.warning("scheduler hold mirror drain failed: %s", exc)
+                # A failed tick never reaches its own drain, even when a terminal already won.
+                try:
+                    drain_outbox_events(writer)
+                except Exception as exc:
+                    logger.warning("scheduler hold mirror drain failed: %s", exc)
             if held.recorded:
                 return _hold_payload(
                     pick_date, held.reason or reason, scheduler_hold=True, persisted=True

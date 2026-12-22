@@ -198,6 +198,18 @@ class CouncilLedgerReader:
             row = _active_terminal(conn, pick_date_utc)
             return _row_to_decision(row) if row else None
 
+    def has_pending_mirror_decision(self, pick_date_utc: str) -> bool:
+        with contextlib.closing(self._conn()) as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM outbox_events
+                WHERE pick_date_utc = ? AND kind = 'mirror_decision' AND done_at IS NULL
+                LIMIT 1
+                """,
+                (pick_date_utc,),
+            ).fetchone()
+        return row is not None
+
     def get_mirrored_reason(self, pick_date_utc: str, decision_seq: int) -> Optional[str]:
         """Reason on the daily-pick row queued with a decision, drained or not."""
         with contextlib.closing(self._conn()) as conn:

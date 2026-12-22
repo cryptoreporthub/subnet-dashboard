@@ -105,6 +105,36 @@ def _today_pick_ready() -> bool:
         return False
 
 
+def _today_mirror_pending() -> bool:
+    """True when a ledger decision for today has not reached daily_picks.json."""
+    try:
+        from internal.council.daily_pick_engine import _today_str
+        from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+        from internal.council_ledger.store import CouncilLedgerReader
+
+        if not council_ledger_enabled():
+            return False
+        return CouncilLedgerReader(council_db_path()).has_pending_mirror_decision(_today_str())
+    except FileNotFoundError:
+        return False
+    except Exception as exc:
+        logger.warning("ledger pending mirror check failed: %s", exc)
+        return False
+
+
+def _drain_ledger_outbox_now() -> None:
+    try:
+        from internal.council_ledger.outbox import drain_outbox_events
+        from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+        from internal.council_ledger.store import CouncilLedgerWriter
+
+        if council_ledger_enabled():
+            with CouncilLedgerWriter(council_db_path()) as writer:
+                drain_outbox_events(writer)
+    except Exception as exc:
+        logger.warning("ledger outbox drain skipped: %s", exc)
+
+
 def _write_scheduler_state(
     extra: Optional[Dict[str, Any]] = None, *, trigger: str = "daily_pick_tick"
 ) -> None:
@@ -343,16 +373,7 @@ class DailyPickScheduler:
                 _daily is self and self.liveness.snapshot().get("lifecycle") == "started"
             )
         self.liveness.start()
-        try:
-            from internal.council_ledger.paths import council_db_path, council_ledger_enabled
-            from internal.council_ledger.outbox import drain_outbox_events
-            from internal.council_ledger.store import CouncilLedgerWriter
-
-            if council_ledger_enabled():
-                with CouncilLedgerWriter(council_db_path()) as writer:
-                    drain_outbox_events(writer)
-        except Exception as exc:
-            logger.debug("ledger outbox drain on start skipped: %s", exc)
+        _drain_ledger_outbox_now()
         if immediate:
             threading.Thread(target=self._tick, daemon=True, name="daily-pick-tick").start()
         else:
@@ -418,6 +439,9 @@ class DailyPickScheduler:
             if inflight is not None and not inflight.done():
                 return self._refuse_inflight(reschedule)
 
+        if _today_mirror_pending():
+            return self._drain_only_tick()
+
         with heavy_job_slot("daily_pick") as acquired:
             if not acquired:
                 skip_reason = last_reject_reason()
@@ -440,6 +464,31 @@ class DailyPickScheduler:
             if exec_state.get("return_now") is not None:
                 return exec_state["return_now"]
         return self._daily_tick_after_slot(exec_state, reschedule)
+
+    def _drain_only_tick(self) -> Dict[str, Any]:
+        """Retry a pending mirror without scoring or writing a new ledger row."""
+        _drain_ledger_outbox_now()
+        pending = _today_mirror_pending()
+        today_ready = not pending and _today_pick_ready()
+        result: Dict[str, Any] = {
+            "ok": not pending,
+            "drain_only": True,
+            "run_at": _now_iso(),
+            "error": "today pick mirror pending" if pending else None,
+            "today_ready": today_ready,
+        }
+        if today_ready:
+            self.liveness.record_success(evidence={"op": "daily_pick_mirror_drain"})
+        else:
+            self.liveness.record_failure(error=result["error"] or "today pick not ready")
+        with _lock:
+            still_scheduled = _daily is self
+        if still_scheduled:
+            delay = _seconds_until_next_daily_tick(today_ready=today_ready)
+            schedule_in_seconds(DAILY_JOB_ID, self._tick, delay)
+            result["next_delay_seconds"] = delay
+        _write_scheduler_state({"last_tick": result})
+        return result
 
     def _daily_tick_exec(self, reschedule: bool) -> Dict[str, Any]:
         result: Dict[str, Any] = {"ok": False, "run_at": _now_iso(), "error": None}
@@ -651,8 +700,9 @@ class DailyPickScheduler:
             }
             still_scheduled = _daily is self
 
-        if still_scheduled and (reschedule or tick_ok):
-            delay = _seconds_until_next_daily_tick(today_ready=today_ready)
+        mirror_pending = _today_mirror_pending()
+        if still_scheduled and (reschedule or tick_ok or mirror_pending):
+            delay = _seconds_until_next_daily_tick(today_ready=today_ready and not mirror_pending)
             schedule_in_seconds(DAILY_JOB_ID, self._tick, delay)
             result["next_delay_seconds"] = delay
             result["today_ready"] = today_ready
