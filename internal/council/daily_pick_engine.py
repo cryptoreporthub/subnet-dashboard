@@ -308,7 +308,7 @@ def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Opt
         )
         return row
     if view is None:
-        return _unpersisted_hold(pick_date, "pick retracted", "model")
+        return {**_unpersisted_hold(pick_date, "pick retracted", "model"), "retracted": True}
     if not servable:
         blockers = _row_blockers(view)
         return _unpersisted_hold(

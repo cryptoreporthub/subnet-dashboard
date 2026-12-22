@@ -555,3 +555,16 @@ def test_audit_treats_a_ledger_long_failing_the_publish_gate_as_a_hold(tmp_path,
     payload = audit.run_audit_for_date([], {}, day, save=False)
 
     assert payload["action"] == "HOLD"
+
+
+def test_audit_of_a_retracted_pick_is_no_pick(ledger, monkeypatch):
+    ledger.sql(
+        "INSERT INTO daily_decisions(pick_date_utc, seq, decision_id, kind) "
+        "VALUES (?, 99, 'test', 'retraction')",
+        (ledger.day,),
+    )
+    _stub_oracle(monkeypatch)
+
+    payload = audit.run_audit_for_date([], {}, ledger.day, save=False)
+
+    assert (payload["status"], payload["verdict"], payload["category"]) == ("no_pick", "SKIP", "no_row")

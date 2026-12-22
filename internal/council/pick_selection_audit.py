@@ -321,14 +321,19 @@ def run_audit_for_date(
     date = date or _today_str()
     records = load_daily_picks()
     row = resolve_today_pick_row(_find_row_for_date(records, date), date)
-    if row is None:
+    if row is None or row.get("retracted"):
+        retracted = row is not None
         payload = {
             "status": "no_pick",
             "verdict": "SKIP",
             "category": "no_row",
             "pick_date": date,
             "audited_at": _utcnow_iso(),
-            "message": f"No daily_picks row for {date}",
+            "message": (
+                f"Pick retracted for {date}"
+                if retracted
+                else f"No daily_picks row for {date}"
+            ),
         }
         if save:
             save_audit(payload)
