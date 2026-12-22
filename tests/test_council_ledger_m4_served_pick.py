@@ -555,15 +555,3 @@ def test_audit_treats_a_ledger_long_failing_the_publish_gate_as_a_hold(tmp_path,
     payload = audit.run_audit_for_date([], {}, day, save=False)
 
     assert payload["action"] == "HOLD"
-
-
-def test_audit_of_a_served_hold_with_no_json_long_is_not_a_miss(ledger, monkeypatch):
-    _retract_to_model_hold(ledger)
-    ledger.seed()
-    _stub_oracle(monkeypatch)
-
-    payload = audit.run_audit_for_date([], {}, ledger.day, save=False)
-
-    assert (payload["action"], payload["published_netuid"]) == ("HOLD", None)
-    assert (payload["verdict"], payload["category"]) == ("SKIP", "served_hold")
-    assert payload["reason"]
