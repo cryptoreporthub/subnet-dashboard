@@ -34,6 +34,7 @@ _CATEGORY_STALE_DATA = "stale_data"
 _CATEGORY_GATE_REORDER = "gate_reorder"
 _CATEGORY_TIE_BREAK = "tie_break"
 _CATEGORY_NO_PUBLISH = "no_publish"
+_CATEGORY_SERVED_HOLD = "served_hold"
 _CATEGORY_PASS = "pass"
 
 
@@ -320,7 +321,8 @@ def run_audit_for_date(
 
     date = date or _today_str()
     records = load_daily_picks()
-    row = resolve_today_pick_row(_find_row_for_date(records, date), date)
+    json_row = _find_row_for_date(records, date)
+    row = resolve_today_pick_row(json_row, date)
     if row is None:
         payload = {
             "status": "no_pick",
@@ -335,6 +337,19 @@ def run_audit_for_date(
         return payload
 
     payload = audit_row(row, subnets, market_context)
+    # A HOLD from the ledger read, with no JSON LONG behind it, is not a model miss.
+    if (
+        row is not json_row
+        and str(row.get("action", "")).upper() == "HOLD"
+        and payload["published_netuid"] is None
+        and str((json_row or {}).get("action", "")).upper() not in ("LONG", "BUY")
+    ):
+        payload.update(
+            verdict="SKIP",
+            category=_CATEGORY_SERVED_HOLD,
+            reason=row.get("reason") or _CATEGORY_SERVED_HOLD,
+            questions={},
+        )
     if save:
         save_audit(payload)
     return payload
