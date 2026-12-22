@@ -63,21 +63,12 @@ def _parse_iso(value: Any) -> Optional[datetime]:
         return None
 
 
-def _today_row(path: Optional[str], today: str) -> Optional[Dict[str, Any]]:
+def _daily_pick_today(path: Optional[str] = None, *, resolved: bool = False) -> Dict[str, Any]:
+    """Today's pick summary. File-only by default (needed by ledger_heal); pass resolved=True for ledger."""
+    from internal.council.daily_pick_engine import _find_today, resolve_today_pick_row
+
     picks_path = path or os.environ.get("DAILY_PICKS_PATH", "data/daily_picks.json")
-    try:
-        with open(picks_path, "r", encoding="utf-8") as handle:
-            records = json.load(handle)
-        if isinstance(records, list):
-            for rec in reversed(records):
-                if isinstance(rec, dict) and rec.get("date") == today:
-                    return rec
-    except Exception:
-        pass
-    return None
-
-
-def _summarize_day(today: str, rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    today = _utcnow().date().isoformat()
     out: Dict[str, Any] = {
         "date": today,
         "action": None,
@@ -85,6 +76,14 @@ def _summarize_day(today: str, rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "pick_netuid": None,
         "reason": None,
     }
+    rec = None
+    try:
+        with open(picks_path, "r", encoding="utf-8") as handle:
+            rec = _find_today(json.load(handle), today)
+    except Exception:
+        pass
+    if resolved:
+        rec = resolve_today_pick_row(rec, today)
     if rec is None:
         return out
     out["action"] = str(rec.get("action") or "").upper() or None
@@ -98,38 +97,6 @@ def _summarize_day(today: str, rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
             netuid = sn.get("netuid")
         out["pick_netuid"] = netuid
     return out
-
-
-def _daily_pick_today(path: Optional[str] = None) -> Dict[str, Any]:
-    """Today's daily_picks.json row. ledger_heal relies on this being the file only."""
-    today = _utcnow().date().isoformat()
-    return _summarize_day(today, _today_row(path, today))
-
-
-def _served_daily_pick_today(path: Optional[str] = None) -> Dict[str, Any]:
-    from internal.council.daily_pick_engine import resolve_today_pick_row
-
-    today = _utcnow().date().isoformat()
-    return _summarize_day(today, resolve_today_pick_row(_today_row(path, today), today))
-
-
-def _prediction_mirror_pending(pick_date: str) -> bool:
-    """Still queued for predictions.json. A dead letter is not pending, so it still counts as a gap."""
-    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
-
-    if not council_ledger_enabled():
-        return False
-    try:
-        from internal.council.daily_pick_engine import _LEDGER_SERVE_WAIT_S
-        from internal.council_ledger.store import CouncilLedgerReader
-
-        reader = CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S)
-        return reader.has_pending_prediction_mirror(pick_date)
-    except Exception as exc:
-        logger.warning(
-            "ledger mirror check failed (%s), assuming not pending: %s", type(exc).__name__, exc
-        )
-        return False
 
 
 def _day_ledger_present(
@@ -576,7 +543,7 @@ def build_learning_loop_health(
     soul_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Cheap JSON probe for pick→ledger→resolver loop status."""
-    daily = _timed_health_stage("daily_pick", _served_daily_pick_today, daily_picks_path)
+    daily = _timed_health_stage("daily_pick", _daily_pick_today, daily_picks_path, resolved=True)
 
     try:
         from internal.council.pick_scheduler import (
@@ -633,12 +600,19 @@ def build_learning_loop_health(
         if is_published_long
         else False
     )
+    from internal.council.daily_pick_engine import read_ledger_for_serve
+
+    # Dead letters set done_at so they are not pending and still count as a gap.
+    mirror_pending = is_published_long and not present and read_ledger_for_serve(
+        lambda r: r.has_pending_prediction_mirror(daily.get("date")),
+        False,
+        "ledger mirror check failed (%s), assuming not pending: %s",
+        log=logger,
+    )
     ledger = {
         "required": is_published_long,
         "present": present if is_published_long else False,
-        "gap": bool(
-            is_published_long and not present and not _prediction_mirror_pending(daily.get("date"))
-        ),
+        "gap": bool(is_published_long and not present and not mirror_pending),
         "netuid": daily.get("pick_netuid") if is_published_long else None,
     }
 

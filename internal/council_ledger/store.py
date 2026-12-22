@@ -425,29 +425,19 @@ class CouncilLedgerReader:
             row = _active_terminal(conn, pick_date_utc)
             return _row_to_decision(row) if row else None
 
-    def has_pending_mirror_decision(self, pick_date_utc: str) -> bool:
+    def _has_pending_outbox(self, pick_date_utc: str, kind: str) -> bool:
         with contextlib.closing(self._conn()) as conn:
             row = conn.execute(
-                """
-                SELECT 1 FROM outbox_events
-                WHERE pick_date_utc = ? AND kind = 'mirror_decision' AND done_at IS NULL
-                LIMIT 1
-                """,
-                (pick_date_utc,),
+                "SELECT 1 FROM outbox_events WHERE pick_date_utc = ? AND kind = ? AND done_at IS NULL LIMIT 1",
+                (pick_date_utc, kind),
             ).fetchone()
         return row is not None
 
+    def has_pending_mirror_decision(self, pick_date_utc: str) -> bool:
+        return self._has_pending_outbox(pick_date_utc, "mirror_decision")
+
     def has_pending_prediction_mirror(self, pick_date_utc: str) -> bool:
-        with contextlib.closing(self._conn()) as conn:
-            row = conn.execute(
-                """
-                SELECT 1 FROM outbox_events
-                WHERE pick_date_utc = ? AND kind = 'mirror_prediction_primary' AND done_at IS NULL
-                LIMIT 1
-                """,
-                (pick_date_utc,),
-            ).fetchone()
-        return row is not None
+        return self._has_pending_outbox(pick_date_utc, "mirror_prediction_primary")
 
     def _blob_for(self, conn: sqlite3.Connection, pick_date_utc: str, seq: int) -> dict[str, Any]:
         if not _blob_table_exists(conn):

@@ -139,15 +139,10 @@ def _today_pick_block() -> Dict[str, Any]:
         today = _today_utc()
         from internal.council.daily_pick_engine import _row_is_servable, resolve_today_pick_row
 
-        rows = records if isinstance(records, list) else []
         current = next(
-            (
-                r
-                for r in reversed(rows)
-                if isinstance(r, dict) and str(r.get("date") or "")[:10] == today
-            ),
+            (r for r in reversed(records) if isinstance(r, dict) and str(r.get("date") or "")[:10] == today),
             None,
-        )
+        ) if isinstance(records, list) else None
         current = resolve_today_pick_row(current, today)
         payload = current if current is not None and _row_is_servable(current) else {}
     except Exception:

@@ -93,12 +93,12 @@ def _learning_health_degraded(
     daily_pick: Dict[str, Any] = {}
     try:
         from internal.council.pick_scheduler import load_pick_scheduler_state_file
-        from internal.learning.loop_health import _served_daily_pick_today
+        from internal.learning.loop_health import _daily_pick_today
 
         file_state = load_pick_scheduler_state_file()
         if isinstance(file_state, dict):
             pick_scheduler = {**file_state, "source": "volume"}
-        daily_pick = _served_daily_pick_today()
+        daily_pick = _daily_pick_today(resolved=True)
     except Exception:
         pass
     from internal.ops.bot_policy import with_bot_contract

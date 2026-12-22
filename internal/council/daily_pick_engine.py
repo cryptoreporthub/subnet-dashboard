@@ -252,61 +252,54 @@ def _is_real_row(row: Dict[str, Any]) -> bool:
     return not row.get("scheduler_hold") and bool(row.get("pick") or row.get("hold_kind") != "data")
 
 
-def _unpersisted_hold(
-    pick_date: str, reason: str, hold_kind: str, *, pending: bool = False
-) -> Dict[str, Any]:
-    return {
-        "status": "ok",
-        "date": pick_date,
-        "timestamp_utc": _now_stamp(),
-        "action": "HOLD",
-        "reason": reason,
-        "hold_kind": hold_kind,
-        "pick": None,
-        "candidate": None,
-        "persisted": False,
-        "pending": pending,
-    }
+_LEDGER_PASSTHROUGH = object()
 
 
-def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Optional[Dict[str, Any]]:
-    """The row a public reader serves, after the ledger read, for ``pick_date``,
-    given daily_picks.json's ``row``.
-
-    The council ledger wins over the JSON mirror, which can lag it. ``row`` comes
-    back unchanged when the ledger is off, unreadable, or has no decision, and
-    when a scheduler hold is recorded over a real row and the day has no active terminal.
-    It can also return a synthetic unpersisted HOLD on a retraction or publish-gate
-    failure.
-    """
+def read_ledger_for_serve(
+    op: Callable[[Any], Any], default: Any, warning: str, *, log: logging.Logger = logger
+) -> Any:
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 
     if not council_ledger_enabled():
-        return row
+        return default
     try:
         from internal.council_ledger.store import CouncilLedgerReader
 
-        reader = CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S)
+        return op(CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S))
+    except Exception as exc:
+        log.warning(warning, type(exc).__name__, exc)
+        return default
+
+
+def _unpersisted_hold(pick_date: str, reason: str, hold_kind: str, *, pending: bool = False) -> Dict[str, Any]:
+    return _hold_payload(
+        pick_date, reason, timestamp_utc=_now_stamp(), hold_kind=hold_kind, persisted=False, pending=pending
+    )
+
+
+def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Optional[Dict[str, Any]]:
+    """Resolve ``pick_date``'s served row: council ledger wins over ``daily_picks.json``."""
+    def _read(reader: Any) -> Any:
         snapshot = reader.get_day_snapshot(pick_date)
         decision = snapshot.decision
-        if decision is None:
-            return row
-        if (
+        if decision is None or (
             decision.kind == "scheduler_hold"
             and row is not None
             and _is_real_row(row)
             and _row_is_servable(row)
             and not snapshot.has_active_terminal
         ):
-            return row
+            return _LEDGER_PASSTHROUGH
         view = snapshot.served_view
         # Inside the try: the gate overflows on a ledger blob with a huge number.
-        servable = view is not None and view["is_servable"] and _row_is_servable(view)
-    except Exception as exc:
-        logger.warning(
-            "ledger pick read failed (%s), serving daily_picks.json: %s", type(exc).__name__, exc
-        )
+        return view, view is not None and view["is_servable"] and _row_is_servable(view)
+
+    result = read_ledger_for_serve(
+        _read, _LEDGER_PASSTHROUGH, "ledger pick read failed (%s), serving daily_picks.json: %s"
+    )
+    if result is _LEDGER_PASSTHROUGH:
         return row
+    view, servable = result
     if view is None:
         return {**_unpersisted_hold(pick_date, "pick retracted", "model"), "retracted": True}
     if not servable:
@@ -317,14 +310,11 @@ def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Opt
     return view
 
 
-def _find_today(
-    records: List[Dict[str, Any]], target_date: Optional[str] = None
-) -> Optional[Dict[str, Any]]:
+def _find_today(records: Any, target_date: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    if not isinstance(records, list):
+        return None
     today = target_date or _today_str()
-    for rec in reversed(records):
-        if isinstance(rec, dict) and rec.get("date") == today:
-            return rec
-    return None
+    return next((r for r in reversed(records) if isinstance(r, dict) and r.get("date") == today), None)
 
 
 def _served_pick_netuid(pick: Dict[str, Any]) -> Optional[int]:

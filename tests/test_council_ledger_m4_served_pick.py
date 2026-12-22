@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -27,17 +28,13 @@ from tests.test_council_ledger_r4_1751 import _SN, _arm_ledger, _long_decision, 
 from tests.test_fail_closed_a_1729_publish_gate import published_row
 
 
-def _today() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def _today(offset_days: int = 0) -> str:
+    return (datetime.now(timezone.utc) + timedelta(days=offset_days)).strftime("%Y-%m-%d")
 
 
 def _old_long(day: str) -> dict:
     """A servable same-day LONG on SN7."""
     return {**published_row(), "date": day}
-
-
-def _yesterday() -> str:
-    return (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
 
 
 def _patch_publishable_tick(monkeypatch, day: str) -> None:
@@ -52,37 +49,48 @@ def _fail(*_a, **_k):
     raise OSError("disk full")
 
 
+def _boom(*_a, **_k):
+    raise RuntimeError("boom")
+
+
 class _Ledger:
     """A ledger holding a newer SN19 LONG whose daily_picks.json write failed."""
 
     def __init__(
-        self, tmp_path, monkeypatch, *, predictions_fail: bool = False, day: str | None = None
+        self, tmp_path, monkeypatch, *, predictions_fail: bool = False, day: str | None = None, mirror: bool = False
     ) -> None:
         self.paths, self.db = _arm_ledger(tmp_path, monkeypatch)
         self.day = day or _today()
-        self.seed(_old_long(self.day))
+        if not mirror:
+            self.seed(_old_long(self.day))
         _patch_publishable_tick(monkeypatch, self.day)
         with monkeypatch.context() as broken:
-            broken.setattr(dpe, "safe_write_json", _fail)
+            if not mirror:
+                broken.setattr(dpe, "safe_write_json", _fail)
             if predictions_fail:
                 broken.setattr("internal.learning.predictions_store.mutate_predictions", _fail)
             tick_mod.run_daily_ledger_tick(
-                [dict(_SN)],
-                {},
-                feed_source="taomarketcap",
-                as_of=f"{day}T00:15:00Z" if day else None,
+                [dict(_SN)], {}, feed_source="taomarketcap", as_of=f"{day}T00:15:00Z" if day else None
             )
 
     def seed(self, *rows: dict) -> None:
         Path(self.paths["picks"]).write_text(json.dumps(list(rows)), encoding="utf-8")
 
     def sql(self, query: str, args: tuple = ()) -> None:
-        conn = sqlite3.connect(self.db)
-        try:
+        with contextlib.closing(sqlite3.connect(self.db)) as conn, conn:
             conn.execute(query, args)
-            conn.commit()
-        finally:
-            conn.close()
+
+    def retract_to_model_hold(self) -> None:
+        with CouncilLedgerWriter(self.db) as writer:
+            result = writer.retract_gate_recheck(
+                pick_date_utc=self.day,
+                successor_kind="model_hold",
+                successor_netuid=None,
+                successor_attempt_id="recheck",
+                successor_prediction_id=None,
+                as_of=f"{self.day}T01:00:00Z",
+            )
+        assert result.ok, result
 
 
 @pytest.fixture(autouse=True)
@@ -96,10 +104,10 @@ def ledger(tmp_path, monkeypatch):
     return _Ledger(tmp_path, monkeypatch)
 
 
-def _json_only(tmp_path, monkeypatch, row: dict) -> str:
+def _json_only(tmp_path, monkeypatch, *rows: dict) -> tuple[dict, str]:
     paths, db = _arm_ledger(tmp_path, monkeypatch)
-    Path(paths["picks"]).write_text(json.dumps([row]), encoding="utf-8")
-    return db
+    Path(paths["picks"]).write_text(json.dumps(list(rows)), encoding="utf-8")
+    return paths, db
 
 
 def _served() -> tuple:
@@ -108,14 +116,15 @@ def _served() -> tuple:
     return (served["action"].upper(), (pick.get("subnet") or {}).get("netuid"))
 
 
-def _assert_unpersisted_hold() -> None:
-    served = dpe.get_today_pick_readonly()
-    assert (served["action"], served.get("pick"), served.get("persisted"), served.get("pending")) == (
-        "HOLD",
-        None,
-        False,
-        False,
+def _health(ledger) -> dict:
+    return build_learning_loop_health(
+        daily_picks_path=ledger.paths["picks"], predictions_path=ledger.paths["predictions"]
     )
+
+
+def _letter_netuids(ledger, date: str | None = None) -> list:
+    letter = build_daily_letter(date=date or ledger.day, daily_picks_path=ledger.paths["picks"])
+    return [p["summary"].split()[0] for p in letter["picks"]]
 
 
 def test_pending_mirror_serves_newer_ledger_long_and_keeps_retry_state(tmp_path, monkeypatch):
@@ -126,83 +135,59 @@ def test_pending_mirror_serves_newer_ledger_long_and_keeps_retry_state(tmp_path,
     tick_mod.run_daily_ledger_tick([dict(_SN)], {}, feed_source="taomarketcap")
     harness.scheduler._tick()
     assert (harness.mirror_state(), harness.delays) == ([(_DAY, 0)], [_RETRY_S])
-
     assert _served() == ("LONG", 19)
-
     assert (harness.mirror_state(), harness.delays) == ([(_DAY, 0)], [_RETRY_S])
 
 
-def test_retraction_is_a_hold_not_the_old_json_long(ledger):
-    ledger.sql(
-        "INSERT INTO daily_decisions(pick_date_utc, seq, decision_id, kind) "
-        "VALUES (?, 99, 'test', 'retraction')",
-        (ledger.day,),
+@pytest.mark.parametrize(
+    "sql,needs_day",
+    [
+        ("INSERT INTO daily_decisions(pick_date_utc, seq, decision_id, kind) VALUES (?, 99, 'test', 'retraction')", True),
+        ("UPDATE decision_display_blobs SET payload_json = json_set(payload_json, '$.pick.final_confidence', 0.01)", False),
+        ("DELETE FROM decision_display_blobs", False),
+    ],
+    ids=["retraction", "publish_gate_fail", "missing_blob"],
+)
+def test_retracted_or_unservable_ledger_is_an_unpersisted_hold(ledger, sql, needs_day):
+    ledger.sql(sql, (ledger.day,) if needs_day else ())
+    served = dpe.get_today_pick_readonly()
+    assert (served["action"], served.get("pick"), served.get("persisted"), served.get("pending")) == (
+        "HOLD", None, False, False
     )
-    _assert_unpersisted_hold()
 
 
-def test_no_ledger_decision_today_serves_json(tmp_path, monkeypatch):
-    db = _json_only(tmp_path, monkeypatch, _old_long(_today()))
-    with CouncilLedgerWriter(db):
-        pass
+@pytest.mark.parametrize("case", ["empty_db", "missing_db", "locked_db", "flag_off_no_db", "flag_off_with_ledger"])
+def test_json_fallback_when_ledger_absent_locked_or_off(tmp_path, monkeypatch, case):
+    db = None
+    if case in ("empty_db", "missing_db", "flag_off_no_db"):
+        _, db = _json_only(tmp_path, monkeypatch, _old_long(_today()))
+        if case == "empty_db":
+            with CouncilLedgerWriter(db):
+                pass
+    else:
+        _Ledger(tmp_path, monkeypatch)
+    if case.startswith("flag_off"):
+        monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "off")
+    elif case == "locked_db":
+        def _locked(*_a, **_k):
+            raise sqlite3.OperationalError("database is locked")
+        monkeypatch.setattr(CouncilLedgerReader, "get_day_snapshot", _locked)
     assert _served() == ("LONG", 7)
+    if case in ("missing_db", "flag_off_no_db"):
+        assert not Path(db).exists()
 
 
-def test_missing_db_serves_json_without_creating_it(tmp_path, monkeypatch):
-    db = _json_only(tmp_path, monkeypatch, _old_long(_today()))
-    assert _served() == ("LONG", 7)
-    assert not Path(db).exists()
-
-
-def test_locked_db_serves_json(ledger, monkeypatch):
-    def _locked(*_a, **_k):
-        raise sqlite3.OperationalError("database is locked")
-
-    monkeypatch.setattr(CouncilLedgerReader, "get_day_snapshot", _locked)
-    assert _served() == ("LONG", 7)
-
-
-def test_flag_off_serves_json_and_never_creates_db(tmp_path, monkeypatch):
-    db = _json_only(tmp_path, monkeypatch, _old_long(_today()))
-    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "off")
-    assert _served() == ("LONG", 7)
-    assert not Path(db).exists()
-
-
-def test_flag_off_ignores_a_newer_ledger_row(ledger, monkeypatch):
-    monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "off")
-    assert _served() == ("LONG", 7)
-
-
-def test_ledger_long_failing_publish_gate_is_a_hold(ledger):
-    ledger.sql(
-        "UPDATE decision_display_blobs SET payload_json = "
-        "json_set(payload_json, '$.pick.final_confidence', 0.01)"
-    )
-    _assert_unpersisted_hold()
-
-
-def test_ledger_long_without_display_blob_is_a_hold(ledger):
-    ledger.sql("DELETE FROM decision_display_blobs")
-    _assert_unpersisted_hold()
-
-
-def _scheduler_hold_day(tmp_path, monkeypatch, row: dict) -> None:
-    db = _json_only(tmp_path, monkeypatch, row)
+@pytest.mark.parametrize("kind", ["real_long", "data_hold"])
+def test_scheduler_hold_precedence(tmp_path, monkeypatch, kind):
+    row = _old_long(_today()) if kind == "real_long" else {"date": _today(), "action": "HOLD", "pick": None, "hold_kind": "data"}
+    _, db = _json_only(tmp_path, monkeypatch, row)
     with CouncilLedgerWriter(db) as writer:
         writer.record_scheduler_hold(pick_date_utc=_today(), reason="tick timed out")
-
-
-def test_scheduler_hold_keeps_a_real_json_row(tmp_path, monkeypatch):
-    _scheduler_hold_day(tmp_path, monkeypatch, _old_long(_today()))
-    assert _served() == ("LONG", 7)
-
-
-def test_scheduler_hold_replaces_a_data_hold_row(tmp_path, monkeypatch):
-    data_hold = {"date": _today(), "action": "HOLD", "pick": None, "hold_kind": "data"}
-    _scheduler_hold_day(tmp_path, monkeypatch, data_hold)
-    served = dpe.get_today_pick_readonly()
-    assert (served.get("scheduler_hold"), served.get("reason")) == (True, "tick timed out")
+    if kind == "real_long":
+        assert _served() == ("LONG", 7)
+    else:
+        served = dpe.get_today_pick_readonly()
+        assert (served.get("scheduler_hold"), served.get("reason")) == (True, "tick timed out")
 
 
 # The writer refuses a hold once a terminal exists, so seed the row directly.
@@ -216,185 +201,97 @@ def test_hold_over_a_published_long_serves_the_ledger_long(ledger, kind):
     assert _served() == ("LONG", 19)
 
 
-def test_daily_letter_for_today_uses_the_ledger(ledger):
-    letter = build_daily_letter(date=ledger.day, daily_picks_path=ledger.paths["picks"])
+@pytest.mark.parametrize(
+    "day_offset,seed_json,pass_date",
+    [(0, True, True), (-1, True, False), (-1, False, False)],
+    ids=["explicit_today", "default_yesterday_stale_json", "default_yesterday_no_json"],
+)
+def test_daily_letter_serves_ledger_pick(tmp_path, monkeypatch, day_offset, seed_json, pass_date):
+    day = _today(day_offset)
+    ledger = _Ledger(tmp_path, monkeypatch, day=day if day_offset else None)
+    if not seed_json:
+        ledger.seed()
+    letter = build_daily_letter(date=day if pass_date else None, daily_picks_path=ledger.paths["picks"])
     assert [p["summary"] for p in letter["picks"]] == ["SN19 SN19"]
 
 
 def test_flag_off_daily_letter_keeps_every_same_day_row(tmp_path, monkeypatch):
     older = {"date": _today(), "action": "HOLD", "pick": None, "reason": "first run held"}
-    db = _json_only(tmp_path, monkeypatch, older)
-    picks = tmp_path / "two_rows.json"
-    picks.write_text(json.dumps([older, _old_long(_today())]), encoding="utf-8")
+    paths, db = _json_only(tmp_path, monkeypatch, older, _old_long(_today()))
     monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "off")
-
-    letter = build_daily_letter(date=_today(), daily_picks_path=str(picks))
-
-    assert [(p["action"], p["reason"]) for p in letter["picks"]] == [
-        ("HOLD", "first run held"),
-        ("long", None),
-    ]
+    letter = build_daily_letter(date=_today(), daily_picks_path=paths["picks"])
+    assert [(p["action"], p["reason"]) for p in letter["picks"]] == [("HOLD", "first run held"), ("long", None)]
     assert letter["stats"]["pick_count"] == 2
     assert not Path(db).exists()
 
 
-def test_daily_letter_keeps_the_earlier_row_once_the_ledger_pick_is_mirrored(ledger):
+def test_daily_letter_preserves_earlier_same_day_and_prior_day_json(ledger):
     earlier = {**_old_long(ledger.day), "timestamp_utc": f"{ledger.day}T00:00:01Z"}
-    mirrored = dpe.get_today_pick_readonly()
-    Path(ledger.paths["picks"]).write_text(json.dumps([earlier, mirrored]), encoding="utf-8")
-
+    ledger.seed(earlier, dpe.get_today_pick_readonly())
     assert _letter_netuids(ledger) == ["SN7", "SN19"]
-
-
-def test_daily_letter_for_an_earlier_day_keeps_json(ledger):
     ledger.seed(_old_long("2020-01-01"))
-    letter = build_daily_letter(date="2020-01-01", daily_picks_path=ledger.paths["picks"])
-    assert [p["summary"].split()[0] for p in letter["picks"]] == ["SN7"]
+    assert _letter_netuids(ledger, date="2020-01-01") == ["SN7"]
 
 
-def test_weekly_letter_uses_the_ledger_over_yesterdays_row(ledger):
-    ledger.seed(_old_long("2020-01-01"))
+@pytest.mark.parametrize(
+    "ledger_offset,json_day,expected_netuid,expected_offset",
+    [(0, "2020-01-01", 19, 0), (-1, None, 19, -1), (-1, "2020-01-01", 19, -1), (-1, "today", 7, 0)],
+    ids=["today_ledger_over_old_json", "yesterday_stale_json", "yesterday_old_json", "newer_json_wins"],
+)
+def test_weekly_letter_ledger_and_date_precedence(
+    tmp_path, monkeypatch, ledger_offset, json_day, expected_netuid, expected_offset
+):
+    day = _today(ledger_offset)
+    ledger = _Ledger(tmp_path, monkeypatch, day=day if ledger_offset else None)
+    ledger.seed(_old_long(_today() if json_day == "today" else (json_day or day)))
     top = build_weekly_letter(daily_picks_path=ledger.paths["picks"])["top_pick"]
-    assert (top.get("netuid"), top.get("date")) == (19, ledger.day)
+    assert (top.get("netuid"), top.get("date")) == (expected_netuid, _today(expected_offset))
 
 
-def test_brain_letter_uses_the_ledger(ledger):
-    pick = build_brain_letter()["pick"]
-    assert (pick["action"], pick["netuid"]) == ("LONG", 19)
-
-
-def _health(ledger) -> dict:
-    return build_learning_loop_health(
-        daily_picks_path=ledger.paths["picks"], predictions_path=ledger.paths["predictions"]
-    )
-
-
-def test_learning_health_pending_mirror_is_not_a_ledger_gap(tmp_path, monkeypatch):
-    ledger = _Ledger(tmp_path, monkeypatch, predictions_fail=True)
-    health = _health(ledger)
-    assert health["daily_pick"]["pick_netuid"] == 19
-    assert (health["ledger"]["required"], health["ledger"]["gap"]) == (True, False)
-
-
-def test_learning_health_reports_a_gap_once_the_mirror_is_no_longer_pending(tmp_path, monkeypatch):
-    ledger = _Ledger(tmp_path, monkeypatch, predictions_fail=True)
-    ledger.sql("UPDATE outbox_events SET done_at = created_at, last_error = 'dead_letter:test'")
-    health = _health(ledger)
-    assert (health["ledger"]["gap"], health["ledger"]["netuid"]) == (True, 19)
-
-
-def test_degraded_learning_health_uses_the_ledger(ledger):
+def test_brain_letter_degraded_health_and_readiness_use_the_ledger(ledger):
+    brain = build_brain_letter()["pick"]
+    assert (brain["action"], brain["netuid"]) == ("LONG", 19)
     assert _learning_health_degraded(source="timeout")["daily_pick"]["pick_netuid"] == 19
-
-
-def test_ops_readiness_uses_the_ledger(ledger):
     summary = _daily_pick_summary()
     assert (summary["action"], summary.get("pick_netuid")) == ("LONG", 19)
 
 
-def _deny_ledger_file_check(monkeypatch) -> None:
-    real = Path.is_file
-
-    def is_file(self):
-        if self.name == "council.db":
-            raise PermissionError(13, "Permission denied", str(self))
-        return real(self)
-
-    monkeypatch.setattr(Path, "is_file", is_file)
-
-
-def _letter_netuids(ledger) -> list:
-    letter = build_daily_letter(date=ledger.day, daily_picks_path=ledger.paths["picks"])
-    return [p["summary"].split()[0] for p in letter["picks"]]
-
-
-def test_daily_letter_serves_json_when_the_ledger_file_is_not_readable(ledger, monkeypatch):
-    _deny_ledger_file_check(monkeypatch)
-    assert _letter_netuids(ledger) == ["SN7"]
-
-
-def test_daily_letter_serves_json_when_a_ledger_confidence_overflows(ledger):
-    conn = sqlite3.connect(ledger.db)
-    try:
-        (raw,) = conn.execute("SELECT payload_json FROM decision_display_blobs").fetchone()
-    finally:
-        conn.close()
-    blob = json.loads(raw)
-    blob["pick"]["final_confidence"] = 10**400
-    ledger.sql("UPDATE decision_display_blobs SET payload_json = ?", (json.dumps(blob),))
-
-    assert _letter_netuids(ledger) == ["SN7"]
-
-
-def test_learning_health_survives_an_unreadable_ledger_file(ledger, monkeypatch):
-    _deny_ledger_file_check(monkeypatch)
-    assert _health(ledger)["daily_pick"]["pick_netuid"] == 7
-
-
-def _boom(*_a, **_k):
-    raise RuntimeError("boom")
-
-
-def test_daily_letter_serves_json_when_the_ledger_read_raises_anything(ledger, monkeypatch):
-    monkeypatch.setattr(CouncilLedgerReader, "get_day_snapshot", _boom)
-    assert _letter_netuids(ledger) == ["SN7"]
-
-
-def test_learning_health_survives_any_mirror_check_error(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode,expected_gap", [("pending", False), ("dead_letter", True), ("check_error", True)])
+def test_learning_health_prediction_mirror_gap(tmp_path, monkeypatch, mode, expected_gap):
     ledger = _Ledger(tmp_path, monkeypatch, predictions_fail=True)
-    monkeypatch.setattr(CouncilLedgerReader, "has_pending_prediction_mirror", _boom)
+    if mode == "dead_letter":
+        ledger.sql("UPDATE outbox_events SET done_at = created_at, last_error = 'dead_letter:test'")
+    elif mode == "check_error":
+        monkeypatch.setattr(CouncilLedgerReader, "has_pending_prediction_mirror", _boom)
     health = _health(ledger)
-    assert (health["ledger"]["gap"], health["ledger"]["netuid"]) == (True, 19)
+    assert (health["daily_pick"]["pick_netuid"], health["ledger"]["required"], health["ledger"]["gap"], health["ledger"]["netuid"]) == (
+        19, True, expected_gap, 19
+    )
 
 
-@pytest.mark.parametrize("stale_row", [True, False], ids=["stale_json_row", "no_json_row"])
-def test_default_daily_letter_serves_yesterdays_ledger_pick(tmp_path, monkeypatch, stale_row):
-    day = _yesterday()
-    ledger = _Ledger(tmp_path, monkeypatch, day=day)
-    ledger.seed(*([_old_long(day)] if stale_row else []))
-
-    letter = build_daily_letter(daily_picks_path=ledger.paths["picks"])
-
-    assert [p["summary"] for p in letter["picks"]] == ["SN19 SN19"]
-
-
-@pytest.mark.parametrize(
-    "json_day", [None, "2020-01-01"], ids=["stale_row_that_day", "no_row_that_day"]
-)
-def test_weekly_letter_serves_yesterdays_ledger_pick(tmp_path, monkeypatch, json_day):
-    day = _yesterday()
-    ledger = _Ledger(tmp_path, monkeypatch, day=day)
-    ledger.seed(_old_long(json_day or day))
-
-    top = build_weekly_letter(daily_picks_path=ledger.paths["picks"])["top_pick"]
-
-    assert (top.get("netuid"), top.get("date")) == (19, day)
-
-
-def test_weekly_letter_keeps_a_json_row_newer_than_the_ledger(tmp_path, monkeypatch):
-    ledger = _Ledger(tmp_path, monkeypatch, day=_yesterday())
-    ledger.seed(_old_long(_today()))
-
-    top = build_weekly_letter(daily_picks_path=ledger.paths["picks"])["top_pick"]
-
-    assert (top.get("netuid"), top.get("date")) == (7, _today())
-
-
-def _retract_to_model_hold(ledger) -> None:
-    with CouncilLedgerWriter(ledger.db) as writer:
-        result = writer.retract_gate_recheck(
-            pick_date_utc=ledger.day,
-            successor_kind="model_hold",
-            successor_netuid=None,
-            successor_attempt_id="recheck",
-            successor_prediction_id=None,
-            as_of=f"{ledger.day}T01:00:00Z",
-        )
-    assert result.ok, result
+@pytest.mark.parametrize("fault", ["permission_denied", "confidence_overflow", "snapshot_error"])
+def test_unreadable_or_errored_ledger_falls_back_to_json(ledger, monkeypatch, fault):
+    if fault == "permission_denied":
+        real = Path.is_file
+        def _deny(self):
+            if self.name == "council.db":
+                raise PermissionError(13, "Permission denied", str(self))
+            return real(self)
+        monkeypatch.setattr(Path, "is_file", _deny)
+        assert _health(ledger)["daily_pick"]["pick_netuid"] == 7
+    elif fault == "confidence_overflow":
+        with contextlib.closing(sqlite3.connect(ledger.db)) as conn:
+            (raw,) = conn.execute("SELECT payload_json FROM decision_display_blobs").fetchone()
+        blob = json.loads(raw)
+        blob["pick"]["final_confidence"] = 10**400
+        ledger.sql("UPDATE decision_display_blobs SET payload_json = ?", (json.dumps(blob),))
+    else:
+        monkeypatch.setattr(CouncilLedgerReader, "get_day_snapshot", _boom)
+    assert _letter_netuids(ledger) == ["SN7"]
 
 
 def test_model_hold_retraction_stays_a_hold_when_a_lock_lands_mid_read(ledger, monkeypatch):
-    _retract_to_model_hold(ledger)
+    ledger.retract_to_model_hold()
     connect = store_mod._connect_reader
     opened: list = []
     locks: list = []
@@ -474,39 +371,27 @@ def test_write_committed_mid_read_does_not_mix_ledger_states(ledger, monkeypatch
     ]
 
 
-def _daily_pick_alert_netuids(ledger, tmp_path, monkeypatch) -> list:
-    alerts = tmp_path / "alerts.json"
-    subscriptions = tmp_path / "subscriptions.json"
-    alerts.write_text(json.dumps({"alerts": []}), encoding="utf-8")
-    subscriptions.write_text(json.dumps({"webhooks": []}), encoding="utf-8")
-    monkeypatch.setenv("CONVICTION_ALERTS_ENABLED", "on")
-    monkeypatch.setenv("CONVICTION_ALERT_MIN", "50")
+@pytest.mark.parametrize("mode,expected", [("newer_long", [19]), ("retracted", []), ("no_json_row", [19])])
+def test_conviction_alerts_follow_ledger(ledger, tmp_path, monkeypatch, mode, expected):
+    if mode == "retracted":
+        ledger.retract_to_model_hold()
+    elif mode == "no_json_row":
+        ledger.seed()
+    alerts, subs = tmp_path / "alerts.json", tmp_path / "subscriptions.json"
+    alerts.write_text('{"alerts": []}', encoding="utf-8")
+    subs.write_text('{"webhooks": []}', encoding="utf-8")
+    for k, v in {
+        "CONVICTION_ALERTS_ENABLED": "on",
+        "CONVICTION_ALERT_MIN": "50",
+        "ALERTS_PATH": str(alerts),
+        "ALERT_SUBSCRIPTIONS_PATH": str(subs),
+        "SOUL_MAP_PATH": str(tmp_path / "no_soul_map.json"),
+        "PREDICTIONS_PATH": ledger.paths["predictions"],
+    }.items():
+        monkeypatch.setenv(k, v)
     monkeypatch.delenv("CONVICTION_ALERT_DELIVERY", raising=False)
-    monkeypatch.setenv("ALERTS_PATH", str(alerts))
-    monkeypatch.setenv("ALERT_SUBSCRIPTIONS_PATH", str(subscriptions))
-    monkeypatch.setenv("SOUL_MAP_PATH", str(tmp_path / "no_soul_map.json"))
-    monkeypatch.setenv("PREDICTIONS_PATH", ledger.paths["predictions"])
-    engine = AlertEngine(alerts_path=str(alerts), subscriptions_path=str(subscriptions))
-    result = run_conviction_evaluation(engine)
-    return [
-        a["details"]["netuid"]
-        for a in result["created"]
-        if a["details"].get("source") == "daily_pick"
-    ]
-
-
-def test_alerts_follow_a_newer_ledger_pick(ledger, tmp_path, monkeypatch):
-    assert _daily_pick_alert_netuids(ledger, tmp_path, monkeypatch) == [19]
-
-
-def test_alerts_drop_a_retracted_pick(ledger, tmp_path, monkeypatch):
-    _retract_to_model_hold(ledger)
-    assert _daily_pick_alert_netuids(ledger, tmp_path, monkeypatch) == []
-
-
-def test_alerts_see_a_ledger_long_with_no_json_row(ledger, tmp_path, monkeypatch):
-    ledger.seed()
-    assert _daily_pick_alert_netuids(ledger, tmp_path, monkeypatch) == [19]
+    result = run_conviction_evaluation(AlertEngine(alerts_path=str(alerts), subscriptions_path=str(subs)))
+    assert [a["details"]["netuid"] for a in result["created"] if a["details"].get("source") == "daily_pick"] == expected
 
 
 def _stub_oracle(monkeypatch) -> None:
@@ -517,17 +402,12 @@ def _stub_oracle(monkeypatch) -> None:
 
 
 def test_audit_of_a_mirrored_pick_matches_the_json_row(tmp_path, monkeypatch):
-    paths, _db = _arm_ledger(tmp_path, monkeypatch)
-    day = _today()
-    _patch_publishable_tick(monkeypatch, day)
-    tick_mod.run_daily_ledger_tick([dict(_SN)], {}, feed_source="taomarketcap")
-    assert json.loads(Path(paths["picks"]).read_text(encoding="utf-8"))
+    ledger = _Ledger(tmp_path, monkeypatch, mirror=True)
+    assert json.loads(Path(ledger.paths["picks"]).read_text(encoding="utf-8"))
     _stub_oracle(monkeypatch)
-
-    with_ledger = audit.run_audit_for_date([], {}, day, save=False)
+    with_ledger = audit.run_audit_for_date([], {}, ledger.day, save=False)
     monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "off")
-    json_only = audit.run_audit_for_date([], {}, day, save=False)
-
+    json_only = audit.run_audit_for_date([], {}, ledger.day, save=False)
     assert (json_only["published_netuid"], json_only["published"]["total_score"]) == (19, 70.0)
     assert json_only["published"]["audit_concerns"] == ["thin liquidity"]
     assert (with_ledger["published_netuid"], with_ledger["published"]) == (
@@ -537,24 +417,12 @@ def test_audit_of_a_mirrored_pick_matches_the_json_row(tmp_path, monkeypatch):
 
 
 def test_audit_treats_a_ledger_long_failing_the_publish_gate_as_a_hold(tmp_path, monkeypatch):
-    _paths, db = _arm_ledger(tmp_path, monkeypatch)
-    day = _today()
-    _patch_publishable_tick(monkeypatch, day)
-    tick_mod.run_daily_ledger_tick([dict(_SN)], {}, feed_source="taomarketcap")
-    conn = sqlite3.connect(db)
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE decision_display_blobs SET payload_json = "
-                "json_set(payload_json, '$.pick.final_confidence', 0.01)"
-            )
-    finally:
-        conn.close()
+    ledger = _Ledger(tmp_path, monkeypatch, mirror=True)
+    ledger.sql(
+        "UPDATE decision_display_blobs SET payload_json = json_set(payload_json, '$.pick.final_confidence', 0.01)"
+    )
     _stub_oracle(monkeypatch)
-
-    payload = audit.run_audit_for_date([], {}, day, save=False)
-
-    assert payload["action"] == "HOLD"
+    assert audit.run_audit_for_date([], {}, ledger.day, save=False)["action"] == "HOLD"
 
 
 def test_audit_of_a_retracted_pick_is_no_pick(ledger, monkeypatch):
