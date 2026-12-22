@@ -439,8 +439,10 @@ def build_daily_letter(
     target = date or _yesterday_utc()
     raw_picks = _picks_on_date(_load_daily_picks(daily_picks_path), target)
     if target == _utcnow():
-        served = _resolve_today(raw_picks[-1] if raw_picks else None, target)
-        raw_picks = [served] if served is not None else []
+        current = raw_picks[-1] if raw_picks else None
+        served = _resolve_today(current, target)
+        if served is not current:
+            raw_picks = [served]
     picks = [_summarize_pick(row) for row in raw_picks]
     resolutions = _resolutions_on_date(target)
     scenarios = _scenarios_on_date(target, 3)
