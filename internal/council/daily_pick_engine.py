@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -242,25 +243,69 @@ def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
     return _terminal_pick_from_decision(pick_date, dec)
 
 
-def _scheduler_hold_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
-    """Serve a ledger scheduler_hold when daily_picks.json has no row."""
+# Public reads cannot wait out the writer's 5s: PICK_READ_TIMEOUT is 0.5s and one resolve opens twice.
+_LEDGER_SERVE_WAIT_S = 0.15
+
+
+def _is_real_row(row: Dict[str, Any]) -> bool:
+    """A row a scheduler hold must not replace: any non-hold with a pick or a non-data HOLD."""
+    return not row.get("scheduler_hold") and bool(row.get("pick") or row.get("hold_kind") != "data")
+
+
+def _unpersisted_hold(
+    pick_date: str, reason: str, hold_kind: str, *, pending: bool = False
+) -> Dict[str, Any]:
+    return {
+        "status": "ok",
+        "date": pick_date,
+        "timestamp_utc": _now_stamp(),
+        "action": "HOLD",
+        "reason": reason,
+        "hold_kind": hold_kind,
+        "pick": None,
+        "candidate": None,
+        "persisted": False,
+        "pending": pending,
+    }
+
+
+def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Optional[Dict[str, Any]]:
+    """The row public readers show for ``pick_date``, given daily_picks.json's ``row``.
+
+    The council ledger wins over the JSON mirror, which can lag it. ``row`` comes
+    back unchanged when the ledger is off, unreadable, or has no decision, and
+    when a scheduler hold is newer than a real, servable pick.
+    """
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 
     if not council_ledger_enabled():
-        return None
+        return row
     try:
         from internal.council_ledger.store import CouncilLedgerReader
 
-        reader = CouncilLedgerReader(council_db_path())
-        dec = reader.get_daily_decision(pick_date)
-        if dec is None or dec.kind != "scheduler_hold":
-            return None
-        reason = reader.get_mirrored_reason(pick_date, dec.seq)
-    except Exception:
-        return None
-    return _hold_payload(
-        pick_date, reason or "scheduler_hold", scheduler_hold=True, persisted=True, pending=False
-    )
+        reader = CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S)
+        decision = reader.get_daily_decision(pick_date)
+        if decision is None:
+            return row
+        if (
+            decision.kind == "scheduler_hold"
+            and row is not None
+            and _is_real_row(row)
+            and _row_is_servable(row)
+        ):
+            return row
+        view = reader.get_served_daily_pick(pick_date)
+    except (FileNotFoundError, sqlite3.Error) as exc:
+        logger.warning("ledger pick read failed, serving daily_picks.json: %s", exc)
+        return row
+    if view is None:
+        return _unpersisted_hold(pick_date, "pick retracted", "model")
+    if not (view["is_servable"] and _row_is_servable(view)):
+        blockers = _row_blockers(view)
+        return _unpersisted_hold(
+            pick_date, hold_reason_for(view["pick"] or {}, blockers), hold_kind_for(blockers)
+        )
+    return view
 
 
 def _find_today(
@@ -751,27 +796,19 @@ def strip_nested_pick_unless_published_action(row: Dict[str, Any]) -> Dict[str, 
 
 
 def get_today_pick_readonly() -> Dict[str, Any]:
-    """Today's stored pick for display paths. Never creates or persists a row.
+    """Today's pick for display paths. Never creates or persists a row.
 
     A published LONG that fails the publish gate, or no row at all, comes back
     as a non-persisted HOLD.
     """
-    row = _find_today(_load())
+    today = _today_str()
+    row = resolve_today_pick_row(_find_today(_load()), today)
     if row is not None and _row_is_servable(row):
         return strip_nested_pick_unless_published_action(row)
-    ledger_hold = _scheduler_hold_from_ledger(_today_str())
-    if ledger_hold is not None:
-        return ledger_hold
     blockers = _row_blockers(row) if row is not None else []
-    return {
-        "status": "ok",
-        "date": _today_str(),
-        "timestamp_utc": _now_stamp(),
-        "action": "HOLD",
-        "reason": hold_reason_for(row.get("pick") or {}, blockers) if blockers else "no pick published today",
-        "hold_kind": hold_kind_for(blockers) if blockers else "data",
-        "pick": None,
-        "candidate": None,
-        "persisted": False,
-        "pending": row is None,
-    }
+    return _unpersisted_hold(
+        today,
+        hold_reason_for(row.get("pick") or {}, blockers) if blockers else "no pick published today",
+        hold_kind_for(blockers) if blockers else "data",
+        pending=row is None,
+    )

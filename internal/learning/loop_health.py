@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import threading
 import time
 from datetime import datetime, timezone
@@ -63,9 +64,21 @@ def _parse_iso(value: Any) -> Optional[datetime]:
         return None
 
 
-def _daily_pick_today(path: Optional[str] = None) -> Dict[str, Any]:
+def _today_row(path: Optional[str], today: str) -> Optional[Dict[str, Any]]:
     picks_path = path or os.environ.get("DAILY_PICKS_PATH", "data/daily_picks.json")
-    today = _utcnow().date().isoformat()
+    try:
+        with open(picks_path, "r", encoding="utf-8") as handle:
+            records = json.load(handle)
+        if isinstance(records, list):
+            for rec in reversed(records):
+                if isinstance(rec, dict) and rec.get("date") == today:
+                    return rec
+    except Exception:
+        pass
+    return None
+
+
+def _summarize_day(today: str, rec: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "date": today,
         "action": None,
@@ -73,29 +86,49 @@ def _daily_pick_today(path: Optional[str] = None) -> Dict[str, Any]:
         "pick_netuid": None,
         "reason": None,
     }
-    try:
-        with open(picks_path, "r", encoding="utf-8") as handle:
-            records = json.load(handle)
-        if not isinstance(records, list):
-            return out
-        for rec in reversed(records):
-            if not isinstance(rec, dict) or rec.get("date") != today:
-                continue
-            action = str(rec.get("action") or "").upper() or None
-            out["action"] = action
-            out["reason"] = rec.get("reason") or rec.get("hold_reason")
-            pick = rec.get("pick") if isinstance(rec.get("pick"), dict) else None
-            if pick:
-                out["has_pick"] = True
-                netuid = pick.get("netuid")
-                if netuid is None:
-                    sn = pick.get("subnet") if isinstance(pick.get("subnet"), dict) else {}
-                    netuid = sn.get("netuid")
-                out["pick_netuid"] = netuid
-            break
-    except Exception:
-        pass
+    if rec is None:
+        return out
+    out["action"] = str(rec.get("action") or "").upper() or None
+    out["reason"] = rec.get("reason") or rec.get("hold_reason")
+    pick = rec.get("pick") if isinstance(rec.get("pick"), dict) else None
+    if pick:
+        out["has_pick"] = True
+        netuid = pick.get("netuid")
+        if netuid is None:
+            sn = pick.get("subnet") if isinstance(pick.get("subnet"), dict) else {}
+            netuid = sn.get("netuid")
+        out["pick_netuid"] = netuid
     return out
+
+
+def _daily_pick_today(path: Optional[str] = None) -> Dict[str, Any]:
+    """Today's daily_picks.json row. ledger_heal relies on this being the file only."""
+    today = _utcnow().date().isoformat()
+    return _summarize_day(today, _today_row(path, today))
+
+
+def _served_daily_pick_today(path: Optional[str] = None) -> Dict[str, Any]:
+    """Today's pick as public readers see it, ledger first."""
+    from internal.council.daily_pick_engine import resolve_today_pick_row
+
+    today = _utcnow().date().isoformat()
+    return _summarize_day(today, resolve_today_pick_row(_today_row(path, today), today))
+
+
+def _prediction_mirror_pending(pick_date: str) -> bool:
+    """True while the ledger's day prediction has not reached predictions.json yet."""
+    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+
+    if not council_ledger_enabled():
+        return False
+    try:
+        from internal.council.daily_pick_engine import _LEDGER_SERVE_WAIT_S
+        from internal.council_ledger.store import CouncilLedgerReader
+
+        reader = CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S)
+        return reader.has_pending_prediction_mirror(pick_date)
+    except (FileNotFoundError, sqlite3.Error):
+        return False
 
 
 def _day_ledger_present(
@@ -542,7 +575,7 @@ def build_learning_loop_health(
     soul_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Cheap JSON probe for pick→ledger→resolver loop status."""
-    daily = _timed_health_stage("daily_pick", _daily_pick_today, daily_picks_path)
+    daily = _timed_health_stage("daily_pick", _served_daily_pick_today, daily_picks_path)
 
     try:
         from internal.council.pick_scheduler import (
@@ -602,7 +635,9 @@ def build_learning_loop_health(
     ledger = {
         "required": is_published_long,
         "present": present if is_published_long else False,
-        "gap": bool(is_published_long and not present),
+        "gap": bool(
+            is_published_long and not present and not _prediction_mirror_pending(daily.get("date"))
+        ),
         "netuid": daily.get("pick_netuid") if is_published_long else None,
     }
 

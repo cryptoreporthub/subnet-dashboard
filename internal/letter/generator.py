@@ -51,6 +51,12 @@ def _load_daily_picks(path: Optional[str] = None) -> List[Dict[str, Any]]:
     return []
 
 
+def _resolve_today(row: Optional[Dict[str, Any]], today: str) -> Optional[Dict[str, Any]]:
+    from internal.council.daily_pick_engine import resolve_today_pick_row
+
+    return resolve_today_pick_row(row, today)
+
+
 def _top_pick_block(picks: List[Dict[str, Any]]) -> Dict[str, Any]:
     if not picks:
         return {"available": False, "summary": None}
@@ -200,6 +206,11 @@ def build_weekly_letter(
 ) -> Dict[str, Any]:
     week_of = week_of or _utcnow()
     picks = _load_daily_picks(daily_picks_path)
+    if week_of == _utcnow():
+        current = next((r for r in reversed(picks) if r.get("date") == week_of), None)
+        served = _resolve_today(current, week_of)
+        if served is not current:
+            picks = [r for r in picks if r is not current] + [served]
     top_pick = _top_pick_block(picks)
     win_rate = _win_rate_block()
     scenarios = _scenarios_block(3)
@@ -427,6 +438,9 @@ def build_daily_letter(
     """Morning briefing for prior calendar day (UTC default)."""
     target = date or _yesterday_utc()
     raw_picks = _picks_on_date(_load_daily_picks(daily_picks_path), target)
+    if target == _utcnow():
+        served = _resolve_today(raw_picks[-1] if raw_picks else None, target)
+        raw_picks = [served] if served is not None else []
     picks = [_summarize_pick(row) for row in raw_picks]
     resolutions = _resolutions_on_date(target)
     scenarios = _scenarios_on_date(target, 3)

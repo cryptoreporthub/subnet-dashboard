@@ -398,13 +398,16 @@ def _next_seq(conn: sqlite3.Connection, pick_date_utc: str) -> int:
 
 
 class CouncilLedgerReader:
-    def __init__(self, db_path: str) -> None:
+    def __init__(self, db_path: str, timeout_s: float = 5.0) -> None:
         self._db_path = db_path
+        self._timeout_s = timeout_s
         if not Path(db_path).is_file():
             raise FileNotFoundError(db_path)
 
     def _conn(self) -> sqlite3.Connection:
-        return _connect_reader(self._db_path)
+        conn = _connect_reader(self._db_path)
+        conn.execute(f"PRAGMA busy_timeout={int(self._timeout_s * 1000)}")
+        return conn
 
     def get_daily_decision(self, pick_date_utc: str) -> Optional[DailyDecisionRow]:
         with contextlib.closing(self._conn()) as conn:
@@ -428,21 +431,17 @@ class CouncilLedgerReader:
             ).fetchone()
         return row is not None
 
-    def get_mirrored_reason(self, pick_date_utc: str, decision_seq: int) -> Optional[str]:
-        """Reason on the daily-pick row queued with a decision, drained or not."""
+    def has_pending_prediction_mirror(self, pick_date_utc: str) -> bool:
         with contextlib.closing(self._conn()) as conn:
-            rows = conn.execute(
+            row = conn.execute(
                 """
-                SELECT payload_json FROM outbox_events
-                WHERE pick_date_utc = ? AND kind = 'mirror_decision'
+                SELECT 1 FROM outbox_events
+                WHERE pick_date_utc = ? AND kind = 'mirror_prediction_primary' AND done_at IS NULL
+                LIMIT 1
                 """,
                 (pick_date_utc,),
-            ).fetchall()
-        for row in rows:
-            payload = json.loads(row["payload_json"])
-            if payload.get("decision_seq") == decision_seq:
-                return (payload.get("daily_pick_row") or {}).get("reason")
-        return None
+            ).fetchone()
+        return row is not None
 
     def _blob_for(self, conn: sqlite3.Connection, pick_date_utc: str, seq: int) -> dict[str, Any]:
         if not _blob_table_exists(conn):
