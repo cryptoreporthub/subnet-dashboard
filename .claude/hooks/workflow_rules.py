@@ -14,7 +14,7 @@ One script, four modes, picked by the first argument:
   stop      Stop: block the end of a turn whose last tool work came after
             the last advisor call. Re-checks after each block (so work done on
             the advisor's FIX FIRST is reviewed too), up to MAX_STOP_BLOCKS
-            blocks per turn.
+            blocks per turn. Waits while a background helper is still running.
 
 Active only in Claude Code cloud sessions (CLAUDE_CODE_REMOTE=true) and never
 under GitHub Actions (GITHUB_ACTIONS=true), so the Claude review and mention
@@ -539,6 +539,46 @@ def _record_block(event: dict, entries: list[dict], start: int, count: int) -> b
         return False
 
 
+# Notification statuses that mean a helper is no longer running.
+HELPER_ENDED = ("completed", "killed", "stopped", "failed")
+TASK_NOTIFICATION = re.compile(
+    r"\s*<task-notification>\s*<task-id>([^<]*)</task-id>.*?<status>([^<]*)</status>", re.S
+)
+
+
+def helpers_running(entries: list[dict]) -> bool:
+    """Whether a background helper the main session launched hasn't ended yet.
+
+    The Stop input doesn't name running tasks, so this reads them off the
+    transcript; the last launch, resume, stop or notification per id wins.
+    Launches come only from toolUseResult, so echoed text can't add one.
+    """
+    running = set()
+    for entry in entries:
+        if entry.get("isSidechain"):
+            continue
+        result = entry.get("toolUseResult")
+        if isinstance(result, dict):
+            launched = result.get("agentId") if result.get("status") == "async_launched" else None
+            for agent_id in (launched, result.get("resumedAgentId")):
+                if isinstance(agent_id, str):
+                    running.add(agent_id)
+            if result.get("task_type") == "local_agent":
+                running.discard(str(result.get("task_id")))
+        attachment = entry.get("attachment")
+        attachment = attachment if isinstance(attachment, dict) else {}
+        for text in (
+            entry.get("content"),
+            _message(entry).get("content"),
+            attachment.get("prompt"),
+            attachment.get("content"),
+        ):
+            note = TASK_NOTIFICATION.match(text) if isinstance(text, str) else None
+            if note and note[2] in HELPER_ENDED:
+                running.discard(note[1])
+    return bool(running)
+
+
 def on_stop(event: dict) -> None:
     path = event.get("transcript_path")
     if not path:
@@ -559,7 +599,7 @@ def on_stop(event: dict) -> None:
         # review, so the turn blocks (still capped at MAX_STOP_BLOCKS) rather
         # than ending unchecked through main()'s fail-open.
         worked, consulted = True, False
-    if not worked or consulted:
+    if not worked or consulted or helpers_running(entries):
         return
     if not _record_block(event, entries, start, count + 1) and event.get("stop_hook_active"):
         return
