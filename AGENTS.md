@@ -45,7 +45,7 @@ Verify repo content at a full commit SHA (`raw.githubusercontent.com/<owner>/<re
 ## Claude Code sessions
 
 - `.claude/agents/` has three Sonnet agents: `pstack-worker` (non-basic work), `pr-review`, and `architect`. Basic lookups and one-file edits stay with the main session or a Haiku subagent.
-- In cloud sessions (`CLAUDE_CODE_REMOTE=true`, never under GitHub Actions), `.claude/settings.json` wires hooks. `session-start.sh` installs the pinned pstack skills and the Ditto CLI and turns on poteto mode. `workflow_rules.py` restates the workflow rules each turn, denies subagents not on Sonnet or Haiku and background or `Workflow` agent runs, and blocks ending a turn that did work until the built-in `advisor` tool has been called.
+- In cloud sessions (`CLAUDE_CODE_REMOTE=true`, never under GitHub Actions), `.claude/settings.json` wires hooks. `session-start.sh` installs the pinned pstack skills and the Ditto CLI and turns on poteto mode. `workflow_rules.py` restates the workflow rules each turn, denies subagents not on Sonnet or Haiku and background or `Workflow` agent runs, and blocks ending a turn that did work until the built-in `advisor` tool has been called. The advisor reminder waits while a helper the session launched is still running, and asks once it has finished. A subagent brief must name its playbook (`poteto-mode/playbooks/<name>.md`) and the `principle-*` skills; a helper is checked for loading them, blocked once if it hasn't, and the main session is told if it still hasn't.
 
 ## Deploy (Fly.io)
 
