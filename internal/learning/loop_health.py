@@ -127,8 +127,10 @@ def _prediction_mirror_pending(pick_date: str) -> bool:
 
         reader = CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S)
         return reader.has_pending_prediction_mirror(pick_date)
-    except (OSError, sqlite3.Error, OverflowError) as exc:
-        logger.warning("ledger mirror check failed, assuming not pending: %s", exc)
+    except Exception as exc:
+        logger.warning(
+            "ledger mirror check failed (%s), assuming not pending: %s", type(exc).__name__, exc
+        )
         return False
 
 

@@ -299,8 +299,10 @@ def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Opt
         view = reader.get_served_daily_pick(pick_date)
         # Inside the try: the gate overflows on a ledger blob with a huge number.
         servable = view is not None and view["is_servable"] and _row_is_servable(view)
-    except (OSError, sqlite3.Error, OverflowError) as exc:
-        logger.warning("ledger pick read failed, serving daily_picks.json: %s", exc)
+    except Exception as exc:
+        logger.warning(
+            "ledger pick read failed (%s), serving daily_picks.json: %s", type(exc).__name__, exc
+        )
         return row
     if view is None:
         return _unpersisted_hold(pick_date, "pick retracted", "model")
