@@ -223,6 +223,14 @@ def test_flag_off_daily_letter_keeps_every_same_day_row(tmp_path, monkeypatch):
     assert not Path(db).exists()
 
 
+def test_daily_letter_keeps_the_earlier_row_once_the_ledger_pick_is_mirrored(ledger):
+    earlier = {**_old_long(ledger.day), "timestamp_utc": f"{ledger.day}T00:00:01Z"}
+    mirrored = dpe.get_today_pick_readonly()
+    Path(ledger.paths["picks"]).write_text(json.dumps([earlier, mirrored]), encoding="utf-8")
+
+    assert _letter_netuids(ledger) == ["SN7", "SN19"]
+
+
 def test_daily_letter_for_an_earlier_day_keeps_json(ledger):
     ledger.seed(_old_long("2020-01-01"))
     letter = build_daily_letter(date="2020-01-01", daily_picks_path=ledger.paths["picks"])
