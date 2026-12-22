@@ -269,6 +269,31 @@ def test_learning_health_prediction_mirror_gap(tmp_path, monkeypatch, mode, expe
     )
 
 
+@pytest.mark.parametrize(
+    "ages_min,expected_gap",
+    [([5], False), ([60], True), ([None], True), ([60, 1], True), ([1, None], True)],
+    ids=["fresh", "stuck", "unparseable", "stuck_behind_fresh", "unparseable_behind_fresh"],
+)
+def test_learning_health_stuck_prediction_mirror_is_a_gap(tmp_path, monkeypatch, ages_min, expected_gap):
+    ledger = _Ledger(tmp_path, monkeypatch, predictions_fail=True)
+    stamps = [
+        "not-a-time" if age is None
+        else (datetime.now(timezone.utc) - timedelta(minutes=age)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for age in ages_min
+    ]
+    where = "WHERE kind = 'mirror_prediction_primary'"
+    for n in range(1, len(stamps)):
+        ledger.sql(
+            "INSERT INTO outbox_events(event_id, pick_date_utc, kind, payload_json, created_at) "
+            f"SELECT 'extra-{n}', pick_date_utc, kind, payload_json, created_at FROM outbox_events {where} LIMIT 1"
+        )
+    ledger.sql(f"UPDATE outbox_events SET created_at = ? {where} AND event_id NOT LIKE 'extra-%'", (stamps[0],))
+    for n, stamp in enumerate(stamps[1:], 1):
+        ledger.sql("UPDATE outbox_events SET created_at = ? WHERE event_id = ?", (stamp, f"extra-{n}"))
+    health = _health(ledger)["ledger"]
+    assert (health["required"], health["present"], health["gap"]) == (True, False, expected_gap)
+
+
 @pytest.mark.parametrize("fault", ["permission_denied", "confidence_overflow", "snapshot_error"])
 def test_unreadable_or_errored_ledger_falls_back_to_json(ledger, monkeypatch, fault):
     if fault == "permission_denied":
