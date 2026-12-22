@@ -88,6 +88,19 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
+# Failed drains retry every 15 min (DAILY_PICK_RETRY_MINUTES); allow two retries
+# before a pending prediction mirror counts as stuck.
+_MIRROR_STUCK_AFTER_S = 30 * 60
+
+
+def _is_fresh_mirror(created_at: str) -> bool:
+    try:
+        created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        return (datetime.now(timezone.utc) - created).total_seconds() < _MIRROR_STUCK_AFTER_S
+    except (TypeError, ValueError):
+        return False
+
+
 def _connect_writer(db_path: str) -> sqlite3.Connection:
     conn = sqlite3.connect(db_path, timeout=5, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
@@ -437,7 +450,14 @@ class CouncilLedgerReader:
         return self._has_pending_outbox(pick_date_utc, "mirror_decision")
 
     def has_pending_prediction_mirror(self, pick_date_utc: str) -> bool:
-        return self._has_pending_outbox(pick_date_utc, "mirror_prediction_primary")
+        """True only while every pending row is young enough to still be normal lag."""
+        with contextlib.closing(self._conn()) as conn:
+            rows = conn.execute(
+                "SELECT created_at FROM outbox_events "
+                "WHERE pick_date_utc = ? AND kind = 'mirror_prediction_primary' AND done_at IS NULL",
+                (pick_date_utc,),
+            ).fetchall()
+        return bool(rows) and all(_is_fresh_mirror(row[0]) for row in rows)
 
     def _blob_for(self, conn: sqlite3.Connection, pick_date_utc: str, seq: int) -> dict[str, Any]:
         if not _blob_table_exists(conn):
