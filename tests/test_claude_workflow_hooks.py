@@ -1,9 +1,11 @@
 """Behavior tests for .claude/hooks/workflow_rules.py (the session workflow hooks)."""
 
+import atexit
 import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,7 +15,39 @@ from pathlib import Path
 import pytest
 
 SCRIPT = Path(__file__).resolve().parent.parent / ".claude" / "hooks" / "workflow_rules.py"
-BASE = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CODE_REMOTE", "GITHUB_ACTIONS")}
+PRINCIPLES = ("fix-root-causes", "prove-it-works")
+PLAYBOOK_TEXT = {
+    "feature": "### Feature\n\n1. Build from a named data shape.\n",
+    "bug-fix": "### Bug fix\n\n1. Reproduce first.\n",
+}
+
+
+def fake_home() -> str:
+    """A HOME holding a small pstack install, so CI needs no real skills."""
+    home = tempfile.mkdtemp(prefix="workflow-hooks-home-")
+    atexit.register(shutil.rmtree, home, True)
+    skills = Path(home) / ".claude" / "skills"
+    for name, text in PLAYBOOK_TEXT.items():
+        path = skills / "poteto-mode" / "playbooks" / f"{name}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+    for name in PRINCIPLES:
+        path = skills / f"principle-{name}" / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(f"---\nname: principle-{name}\n---\n")
+    return home
+
+
+BRIEF = (
+    "Follow poteto-mode/playbooks/feature.md and load principle-fix-root-causes "
+    "and principle-prove-it-works."
+)
+BASE = {
+    k: v
+    for k, v in os.environ.items()
+    if k not in ("CLAUDE_CODE_REMOTE", "GITHUB_ACTIONS", "CLAUDE_PROJECT_DIR")
+}
+BASE["HOME"] = fake_home()
 CLOUD = {**BASE, "CLAUDE_CODE_REMOTE": "true"}
 NOT_CLOUD = BASE
 STATE_DIR = tempfile.mkdtemp(prefix="workflow-hooks-test-")
@@ -34,7 +68,7 @@ def run_hook(mode, event, env=CLOUD):
 
 
 def agent_call(**tool_input):
-    return {"tool_name": "Agent", "tool_input": {"prompt": "x", **tool_input}}
+    return {"tool_name": "Agent", "tool_input": {"prompt": BRIEF, **tool_input}}
 
 
 def denied(out):
@@ -860,3 +894,275 @@ def test_workflow_tool_is_denied_and_matched():
     matchers = [m["matcher"] for m in settings["hooks"]["PreToolUse"]]
     assert any(re.fullmatch(m, "Workflow") for m in matchers)
     assert any(re.fullmatch(m, "Agent") for m in matchers)
+
+
+# --- helper briefs name a playbook and principle skills -----------------------
+
+
+def brief_call(prompt, subagent_type="pstack-worker", **extra):
+    return agent_call(subagent_type=subagent_type, prompt=prompt, **extra)
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "run the tests",
+        "load principle-prove-it-works",
+        "follow poteto-mode/playbooks/feature.md",
+        "follow poteto-mode/playbooks/nope.md and load principle-prove-it-works",
+        None,
+    ],
+)
+def test_brief_without_playbook_and_principles_is_denied(prompt):
+    out = run_hook("subagent", brief_call(prompt))
+    assert denied(out)
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "playbooks/" in reason and "principle-" in reason
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        BRIEF,
+        "Read /root/.claude/skills/poteto-mode/playbooks/bug-fix.md and every principle-* skill.",
+        "Use playbooks/feature.md and all the principle skills.",
+    ],
+)
+def test_brief_naming_both_is_allowed(prompt):
+    assert run_hook("subagent", brief_call(prompt)) is None
+
+
+def test_test_run_briefs_are_not_exempt():
+    assert denied(run_hook("subagent", brief_call("run pytest -q", "general-purpose", model="haiku")))
+
+
+@pytest.mark.parametrize("agent", ["web-fetch", "claude-code-guide", "statusline-setup"])
+def test_exempt_agent_types_need_no_playbook(agent):
+    assert run_hook("subagent", brief_call("x", agent, model="haiku")) is None
+
+
+def test_missing_skill_install_does_not_deny_every_brief(tmp_path):
+    env = {**CLOUD, "HOME": str(tmp_path)}
+    out = run_hook("subagent", brief_call("x"), env=env)
+    assert not denied(out)
+    assert "not checked" in out["systemMessage"]
+
+
+def test_prompt_mode_tells_briefs_to_name_playbook_and_principles():
+    context = run_hook("prompt", {"prompt": "hi"})["hookSpecificOutput"]["additionalContext"]
+    assert "playbooks/<name>.md" in context and "principle-*" in context
+
+
+# --- the helper loaded what its brief named -----------------------------------
+
+PLAYBOOK_READ = "1\t### Feature\n2\t\n3\t1. Build from a named data shape.\n"
+
+
+def header(name):
+    return f"1\t---\n2\tname: principle-{name}\n3\t---\n"
+
+
+def loaded(content, tool="Read", is_error=False, **tool_input):
+    call_id = uuid.uuid4().hex
+    use = {"type": "tool_use", "id": call_id, "name": tool, "input": tool_input}
+    result = {"type": "tool_result", "tool_use_id": call_id, "content": content}
+    if is_error:
+        result["is_error"] = True
+    return [
+        {"type": "assistant", "isSidechain": True, "message": {"content": [use]}},
+        {"type": "user", "isSidechain": True, "message": {"content": [result]}},
+    ]
+
+
+ALL_LOADED = [
+    *loaded(PLAYBOOK_READ),
+    *loaded(header("fix-root-causes")),
+    *loaded(header("prove-it-works")),
+]
+
+
+class Helper:
+    """One helper agent on disk, laid out as Claude Code lays it out."""
+
+    def __init__(self, tmp_path, entries, brief=BRIEF, agent_type="pstack-worker"):
+        self.session = uuid.uuid4().hex
+        self.agent_id = "a" + uuid.uuid4().hex[:16]
+        self.agent_type = agent_type
+        self.main = tmp_path / f"{self.session}.jsonl"
+        self.main.write_text("")
+        folder = tmp_path / self.session / "subagents"
+        folder.mkdir(parents=True)
+        self.path = folder / f"agent-{self.agent_id}.jsonl"
+        self.brief = brief
+        self.write(entries)
+
+    def write(self, entries):
+        first = [
+            {"type": "attachment", "isSidechain": True},
+            {"type": "user", "isSidechain": True, "message": {"content": self.brief}},
+        ]
+        self.path.write_text("".join(json.dumps(e) + "\n" for e in first + entries))
+
+    def event(self, name, **extra):
+        return {
+            "hook_event_name": name,
+            "session_id": self.session,
+            "transcript_path": str(self.main),
+            "agent_id": self.agent_id,
+            "agent_type": self.agent_type,
+            **extra,
+        }
+
+    def stop(self):
+        return run_hook(
+            "helper", self.event("SubagentStop", agent_transcript_path=str(self.path))
+        )
+
+    def handback(self):
+        # PreToolUse carries no agent_transcript_path: the hook finds the file.
+        return run_hook(
+            "helper",
+            self.event("PreToolUse", tool_name="SubagentHandback", tool_input={"message": "done"}),
+        )
+
+    def returned(self):
+        return run_hook(
+            "helper",
+            {
+                "hook_event_name": "PostToolUse",
+                "session_id": self.session,
+                "tool_name": "Agent",
+                "tool_response": {"status": "completed", "agentId": self.agent_id},
+            },
+        )
+
+
+def test_handback_is_blocked_when_a_principle_is_missing(tmp_path):
+    helper = Helper(tmp_path, [*loaded(PLAYBOOK_READ), *loaded(header("fix-root-causes"))])
+    out = helper.handback()
+    assert denied(out)
+    reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert "principle-prove-it-works" in reason
+    assert "principle-fix-root-causes" not in reason and "feature.md" not in reason
+
+
+def test_stop_is_blocked_when_the_playbook_is_missing(tmp_path):
+    helper = Helper(tmp_path, ALL_LOADED[2:])
+    out = helper.stop()
+    assert out["decision"] == "block"
+    assert "playbooks/feature.md" in out["reason"]
+
+
+@pytest.mark.parametrize(
+    "entries",
+    [
+        ALL_LOADED,
+        loaded(
+            [{"type": "text", "text": PLAYBOOK_TEXT["feature"]
+              + "name: principle-fix-root-causes\nname: principle-prove-it-works\n"}],
+            "Bash",
+            command="cat a b c",
+        ),
+        [
+            *loaded(PLAYBOOK_READ),
+            *loaded("Launching skill", "Skill", skill="principle-fix-root-causes"),
+            *loaded("Launching skill", "Skill", skill="pstack:principle-prove-it-works"),
+        ],
+    ],
+    ids=["read", "bash-cat", "skill"],
+)
+def test_helper_that_loaded_everything_passes(tmp_path, entries):
+    helper = Helper(tmp_path, entries)
+    assert helper.handback() is None
+    assert helper.stop() is None
+    assert helper.returned() is None
+
+
+@pytest.mark.parametrize(
+    "attempt",
+    [
+        loaded("ok", "Bash", command="echo ### Feature name: principle-prove-it-works"),
+        loaded("name: principle-prove-it-works\n", is_error=True),
+        loaded("Unknown skill", "Skill", is_error=True, skill="principle-prove-it-works"),
+    ],
+    ids=["command-text", "errored-read", "errored-skill"],
+)
+def test_only_successful_results_count(tmp_path, attempt):
+    helper = Helper(tmp_path, [*ALL_LOADED[:4], *attempt])
+    assert "principle-prove-it-works" in helper.stop()["reason"]
+
+
+def test_generic_principle_brief_requires_every_installed_one(tmp_path):
+    brief = [{"type": "text", "text": "playbooks/feature.md and every principle-* skill"}]
+    helper = Helper(tmp_path, ALL_LOADED[:4], brief=brief)
+    assert "principle-prove-it-works" in helper.stop()["reason"]
+
+
+@pytest.mark.parametrize(("first", "second"), [("handback", "handback"), ("handback", "stop"),
+                                               ("stop", "stop")])
+def test_helper_is_blocked_once_and_the_main_session_is_told(tmp_path, first, second):
+    helper = Helper(tmp_path, ALL_LOADED[:4])
+    assert getattr(helper, first)() is not None
+    assert not denied_or_blocked(getattr(helper, second)())
+    told = helper.returned()["hookSpecificOutput"]
+    assert told["hookEventName"] == "PostToolUse"
+    assert "principle-prove-it-works" in told["additionalContext"]
+
+
+def denied_or_blocked(out):
+    if not out:
+        return False
+    return out.get("decision") == "block" or (
+        out.get("hookSpecificOutput", {}).get("permissionDecision") == "deny"
+    )
+
+
+def test_loading_after_the_block_clears_the_flag(tmp_path):
+    helper = Helper(tmp_path, ALL_LOADED[:4])
+    assert denied(helper.handback())
+    helper.write(ALL_LOADED)
+    assert helper.handback() is None
+    assert helper.returned() is None
+
+
+@pytest.mark.parametrize("how", ["missing", "garbage", "no-brief"])
+def test_unreadable_transcript_never_wedges(tmp_path, how):
+    helper = Helper(tmp_path, [])
+    if how == "missing":
+        helper.path.unlink()
+    elif how == "garbage":
+        helper.path.write_text("not json\n")
+    else:
+        helper.path.write_text('{"type": "attachment"}\n')
+    for out in (helper.stop(), helper.handback()):
+        assert not denied_or_blocked(out)
+        assert "not checked" in out["systemMessage"]
+
+
+@pytest.mark.parametrize("agent", ["web-fetch", "claude-code-guide", "statusline-setup"])
+def test_exempt_helpers_are_not_checked(tmp_path, agent):
+    helper = Helper(tmp_path, [], agent_type=agent)
+    assert helper.stop() is None
+
+
+def test_main_thread_handback_is_ignored():
+    assert run_hook("helper", {"hook_event_name": "PreToolUse", "tool_name": "SubagentHandback"}) is None
+
+
+def test_helper_checks_are_off_outside_cloud(tmp_path):
+    helper = Helper(tmp_path, [])
+    assert run_hook("helper", helper.event("SubagentStop"), env=NOT_CLOUD) is None
+
+
+@pytest.mark.parametrize(
+    ("event", "tool"),
+    [("PreToolUse", "SubagentHandback"), ("SubagentStop", None), ("PostToolUse", "Agent")],
+)
+def test_settings_wire_the_helper_check(event, tool):
+    settings = json.loads((SCRIPT.parent.parent / "settings.json").read_text())
+    assert any(
+        "workflow_rules.py\" helper" in hook["command"]
+        for group in settings["hooks"].get(event, [])
+        if tool is None or re.fullmatch(group["matcher"], tool)
+        for hook in group["hooks"]
+    )
