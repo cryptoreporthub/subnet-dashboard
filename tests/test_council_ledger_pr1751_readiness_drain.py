@@ -13,6 +13,7 @@ import internal.owner_guard as og
 from internal.council import daily_pick_engine as dpe
 from internal.council import pick_scheduler as ps
 from internal.council_ledger import tick as tick_mod
+from internal.heavy_job_gate import heavy_job_slot
 from internal.liveness import LivenessTracker
 from tests.test_council_ledger_r4_1751 import _SN, _arm_ledger, _patch_long_tick
 
@@ -209,3 +210,61 @@ def test_failed_startup_drain_is_a_warning(harness, monkeypatch, caplog):
         harness.scheduler.start()
 
     assert any("council.db locked" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize("hold", ["scheduler_hold", "data_hold"])
+def test_pending_hold_mirror_without_a_ready_row_is_rescored(harness, hold):
+    harness.break_disk()
+    if hold == "scheduler_hold":
+        dpe.write_scheduler_hold("tick timed out")
+    else:
+        tick_mod.run_daily_ledger_tick([], {}, feed_source="taomarketcap")
+    assert harness.mirror_state() == [(_DAY, 0)]
+    harness.heal_disk()
+    harness.scored = 0
+
+    harness.scheduler._tick()
+
+    assert harness.scored == 1
+    assert [r["action"] for r in harness.picks()] == ["long"]
+    assert harness.mirror_state() == [(_DAY, 1), (_DAY, 1)]
+
+
+def test_pending_hold_mirror_with_a_ready_row_is_drain_only(harness):
+    harness.break_disk()
+    dpe.write_scheduler_hold("tick timed out")
+    harness.heal_disk()
+    harness.seed(dict(_STALE_ROW))
+    harness.scored = 0
+
+    harness.scheduler._tick()
+
+    assert (harness.scored, harness.prewarmed) == (0, 0)
+    assert harness.mirror_state() == [(_DAY, 1)]
+    assert harness.picks() == [_STALE_ROW]
+
+
+def test_drain_only_retry_waits_for_the_heavy_job_slot(harness):
+    harness.commit_with_failed_mirror()
+    harness.heal_disk()
+
+    with heavy_job_slot("other") as acquired:
+        assert acquired
+        result = harness.scheduler._tick()
+
+    assert result["skipped"] == "heavy_job_busy"
+    assert harness.mirror_state() == [(_DAY, 0)]
+
+
+def test_drain_only_retry_after_utc_midnight_runs_a_full_tick(harness, monkeypatch):
+    harness.commit_with_failed_mirror()
+    harness.scheduler._tick()
+    assert harness.delays == [_RETRY_S]
+    harness.heal_disk()
+    _pin_clock(monkeypatch, _NEXT)
+    _patch_long_tick(monkeypatch, _NEXT)
+
+    harness.scheduler._tick()
+
+    assert [r["date"] for r in harness.picks()][-1] == _NEXT
+    assert harness.delays == [_RETRY_S, 86_000.0]

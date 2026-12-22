@@ -122,6 +122,18 @@ def _today_mirror_pending() -> bool:
         return False
 
 
+def _today_drain_only() -> bool:
+    """A pending mirror skips re-scoring only when today's decision is already final.
+
+    A pending hold mirror must not: the hold exists to be re-scored.
+    """
+    if not _today_mirror_pending():
+        return False
+    from internal.council.daily_pick_engine import _terminal_pick_from_ledger, _today_str
+
+    return _today_pick_ready() or _terminal_pick_from_ledger(_today_str()) is not None
+
+
 def _drain_ledger_outbox_now() -> None:
     try:
         from internal.council_ledger.outbox import drain_outbox_events
@@ -439,9 +451,6 @@ class DailyPickScheduler:
             if inflight is not None and not inflight.done():
                 return self._refuse_inflight(reschedule)
 
-        if _today_mirror_pending():
-            return self._drain_only_tick()
-
         with heavy_job_slot("daily_pick") as acquired:
             if not acquired:
                 skip_reason = last_reject_reason()
@@ -460,6 +469,8 @@ class DailyPickScheduler:
                         schedule_in_seconds(DAILY_JOB_ID, self._tick, delay)
                         result["next_delay_seconds"] = delay
                 return result
+            if _today_drain_only():
+                return self._drain_only_tick()
             exec_state = self._daily_tick_exec(reschedule)
             if exec_state.get("return_now") is not None:
                 return exec_state["return_now"]
