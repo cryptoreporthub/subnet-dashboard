@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -13,6 +14,7 @@ from internal.file_utils import daily_picks_path
 DAILY_PICKS_PATH = os.environ.get("DAILY_PICKS_PATH", os.path.join("data", "daily_picks.json"))
 ALERTS_PATH = os.environ.get("ALERTS_PATH", os.path.join("data", "alerts.json"))
 _SKIP_OUTCOMES = frozenset({"duplicate", "expired", "ungradeable"})
+logger = logging.getLogger(__name__)
 
 
 def _iso_date(val: Any) -> Optional[str]:
@@ -51,10 +53,28 @@ def _load_daily_picks(path: Optional[str] = None) -> List[Dict[str, Any]]:
     return []
 
 
-def _resolve_today(row: Optional[Dict[str, Any]], today: str) -> Optional[Dict[str, Any]]:
+def _resolve_row(row: Optional[Dict[str, Any]], date: str) -> Optional[Dict[str, Any]]:
     from internal.council.daily_pick_engine import resolve_today_pick_row
 
-    return resolve_today_pick_row(row, today)
+    return resolve_today_pick_row(row, date)
+
+
+def _latest_ledger_date(on_or_before: str) -> Optional[str]:
+    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
+
+    if not council_ledger_enabled():
+        return None
+    try:
+        from internal.council.daily_pick_engine import _LEDGER_SERVE_WAIT_S
+        from internal.council_ledger.store import CouncilLedgerReader
+
+        reader = CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S)
+        return reader.latest_decision_date(on_or_before)
+    except Exception as exc:
+        logger.warning(
+            "ledger date read failed (%s), serving daily_picks.json: %s", type(exc).__name__, exc
+        )
+        return None
 
 
 def _top_pick_block(picks: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -206,9 +226,11 @@ def build_weekly_letter(
 ) -> Dict[str, Any]:
     week_of = week_of or _utcnow()
     picks = _load_daily_picks(daily_picks_path)
-    if week_of == _utcnow():
-        current = next((r for r in reversed(picks) if r.get("date") == week_of), None)
-        served = _resolve_today(current, week_of)
+    json_date = _iso_date(picks[-1].get("date")) if picks else None
+    newest = max(filter(None, (json_date, _latest_ledger_date(week_of))), default=None)
+    if newest:
+        current = next((r for r in reversed(picks) if r.get("date") == newest), None)
+        served = _resolve_row(current, newest)
         if served is not current:
             picks = [r for r in picks if r is not current] + [served]
     top_pick = _top_pick_block(picks)
@@ -438,11 +460,10 @@ def build_daily_letter(
     """Morning briefing for prior calendar day (UTC default)."""
     target = date or _yesterday_utc()
     raw_picks = _picks_on_date(_load_daily_picks(daily_picks_path), target)
-    if target == _utcnow():
-        current = raw_picks[-1] if raw_picks else None
-        served = _resolve_today(current, target)
-        if served is not current:
-            raw_picks = raw_picks[:-1] + [served]
+    current = raw_picks[-1] if raw_picks else None
+    served = _resolve_row(current, target)
+    if served is not current:
+        raw_picks = raw_picks[:-1] + [served]
     picks = [_summarize_pick(row) for row in raw_picks]
     resolutions = _resolutions_on_date(target)
     scenarios = _scenarios_on_date(target, 3)

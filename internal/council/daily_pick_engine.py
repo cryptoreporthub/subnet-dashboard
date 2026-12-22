@@ -243,7 +243,7 @@ def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
 
 
 # Public reads cannot wait out 5s, the writer's and the reader's default busy wait:
-# PICK_READ_TIMEOUT defaults to 0.5s and one resolve opens up to three times.
+# PICK_READ_TIMEOUT defaults to 0.5s. One resolve opens one connection.
 _LEDGER_SERVE_WAIT_S = 0.15
 
 
@@ -287,7 +287,8 @@ def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Opt
         from internal.council_ledger.store import CouncilLedgerReader
 
         reader = CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S)
-        decision = reader.get_daily_decision(pick_date)
+        snapshot = reader.get_day_snapshot(pick_date)
+        decision = snapshot.decision
         if decision is None:
             return row
         if (
@@ -295,10 +296,10 @@ def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Opt
             and row is not None
             and _is_real_row(row)
             and _row_is_servable(row)
-            and reader.get_active_terminal(pick_date) is None
+            and not snapshot.has_active_terminal
         ):
             return row
-        view = reader.get_served_daily_pick(pick_date)
+        view = snapshot.served_view
         # Inside the try: the gate overflows on a ledger blob with a huge number.
         servable = view is not None and view["is_servable"] and _row_is_servable(view)
     except Exception as exc:

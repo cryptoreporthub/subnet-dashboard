@@ -13,7 +13,7 @@ import uuid
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 from urllib.request import pathname2url
 
 from internal.council_ledger.types import (
@@ -397,6 +397,12 @@ def _next_seq(conn: sqlite3.Connection, pick_date_utc: str) -> int:
     return int(row[0]) + 1
 
 
+class DaySnapshot(NamedTuple):
+    decision: Optional[DailyDecisionRow]
+    has_active_terminal: bool
+    served_view: Optional[dict[str, Any]]
+
+
 class CouncilLedgerReader:
     def __init__(self, db_path: str, timeout_s: float = 5.0) -> None:
         self._db_path = db_path
@@ -487,13 +493,38 @@ class CouncilLedgerReader:
             (pick_date_utc,),
         ).fetchone()
 
+    def _served_view(
+        self, conn: sqlite3.Connection, pick_date_utc: str
+    ) -> Optional[dict[str, Any]]:
+        row = self._served_row_for_date(conn, pick_date_utc)
+        if row is None:
+            return None
+        blob = self._blob_for(conn, row["pick_date_utc"], int(row["seq"]))
+        return _display_from_decision(row, blob)
+
     def get_served_daily_pick(self, pick_date_utc: str) -> Optional[dict[str, Any]]:
         with contextlib.closing(self._conn()) as conn:
-            row = self._served_row_for_date(conn, pick_date_utc)
-            if row is None:
-                return None
-            blob = self._blob_for(conn, row["pick_date_utc"], int(row["seq"]))
-            return _display_from_decision(row, blob)
+            return self._served_view(conn, pick_date_utc)
+
+    def get_day_snapshot(self, pick_date_utc: str) -> DaySnapshot:
+        """One read transaction, so a concurrent write cannot mix two ledger states."""
+        with contextlib.closing(self._conn()) as conn:
+            conn.execute("BEGIN DEFERRED")
+            latest = _latest_decision(conn, pick_date_utc)
+            terminal = _active_terminal(conn, pick_date_utc)
+            view = self._served_view(conn, pick_date_utc)
+            conn.commit()
+        return DaySnapshot(
+            _row_to_decision(latest) if latest else None, terminal is not None, view
+        )
+
+    def latest_decision_date(self, on_or_before: str) -> Optional[str]:
+        with contextlib.closing(self._conn()) as conn:
+            row = conn.execute(
+                "SELECT MAX(pick_date_utc) FROM daily_decisions WHERE pick_date_utc <= ?",
+                (on_or_before,),
+            ).fetchone()
+        return row[0]
 
     def latest_decision_seq(self, pick_date_utc: str) -> int:
         with contextlib.closing(self._conn()) as conn:

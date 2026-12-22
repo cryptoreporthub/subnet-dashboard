@@ -158,7 +158,7 @@ def test_locked_db_serves_json(ledger, monkeypatch):
     def _locked(*_a, **_k):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(CouncilLedgerReader, "get_daily_decision", _locked)
+    monkeypatch.setattr(CouncilLedgerReader, "get_day_snapshot", _locked)
     assert _served() == ("LONG", 7)
 
 
@@ -336,7 +336,7 @@ def _boom(*_a, **_k):
 
 
 def test_daily_letter_serves_json_when_the_ledger_read_raises_anything(ledger, monkeypatch):
-    monkeypatch.setattr(CouncilLedgerReader, "get_daily_decision", _boom)
+    monkeypatch.setattr(CouncilLedgerReader, "get_day_snapshot", _boom)
     assert _letter_netuids(ledger) == ["SN7"]
 
 
