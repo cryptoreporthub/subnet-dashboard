@@ -242,12 +242,13 @@ def _terminal_pick_from_ledger(pick_date: str) -> Optional[Dict[str, Any]]:
     return _terminal_pick_from_decision(pick_date, dec)
 
 
-# Public reads cannot wait out the writer's 5s: PICK_READ_TIMEOUT is 0.5s and one resolve opens up to three times.
+# Public reads cannot wait out 5s, the writer's and the reader's default busy wait:
+# PICK_READ_TIMEOUT defaults to 0.5s and one resolve opens up to three times.
 _LEDGER_SERVE_WAIT_S = 0.15
 
 
 def _is_real_row(row: Dict[str, Any]) -> bool:
-    """A row a scheduler hold must not replace: any non-hold with a pick or a non-data HOLD."""
+    """A row a scheduler hold must not replace."""
     return not row.get("scheduler_hold") and bool(row.get("pick") or row.get("hold_kind") != "data")
 
 
@@ -269,12 +270,14 @@ def _unpersisted_hold(
 
 
 def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Optional[Dict[str, Any]]:
-    """The row public readers show for ``pick_date``, given daily_picks.json's ``row``.
+    """The row a public reader serves, after the ledger read, for ``pick_date``,
+    given daily_picks.json's ``row``.
 
     The council ledger wins over the JSON mirror, which can lag it. ``row`` comes
     back unchanged when the ledger is off, unreadable, or has no decision, and
-    when a scheduler hold is newer than a real, servable pick and the day has no
-    active terminal.
+    when a scheduler hold is recorded over a real row and the day has no active terminal.
+    It can also return a synthetic unpersisted HOLD on a retraction or publish-gate
+    failure.
     """
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 

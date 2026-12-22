@@ -28,7 +28,7 @@ def _today() -> str:
 
 
 def _old_long(day: str) -> dict:
-    """A servable same-day LONG on SN7, older than the ledger's SN19 decision."""
+    """A servable same-day LONG on SN7."""
     return {**published_row(), "date": day}
 
 

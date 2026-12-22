@@ -107,7 +107,6 @@ def _daily_pick_today(path: Optional[str] = None) -> Dict[str, Any]:
 
 
 def _served_daily_pick_today(path: Optional[str] = None) -> Dict[str, Any]:
-    """Today's pick as public readers see it, ledger first."""
     from internal.council.daily_pick_engine import resolve_today_pick_row
 
     today = _utcnow().date().isoformat()
@@ -115,7 +114,7 @@ def _served_daily_pick_today(path: Optional[str] = None) -> Dict[str, Any]:
 
 
 def _prediction_mirror_pending(pick_date: str) -> bool:
-    """True while the ledger's day prediction has not reached predictions.json yet."""
+    """Still queued for predictions.json. A dead letter is not pending, so it still counts as a gap."""
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 
     if not council_ledger_enabled():
