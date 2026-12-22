@@ -81,14 +81,7 @@ def test_grade_outcome_pure_handles_non_finite_pick_return():
 def test_model_hold_retract_rejects_successor_netuid(ledger_db):
     day = "2026-12-22"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="mh1",
-        pick_date_utc=day,
-        as_of="2026-12-22T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-mh1",
-        scored_rows=_published_scored_rows(1),
-    )
+    w.commit_daily_build(attempt_id="mh1", pick_date_utc=day, as_of="2026-12-22T00:15:00Z", netuid=1, prediction_id="pred-mh1", scored_rows=_published_scored_rows(1), kind='published_long')
     with pytest.raises(RetractionError, match="successor_netuid_must_be_none"):
         w.retract_gate_recheck(
             pick_date_utc=day,
@@ -101,16 +94,9 @@ def test_model_hold_retract_rejects_successor_netuid(ledger_db):
     w.close()
 
 
-def test_commit_published_long_requires_netuid_in_scored_rows(ledger_db):
+def test_published_long_requires_netuid_in_scored_rows(ledger_db):
     w = _w(ledger_db)
-    r = w.commit_published_long(
-        attempt_id="nr1",
-        pick_date_utc="2026-12-23",
-        as_of="2026-12-23T00:15:00Z",
-        netuid=5,
-        prediction_id="pred-nr1",
-        scored_rows=[{"netuid": 6, "total_score": 1.0, "is_tradable": True}],
-    )
+    r = w.commit_daily_build(attempt_id="nr1", pick_date_utc="2026-12-23", as_of="2026-12-23T00:15:00Z", netuid=5, prediction_id="pred-nr1", scored_rows=[{"netuid": 6, "total_score": 1.0, "is_tradable": True}], kind='published_long')
     assert r.ok is False
     assert r.error == "netuid_not_in_scored_rows"
     w.close()
@@ -119,14 +105,7 @@ def test_commit_published_long_requires_netuid_in_scored_rows(ledger_db):
 def test_retract_successor_netuid_must_be_in_scored_rows(ledger_db):
     day = "2026-12-24"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="rs1",
-        pick_date_utc=day,
-        as_of="2026-12-24T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-rs1",
-        scored_rows=_published_scored_rows(1),
-    )
+    w.commit_daily_build(attempt_id="rs1", pick_date_utc=day, as_of="2026-12-24T00:15:00Z", netuid=1, prediction_id="pred-rs1", scored_rows=_published_scored_rows(1), kind='published_long')
     with pytest.raises(RetractionError, match="netuid_not_in_scored_rows"):
         w.retract_gate_recheck(
             pick_date_utc=day,
@@ -159,14 +138,7 @@ def test_clean_stats_excludes_price_unit_mismatch_pending():
 def test_successor_prediction_id_trimmed_on_insert(ledger_db):
     day = "2026-12-25"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="trim1",
-        pick_date_utc=day,
-        as_of="2026-12-25T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-trim1",
-        scored_rows=_published_scored_rows(1),
-    )
+    w.commit_daily_build(attempt_id="trim1", pick_date_utc=day, as_of="2026-12-25T00:15:00Z", netuid=1, prediction_id="pred-trim1", scored_rows=_published_scored_rows(1), kind='published_long')
     w.retract_gate_recheck(
         pick_date_utc=day,
         successor_kind="published_long",

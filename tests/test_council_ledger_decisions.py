@@ -38,7 +38,7 @@ def _w(db: str) -> CouncilLedgerWriter:
 def test_scheduler_hold_cannot_override_model_hold(ledger_db):
     day = "2026-12-05"
     w = _w(ledger_db)
-    w.commit_model_hold(attempt_id="m1", pick_date_utc=day, as_of="2026-12-05T00:15:00Z")
+    w.commit_daily_build(attempt_id="m1", pick_date_utc=day, as_of="2026-12-05T00:15:00Z", kind='model_hold', netuid=None, prediction_id=None, scored_rows=[])
     res = w.record_scheduler_hold(pick_date_utc=day)
     assert res.recorded is False
     assert res.decision and res.decision.kind == "model_hold"
@@ -48,22 +48,8 @@ def test_scheduler_hold_cannot_override_model_hold(ledger_db):
 def test_published_long_terminal(ledger_db):
     day = "2026-12-06"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="p1",
-        pick_date_utc=day,
-        as_of="2026-12-06T00:15:00Z",
-        netuid=7,
-        prediction_id="pred-a",
-    scored_rows=_published_scored_rows(7),
-    )
-    second = w.commit_published_long(
-        attempt_id="p2",
-        pick_date_utc=day,
-        as_of="2026-12-06T00:30:00Z",
-        netuid=8,
-        prediction_id="pred-b",
-    scored_rows=_published_scored_rows(8),
-    )
+    w.commit_daily_build(attempt_id="p1", pick_date_utc=day, as_of="2026-12-06T00:15:00Z", netuid=7, prediction_id="pred-a", scored_rows=_published_scored_rows(7), kind='published_long')
+    second = w.commit_daily_build(attempt_id="p2", pick_date_utc=day, as_of="2026-12-06T00:30:00Z", netuid=8, prediction_id="pred-b", scored_rows=_published_scored_rows(8), kind='published_long')
     assert second.ok is False
     assert second.outcome == "refused_terminal"
     row = sqlite3.connect(ledger_db).execute(
@@ -76,17 +62,8 @@ def test_published_long_terminal(ledger_db):
 def test_terminal_refuses_non_retraction(ledger_db):
     day = "2026-12-15"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="t1",
-        pick_date_utc=day,
-        as_of="2026-12-15T00:15:00Z",
-        netuid=42,
-        prediction_id="pred-t1",
-    scored_rows=_published_scored_rows(42),
-    )
-    r = w.commit_model_hold(
-        attempt_id="t2", pick_date_utc=day, as_of="2026-12-15T00:30:00Z"
-    )
+    w.commit_daily_build(attempt_id="t1", pick_date_utc=day, as_of="2026-12-15T00:15:00Z", netuid=42, prediction_id="pred-t1", scored_rows=_published_scored_rows(42), kind='published_long')
+    r = w.commit_daily_build(attempt_id="t2", pick_date_utc=day, as_of="2026-12-15T00:30:00Z", kind='model_hold', netuid=None, prediction_id=None, scored_rows=[])
     assert r.ok is False
     assert r.outcome == "refused_terminal"
     served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
@@ -99,14 +76,7 @@ def test_published_long_requires_scored_rows(ledger_db):
     w = _w(ledger_db)
     for scored_rows in (None, []):
         attempt = "empty-scored-none" if scored_rows is None else "empty-scored-list"
-        r = w.commit_published_long(
-            attempt_id=attempt,
-            pick_date_utc=day,
-            as_of="2026-12-23T00:15:00Z",
-            netuid=9,
-            prediction_id="pred-es1",
-            scored_rows=scored_rows,
-        )
+        r = w.commit_daily_build(attempt_id=attempt, pick_date_utc=day, as_of="2026-12-23T00:15:00Z", netuid=9, prediction_id="pred-es1", scored_rows=scored_rows, kind='published_long')
         assert r.ok is False
         assert r.outcome == "error"
         assert r.error == "scored_rows_required"
@@ -116,28 +86,14 @@ def test_published_long_requires_scored_rows(ledger_db):
 
 def test_published_long_rejects_whitespace_prediction_id(ledger_db):
     w = _w(ledger_db)
-    r = w.commit_published_long(
-        attempt_id="ws1",
-        pick_date_utc="2026-12-25",
-        as_of="2026-12-25T00:15:00Z",
-        netuid=3,
-        prediction_id="   ",
-        scored_rows=_published_scored_rows(3),
-    )
+    r = w.commit_daily_build(attempt_id="ws1", pick_date_utc="2026-12-25", as_of="2026-12-25T00:15:00Z", netuid=3, prediction_id="   ", scored_rows=_published_scored_rows(3), kind='published_long')
     assert r.ok is False and r.error == "primary_prediction_required"
     w.close()
 
 
 def test_published_long_rejects_nonpositive_netuid(ledger_db):
     w = _w(ledger_db)
-    r = w.commit_published_long(
-        attempt_id="z0",
-        pick_date_utc="2026-12-26",
-        as_of="2026-12-26T00:15:00Z",
-        netuid=0,
-        prediction_id="pred-z0",
-        scored_rows=_published_scored_rows(1),
-    )
+    r = w.commit_daily_build(attempt_id="z0", pick_date_utc="2026-12-26", as_of="2026-12-26T00:15:00Z", netuid=0, prediction_id="pred-z0", scored_rows=_published_scored_rows(1), kind='published_long')
     assert r.ok is False and r.outcome == "error"
     assert CouncilLedgerReader(ledger_db).get_daily_decision("2026-12-26") is None
     w.close()
@@ -150,14 +106,7 @@ def test_published_long_rejects_nonpositive_netuid(ledger_db):
 def test_published_long_requires_primary_prediction(ledger_db, prediction_id, netuid):
     day = "2026-12-22"
     w = _w(ledger_db)
-    r = w.commit_published_long(
-        attempt_id="bad-pred1",
-        pick_date_utc=day,
-        as_of="2026-12-22T00:15:00Z",
-        netuid=netuid,
-        prediction_id=prediction_id,
-        scored_rows=_published_scored_rows(netuid) if netuid is not None else [],
-    )
+    r = w.commit_daily_build(attempt_id="bad-pred1", pick_date_utc=day, as_of="2026-12-22T00:15:00Z", netuid=netuid, prediction_id=prediction_id, scored_rows=_published_scored_rows(netuid) if netuid is not None else [], kind='published_long')
     assert r.ok is False
     assert r.outcome == "error"
     served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
@@ -175,21 +124,10 @@ def test_terminal_refuses_data_hold(ledger_db, terminal_kind):
     day = "2026-12-18"
     w = _w(ledger_db)
     if terminal_kind == "published_long":
-        w.commit_published_long(
-            attempt_id="dh1",
-            pick_date_utc=day,
-            as_of="2026-12-18T00:15:00Z",
-            netuid=1,
-            prediction_id="pred-dh1",
-        scored_rows=_published_scored_rows(1),
-        )
+        w.commit_daily_build(attempt_id="dh1", pick_date_utc=day, as_of="2026-12-18T00:15:00Z", netuid=1, prediction_id="pred-dh1", scored_rows=_published_scored_rows(1), kind='published_long')
     else:
-        w.commit_model_hold(
-            attempt_id="dh1", pick_date_utc=day, as_of="2026-12-18T00:15:00Z"
-        )
-    r = w.commit_data_hold(
-        attempt_id="dh2", pick_date_utc=day, as_of="2026-12-18T00:30:00Z"
-    )
+        w.commit_daily_build(attempt_id="dh1", pick_date_utc=day, as_of="2026-12-18T00:15:00Z", kind='model_hold', netuid=None, prediction_id=None, scored_rows=[])
+    r = w.commit_daily_build(attempt_id="dh2", pick_date_utc=day, as_of="2026-12-18T00:30:00Z", kind='data_hold', netuid=None, prediction_id=None, scored_rows=[])
     assert r.ok is False and r.outcome == "refused_terminal"
     served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
     assert served and served.kind == terminal_kind
@@ -199,15 +137,8 @@ def test_terminal_refuses_data_hold(ledger_db, terminal_kind):
 def test_data_hold_retriable(ledger_db):
     day = "2026-12-07"
     w = _w(ledger_db)
-    w.commit_data_hold(attempt_id="d1", pick_date_utc=day, as_of="2026-12-07T00:10:00Z")
-    pub = w.commit_published_long(
-        attempt_id="d2",
-        pick_date_utc=day,
-        as_of="2026-12-07T00:20:00Z",
-        netuid=9,
-        prediction_id="pred-d7",
-    scored_rows=_published_scored_rows(9),
-    )
+    w.commit_daily_build(attempt_id="d1", pick_date_utc=day, as_of="2026-12-07T00:10:00Z", kind='data_hold', netuid=None, prediction_id=None, scored_rows=[])
+    pub = w.commit_daily_build(attempt_id="d2", pick_date_utc=day, as_of="2026-12-07T00:20:00Z", netuid=9, prediction_id="pred-d7", scored_rows=_published_scored_rows(9), kind='published_long')
     assert pub.ok is True
     served = CouncilLedgerReader(ledger_db).get_daily_decision(day)
     assert served and served.kind == "published_long"
@@ -217,14 +148,7 @@ def test_data_hold_retriable(ledger_db):
 def test_retraction_rollback_on_successor_fail(ledger_db, monkeypatch):
     day = "2026-12-16"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="rb1",
-        pick_date_utc=day,
-        as_of="2026-12-16T00:15:00Z",
-        netuid=5,
-        prediction_id="pred-rb1",
-    scored_rows=_published_scored_rows(5),
-    )
+    w.commit_daily_build(attempt_id="rb1", pick_date_utc=day, as_of="2026-12-16T00:15:00Z", netuid=5, prediction_id="pred-rb1", scored_rows=_published_scored_rows(5), kind='published_long')
     real_sql = w._sql
 
     def _fail_successor_build(sql: str, *args, **kwargs):
@@ -258,14 +182,7 @@ def test_retraction_rollback_on_successor_fail(ledger_db, monkeypatch):
 def test_retraction_successor_scored_rows(ledger_db):
     day = "2026-12-17"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="sr1",
-        pick_date_utc=day,
-        as_of="2026-12-17T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-sr1",
-        scored_rows=[{"netuid": 1, "total_score": 1.0}],
-    )
+    w.commit_daily_build(attempt_id="sr1", pick_date_utc=day, as_of="2026-12-17T00:15:00Z", netuid=1, prediction_id="pred-sr1", scored_rows=[{"netuid": 1, "total_score": 1.0}], kind='published_long')
     rows = [
         {"netuid": 2, "is_tradable": True, "total_score": 9.0, "net_direction": "long"},
         {"netuid": 3, "is_tradable": True, "total_score": 8.0, "net_direction": "hold"},
@@ -292,14 +209,7 @@ def test_retraction_successor_scored_rows(ledger_db):
 def test_retraction_published_successor_requires_prediction_id(ledger_db):
     day = "2026-12-20"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="pred-req1",
-        pick_date_utc=day,
-        as_of="2026-12-20T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-pred-req1",
-        scored_rows=[{"netuid": 1, "total_score": 1.0}],
-    )
+    w.commit_daily_build(attempt_id="pred-req1", pick_date_utc=day, as_of="2026-12-20T00:15:00Z", netuid=1, prediction_id="pred-pred-req1", scored_rows=[{"netuid": 1, "total_score": 1.0}], kind='published_long')
     with pytest.raises(RetractionError, match="successor_prediction_id_required"):
         w.retract_gate_recheck(
             pick_date_utc=day,
@@ -333,14 +243,7 @@ def test_retraction_published_successor_requires_prediction_id(ledger_db):
 def test_retract_rejects_invalid_successor_kind(ledger_db):
     day = "2026-12-21"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="ik1",
-        pick_date_utc=day,
-        as_of="2026-12-21T00:15:00Z",
-        netuid=5,
-        prediction_id="pred-ik1",
-    scored_rows=_published_scored_rows(5),
-    )
+    w.commit_daily_build(attempt_id="ik1", pick_date_utc=day, as_of="2026-12-21T00:15:00Z", netuid=5, prediction_id="pred-ik1", scored_rows=_published_scored_rows(5), kind='published_long')
     with pytest.raises(RetractionError, match="invalid_successor_kind"):
         w.retract_gate_recheck(
             pick_date_utc=day,
@@ -358,14 +261,7 @@ def test_retract_rejects_invalid_successor_kind(ledger_db):
 def test_retraction_published_successor_requires_scored_rows(ledger_db):
     day = "2026-12-19"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="req1",
-        pick_date_utc=day,
-        as_of="2026-12-19T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-req1",
-        scored_rows=[{"netuid": 1, "total_score": 1.0}],
-    )
+    w.commit_daily_build(attempt_id="req1", pick_date_utc=day, as_of="2026-12-19T00:15:00Z", netuid=1, prediction_id="pred-req1", scored_rows=[{"netuid": 1, "total_score": 1.0}], kind='published_long')
     with pytest.raises(RetractionError):
         w.retract_gate_recheck(
             pick_date_utc=day,
@@ -382,14 +278,7 @@ def test_retraction_published_successor_requires_scored_rows(ledger_db):
 def test_gate_recheck_retraction_allows_new_canonical(ledger_db):
     day = "2026-12-08"
     w = _w(ledger_db)
-    first = w.commit_published_long(
-        attempt_id="pub1",
-        pick_date_utc=day,
-        as_of="2026-12-08T00:15:00Z",
-        netuid=11,
-        prediction_id="pred-first",
-    scored_rows=_published_scored_rows(11),
-    )
+    first = w.commit_daily_build(attempt_id="pub1", pick_date_utc=day, as_of="2026-12-08T00:15:00Z", netuid=11, prediction_id="pred-first", scored_rows=_published_scored_rows(11), kind='published_long')
     succ = w.retract_gate_recheck(
         pick_date_utc=day,
         successor_kind="published_long",
@@ -425,14 +314,7 @@ def test_gate_recheck_retraction_allows_new_canonical(ledger_db):
 def test_gate_recheck_successor_model_hold_no_prediction(ledger_db):
     day = "2026-12-09"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="x1",
-        pick_date_utc=day,
-        as_of="2026-12-09T00:15:00Z",
-        netuid=20,
-        prediction_id="pred-x1",
-    scored_rows=_published_scored_rows(20),
-    )
+    w.commit_daily_build(attempt_id="x1", pick_date_utc=day, as_of="2026-12-09T00:15:00Z", netuid=20, prediction_id="pred-x1", scored_rows=_published_scored_rows(20), kind='published_long')
     w.retract_gate_recheck(
         pick_date_utc=day,
         successor_kind="model_hold",
@@ -452,19 +334,10 @@ def test_gate_recheck_successor_model_hold_no_prediction(ledger_db):
 def test_one_terminal_decision_per_date(ledger_db):
     day = "2026-12-10"
     w = _w(ledger_db)
-    w.commit_model_hold(attempt_id="mh1", pick_date_utc=day, as_of="2026-12-10T00:15:00Z")
-    r2 = w.commit_model_hold(
-        attempt_id="mh2", pick_date_utc=day, as_of="2026-12-10T00:30:00Z"
-    )
+    w.commit_daily_build(attempt_id="mh1", pick_date_utc=day, as_of="2026-12-10T00:15:00Z", kind='model_hold', netuid=None, prediction_id=None, scored_rows=[])
+    r2 = w.commit_daily_build(attempt_id="mh2", pick_date_utc=day, as_of="2026-12-10T00:30:00Z", kind='model_hold', netuid=None, prediction_id=None, scored_rows=[])
     assert r2.outcome == "refused_terminal"
-    w.commit_published_long(
-        attempt_id="dup-attempt",
-        pick_date_utc=day,
-        as_of="2026-12-10T00:40:00Z",
-        netuid=2,
-        prediction_id="pred-dup",
-    scored_rows=_published_scored_rows(2),
-    )
+    w.commit_daily_build(attempt_id="dup-attempt", pick_date_utc=day, as_of="2026-12-10T00:40:00Z", netuid=2, prediction_id="pred-dup", scored_rows=_published_scored_rows(2), kind='published_long')
     conn = sqlite3.connect(ledger_db)
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(
@@ -506,14 +379,7 @@ def test_scheduler_hold_day_is_served(ledger_db):
     assert served and served.kind == "scheduler_hold"
     days = list(CouncilLedgerReader(ledger_db).iter_canonical_days(day, day))
     assert days == []
-    w.commit_published_long(
-        attempt_id="pl1",
-        pick_date_utc=day,
-        as_of="2026-12-11T00:30:00Z",
-        netuid=3,
-        prediction_id="pred-pl",
-    scored_rows=_published_scored_rows(3),
-    )
+    w.commit_daily_build(attempt_id="pl1", pick_date_utc=day, as_of="2026-12-11T00:30:00Z", netuid=3, prediction_id="pred-pl", scored_rows=_published_scored_rows(3), kind='published_long')
     hold_res = w.record_scheduler_hold(pick_date_utc=day)
     assert hold_res.recorded is False
     assert hold_res.decision and hold_res.decision.kind == "published_long"
@@ -523,14 +389,7 @@ def test_scheduler_hold_day_is_served(ledger_db):
 def test_retraction_asserts_one_row(ledger_db):
     day = "2026-12-12"
     w = _w(ledger_db)
-    w.commit_published_long(
-        attempt_id="r1",
-        pick_date_utc=day,
-        as_of="2026-12-12T00:15:00Z",
-        netuid=4,
-        prediction_id="pred-r1",
-    scored_rows=_published_scored_rows(4),
-    )
+    w.commit_daily_build(attempt_id="r1", pick_date_utc=day, as_of="2026-12-12T00:15:00Z", netuid=4, prediction_id="pred-r1", scored_rows=_published_scored_rows(4), kind='published_long')
     w.retract_gate_recheck(
         pick_date_utc=day,
         successor_kind="model_hold",
@@ -576,15 +435,7 @@ def test_one_canonical_build_under_stale_generation(ledger_db):
             return cancelled["v"] and attempt_id == "lose"
 
         w = _w(ledger_db)
-        return w.commit_published_long(
-            attempt_id=attempt_id,
-            pick_date_utc=day,
-            as_of="2026-12-14T00:15:00Z",
-            netuid=10,
-            prediction_id=prediction_id,
-            is_cancelled=is_cancelled,
-        scored_rows=_published_scored_rows(10),
-        )
+        return w.commit_daily_build(attempt_id=attempt_id, pick_date_utc=day, as_of="2026-12-14T00:15:00Z", netuid=10, prediction_id=prediction_id, is_cancelled=is_cancelled, scored_rows=_published_scored_rows(10), kind='published_long')
 
     t1 = threading.Thread(target=worker, args=("win", "pred-win", False))
     t2 = threading.Thread(target=worker, args=("lose", "pred-lose", True))

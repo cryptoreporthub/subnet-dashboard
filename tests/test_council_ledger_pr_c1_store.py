@@ -200,14 +200,7 @@ def test_netuid_in_scored_rows_skips_none():
 def test_retract_gate_recheck_resolves_horizon_before_begin(ledger_db, monkeypatch):
     w = CouncilLedgerWriter(ledger_db)
     scored = [{"netuid": 1, "is_tradable": True, "total_score": 1.0}]
-    first = w.commit_published_long(
-        attempt_id="hz1",
-        pick_date_utc="2027-01-08",
-        as_of="2027-01-08T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-hz1",
-        scored_rows=scored,
-    )
+    first = w.commit_daily_build(attempt_id="hz1", pick_date_utc="2027-01-08", as_of="2027-01-08T00:15:00Z", netuid=1, prediction_id="pred-hz1", scored_rows=scored, kind='published_long')
     assert first.ok
     order: list[str] = []
     real_begin = w._begin

@@ -179,14 +179,7 @@ def test_expert_rank_ic_spearman():
 def test_outcomes_versioned(ledger_db):
     w = CouncilLedgerWriter(ledger_db)
     day = "2026-12-20"
-    res = w.commit_published_long(
-        attempt_id="o1",
-        pick_date_utc=day,
-        as_of="2026-12-20T00:15:00Z",
-        netuid=1,
-        prediction_id="pred-o1",
-    scored_rows=_published_scored_rows(1),
-    )
+    res = w.commit_daily_build(attempt_id="o1", pick_date_utc=day, as_of="2026-12-20T00:15:00Z", netuid=1, prediction_id="pred-o1", scored_rows=_published_scored_rows(1), kind='published_long')
     build_id = res.decision.build_id
     w.insert_outcome(
         build_id=build_id,
