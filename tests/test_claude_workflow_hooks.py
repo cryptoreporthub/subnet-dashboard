@@ -1061,6 +1061,27 @@ def test_stop_with_an_unreadable_transcript_allows_as_before(tmp_path):
     assert run_hook("stop", {"transcript_path": missing, "stop_hook_active": False}) is None
 
 
+def stop_after_a_message_during_a_helper(tmp_path, *later):
+    """Work, a helper launch, then a message typed while the helper was running."""
+    return stop_after_launches(
+        tmp_path, user("how is it going?"), assistant({"type": "text", "text": "running"}), *later
+    )
+
+
+def test_stop_asks_after_a_message_arrived_while_the_helper_ran(tmp_path):
+    done = CARRIERS["user"](notification("a1", "completed"))
+    assert stop_after_a_message_during_a_helper(tmp_path, done)["decision"] == "block"
+
+
+def test_stop_waits_after_a_message_while_the_helper_still_runs(tmp_path):
+    assert stop_after_a_message_during_a_helper(tmp_path) is None
+
+
+def test_stop_allows_an_advisor_call_after_a_message_during_a_helper(tmp_path):
+    done = CARRIERS["user"](notification("a1", "completed"))
+    assert stop_after_a_message_during_a_helper(tmp_path, done, advisor(), tool_result()) is None
+
+
 # --- the helper loaded what its brief named -----------------------------------
 
 PLAYBOOK_READ = "1\t### Feature\n2\t\n3\t1. Build from a named data shape.\n"
