@@ -126,7 +126,7 @@ def test_ledger_health_snapshot_sync_hides_sqlite_error(tmp_path):
     db.write_bytes(b"not a sqlite database")
     body = health_routes._ledger_health_snapshot_sync(str(db))
     assert body["ok"] is False
-    assert body["error"] == "ledger_unreadable"
+    assert body["reason"] == "ledger_unreadable"
     assert "path" not in body
     blob = json.dumps(body)
     assert str(db) not in blob
@@ -169,3 +169,31 @@ def test_ledger_health_response_omits_attempt_error_text(tmp_path, monkeypatch):
     assert "SECRET_ERR_TEXT_12345" not in response.text
     internal = health_routes._ledger_health_snapshot_sync(db)
     assert internal["last_attempt"]["error"] == "SECRET_ERR_TEXT_12345"
+
+
+def test_ledger_health_unreadable_reports_reason(tmp_path):
+    db = tmp_path / "corrupt.db"
+    db.write_bytes(b"not a sqlite database")
+    with patch("internal.council_ledger.paths.council_db_path", return_value=str(db)):
+        body = TestClient(app).get("/api/ops/ledger-health").json()
+    assert body["ok"] is False
+    assert body["reason"] == "ledger_unreadable"
+    assert "error" not in body
+
+
+def test_ledger_health_quick_check_runs_once_within_ttl(tmp_path):
+    db = str(tmp_path / "council.db")
+    calls = []
+
+    def _fake(_db: str):
+        calls.append(_db)
+        return {"ok": True, "quick_check": "ok"}
+
+    health_routes._ledger_health_cache.update(at=0.0, db=None, value=None)
+    with patch.object(health_routes, "_ledger_health_snapshot_sync", side_effect=_fake):
+        with patch("internal.council_ledger.paths.council_db_path", return_value=db):
+            with patch("pathlib.Path.is_file", return_value=True):
+                client = TestClient(app)
+                assert client.get("/api/ops/ledger-health").json()["ok"] is True
+                assert client.get("/api/ops/ledger-health").json()["ok"] is True
+    assert len(calls) == 1
