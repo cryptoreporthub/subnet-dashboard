@@ -121,6 +121,20 @@ def _connect_reader(db_path: str) -> sqlite3.Connection:
     return conn
 
 
+_ATTEMPT_STALE_S = 2 * 3600
+
+
+def _attempt_is_stale(attempt: Any, now: datetime) -> bool:
+    """A 'started' attempt with no finish that is older than any real build could be."""
+    if attempt is None or attempt["outcome"] != "started" or attempt["finished_at"] is not None:
+        return False
+    try:
+        started = datetime.fromisoformat(str(attempt["started_at"]).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return False
+    return (now - started.astimezone(timezone.utc)).total_seconds() > _ATTEMPT_STALE_S
+
+
 def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
     build = run(
         """
@@ -130,7 +144,7 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
     ).fetchone()
     attempt = run(
         """
-        SELECT attempt_id, outcome, finished_at, error
+        SELECT attempt_id, started_at, outcome, finished_at, error
         FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
         """
     ).fetchone()
@@ -158,6 +172,7 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
     return {
         "last_build": dict(build) if build else None,
         "last_attempt": dict(attempt) if attempt else None,
+        "attempt_stale": _attempt_is_stale(attempt, now),
         "outbox_pending": int(pending),
         "outbox_dead_letters": int(dead),
         "outbox_max_age_s": max_age_s,
@@ -752,10 +767,12 @@ class CouncilLedgerWriter:
                             "daily_pick_row": outbox_decision_row,
                         },
                     )
+                # Same blob shape the backfill builds from the mirrored row.
                 self._insert_display_blob(
                     pick_date_utc,
                     seq,
-                    {
+                    outbox_decision_row
+                    or {
                         "reason": reason,
                         "timestamp_utc": _utc_now_iso(),
                         "status": "ok",
