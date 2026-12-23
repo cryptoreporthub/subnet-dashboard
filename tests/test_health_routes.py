@@ -7,10 +7,20 @@ import threading
 import time
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
 
 from internal.health import routes as health_routes
 from server import app
+
+
+@pytest.fixture(autouse=True)
+def _reset_ledger_health_cache():
+    with health_routes._ledger_health_lock:
+        health_routes._ledger_health_cache.update(at=0.0, db=None, value=None)
+    yield
+    with health_routes._ledger_health_lock:
+        health_routes._ledger_health_cache.update(at=0.0, db=None, value=None)
 
 
 def test_api_health_returns_ok_json():
@@ -92,7 +102,10 @@ def test_health_non_blocking_during_slow_ledger_health(monkeypatch):
     monkeypatch.setattr(health_routes, "OPS_LIVE_HANDLER_TIMEOUT", 2.0)
     release = threading.Event()
 
+    entered = threading.Event()
+
     def _slow(_db: str):
+        entered.set()
         release.wait(timeout=2.0)
         return {"path": _db, "ok": True, "quick_check": "ok"}
 
@@ -116,6 +129,7 @@ def test_health_non_blocking_during_slow_ledger_health(monkeypatch):
                     release.set()
                     t.join(timeout=3.0)
 
+    assert entered.is_set()
     assert health.status_code == 200
     assert elapsed < 1.0
     assert result["resp"].status_code == 200
@@ -189,7 +203,6 @@ def test_ledger_health_quick_check_runs_once_within_ttl(tmp_path):
         calls.append(_db)
         return {"ok": True, "quick_check": "ok"}
 
-    health_routes._ledger_health_cache.update(at=0.0, db=None, value=None)
     with patch.object(health_routes, "_ledger_health_snapshot_sync", side_effect=_fake):
         with patch("internal.council_ledger.paths.council_db_path", return_value=db):
             with patch("pathlib.Path.is_file", return_value=True):
