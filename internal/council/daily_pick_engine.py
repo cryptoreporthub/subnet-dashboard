@@ -158,7 +158,7 @@ def _save(
                 and incoming_stamp < disk_stamp
                 and not (source == "ledger_outbox" and disk_hold and not incoming_hold)
             )
-        if incoming_today is not None and is_older:
+        if is_older:
             logger.info(
                 "daily pick publish skipped: incoming %s (seq %s) is older than on-disk %s (seq %s)",
                 incoming_today.get("build_started_at") or incoming_today.get("timestamp_utc"),

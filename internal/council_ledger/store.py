@@ -93,16 +93,14 @@ def _utc_now_iso() -> str:
 _MIRROR_STUCK_AFTER_S = 30 * 60
 
 
-def _age_seconds(raw: Any, now: Optional[datetime] = None) -> Optional[float]:
-    if not raw:
-        return None
+def _age_seconds(raw: Any, now: datetime) -> Optional[float]:
     try:
         dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
     except (TypeError, ValueError):
         return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
-    return ((now or datetime.now(timezone.utc)) - dt.astimezone(timezone.utc)).total_seconds()
+    return (now - dt).total_seconds()
 
 
 def _connect_writer(db_path: str) -> sqlite3.Connection:
