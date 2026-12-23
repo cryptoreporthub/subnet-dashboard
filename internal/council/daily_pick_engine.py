@@ -141,36 +141,22 @@ def _save(
             )
             return False
         disk_today = _find_today(disk, target_date)
-        if (
-            isinstance(incoming_today, dict)
-            and incoming_today.get("scheduler_hold")
-            and isinstance(disk_today, dict)
-            and not disk_today.get("scheduler_hold")
-            and disk_today.get("pick")
-        ):
+        incoming_hold = isinstance(incoming_today, dict) and bool(incoming_today.get("scheduler_hold"))
+        disk_hold = isinstance(disk_today, dict) and bool(disk_today.get("scheduler_hold"))
+        if incoming_hold and not disk_hold and isinstance(disk_today, dict) and disk_today.get("pick"):
             logger.info("daily pick hold skipped: a published pick is already on disk")
             return False
-        incoming_stamp = _row_stamp(incoming_today)
-        disk_stamp = _row_stamp(disk_today)
-        incoming_seq = _row_seq(incoming_today)
-        disk_seq = _row_seq(disk_today)
-        disk_hold = isinstance(disk_today, dict) and bool(disk_today.get("scheduler_hold"))
-        incoming_hold = isinstance(incoming_today, dict) and bool(
-            incoming_today.get("scheduler_hold")
-        )
-        ledger_replaces_hold = (
-            source == "ledger_outbox" and disk_hold and not incoming_hold
-        )
+        incoming_seq, disk_seq = _row_seq(incoming_today), _row_seq(disk_today)
         if source == "ledger_outbox" and incoming_seq is not None:
-            # Same pick date, so the ledger's per-day decision_seq is the true order.
-            # A seq-less disk row cannot be ordered, so the ledger row is accepted.
+            # Per-day decision_seq is the ledger's order; accept over a seq-less disk row.
             is_older = disk_seq is not None and incoming_seq < disk_seq
         else:
+            incoming_stamp, disk_stamp = _row_stamp(incoming_today), _row_stamp(disk_today)
             is_older = (
                 incoming_stamp is not None
                 and disk_stamp is not None
                 and incoming_stamp < disk_stamp
-                and not ledger_replaces_hold
+                and not (source == "ledger_outbox" and disk_hold and not incoming_hold)
             )
         if incoming_today is not None and is_older:
             logger.info(

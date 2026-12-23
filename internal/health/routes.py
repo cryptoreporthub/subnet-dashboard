@@ -167,32 +167,27 @@ def _ledger_health_snapshot_sync(db: str) -> dict:
 _LEDGER_HEALTH_TTL_S = 15.0
 _LEDGER_HEALTH_STALE_S = 3 * _LEDGER_HEALTH_TTL_S
 _ledger_health_lock = threading.Lock()
-# (monotonic_at, db, value). Immutable and rebound as one unit, so a lock-free
-# reader unpacks one consistent snapshot and never mixes two databases.
+# (monotonic_at, db, value) — rebound atomically so lock-free readers never mix DBs.
 _ledger_health_cache: tuple[float, str | None, dict | None] = (0.0, None, None)
 
 
 def _ledger_health_snapshot_cached(db: str) -> dict:
-    """Single-flight, short-TTL cache so repeated unauthenticated GETs share one quick_check.
-
-    The request pool is shared and a timed-out scan keeps running, so a second caller
-    never waits on the lock: it gets the last value for this db, or ``busy``.
-    """
+    """Single-flight, short-TTL cache; callers never wait on a running scan."""
     global _ledger_health_cache
-    if not _ledger_health_lock.acquire(blocking=False):
-        at, cached_db, value = _ledger_health_cache
-        if cached_db == db and value is not None and time.monotonic() - at < _LEDGER_HEALTH_STALE_S:
-            return value
-        return {"ok": False, "reason": "busy"}
+    acquired = _ledger_health_lock.acquire(blocking=False)
     try:
         at, cached_db, value = _ledger_health_cache
-        if cached_db == db and value is not None and time.monotonic() - at < _LEDGER_HEALTH_TTL_S:
+        limit = _LEDGER_HEALTH_TTL_S if acquired else _LEDGER_HEALTH_STALE_S
+        if cached_db == db and value is not None and time.monotonic() - at < limit:
             return value
+        if not acquired:
+            return {"ok": False, "reason": "busy"}
         value = _ledger_health_snapshot_sync(db)
         _ledger_health_cache = (time.monotonic(), db, value)
         return value
     finally:
-        _ledger_health_lock.release()
+        if acquired:
+            _ledger_health_lock.release()
 
 
 @health_router.get("/api/ops/ledger-health")

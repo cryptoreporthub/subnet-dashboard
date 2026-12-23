@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
@@ -13,105 +14,52 @@ from internal.council_ledger.store import CouncilLedgerReader, CouncilLedgerWrit
 from tests.test_council_ledger_r4_1751 import _arm_ledger
 
 
-@pytest.fixture(autouse=True)
-def _release_owner():
-    yield
+@pytest.fixture
+def ledger_db(tmp_path, monkeypatch):
+    _, db = _arm_ledger(tmp_path, monkeypatch)
+    with CouncilLedgerWriter(db):
+        pass
+    yield db
     og.reset_owner_guard_for_tests()
 
 
-def _insert_attempt(
-    db: str, started: datetime, outcome: str, finished: str | None, attempt_id: str = "att-1"
-) -> None:
-    conn = sqlite3.connect(db)
-    try:
+def _insert_attempt(db: str, started_iso: str, outcome: str, finished: str | None, aid: str) -> None:
+    with contextlib.closing(sqlite3.connect(db)) as conn:
         conn.execute(
-            """
-            INSERT INTO build_attempts(
-              attempt_id, pick_date_utc, started_at, outcome, finished_at,
-              feed_source_raw, snapshot_status, snapshot_degraded
-            ) VALUES (?, '2026-12-23', ?, ?, ?, 'live', 'ok', 0)
-            """,
-            (attempt_id, started.isoformat().replace("+00:00", "Z"), outcome, finished),
+            "INSERT INTO build_attempts(attempt_id, pick_date_utc, started_at, outcome, finished_at,"
+            " feed_source_raw, snapshot_status, snapshot_degraded)"
+            " VALUES (?, '2026-12-23', ?, ?, ?, 'live', 'ok', 0)",
+            (aid, started_iso, outcome, finished),
         )
         conn.commit()
-    finally:
-        conn.close()
 
 
-def test_attempt_started_hours_ago_without_finish_is_flagged(tmp_path, monkeypatch):
-    _, db = _arm_ledger(tmp_path, monkeypatch)
-    with CouncilLedgerWriter(db):
-        pass
-    _insert_attempt(db, datetime.now(timezone.utc) - timedelta(hours=5), "started", None)
-
-    snap = CouncilLedgerReader(db).ledger_health_snapshot()
-
-    assert snap["attempt_stale"] is True
-
-
-def test_recent_started_attempt_is_not_flagged(tmp_path, monkeypatch):
-    _, db = _arm_ledger(tmp_path, monkeypatch)
-    with CouncilLedgerWriter(db):
-        pass
-    _insert_attempt(db, datetime.now(timezone.utc) - timedelta(minutes=5), "started", None)
-
-    snap = CouncilLedgerReader(db).ledger_health_snapshot()
-
-    assert snap["attempt_stale"] is False
-
-
-def test_crash_recovered_by_a_later_commit_is_not_flagged(tmp_path, monkeypatch):
-    _, db = _arm_ledger(tmp_path, monkeypatch)
-    with CouncilLedgerWriter(db):
-        pass
+@pytest.mark.parametrize(
+    ("attempts", "expected_stale"),
+    [
+        pytest.param([(-300, "started", None)], True, id="started_5h_ago"),
+        pytest.param([(-5, "started", None)], False, id="started_5m_ago"),
+        pytest.param([(-300, "started", None), (-10, "committed", -5)], False, id="recovered_by_commit"),
+        pytest.param([(-1800, "started", None)], True, id="started_30h_ago"),
+        pytest.param([(-300, "started", None), (-1, "started", None)], True, id="stale_with_running_retry"),
+    ],
+)
+def test_attempt_stale_detection(ledger_db, attempts, expected_stale):
     now = datetime.now(timezone.utc)
-    _insert_attempt(db, now - timedelta(hours=5), "started", None, attempt_id="att-crash")
-    _insert_attempt(
-        db,
-        now - timedelta(minutes=10),
-        "committed",
-        (now - timedelta(minutes=5)).isoformat().replace("+00:00", "Z"),
-        attempt_id="att-retry",
-    )
-
-    snap = CouncilLedgerReader(db).ledger_health_snapshot()
-
-    assert snap["attempt_stale"] is False
+    def _iso(mins: int) -> str:
+        return (now + timedelta(minutes=mins)).isoformat().replace("+00:00", "Z")
+    for idx, (start_m, outcome, fin_m) in enumerate(attempts, start=1):
+        _insert_attempt(ledger_db, _iso(start_m), outcome, _iso(fin_m) if fin_m is not None else None, f"att-{idx}")
+    assert CouncilLedgerReader(ledger_db).ledger_health_snapshot()["attempt_stale"] is expected_stale
 
 
-def test_crash_older_than_a_day_is_still_flagged(tmp_path, monkeypatch):
-    _, db = _arm_ledger(tmp_path, monkeypatch)
-    with CouncilLedgerWriter(db):
-        pass
-    _insert_attempt(db, datetime.now(timezone.utc) - timedelta(hours=30), "started", None)
-
-    snap = CouncilLedgerReader(db).ledger_health_snapshot()
-
-    assert snap["attempt_stale"] is True
-
-
-def test_naive_started_at_is_read_as_utc(monkeypatch):
-    from internal.council_ledger import store
-
+def test_naive_started_at_is_read_as_utc(ledger_db, monkeypatch):
     monkeypatch.setenv("TZ", "Etc/GMT+8")
     time.tzset()
     try:
-        now = datetime.now(timezone.utc)
-        naive_three_hours_ago = (now - timedelta(hours=3)).replace(tzinfo=None).isoformat()
-        assert store._attempt_is_stale(naive_three_hours_ago, now) is True
+        naive = (datetime.now(timezone.utc) - timedelta(hours=3)).replace(tzinfo=None).isoformat()
+        _insert_attempt(ledger_db, naive, "started", None, "att-naive")
+        assert CouncilLedgerReader(ledger_db).ledger_health_snapshot()["attempt_stale"] is True
     finally:
         monkeypatch.undo()
         time.tzset()
-
-
-def test_crash_is_flagged_while_a_newer_retry_is_still_running(tmp_path, monkeypatch):
-    _, db = _arm_ledger(tmp_path, monkeypatch)
-    with CouncilLedgerWriter(db):
-        pass
-    now = datetime.now(timezone.utc)
-    _insert_attempt(db, now - timedelta(hours=5), "started", None, attempt_id="att-crash")
-    _insert_attempt(db, now - timedelta(minutes=1), "started", None, attempt_id="att-retry")
-
-    snap = CouncilLedgerReader(db).ledger_health_snapshot()
-
-    assert snap["attempt_stale"] is True

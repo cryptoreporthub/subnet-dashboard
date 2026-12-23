@@ -93,12 +93,16 @@ def _utc_now_iso() -> str:
 _MIRROR_STUCK_AFTER_S = 30 * 60
 
 
-def _is_fresh_mirror(created_at: str) -> bool:
+def _age_seconds(raw: Any, now: Optional[datetime] = None) -> Optional[float]:
+    if not raw:
+        return None
     try:
-        created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-        return (datetime.now(timezone.utc) - created).total_seconds() < _MIRROR_STUCK_AFTER_S
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
     except (TypeError, ValueError):
-        return False
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return ((now or datetime.now(timezone.utc)) - dt.astimezone(timezone.utc)).total_seconds()
 
 
 def _connect_writer(db_path: str) -> sqlite3.Connection:
@@ -122,17 +126,6 @@ def _connect_reader(db_path: str) -> sqlite3.Connection:
 
 
 _ATTEMPT_STALE_S = 2 * 3600
-
-
-def _attempt_is_stale(started_at: Any, now: datetime) -> bool:
-    """A 'started' attempt with no finish that is older than any real build could be."""
-    try:
-        started = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
-    except (TypeError, ValueError):
-        return False
-    if started.tzinfo is None:
-        started = started.replace(tzinfo=timezone.utc)
-    return (now - started.astimezone(timezone.utc)).total_seconds() > _ATTEMPT_STALE_S
 
 
 def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
@@ -172,22 +165,14 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
     ).fetchone()
     quick = run("PRAGMA quick_check").fetchone()[0]
     now = datetime.now(timezone.utc)
-    max_age_s = None
-    oldest_at = oldest[0] if oldest else None
-    if oldest_at:
-        try:
-            ts = str(oldest_at).replace("Z", "+00:00")
-            created = datetime.fromisoformat(ts)
-            max_age_s = (now - created.astimezone(timezone.utc)).total_seconds()
-        except (TypeError, ValueError):
-            max_age_s = None
+    stuck_age = _age_seconds(stuck["started_at"], now) if stuck else None
     return {
         "last_build": dict(build) if build else None,
         "last_attempt": dict(attempt) if attempt else None,
-        "attempt_stale": stuck is not None and _attempt_is_stale(stuck["started_at"], now),
+        "attempt_stale": stuck_age is not None and stuck_age > _ATTEMPT_STALE_S,
         "outbox_pending": int(pending),
         "outbox_dead_letters": int(dead),
-        "outbox_max_age_s": max_age_s,
+        "outbox_max_age_s": _age_seconds(oldest[0], now) if oldest else None,
         "quick_check": quick,
     }
 
@@ -481,7 +466,11 @@ class CouncilLedgerReader:
                 "WHERE pick_date_utc = ? AND kind = 'mirror_prediction_primary' AND done_at IS NULL",
                 (pick_date_utc,),
             ).fetchall()
-        return bool(rows) and all(_is_fresh_mirror(row[0]) for row in rows)
+        now = datetime.now(timezone.utc)
+        return bool(rows) and all(
+            (age := _age_seconds(row[0], now)) is not None and age < _MIRROR_STUCK_AFTER_S
+            for row in rows
+        )
 
     def _blob_for(self, conn: sqlite3.Connection, pick_date_utc: str, seq: int) -> dict[str, Any]:
         if not _blob_table_exists(conn):
