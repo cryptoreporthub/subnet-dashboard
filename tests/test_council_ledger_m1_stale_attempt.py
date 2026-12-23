@@ -1,0 +1,57 @@
+"""M1: an attempt left 'started' long after it began is flagged in ledger health."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+import internal.owner_guard as og
+from internal.council_ledger.store import CouncilLedgerReader, CouncilLedgerWriter
+from tests.test_council_ledger_r4_1751 import _arm_ledger
+
+
+@pytest.fixture(autouse=True)
+def _release_owner():
+    yield
+    og.reset_owner_guard_for_tests()
+
+
+def _insert_attempt(db: str, started: datetime, outcome: str, finished: str | None) -> None:
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute(
+            """
+            INSERT INTO build_attempts(
+              attempt_id, pick_date_utc, started_at, outcome, finished_at,
+              feed_source_raw, snapshot_status, snapshot_degraded
+            ) VALUES ('att-1', '2026-12-23', ?, ?, ?, 'live', 'ok', 0)
+            """,
+            (started.isoformat().replace("+00:00", "Z"), outcome, finished),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_attempt_started_hours_ago_without_finish_is_flagged(tmp_path, monkeypatch):
+    _, db = _arm_ledger(tmp_path, monkeypatch)
+    with CouncilLedgerWriter(db):
+        pass
+    _insert_attempt(db, datetime.now(timezone.utc) - timedelta(hours=5), "started", None)
+
+    snap = CouncilLedgerReader(db).ledger_health_snapshot()
+
+    assert snap["attempt_stale"] is True
+
+
+def test_recent_started_attempt_is_not_flagged(tmp_path, monkeypatch):
+    _, db = _arm_ledger(tmp_path, monkeypatch)
+    with CouncilLedgerWriter(db):
+        pass
+    _insert_attempt(db, datetime.now(timezone.utc) - timedelta(minutes=5), "started", None)
+
+    snap = CouncilLedgerReader(db).ledger_health_snapshot()
+
+    assert snap["attempt_stale"] is False
