@@ -167,7 +167,9 @@ def _ledger_health_snapshot_sync(db: str) -> dict:
 _LEDGER_HEALTH_TTL_S = 15.0
 _LEDGER_HEALTH_STALE_S = 3 * _LEDGER_HEALTH_TTL_S
 _ledger_health_lock = threading.Lock()
-_ledger_health_cache: dict = {"at": 0.0, "db": None, "value": None}
+# (monotonic_at, db, value). Immutable and rebound as one unit, so a lock-free
+# reader unpacks one consistent snapshot and never mixes two databases.
+_ledger_health_cache: tuple[float, str | None, dict | None] = (0.0, None, None)
 
 
 def _ledger_health_snapshot_cached(db: str) -> dict:
@@ -176,21 +178,18 @@ def _ledger_health_snapshot_cached(db: str) -> dict:
     The request pool is shared and a timed-out scan keeps running, so a second caller
     never waits on the lock: it gets the last value for this db, or ``busy``.
     """
+    global _ledger_health_cache
     if not _ledger_health_lock.acquire(blocking=False):
-        cache = _ledger_health_cache
-        if (
-            cache["db"] == db
-            and cache["value"] is not None
-            and time.monotonic() - cache["at"] < _LEDGER_HEALTH_STALE_S
-        ):
-            return cache["value"]
+        at, cached_db, value = _ledger_health_cache
+        if cached_db == db and value is not None and time.monotonic() - at < _LEDGER_HEALTH_STALE_S:
+            return value
         return {"ok": False, "reason": "busy"}
     try:
-        cache = _ledger_health_cache
-        if cache["db"] == db and cache["value"] is not None and time.monotonic() - cache["at"] < _LEDGER_HEALTH_TTL_S:
-            return cache["value"]
+        at, cached_db, value = _ledger_health_cache
+        if cached_db == db and value is not None and time.monotonic() - at < _LEDGER_HEALTH_TTL_S:
+            return value
         value = _ledger_health_snapshot_sync(db)
-        _ledger_health_cache.update(at=time.monotonic(), db=db, value=value)
+        _ledger_health_cache = (time.monotonic(), db, value)
         return value
     finally:
         _ledger_health_lock.release()

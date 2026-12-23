@@ -16,11 +16,12 @@ from server import app
 
 @pytest.fixture(autouse=True)
 def _reset_ledger_health_cache():
+    # Taking the lock waits out a scan a previous test left running.
     with health_routes._ledger_health_lock:
-        health_routes._ledger_health_cache.update(at=0.0, db=None, value=None)
+        health_routes._ledger_health_cache = (0.0, None, None)
     yield
     with health_routes._ledger_health_lock:
-        health_routes._ledger_health_cache.update(at=0.0, db=None, value=None)
+        health_routes._ledger_health_cache = (0.0, None, None)
 
 
 def test_api_health_returns_ok_json():
@@ -81,15 +82,16 @@ def test_health_non_blocking_during_slow_ops_live(monkeypatch):
     assert result["resp"].status_code == 200
 
 
-def test_ops_ledger_health_timeout(monkeypatch):
+def test_ops_ledger_health_timeout(monkeypatch, tmp_path):
     monkeypatch.setattr(health_routes, "OPS_LIVE_HANDLER_TIMEOUT", 0.05)
+    db = str(tmp_path / "council.db")
 
     def _slow(_db: str):
         time.sleep(0.2)
         return {"path": _db, "ok": True, "quick_check": "ok"}
 
     with patch.object(health_routes, "_ledger_health_snapshot_sync", side_effect=_slow):
-        with patch("internal.council_ledger.paths.council_db_path", return_value="/tmp/council.db"):
+        with patch("internal.council_ledger.paths.council_db_path", return_value=db):
             with patch("pathlib.Path.is_file", return_value=True):
                 body = TestClient(app).get("/api/ops/ledger-health").json()
     assert body["ok"] is False
@@ -97,10 +99,11 @@ def test_ops_ledger_health_timeout(monkeypatch):
     assert "path" not in body
 
 
-def test_health_non_blocking_during_slow_ledger_health(monkeypatch):
+def test_health_non_blocking_during_slow_ledger_health(monkeypatch, tmp_path):
     """ledger-health sync work must not wedge the event loop like ops/live."""
     monkeypatch.setattr(health_routes, "OPS_LIVE_HANDLER_TIMEOUT", 2.0)
     release = threading.Event()
+    db = str(tmp_path / "council.db")
 
     entered = threading.Event()
 
@@ -110,7 +113,7 @@ def test_health_non_blocking_during_slow_ledger_health(monkeypatch):
         return {"path": _db, "ok": True, "quick_check": "ok"}
 
     with patch.object(health_routes, "_ledger_health_snapshot_sync", side_effect=_slow):
-        with patch("internal.council_ledger.paths.council_db_path", return_value="/tmp/council.db"):
+        with patch("internal.council_ledger.paths.council_db_path", return_value=db):
             with patch("pathlib.Path.is_file", return_value=True):
                 with TestClient(app) as client:
                     result = {}
@@ -249,9 +252,7 @@ def test_ledger_health_expired_value_is_not_served_while_scan_hangs(tmp_path, mo
     db = str(tmp_path / "council.db")
     now = {"t": 1000.0}
     monkeypatch.setattr(health_routes.time, "monotonic", lambda: now["t"])
-    health_routes._ledger_health_cache.update(
-        at=1000.0, db=db, value={"ok": True, "quick_check": "ok"}
-    )
+    health_routes._ledger_health_cache = (1000.0, db, {"ok": True, "quick_check": "ok"})
     now["t"] = 1000.0 + health_routes._LEDGER_HEALTH_STALE_S + 1
     assert health_routes._ledger_health_lock.acquire(blocking=False)
     try:
