@@ -473,6 +473,9 @@ def close_open_positions_for_retracted(
 
 
 def open_positions_for_prediction(prediction: Dict[str, Any], scores: Dict[str, Any]) -> None:
+    # A HOLD counterfactual (shadow) is never a judge trade; the ledger outbox and reconcile skip it too.
+    if prediction.get("shadow"):
+        return
     # Unlocked early exit; the in-lock recheck immediately before _save is the real gate.
     if _prediction_is_terminal(prediction.get("id")):
         return
