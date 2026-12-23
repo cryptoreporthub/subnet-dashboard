@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -59,7 +60,7 @@ def test_recent_started_attempt_is_not_flagged(tmp_path, monkeypatch):
     assert snap["attempt_stale"] is False
 
 
-def test_stuck_attempt_stays_flagged_after_a_newer_attempt_finishes(tmp_path, monkeypatch):
+def test_crash_recovered_by_a_later_commit_is_not_flagged(tmp_path, monkeypatch):
     _, db = _arm_ledger(tmp_path, monkeypatch)
     with CouncilLedgerWriter(db):
         pass
@@ -75,10 +76,10 @@ def test_stuck_attempt_stays_flagged_after_a_newer_attempt_finishes(tmp_path, mo
 
     snap = CouncilLedgerReader(db).ledger_health_snapshot()
 
-    assert snap["attempt_stale"] is True
+    assert snap["attempt_stale"] is False
 
 
-def test_old_stuck_attempt_outside_recent_window_is_not_flagged(tmp_path, monkeypatch):
+def test_crash_older_than_a_day_is_still_flagged(tmp_path, monkeypatch):
     _, db = _arm_ledger(tmp_path, monkeypatch)
     with CouncilLedgerWriter(db):
         pass
@@ -86,7 +87,21 @@ def test_old_stuck_attempt_outside_recent_window_is_not_flagged(tmp_path, monkey
 
     snap = CouncilLedgerReader(db).ledger_health_snapshot()
 
-    assert snap["attempt_stale"] is False
+    assert snap["attempt_stale"] is True
+
+
+def test_naive_started_at_is_read_as_utc(monkeypatch):
+    from internal.council_ledger import store
+
+    monkeypatch.setenv("TZ", "Etc/GMT+8")
+    time.tzset()
+    try:
+        now = datetime.now(timezone.utc)
+        naive_three_hours_ago = (now - timedelta(hours=3)).replace(tzinfo=None).isoformat()
+        assert store._attempt_is_stale(naive_three_hours_ago, now) is True
+    finally:
+        monkeypatch.undo()
+        time.tzset()
 
 
 def test_crash_is_flagged_while_a_newer_retry_is_still_running(tmp_path, monkeypatch):
