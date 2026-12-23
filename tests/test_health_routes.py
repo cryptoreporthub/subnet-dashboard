@@ -210,3 +210,36 @@ def test_ledger_health_quick_check_runs_once_within_ttl(tmp_path):
                 assert client.get("/api/ops/ledger-health").json()["ok"] is True
                 assert client.get("/api/ops/ledger-health").json()["ok"] is True
     assert len(calls) == 1
+
+
+def test_ledger_health_second_caller_does_not_wait_on_running_scan(tmp_path):
+    db = str(tmp_path / "council.db")
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def _slow(_db: str):
+        calls.append(_db)
+        started.set()
+        release.wait(timeout=5.0)
+        return {"ok": True, "quick_check": "ok"}
+
+    with patch.object(health_routes, "_ledger_health_snapshot_sync", side_effect=_slow):
+        with patch("internal.council_ledger.paths.council_db_path", return_value=db):
+            with patch("pathlib.Path.is_file", return_value=True):
+                client = TestClient(app)
+                result = {}
+                t = threading.Thread(
+                    target=lambda: result.update(first=client.get("/api/ops/ledger-health")),
+                    daemon=True,
+                )
+                t.start()
+                assert started.wait(timeout=2.0)
+                t0 = time.monotonic()
+                second = client.get("/api/ops/ledger-health").json()
+                elapsed = time.monotonic() - t0
+                release.set()
+                t.join(timeout=5.0)
+    assert elapsed < 1.0
+    assert second == {"ok": False, "reason": "busy"}
+    assert len(calls) == 1

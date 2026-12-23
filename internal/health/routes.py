@@ -170,14 +170,25 @@ _ledger_health_cache: dict = {"at": 0.0, "db": None, "value": None}
 
 
 def _ledger_health_snapshot_cached(db: str) -> dict:
-    """Single-flight, short-TTL cache so repeated unauthenticated GETs share one quick_check."""
-    with _ledger_health_lock:
+    """Single-flight, short-TTL cache so repeated unauthenticated GETs share one quick_check.
+
+    The request pool is shared and a timed-out scan keeps running, so a second caller
+    never waits on the lock: it gets the last value for this db, or ``busy``.
+    """
+    if not _ledger_health_lock.acquire(blocking=False):
+        cache = _ledger_health_cache
+        if cache["db"] == db and cache["value"] is not None:
+            return cache["value"]
+        return {"ok": False, "reason": "busy"}
+    try:
         cache = _ledger_health_cache
         if cache["db"] == db and cache["value"] is not None and time.monotonic() - cache["at"] < _LEDGER_HEALTH_TTL_S:
             return cache["value"]
         value = _ledger_health_snapshot_sync(db)
         _ledger_health_cache.update(at=time.monotonic(), db=db, value=value)
         return value
+    finally:
+        _ledger_health_lock.release()
 
 
 @health_router.get("/api/ops/ledger-health")
