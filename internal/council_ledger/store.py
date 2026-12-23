@@ -148,8 +148,9 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
         FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
         """
     ).fetchone()
-    # Oldest unfinished start that is newer than the last finished attempt. A later
-    # commit clears an earlier crash; a running retry does not hide it.
+    # Oldest unfinished start newer than the last finished attempt of any outcome, so a
+    # later finish (committed, error, cancelled or refused) clears an earlier crash.
+    # A running retry does not hide it.
     stuck = run(
         """
         SELECT started_at FROM build_attempts
