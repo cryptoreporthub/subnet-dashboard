@@ -161,20 +161,24 @@ def _save(
         ledger_replaces_hold = (
             source == "ledger_outbox" and disk_hold and not incoming_hold
         )
-        if source == "ledger_outbox" and incoming_seq is not None and disk_seq is not None:
+        if source == "ledger_outbox" and incoming_seq is not None:
             # Same pick date, so the ledger's per-day decision_seq is the true order.
-            is_older = incoming_seq < disk_seq
+            # A seq-less disk row cannot be ordered, so the ledger row is accepted.
+            is_older = disk_seq is not None and incoming_seq < disk_seq
         else:
             is_older = (
                 incoming_stamp is not None
                 and disk_stamp is not None
                 and incoming_stamp < disk_stamp
+                and not ledger_replaces_hold
             )
-        if incoming_today is not None and is_older and not ledger_replaces_hold:
+        if incoming_today is not None and is_older:
             logger.info(
-                "daily pick publish skipped: incoming %s is older than on-disk %s",
+                "daily pick publish skipped: incoming %s (seq %s) is older than on-disk %s (seq %s)",
                 incoming_today.get("build_started_at") or incoming_today.get("timestamp_utc"),
+                incoming_seq,
                 (disk_today or {}).get("build_started_at") or (disk_today or {}).get("timestamp_utc"),
+                disk_seq,
             )
             return False
         now_day = _today_str()
