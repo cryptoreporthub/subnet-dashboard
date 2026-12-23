@@ -85,3 +85,35 @@ def test_mirror_persists_decision_seq_on_saved_row(tmp_path, monkeypatch):
 
     assert result == {"done": True, "reason": "decision_mirrored"}
     assert json.loads(path.read_text(encoding="utf-8"))[0]["decision_seq"] == 7
+
+
+def test_older_ledger_seq_cannot_overwrite_newer_hold(tmp_path, monkeypatch):
+    path = tmp_path / "daily_picks.json"
+    monkeypatch.setattr(engine, "DAILY_PICKS_PATH", str(path))
+    now = datetime.now(timezone.utc)
+    hold = _row(2, now - timedelta(minutes=5), netuid=8)
+    hold["scheduler_hold"] = True
+    path.write_text(json.dumps([hold]), encoding="utf-8")
+
+    saved = engine._save(
+        [_row(1, now, netuid=9)], target_date=engine._today_str(), source="ledger_outbox"
+    )
+
+    assert saved is False
+    assert json.loads(path.read_text(encoding="utf-8"))[0]["decision_seq"] == 2
+
+
+def test_ledger_seq_is_not_refused_by_a_seqless_row_with_a_later_timestamp(tmp_path, monkeypatch):
+    path = tmp_path / "daily_picks.json"
+    monkeypatch.setattr(engine, "DAILY_PICKS_PATH", str(path))
+    now = datetime.now(timezone.utc)
+    path.write_text(json.dumps([_row(None, now, netuid=8)]), encoding="utf-8")
+
+    saved = engine._save(
+        [_row(2, now - timedelta(minutes=5), netuid=9)],
+        target_date=engine._today_str(),
+        source="ledger_outbox",
+    )
+
+    assert saved is True
+    assert json.loads(path.read_text(encoding="utf-8"))[0]["decision_seq"] == 2
