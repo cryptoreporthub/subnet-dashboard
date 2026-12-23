@@ -535,7 +535,7 @@ def _drain_retraction(
 ) -> Dict[str, Any]:
     pred_id = str(payload.get("prediction_id") or "")
     if not pred_id:
-        return {"pending_reason": "missing_prediction_id"}
+        return {"dead_letter": "missing_prediction_id"}
 
     def stamp(data, _raw):
         changed = False
