@@ -130,6 +130,7 @@ COUNCIL_LEDGER_UNIT1 = (
     "tests/test_council_ledger_gemini_nits.py",
     "tests/test_council_ledger_pr1751_readiness_drain.py",
     "tests/test_council_ledger_m4_served_pick.py",
+    "tests/test_council_ledger_m4_n1_outbox_retry.py",
 )
 
 
