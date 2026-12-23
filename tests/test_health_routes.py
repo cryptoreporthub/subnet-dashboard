@@ -6,6 +6,7 @@ import contextlib
 import json
 import threading
 import time
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -229,7 +230,8 @@ def test_ledger_health_second_caller_does_not_wait_on_running_scan(tmp_path):
 
 def test_ledger_health_expired_value_is_not_served_while_scan_hangs(tmp_path, monkeypatch):
     db = str(tmp_path / "council.db")
-    monkeypatch.setattr(health_routes.time, "monotonic", lambda: 1000.0 + health_routes._LEDGER_HEALTH_STALE_S + 1)
+    fake_clock = SimpleNamespace(monotonic=lambda: 1000.0 + health_routes._LEDGER_HEALTH_STALE_S + 1)
+    monkeypatch.setattr(health_routes, "time", fake_clock)
     health_routes._ledger_health_cache = (1000.0, db, {"ok": True, "quick_check": "ok"})
     with health_routes._ledger_health_lock:
         assert health_routes._ledger_health_snapshot_cached(db) == {"ok": False, "reason": "busy"}
@@ -240,7 +242,7 @@ def test_ledger_health_scan_running_serves_cache_between_ttl_and_stale_limit(
 ):
     db = str(tmp_path / "council.db")
     cached = {"ok": True, "quick_check": "ok"}
-    monkeypatch.setattr(health_routes.time, "monotonic", lambda: 1020.0)
+    monkeypatch.setattr(health_routes, "time", SimpleNamespace(monotonic=lambda: 1020.0))
     health_routes._ledger_health_cache = (1000.0, db, cached)
     with health_routes._ledger_health_lock:
         assert health_routes._ledger_health_snapshot_cached(db) == cached

@@ -54,12 +54,14 @@ def test_attempt_stale_detection(ledger_db, attempts, expected_stale):
 
 
 def test_naive_started_at_is_read_as_utc(ledger_db, monkeypatch):
-    monkeypatch.setenv("TZ", "Etc/GMT+8")
+    # Etc/GMT-8 is UTC+8 (the POSIX sign is inverted). A local-time reading of a
+    # 1h-old naive value would then give a 9h age and flip the flag to True.
+    monkeypatch.setenv("TZ", "Etc/GMT-8")
     time.tzset()
     try:
-        naive = (datetime.now(timezone.utc) - timedelta(hours=3)).replace(tzinfo=None).isoformat()
+        naive = (datetime.now(timezone.utc) - timedelta(hours=1)).replace(tzinfo=None).isoformat()
         _insert_attempt(ledger_db, naive, "started", None, "att-naive")
-        assert CouncilLedgerReader(ledger_db).ledger_health_snapshot()["attempt_stale"] is True
+        assert CouncilLedgerReader(ledger_db).ledger_health_snapshot()["attempt_stale"] is False
     finally:
         monkeypatch.undo()
         time.tzset()
