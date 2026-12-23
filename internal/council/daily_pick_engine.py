@@ -98,6 +98,12 @@ def _row_stamp(row: Optional[Dict[str, Any]]) -> Optional[datetime]:
     return _parse_iso(row.get("build_started_at")) or _parse_iso(row.get("timestamp_utc"))
 
 
+def _row_seq(row: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Ledger decision_seq on a mirrored row; None for rows written without one."""
+    seq = row.get("decision_seq") if isinstance(row, dict) else None
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) else None
+
+
 def _now_stamp() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -146,6 +152,8 @@ def _save(
             return False
         incoming_stamp = _row_stamp(incoming_today)
         disk_stamp = _row_stamp(disk_today)
+        incoming_seq = _row_seq(incoming_today)
+        disk_seq = _row_seq(disk_today)
         disk_hold = isinstance(disk_today, dict) and bool(disk_today.get("scheduler_hold"))
         incoming_hold = isinstance(incoming_today, dict) and bool(
             incoming_today.get("scheduler_hold")
@@ -153,13 +161,16 @@ def _save(
         ledger_replaces_hold = (
             source == "ledger_outbox" and disk_hold and not incoming_hold
         )
-        if (
-            incoming_today is not None
-            and incoming_stamp is not None
-            and disk_stamp is not None
-            and incoming_stamp < disk_stamp
-            and not ledger_replaces_hold
-        ):
+        if source == "ledger_outbox" and incoming_seq is not None and disk_seq is not None:
+            # Same pick date, so the ledger's per-day decision_seq is the true order.
+            is_older = incoming_seq < disk_seq
+        else:
+            is_older = (
+                incoming_stamp is not None
+                and disk_stamp is not None
+                and incoming_stamp < disk_stamp
+            )
+        if incoming_today is not None and is_older and not ledger_replaces_hold:
             logger.info(
                 "daily pick publish skipped: incoming %s is older than on-disk %s",
                 incoming_today.get("build_started_at") or incoming_today.get("timestamp_utc"),
