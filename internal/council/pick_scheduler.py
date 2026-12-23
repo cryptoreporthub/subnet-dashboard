@@ -106,7 +106,7 @@ def _today_pick_ready() -> bool:
 
 
 def _today_mirror_pending() -> bool:
-    """True when a ledger decision for today has not reached daily_picks.json."""
+    """True when any of today's ledger writes has not reached its legacy JSON mirror."""
     try:
         from internal.council.daily_pick_engine import _today_str
         from internal.council_ledger.paths import council_db_path, council_ledger_enabled
@@ -114,7 +114,7 @@ def _today_mirror_pending() -> bool:
 
         if not council_ledger_enabled():
             return False
-        return CouncilLedgerReader(council_db_path()).has_pending_mirror_decision(_today_str())
+        return CouncilLedgerReader(council_db_path()).has_pending_outbox_for_day(_today_str())
     except FileNotFoundError:
         return False
     except Exception as exc:

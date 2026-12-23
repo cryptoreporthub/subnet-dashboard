@@ -438,16 +438,13 @@ class CouncilLedgerReader:
             row = _active_terminal(conn, pick_date_utc)
             return _row_to_decision(row) if row else None
 
-    def _has_pending_outbox(self, pick_date_utc: str, kind: str) -> bool:
+    def has_pending_outbox_for_day(self, pick_date_utc: str) -> bool:
         with contextlib.closing(self._conn()) as conn:
             row = conn.execute(
-                "SELECT 1 FROM outbox_events WHERE pick_date_utc = ? AND kind = ? AND done_at IS NULL LIMIT 1",
-                (pick_date_utc, kind),
+                "SELECT 1 FROM outbox_events WHERE pick_date_utc = ? AND done_at IS NULL LIMIT 1",
+                (pick_date_utc,),
             ).fetchone()
         return row is not None
-
-    def has_pending_mirror_decision(self, pick_date_utc: str) -> bool:
-        return self._has_pending_outbox(pick_date_utc, "mirror_decision")
 
     def has_pending_prediction_mirror(self, pick_date_utc: str) -> bool:
         """True only while every pending row is young enough to still be normal lag."""
