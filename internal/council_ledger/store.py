@@ -124,12 +124,10 @@ def _connect_reader(db_path: str) -> sqlite3.Connection:
 _ATTEMPT_STALE_S = 2 * 3600
 
 
-def _attempt_is_stale(attempt: Any, now: datetime) -> bool:
+def _attempt_is_stale(started_at: Any, now: datetime) -> bool:
     """A 'started' attempt with no finish that is older than any real build could be."""
-    if attempt is None or attempt["outcome"] != "started" or attempt["finished_at"] is not None:
-        return False
     try:
-        started = datetime.fromisoformat(str(attempt["started_at"]).replace("Z", "+00:00"))
+        started = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
     except (TypeError, ValueError):
         return False
     return (now - started.astimezone(timezone.utc)).total_seconds() > _ATTEMPT_STALE_S
@@ -146,6 +144,15 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
         """
         SELECT attempt_id, started_at, outcome, finished_at, error
         FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
+        """
+    ).fetchone()
+    # Newest unfinished start in the last day; a later retry must not hide a crashed one.
+    stuck = run(
+        """
+        SELECT started_at FROM build_attempts
+        WHERE outcome = 'started' AND finished_at IS NULL
+          AND started_at >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-1 day')
+        ORDER BY started_at DESC LIMIT 1
         """
     ).fetchone()
     pending = run("SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL").fetchone()[0]
@@ -172,7 +179,7 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
     return {
         "last_build": dict(build) if build else None,
         "last_attempt": dict(attempt) if attempt else None,
-        "attempt_stale": _attempt_is_stale(attempt, now),
+        "attempt_stale": stuck is not None and _attempt_is_stale(stuck["started_at"], now),
         "outbox_pending": int(pending),
         "outbox_dead_letters": int(dead),
         "outbox_max_age_s": max_age_s,
