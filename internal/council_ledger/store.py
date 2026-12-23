@@ -130,6 +130,8 @@ def _attempt_is_stale(started_at: Any, now: datetime) -> bool:
         started = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
     except (TypeError, ValueError):
         return False
+    if started.tzinfo is None:
+        started = started.replace(tzinfo=timezone.utc)
     return (now - started.astimezone(timezone.utc)).total_seconds() > _ATTEMPT_STALE_S
 
 
@@ -146,12 +148,14 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
         FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
         """
     ).fetchone()
-    # Oldest unfinished start in the last day; a running retry must not hide an earlier crash.
+    # Oldest unfinished start that is newer than the last finished attempt. A later
+    # commit clears an earlier crash; a running retry does not hide it.
     stuck = run(
         """
         SELECT started_at FROM build_attempts
         WHERE outcome = 'started' AND finished_at IS NULL
-          AND started_at >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-1 day')
+          AND started_at > COALESCE(
+            (SELECT MAX(started_at) FROM build_attempts WHERE finished_at IS NOT NULL), '')
         ORDER BY started_at ASC LIMIT 1
         """
     ).fetchone()
