@@ -243,3 +243,19 @@ def test_ledger_health_second_caller_does_not_wait_on_running_scan(tmp_path):
     assert elapsed < 1.0
     assert second == {"ok": False, "reason": "busy"}
     assert len(calls) == 1
+
+
+def test_ledger_health_expired_value_is_not_served_while_scan_hangs(tmp_path, monkeypatch):
+    db = str(tmp_path / "council.db")
+    now = {"t": 1000.0}
+    monkeypatch.setattr(health_routes.time, "monotonic", lambda: now["t"])
+    health_routes._ledger_health_cache.update(
+        at=1000.0, db=db, value={"ok": True, "quick_check": "ok"}
+    )
+    now["t"] = 1000.0 + health_routes._LEDGER_HEALTH_STALE_S + 1
+    assert health_routes._ledger_health_lock.acquire(blocking=False)
+    try:
+        body = health_routes._ledger_health_snapshot_cached(db)
+    finally:
+        health_routes._ledger_health_lock.release()
+    assert body == {"ok": False, "reason": "busy"}

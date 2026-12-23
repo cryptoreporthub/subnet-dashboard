@@ -165,6 +165,7 @@ def _ledger_health_snapshot_sync(db: str) -> dict:
 
 
 _LEDGER_HEALTH_TTL_S = 15.0
+_LEDGER_HEALTH_STALE_S = 3 * _LEDGER_HEALTH_TTL_S
 _ledger_health_lock = threading.Lock()
 _ledger_health_cache: dict = {"at": 0.0, "db": None, "value": None}
 
@@ -177,7 +178,11 @@ def _ledger_health_snapshot_cached(db: str) -> dict:
     """
     if not _ledger_health_lock.acquire(blocking=False):
         cache = _ledger_health_cache
-        if cache["db"] == db and cache["value"] is not None:
+        if (
+            cache["db"] == db
+            and cache["value"] is not None
+            and time.monotonic() - cache["at"] < _LEDGER_HEALTH_STALE_S
+        ):
             return cache["value"]
         return {"ok": False, "reason": "busy"}
     try:
