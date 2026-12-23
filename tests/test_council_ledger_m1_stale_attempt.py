@@ -87,3 +87,16 @@ def test_old_stuck_attempt_outside_recent_window_is_not_flagged(tmp_path, monkey
     snap = CouncilLedgerReader(db).ledger_health_snapshot()
 
     assert snap["attempt_stale"] is False
+
+
+def test_crash_is_flagged_while_a_newer_retry_is_still_running(tmp_path, monkeypatch):
+    _, db = _arm_ledger(tmp_path, monkeypatch)
+    with CouncilLedgerWriter(db):
+        pass
+    now = datetime.now(timezone.utc)
+    _insert_attempt(db, now - timedelta(hours=5), "started", None, attempt_id="att-crash")
+    _insert_attempt(db, now - timedelta(minutes=1), "started", None, attempt_id="att-retry")
+
+    snap = CouncilLedgerReader(db).ledger_health_snapshot()
+
+    assert snap["attempt_stale"] is True

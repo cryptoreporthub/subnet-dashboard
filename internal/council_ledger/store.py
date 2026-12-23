@@ -146,13 +146,13 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
         FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
         """
     ).fetchone()
-    # Newest unfinished start in the last day; a later retry must not hide a crashed one.
+    # Oldest unfinished start in the last day; a running retry must not hide an earlier crash.
     stuck = run(
         """
         SELECT started_at FROM build_attempts
         WHERE outcome = 'started' AND finished_at IS NULL
           AND started_at >= strftime('%Y-%m-%dT%H:%M:%S', 'now', '-1 day')
-        ORDER BY started_at DESC LIMIT 1
+        ORDER BY started_at ASC LIMIT 1
         """
     ).fetchone()
     pending = run("SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL").fetchone()[0]
