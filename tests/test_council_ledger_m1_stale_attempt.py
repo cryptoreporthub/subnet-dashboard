@@ -63,3 +63,22 @@ def test_naive_started_at_is_read_as_utc(ledger_db, monkeypatch):
     finally:
         monkeypatch.undo()
         time.tzset()
+
+
+@pytest.mark.parametrize(
+    ("minutes_ago", "expected_stale"),
+    [
+        pytest.param(119, False, id="just_under_2h"),
+        pytest.param(121, True, id="just_over_2h"),
+    ],
+)
+def test_attempt_stale_two_hour_boundary(
+    ledger_db,
+    minutes_ago,
+    expected_stale,
+):
+    started = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    iso = started.isoformat().replace("+00:00", "Z")
+    _insert_attempt(ledger_db, iso, "started", None, "att-boundary")
+    snap = CouncilLedgerReader(ledger_db).ledger_health_snapshot()
+    assert snap["attempt_stale"] is expected_stale
