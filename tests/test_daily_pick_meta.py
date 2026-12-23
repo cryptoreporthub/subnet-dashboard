@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
+
+pytestmark = pytest.mark.usefixtures("_private_simivision_cache", "_reset_daily_pick_flight")
 
 
 def test_daily_pick_includes_generated_at_meta():
