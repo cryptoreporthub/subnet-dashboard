@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import threading
+import time
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Query
@@ -159,7 +161,23 @@ def _ledger_health_snapshot_sync(db: str) -> dict:
         snap["ok"] = snap.get("quick_check") == "ok"
         return snap
     except (sqlite3.Error, OSError, FileNotFoundError):
-        return {"ok": False, "error": "ledger_unreadable"}
+        return {"ok": False, "reason": "ledger_unreadable"}
+
+
+_LEDGER_HEALTH_TTL_S = 15.0
+_ledger_health_lock = threading.Lock()
+_ledger_health_cache: dict = {"at": 0.0, "db": None, "value": None}
+
+
+def _ledger_health_snapshot_cached(db: str) -> dict:
+    """Single-flight, short-TTL cache so repeated unauthenticated GETs share one quick_check."""
+    with _ledger_health_lock:
+        cache = _ledger_health_cache
+        if cache["db"] == db and cache["value"] is not None and time.monotonic() - cache["at"] < _LEDGER_HEALTH_TTL_S:
+            return cache["value"]
+        value = _ledger_health_snapshot_sync(db)
+        _ledger_health_cache.update(at=time.monotonic(), db=db, value=value)
+        return value
 
 
 @health_router.get("/api/ops/ledger-health")
@@ -177,7 +195,7 @@ async def api_ops_ledger_health():
         }
     try:
         snap = await to_thread_timeout(
-            lambda: _ledger_health_snapshot_sync(db),
+            lambda: _ledger_health_snapshot_cached(db),
             OPS_LIVE_HANDLER_TIMEOUT,
             label="ledger-health",
         )

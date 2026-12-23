@@ -573,9 +573,6 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     started = _now_stamp()
     op_date = started[:10]
     payload = _scheduler_hold_row(reason, op_date, started)
-    ledger_terminal = _terminal_pick_from_ledger(op_date)
-    if ledger_terminal is not None:
-        return ledger_terminal
     existing = _find_today(records, op_date)
     if isinstance(existing, dict) and not existing.get("scheduler_hold") and existing.get("pick"):
         # Never clobber a real published pick.
