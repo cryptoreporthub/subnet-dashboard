@@ -1,7 +1,7 @@
 """Nightly selection audit — was published pick oracle #1 at decision time?
 
 Evidence loop (not LLM): replay ``select_daily_pick`` under locked universe policies
-and compare to today's persisted row in ``data/daily_picks.json``.
+and compare to the served row: ``data/daily_picks.json`` resolved through the council ledger.
 
 Primary PASS gate: ``full_universe`` (every tradable subnet the daily pick scores).
 """
@@ -316,17 +316,24 @@ def run_audit_for_date(
     save: bool = True,
 ) -> Dict[str, Any]:
     """Run selection audit for ``date`` (default today UTC)."""
+    from internal.council.daily_pick_engine import resolve_today_pick_row
+
     date = date or _today_str()
     records = load_daily_picks()
-    row = _find_row_for_date(records, date)
-    if row is None:
+    row = resolve_today_pick_row(_find_row_for_date(records, date), date)
+    if row is None or row.get("retracted"):
+        retracted = row is not None
         payload = {
             "status": "no_pick",
             "verdict": "SKIP",
             "category": "no_row",
             "pick_date": date,
             "audited_at": _utcnow_iso(),
-            "message": f"No daily_picks row for {date}",
+            "message": (
+                f"Pick retracted for {date}"
+                if retracted
+                else f"No daily_picks row for {date}"
+            ),
         }
         if save:
             save_audit(payload)

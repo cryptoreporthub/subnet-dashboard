@@ -58,23 +58,21 @@ def _today_str() -> str:
 
 def _collect_candidates() -> List[Dict[str, Any]]:
     """Honest-empty scan of persisted council conviction sources."""
-    from internal.council.daily_pick_engine import _row_is_servable
+    from internal.council.daily_pick_engine import _find_today, _row_is_servable, resolve_today_pick_row
 
     out: List[Dict[str, Any]] = []
 
     picks_path = os.environ.get("DAILY_PICKS_PATH", "data/daily_picks.json")
     picks = _load_json(picks_path)
-    if isinstance(picks, list):
-        for rec in reversed(picks):
-            if rec.get("date") != _today_str():
-                continue
-            pick = rec.get("pick")
-            if (
-                str(rec.get("action") or "").upper() not in ("LONG", "BUY")
-                or not isinstance(pick, dict)
-                or not _row_is_servable(rec)
-            ):
-                break
+    today = _today_str()
+    rec = resolve_today_pick_row(_find_today(picks, today), today)
+    if rec is not None:
+        pick = rec.get("pick")
+        if (
+            str(rec.get("action") or "").upper() in ("LONG", "BUY")
+            and isinstance(pick, dict)
+            and _row_is_servable(rec)
+        ):
             conf = _normalize_confidence(
                 pick.get("final_confidence") or pick.get("confidence")
             )
@@ -90,7 +88,6 @@ def _collect_candidates() -> List[Dict[str, Any]]:
                     "action": pick.get("action"),
                 }
             )
-            break
 
     soul_path = os.environ.get("SOUL_MAP_PATH", "data/soul_map.json")
     soul = _load_json(soul_path)

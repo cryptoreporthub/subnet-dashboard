@@ -98,7 +98,7 @@ def _learning_health_degraded(
         file_state = load_pick_scheduler_state_file()
         if isinstance(file_state, dict):
             pick_scheduler = {**file_state, "source": "volume"}
-        daily_pick = _daily_pick_today()
+        daily_pick = _daily_pick_today(resolved=True)
     except Exception:
         pass
     from internal.ops.bot_policy import with_bot_contract

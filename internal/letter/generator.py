@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -13,6 +14,7 @@ from internal.file_utils import daily_picks_path
 DAILY_PICKS_PATH = os.environ.get("DAILY_PICKS_PATH", os.path.join("data", "daily_picks.json"))
 ALERTS_PATH = os.environ.get("ALERTS_PATH", os.path.join("data", "alerts.json"))
 _SKIP_OUTCOMES = frozenset({"duplicate", "expired", "ungradeable"})
+logger = logging.getLogger(__name__)
 
 
 def _iso_date(val: Any) -> Optional[str]:
@@ -49,6 +51,15 @@ def _load_daily_picks(path: Optional[str] = None) -> List[Dict[str, Any]]:
         rows = data.get("picks") or data.get("history") or []
         return [row for row in rows if isinstance(row, dict)]
     return []
+
+
+def _splice_ledger_row(
+    rows: List[Dict[str, Any]], date: str, current: Optional[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    from internal.council.daily_pick_engine import resolve_today_pick_row
+
+    served = resolve_today_pick_row(current, date)
+    return rows if served is current else [r for r in rows if r is not current] + [served]
 
 
 def _top_pick_block(picks: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -200,6 +211,15 @@ def build_weekly_letter(
 ) -> Dict[str, Any]:
     week_of = week_of or _utcnow()
     picks = _load_daily_picks(daily_picks_path)
+    from internal.council.daily_pick_engine import _find_today, read_ledger_for_serve
+
+    json_date = _iso_date(picks[-1].get("date")) if picks else None
+    ledger_date = read_ledger_for_serve(
+        lambda r: r.latest_decision_date(week_of), None, "ledger date read failed (%s), serving daily_picks.json: %s", log=logger
+    )
+    newest = max(filter(None, (json_date, ledger_date)), default=None)
+    if newest:
+        picks = _splice_ledger_row(picks, newest, _find_today(picks, newest))
     top_pick = _top_pick_block(picks)
     win_rate = _win_rate_block()
     scenarios = _scenarios_block(3)
@@ -427,6 +447,7 @@ def build_daily_letter(
     """Morning briefing for prior calendar day (UTC default)."""
     target = date or _yesterday_utc()
     raw_picks = _picks_on_date(_load_daily_picks(daily_picks_path), target)
+    raw_picks = _splice_ledger_row(raw_picks, target, raw_picks[-1] if raw_picks else None)
     picks = [_summarize_pick(row) for row in raw_picks]
     resolutions = _resolutions_on_date(target)
     scenarios = _scenarios_on_date(target, 3)

@@ -13,7 +13,7 @@ import uuid
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 from urllib.request import pathname2url
 
 from internal.council_ledger.types import (
@@ -86,6 +86,19 @@ class RetractionError(Exception):
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+# Failed drains retry every 15 min (DAILY_PICK_RETRY_MINUTES); allow two retries
+# before a pending prediction mirror counts as stuck.
+_MIRROR_STUCK_AFTER_S = 30 * 60
+
+
+def _is_fresh_mirror(created_at: str) -> bool:
+    try:
+        created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+        return (datetime.now(timezone.utc) - created).total_seconds() < _MIRROR_STUCK_AFTER_S
+    except (TypeError, ValueError):
+        return False
 
 
 def _connect_writer(db_path: str) -> sqlite3.Connection:
@@ -397,14 +410,23 @@ def _next_seq(conn: sqlite3.Connection, pick_date_utc: str) -> int:
     return int(row[0]) + 1
 
 
+class DaySnapshot(NamedTuple):
+    decision: Optional[DailyDecisionRow]
+    has_active_terminal: bool
+    served_view: Optional[dict[str, Any]]
+
+
 class CouncilLedgerReader:
-    def __init__(self, db_path: str) -> None:
+    def __init__(self, db_path: str, timeout_s: float = 5.0) -> None:
         self._db_path = db_path
+        self._timeout_s = timeout_s
         if not Path(db_path).is_file():
             raise FileNotFoundError(db_path)
 
     def _conn(self) -> sqlite3.Connection:
-        return _connect_reader(self._db_path)
+        conn = _connect_reader(self._db_path)
+        conn.execute(f"PRAGMA busy_timeout={int(self._timeout_s * 1000)}")
+        return conn
 
     def get_daily_decision(self, pick_date_utc: str) -> Optional[DailyDecisionRow]:
         with contextlib.closing(self._conn()) as conn:
@@ -416,33 +438,26 @@ class CouncilLedgerReader:
             row = _active_terminal(conn, pick_date_utc)
             return _row_to_decision(row) if row else None
 
-    def has_pending_mirror_decision(self, pick_date_utc: str) -> bool:
+    def _has_pending_outbox(self, pick_date_utc: str, kind: str) -> bool:
         with contextlib.closing(self._conn()) as conn:
             row = conn.execute(
-                """
-                SELECT 1 FROM outbox_events
-                WHERE pick_date_utc = ? AND kind = 'mirror_decision' AND done_at IS NULL
-                LIMIT 1
-                """,
-                (pick_date_utc,),
+                "SELECT 1 FROM outbox_events WHERE pick_date_utc = ? AND kind = ? AND done_at IS NULL LIMIT 1",
+                (pick_date_utc, kind),
             ).fetchone()
         return row is not None
 
-    def get_mirrored_reason(self, pick_date_utc: str, decision_seq: int) -> Optional[str]:
-        """Reason on the daily-pick row queued with a decision, drained or not."""
+    def has_pending_mirror_decision(self, pick_date_utc: str) -> bool:
+        return self._has_pending_outbox(pick_date_utc, "mirror_decision")
+
+    def has_pending_prediction_mirror(self, pick_date_utc: str) -> bool:
+        """True only while every pending row is young enough to still be normal lag."""
         with contextlib.closing(self._conn()) as conn:
             rows = conn.execute(
-                """
-                SELECT payload_json FROM outbox_events
-                WHERE pick_date_utc = ? AND kind = 'mirror_decision'
-                """,
+                "SELECT created_at FROM outbox_events "
+                "WHERE pick_date_utc = ? AND kind = 'mirror_prediction_primary' AND done_at IS NULL",
                 (pick_date_utc,),
             ).fetchall()
-        for row in rows:
-            payload = json.loads(row["payload_json"])
-            if payload.get("decision_seq") == decision_seq:
-                return (payload.get("daily_pick_row") or {}).get("reason")
-        return None
+        return bool(rows) and all(_is_fresh_mirror(row[0]) for row in rows)
 
     def _blob_for(self, conn: sqlite3.Connection, pick_date_utc: str, seq: int) -> dict[str, Any]:
         if not _blob_table_exists(conn):
@@ -488,13 +503,38 @@ class CouncilLedgerReader:
             (pick_date_utc,),
         ).fetchone()
 
+    def _served_view(
+        self, conn: sqlite3.Connection, pick_date_utc: str
+    ) -> Optional[dict[str, Any]]:
+        row = self._served_row_for_date(conn, pick_date_utc)
+        if row is None:
+            return None
+        blob = self._blob_for(conn, row["pick_date_utc"], int(row["seq"]))
+        return _display_from_decision(row, blob)
+
     def get_served_daily_pick(self, pick_date_utc: str) -> Optional[dict[str, Any]]:
         with contextlib.closing(self._conn()) as conn:
-            row = self._served_row_for_date(conn, pick_date_utc)
-            if row is None:
-                return None
-            blob = self._blob_for(conn, row["pick_date_utc"], int(row["seq"]))
-            return _display_from_decision(row, blob)
+            return self._served_view(conn, pick_date_utc)
+
+    def get_day_snapshot(self, pick_date_utc: str) -> DaySnapshot:
+        """One read transaction, so a concurrent write cannot mix two ledger states."""
+        with contextlib.closing(self._conn()) as conn:
+            conn.execute("BEGIN DEFERRED")
+            latest = _latest_decision(conn, pick_date_utc)
+            terminal = _active_terminal(conn, pick_date_utc)
+            view = self._served_view(conn, pick_date_utc)
+            conn.commit()
+        return DaySnapshot(
+            _row_to_decision(latest) if latest else None, terminal is not None, view
+        )
+
+    def latest_decision_date(self, on_or_before: str) -> Optional[str]:
+        with contextlib.closing(self._conn()) as conn:
+            row = conn.execute(
+                "SELECT MAX(pick_date_utc) FROM daily_decisions WHERE pick_date_utc <= ?",
+                (on_or_before,),
+            ).fetchone()
+        return row[0]
 
     def latest_decision_seq(self, pick_date_utc: str) -> int:
         with contextlib.closing(self._conn()) as conn:

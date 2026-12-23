@@ -104,14 +104,17 @@ def _daily_pick_summary() -> Dict[str, Any]:
         "candidate": False,
         "reason": None,
     }
+    records = None
     try:
         with open(path, "r") as f:
             records = json.load(f)
-        if not isinstance(records, list):
-            return out
-        for rec in reversed(records):
-            if rec.get("date") != today:
-                continue
+    except Exception:
+        pass
+    try:
+        from internal.council.daily_pick_engine import _find_today, resolve_today_pick_row
+
+        rec = resolve_today_pick_row(_find_today(records, today), today)
+        if rec is not None:
             out["action"] = rec.get("action")
             out["published"] = bool(rec.get("published"))
             out["candidate"] = bool(rec.get("candidate"))
@@ -120,7 +123,6 @@ def _daily_pick_summary() -> Dict[str, Any]:
             if isinstance(pick, dict):
                 out["pick_netuid"] = pick.get("netuid") or (pick.get("subnet") or {}).get("netuid")
                 out["pick_confidence"] = pick.get("confidence")
-            break
     except Exception:
         pass
     return out
