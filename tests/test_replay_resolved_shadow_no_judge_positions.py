@@ -64,6 +64,34 @@ def test_resolved_non_book_row_books_no_judge_trade(tmp_path, postmortem_calls, 
     assert postmortem_calls == []
 
 
+def _pending(**extra):
+    row = {
+        "id": "p-pump",
+        "netuid": 1,
+        "name": "A",
+        "direction": "up",
+        "predicted_pct": 3.0,
+        "reference_price": 10.0,
+        "horizon_hours": 1,
+        "created_at": "2026-07-01T10:00:00Z",
+        "status": "pending",
+    }
+    row.update(extra)
+    return row
+
+
+def test_pending_pump_desk_row_opens_no_judge_position(tmp_path, postmortem_calls):
+    data = _rebuild(tmp_path, [_pending(pick_source="pump_combined_exp")])
+    for judge in JUDGES:
+        assert data.get(judge, {}).get("open_positions", []) == []
+
+
+def test_pending_live_row_opens_one_position_per_judge(tmp_path, postmortem_calls):
+    data = _rebuild(tmp_path, [_pending(pick_source="council")])
+    for judge in JUDGES:
+        assert len(data.get(judge, {}).get("open_positions", [])) == 1
+
+
 def test_resolved_live_miss_books_one_trade_and_postmortem_per_judge(tmp_path, postmortem_calls):
     data = _rebuild(tmp_path, [_resolved_miss()])
     for judge in JUDGES:
