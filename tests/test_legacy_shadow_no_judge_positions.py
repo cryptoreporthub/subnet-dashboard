@@ -1,5 +1,3 @@
-"""A HOLD counterfactual (shadow=True) must not open judge paper positions."""
-
 from __future__ import annotations
 
 import json
@@ -40,7 +38,6 @@ def _pick() -> dict:
 
 def _open_positions(portfolio: Path) -> dict:
     data = json.loads(portfolio.read_text(encoding="utf-8"))
-    # A judge with no positions may have no key at all (replay rebuilds from {}).
     return {j: list(data.get(j, {}).get("open_positions", [])) for j in _JUDGES}
 
 
@@ -68,7 +65,6 @@ def legacy(tmp_path, monkeypatch):
         json.dumps({"predictions": [], "resolved": [], "stats": {}}), encoding="utf-8"
     )
     monkeypatch.setattr(jp, "PORTFOLIOS_PATH", str(portfolio))
-    # record_hold_decision has no path argument; keep it off the real data/predictions.json.
     monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(predictions))
     monkeypatch.setattr(pl, "_append_mindmap_trail", lambda *a, **k: None)
     monkeypatch.setattr(pl, "_mirror_pick_to_soul_map", lambda *a, **k: None)
