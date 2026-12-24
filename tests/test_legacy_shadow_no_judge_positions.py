@@ -79,9 +79,10 @@ def legacy(tmp_path, monkeypatch):
 def test_shadow_pick_opens_no_positions_even_after_replay(legacy):
     predictions, portfolio = legacy
     _record(predictions, shadow=True)
+    stream = json.loads(predictions.read_text(encoding="utf-8"))["predictions"]
+    assert [row.get("shadow") for row in stream] == [True]
     assert _open_positions(portfolio) == {j: [] for j in _JUDGES}
 
-    stream = json.loads(predictions.read_text(encoding="utf-8"))["predictions"]
     rebuild_judge_portfolios_from_stream(stream, portfolios_path=str(portfolio))
     assert _open_positions(portfolio) == {j: [] for j in _JUDGES}
 
@@ -95,6 +96,24 @@ def test_hold_decision_opens_no_judge_positions(legacy):
         subnet=dict(_SUBNET),
         pick_date=_DAY,
     )
+    stream = json.loads(predictions.read_text(encoding="utf-8"))["predictions"]
+    assert [row.get("shadow") for row in stream] == [True]
+    assert _open_positions(portfolio) == {j: [] for j in _JUDGES}
+
+
+def test_counterfactual_row_without_shadow_flag_opens_no_judge_positions(legacy):
+    _, portfolio = legacy
+    row = {
+        "id": "9001",
+        "netuid": 19,
+        "counterfactual": True,
+        "direction": "up",
+        "predicted_pct": 5.0,
+        "reference_price": 10.0,
+        "horizon_type": "day",
+        "horizon_hours": 24,
+    }
+    jp.open_positions_for_prediction(row, dict(_SCORES))
     assert _open_positions(portfolio) == {j: [] for j in _JUDGES}
 
 
