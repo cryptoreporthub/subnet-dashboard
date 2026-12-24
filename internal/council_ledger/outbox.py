@@ -512,6 +512,8 @@ def _drain_decision(
     row = payload.get("daily_pick_row")
     if not isinstance(row, dict):
         return {"dead_letter": "missing_daily_pick_row"}
+    if payload.get("decision_seq") is not None:
+        row = {**row, "decision_seq": payload["decision_seq"]}
     from internal.council import daily_pick_engine as dpe
 
     records = dpe._load()

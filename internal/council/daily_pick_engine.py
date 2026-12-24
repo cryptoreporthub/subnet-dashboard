@@ -98,6 +98,12 @@ def _row_stamp(row: Optional[Dict[str, Any]]) -> Optional[datetime]:
     return _parse_iso(row.get("build_started_at")) or _parse_iso(row.get("timestamp_utc"))
 
 
+def _row_seq(row: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Ledger decision_seq on a mirrored row; None for rows written without one."""
+    seq = row.get("decision_seq") if isinstance(row, dict) else None
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) else None
+
+
 def _now_stamp() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -135,35 +141,30 @@ def _save(
             )
             return False
         disk_today = _find_today(disk, target_date)
-        if (
-            isinstance(incoming_today, dict)
-            and incoming_today.get("scheduler_hold")
-            and isinstance(disk_today, dict)
-            and not disk_today.get("scheduler_hold")
-            and disk_today.get("pick")
-        ):
+        incoming_hold = isinstance(incoming_today, dict) and bool(incoming_today.get("scheduler_hold"))
+        disk_hold = isinstance(disk_today, dict) and bool(disk_today.get("scheduler_hold"))
+        if incoming_hold and not disk_hold and isinstance(disk_today, dict) and disk_today.get("pick"):
             logger.info("daily pick hold skipped: a published pick is already on disk")
             return False
-        incoming_stamp = _row_stamp(incoming_today)
-        disk_stamp = _row_stamp(disk_today)
-        disk_hold = isinstance(disk_today, dict) and bool(disk_today.get("scheduler_hold"))
-        incoming_hold = isinstance(incoming_today, dict) and bool(
-            incoming_today.get("scheduler_hold")
-        )
-        ledger_replaces_hold = (
-            source == "ledger_outbox" and disk_hold and not incoming_hold
-        )
-        if (
-            incoming_today is not None
-            and incoming_stamp is not None
-            and disk_stamp is not None
-            and incoming_stamp < disk_stamp
-            and not ledger_replaces_hold
-        ):
+        incoming_seq, disk_seq = _row_seq(incoming_today), _row_seq(disk_today)
+        if source == "ledger_outbox" and incoming_seq is not None:
+            # Per-day decision_seq is the ledger's order; accept over a seq-less disk row.
+            is_older = disk_seq is not None and incoming_seq < disk_seq
+        else:
+            incoming_stamp, disk_stamp = _row_stamp(incoming_today), _row_stamp(disk_today)
+            is_older = (
+                incoming_stamp is not None
+                and disk_stamp is not None
+                and incoming_stamp < disk_stamp
+                and not (source == "ledger_outbox" and disk_hold and not incoming_hold)
+            )
+        if is_older:
             logger.info(
-                "daily pick publish skipped: incoming %s is older than on-disk %s",
+                "daily pick publish skipped: incoming %s (seq %s) is older than on-disk %s (seq %s)",
                 incoming_today.get("build_started_at") or incoming_today.get("timestamp_utc"),
+                incoming_seq,
                 (disk_today or {}).get("build_started_at") or (disk_today or {}).get("timestamp_utc"),
+                disk_seq,
             )
             return False
         now_day = _today_str()
@@ -573,9 +574,6 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     started = _now_stamp()
     op_date = started[:10]
     payload = _scheduler_hold_row(reason, op_date, started)
-    ledger_terminal = _terminal_pick_from_ledger(op_date)
-    if ledger_terminal is not None:
-        return ledger_terminal
     existing = _find_today(records, op_date)
     if isinstance(existing, dict) and not existing.get("scheduler_hold") and existing.get("pick"):
         # Never clobber a real published pick.

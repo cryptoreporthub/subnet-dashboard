@@ -116,4 +116,7 @@ exec python -m pytest --rootdir=. -c /dev/null -o pythonpath="$ROOT" -q \
   tests/test_council_ledger_pr1751_readiness_drain.py \
   tests/test_council_ledger_m4_served_pick.py \
   tests/test_council_ledger_m4_n1_outbox_retry.py \
+  tests/test_council_ledger_m1_stale_attempt.py \
+  tests/test_council_ledger_m3_decision_seq_order.py \
+  tests/test_council_ledger_m5_hold_blob_parity.py \
   tests/test_health_routes.py

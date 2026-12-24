@@ -93,12 +93,14 @@ def _utc_now_iso() -> str:
 _MIRROR_STUCK_AFTER_S = 30 * 60
 
 
-def _is_fresh_mirror(created_at: str) -> bool:
+def _age_seconds(raw: Any, now: datetime) -> Optional[float]:
     try:
-        created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-        return (datetime.now(timezone.utc) - created).total_seconds() < _MIRROR_STUCK_AFTER_S
+        dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
     except (TypeError, ValueError):
-        return False
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return (now - dt).total_seconds()
 
 
 def _connect_writer(db_path: str) -> sqlite3.Connection:
@@ -121,6 +123,9 @@ def _connect_reader(db_path: str) -> sqlite3.Connection:
     return conn
 
 
+_ATTEMPT_STALE_S = 2 * 3600
+
+
 def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
     build = run(
         """
@@ -130,8 +135,20 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
     ).fetchone()
     attempt = run(
         """
-        SELECT attempt_id, outcome, finished_at, error
+        SELECT attempt_id, started_at, outcome, finished_at, error
         FROM build_attempts ORDER BY started_at DESC, rowid DESC LIMIT 1
+        """
+    ).fetchone()
+    # Oldest unfinished start newer than the last finished attempt of any outcome, so a
+    # later finish (committed, error, cancelled or refused) clears an earlier crash.
+    # A running retry does not hide it.
+    stuck = run(
+        """
+        SELECT started_at FROM build_attempts
+        WHERE outcome = 'started' AND finished_at IS NULL
+          AND started_at > COALESCE(
+            (SELECT MAX(started_at) FROM build_attempts WHERE finished_at IS NOT NULL), '')
+        ORDER BY started_at ASC LIMIT 1
         """
     ).fetchone()
     pending = run("SELECT COUNT(*) FROM outbox_events WHERE done_at IS NULL").fetchone()[0]
@@ -146,21 +163,14 @@ def _health_snapshot(run: Callable[..., Any]) -> dict[str, Any]:
     ).fetchone()
     quick = run("PRAGMA quick_check").fetchone()[0]
     now = datetime.now(timezone.utc)
-    max_age_s = None
-    oldest_at = oldest[0] if oldest else None
-    if oldest_at:
-        try:
-            ts = str(oldest_at).replace("Z", "+00:00")
-            created = datetime.fromisoformat(ts)
-            max_age_s = (now - created.astimezone(timezone.utc)).total_seconds()
-        except (TypeError, ValueError):
-            max_age_s = None
+    stuck_age = _age_seconds(stuck["started_at"], now) if stuck else None
     return {
         "last_build": dict(build) if build else None,
         "last_attempt": dict(attempt) if attempt else None,
+        "attempt_stale": stuck_age is not None and stuck_age > _ATTEMPT_STALE_S,
         "outbox_pending": int(pending),
         "outbox_dead_letters": int(dead),
-        "outbox_max_age_s": max_age_s,
+        "outbox_max_age_s": _age_seconds(oldest[0], now) if oldest else None,
         "quick_check": quick,
     }
 
@@ -454,7 +464,11 @@ class CouncilLedgerReader:
                 "WHERE pick_date_utc = ? AND kind = 'mirror_prediction_primary' AND done_at IS NULL",
                 (pick_date_utc,),
             ).fetchall()
-        return bool(rows) and all(_is_fresh_mirror(row[0]) for row in rows)
+        now = datetime.now(timezone.utc)
+        return bool(rows) and all(
+            (age := _age_seconds(row[0], now)) is not None and age < _MIRROR_STUCK_AFTER_S
+            for row in rows
+        )
 
     def _blob_for(self, conn: sqlite3.Connection, pick_date_utc: str, seq: int) -> dict[str, Any]:
         if not _blob_table_exists(conn):
@@ -752,10 +766,12 @@ class CouncilLedgerWriter:
                             "daily_pick_row": outbox_decision_row,
                         },
                     )
+                # Same blob shape the backfill builds from the mirrored row.
                 self._insert_display_blob(
                     pick_date_utc,
                     seq,
-                    {
+                    outbox_decision_row
+                    or {
                         "reason": reason,
                         "timestamp_utc": _utc_now_iso(),
                         "status": "ok",
