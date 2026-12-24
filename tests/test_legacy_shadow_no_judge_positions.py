@@ -1,10 +1,4 @@
-"""A HOLD counterfactual (shadow=True) must not open judge paper positions.
-
-The ledger outbox (council_ledger/outbox.py, ``not shadow``) and reconcile already skip shadows.
-The legacy record_pick path and the replay rebuild did not, so a model HOLD day put judges on
-positions for picks that were never published. Covers record_pick, record_hold_decision and
-rebuild_judge_portfolios_from_stream.
-"""
+"""A HOLD counterfactual (shadow=True) must not open judge paper positions."""
 
 from __future__ import annotations
 
@@ -50,6 +44,17 @@ def _open_positions(portfolio: Path) -> dict:
     return {j: list(data.get(j, {}).get("open_positions", [])) for j in _JUDGES}
 
 
+def _record(predictions: Path, *, shadow: bool) -> None:
+    pl.record_pick(
+        _pick(),
+        dict(_SUBNET),
+        horizon_type="day",
+        shadow=shadow,
+        predictions_path=str(predictions),
+        pick_date=_DAY,
+    )
+
+
 @pytest.fixture
 def legacy(tmp_path, monkeypatch):
     monkeypatch.setenv("COUNCIL_LEDGER_ENABLED", "off")
@@ -71,21 +76,17 @@ def legacy(tmp_path, monkeypatch):
     return predictions, portfolio
 
 
-def test_shadow_hold_counterfactual_opens_no_judge_positions(legacy):
+def test_shadow_pick_opens_no_positions_even_after_replay(legacy):
     predictions, portfolio = legacy
-    pl.record_pick(
-        _pick(),
-        dict(_SUBNET),
-        horizon_type="day",
-        shadow=True,
-        predictions_path=str(predictions),
-        pick_date=_DAY,
-    )
+    _record(predictions, shadow=True)
+    assert _open_positions(portfolio) == {j: [] for j in _JUDGES}
+
+    stream = json.loads(predictions.read_text(encoding="utf-8"))["predictions"]
+    rebuild_judge_portfolios_from_stream(stream, portfolios_path=str(portfolio))
     assert _open_positions(portfolio) == {j: [] for j in _JUDGES}
 
 
 def test_hold_decision_opens_no_judge_positions(legacy):
-    """The real HOLD entry point: record_hold_decision -> record_pick_prediction(shadow=True)."""
     predictions, portfolio = legacy
     pl.record_hold_decision(
         candidate=_pick(),
@@ -97,31 +98,8 @@ def test_hold_decision_opens_no_judge_positions(legacy):
     assert _open_positions(portfolio) == {j: [] for j in _JUDGES}
 
 
-def test_replay_rebuild_opens_no_judge_positions_for_shadow(legacy):
-    """Replay rebuilds judge positions from predictions.json; a pending shadow must stay closed."""
-    predictions, portfolio = legacy
-    pl.record_pick(
-        _pick(),
-        dict(_SUBNET),
-        horizon_type="day",
-        shadow=True,
-        predictions_path=str(predictions),
-        pick_date=_DAY,
-    )
-    stream = json.loads(predictions.read_text(encoding="utf-8"))["predictions"]
-    rebuild_judge_portfolios_from_stream(stream, portfolios_path=str(portfolio))
-    assert _open_positions(portfolio) == {j: [] for j in _JUDGES}
-
-
 def test_live_pick_still_opens_one_position_per_judge(legacy):
     predictions, portfolio = legacy
-    pl.record_pick(
-        _pick(),
-        dict(_SUBNET),
-        horizon_type="day",
-        shadow=False,
-        predictions_path=str(predictions),
-        pick_date=_DAY,
-    )
+    _record(predictions, shadow=False)
     positions = _open_positions(portfolio)
     assert all(len(positions[j]) == 1 for j in _JUDGES)
