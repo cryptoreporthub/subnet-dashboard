@@ -24,6 +24,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import shlex
 import stat
 import sys
 import tempfile
@@ -41,7 +43,7 @@ AGENT_TOOLS = {"Agent", "Task"}
 SCRIPTED_AGENT_TOOLS = {"Workflow"}
 # Tools that change nothing, so they don't count as work: bookkeeping, and
 # read-only lookups, so a turn that only reads and answers needs no advisor.
-# Bash always counts, since a command can change anything.
+# Bash counts unless _bash_read_only proves the command read-only.
 NON_WORK_TOOLS = {
     "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch", "Skill",
     "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "NotebookRead",
@@ -53,9 +55,143 @@ NON_WORK_TOOLS = {
 # loaded in place. A skill whose frontmatter sets context: fork (or an agent or
 # model) runs in its own subagent that this gate never sees; no installed skill
 # does today. If one ever does, move Skill out of this set and gate it.
-# ponytail: names are matched exactly, so read-only MCP tools (for example
-# mcp__github__pull_request_read) still count as work and ask for the advisor.
-# That only over-blocks; guessing from verbs like "get" could let a write through.
+# ponytail: names are matched exactly and there is no verb guessing: only the
+# MCP reads listed here are not work; every other MCP tool counts.
+READ_ONLY_MCP_TOOLS = {
+    "mcp__github__pull_request_read", "mcp__github__issue_read",
+    "mcp__github__get_commit", "mcp__github__list_commits",
+    "mcp__github__get_check_run", "mcp__memory__memory_read", "mcp__memory__memory_list",
+    "mcp__Ditto__search_memories", "mcp__Ditto__search_memories_in_subjects",
+    "mcp__Ditto__search_subjects", "mcp__Ditto__search_connector_catalog",
+    "mcp__Ditto__search_models", "mcp__Ditto__fetch_memories",
+}
+
+GIT_READ_SUBCOMMANDS = {
+    "show", "log", "diff", "grep", "ls-remote", "rev-parse", "merge-base", "cat-file", "ls-files",
+}
+GIT_BAD_FLAGS = ("--output", "-O", "--open-files-in-pager", "--ext-diff")
+GH_BAD_FLAGS = {"-X", "--method", "-f", "-F", "--field", "--raw-field", "--input"}
+# Long options take any unique prefix (gitcli, pflag), so --outp is --output.
+GIT_BAD_LONG = ("--output", "--open-files-in-pager", "--ext-diff")
+GH_BAD_LONG = ("--method", "--field", "--raw-field", "--input")
+PIPE_FILTERS = {"head", "tail", "grep", "jq", "wc", "echo", "sort", "uniq", "cut", "tr"}
+SORT_SHORT = re.compile(r"-[rnufbdiMVRhgs]+")
+SORT_LONG = {
+    "--reverse", "--numeric-sort", "--unique", "--ignore-case", "--human-numeric-sort",
+    "--version-sort", "--ignore-leading-blanks", "--dictionary-order", "--stable",
+    "--general-numeric-sort", "--month-sort",
+}
+SED_SCRIPT = re.compile(r"\d+(,\d+)?p(;\d+(,\d+)?p)*")
+
+
+def _filter_ok(cmd: list[str]) -> bool:
+    name, args = cmd[0], cmd[1:]
+    if name == "sed":
+        return len(args) == 2 and args[0] == "-n" and bool(SED_SCRIPT.fullmatch(args[1]))
+    if name not in PIPE_FILTERS:
+        return False
+    if name == "sort":  # value-taking options (-o, -T, --compress-program) write or run, so allowlist
+        return all(SORT_SHORT.fullmatch(a) or a in SORT_LONG for a in args)
+    if name == "uniq":  # a positional is an input or output file; only -f/-s/-w take a number
+        return all(a.startswith("-") or (i and args[i - 1] in ("-f", "-s", "-w") and a.isdigit())
+                   for i, a in enumerate(args))
+    return True
+
+
+def _long_prefix_hit(arg: str, bad_longs: tuple[str, ...]) -> bool:
+    name = arg.split("=", 1)[0]
+    return len(name) > 2 and any(bad.startswith(name) for bad in bad_longs)
+
+
+def _git_ok(args: list[str]) -> bool:
+    if args[:1] == ["--no-pager"]:
+        args = args[1:]
+    if args[:1] == ["-C"]:
+        args = args[2:]
+    if not args or args[0] not in GIT_READ_SUBCOMMANDS:
+        return False
+    for a in args:
+        if any(c in a for c in "*?["):  # the shell expands a glob after we classify, e.g. a file named --output=x
+            return False
+        if a.startswith(GIT_BAD_FLAGS):
+            return False
+        if a.startswith("--") and _long_prefix_hit(a, GIT_BAD_LONG):
+            return False
+        # A short cluster such as -iOtouch carries -O inside it.
+        if a.startswith("-") and not a.startswith("--") and len(a) > 2 and "O" in a:
+            return False
+    return True
+
+
+def _gh_ok(args: list[str]) -> bool:
+    if args[:1] != ["api"]:
+        return False
+    for a in args:
+        if a in GH_BAD_FLAGS or a.startswith(("--method=", "--field=", "--raw-field=", "--input=")):
+            return False
+        if a.startswith("--") and _long_prefix_hit(a, GH_BAD_LONG):
+            return False
+        # gh accepts combined shorthand, so -iXDELETE sets the method.
+        if a.startswith("-") and not a.startswith("--") and len(a) > 2 and set("XfF") & set(a):
+            return False
+        # The shell expands * and ? before gh runs, so a file named -X could become a flag.
+        if set("*?") & set(a):
+            return False
+        if a.strip("/") == "graphql":
+            return False
+    return True
+
+
+def _bash_read_only(tool_input: object) -> bool:
+    """True only for a command proven read-only; anything unparsed or unknown is work."""
+    if not isinstance(tool_input, dict) or tool_input.get("run_in_background"):
+        return False
+    command = tool_input.get("command")
+    # $ and { and ~ expand in the shell (variables, brace lists, home), so the text is not what runs.
+    if not isinstance(command, str) or any(c in command for c in "`\n\r${~") or "$(" in command:
+        return False
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""  # bash keeps a mid-word # literal; shlex would drop the rest
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    commands: list[list[list[str]]] = [[[]]]  # commands split at ; && ||, each a pipeline of stages
+    i = 0
+    while i < len(tokens):
+        tok, nxt = tokens[i], (tokens[i + 1] if i + 1 < len(tokens) else None)
+        segments = commands[-1]
+        if (tok, nxt) in ((">", "/dev/null"), (">&", "1")):
+            if segments[-1][-1:] in (["1"], ["2"]):
+                segments[-1].pop()  # the fd number of 2>&1 / 2>/dev/null
+            i += 2
+        elif tok == "|":
+            segments.append([])
+            i += 1
+        elif tok in (";", "&&", "||"):
+            commands.append([[]])
+            i += 1
+        elif tok and set(tok) <= set("();<>|&"):
+            return False
+        else:
+            segments[-1].append(tok)
+            i += 1
+    return all(_command_ok(c) for c in commands)
+
+
+def _command_ok(segments: list[list[str]]) -> bool:
+    if any(not seg for seg in segments):
+        return False
+    head, filters = segments[0], segments[1:]
+    if head[0] == "git":
+        head_ok = _git_ok(head[1:])
+    elif head[0] == "gh":
+        head_ok = _gh_ok(head[1:])
+    else:
+        head_ok = head[0] == "echo" or (head[0] == "cd" and len(head) == 2)
+    return head_ok and all(_filter_ok(f) for f in filters)
+
 
 # Blocks per Stop chain (one turn): the first plus two re-checks. The cap stops an endless
 # advisor loop; past it the turn may end without another review.
@@ -319,15 +455,18 @@ def _advisor_errored(block: dict) -> bool:
 
 
 def _is_work(block: dict) -> bool:
+    name = block.get("name")
     return (
         block.get("type") == "tool_use"
         and not _is_advisor(block)
-        and block.get("name") not in NON_WORK_TOOLS
+        and name not in NON_WORK_TOOLS
+        and name not in READ_ONLY_MCP_TOOLS
+        and not (name == "Bash" and _bash_read_only(block.get("input")))
     )
 
 
-def turn_summary(turn: list[dict]) -> tuple[bool, bool]:
-    """(did tool work, consulted the advisor after the last work) for one turn.
+def turn_summary(turn: list[dict]) -> tuple[bool, bool, bool]:
+    """(did tool work, consulted the advisor after the last work, latest advisor call errored).
 
     ponytail: any advisor call counts, whatever its verdict. A FIX FIRST that
     is answered with text and no work lets the turn end; the gate makes sure
@@ -337,7 +476,9 @@ def turn_summary(turn: list[dict]) -> tuple[bool, bool]:
     An advisor call whose result is an error does not count: no review ran.
     Work clears an earlier advisor call. An advisor call in the same message
     as work does not count, since the two run side by side and the advisor
-    cannot see that work's result.
+    cannot see that work's result. The errored flag likewise only counts when
+    the errored call came after the last work: later work was never offered to
+    the advisor.
     """
     failed = {
         b.get("tool_use_id")
@@ -357,13 +498,14 @@ def turn_summary(turn: list[dict]) -> tuple[bool, bool]:
     def reviewed(b: dict) -> bool:
         return _is_advisor(b) and not _advisor_errored(b) and b.get("id") not in failed
 
-    worked = consulted = False
+    worked = consulted = errored = False
     for blocks in _messages(turn):
         if any(_is_work(b) for b in blocks):
-            worked, consulted = True, False
-        elif any(reviewed(b) for b in blocks):
-            consulted = True
-    return worked, consulted
+            worked, consulted, errored = True, False, False
+        elif any(_is_advisor(b) for b in blocks):
+            ok = any(reviewed(b) for b in blocks)
+            consulted, errored = consulted or ok, not ok
+    return worked, consulted, errored
 
 
 def _read_transcript(path: str) -> list[dict]:
@@ -465,13 +607,17 @@ def on_stop(event: dict) -> None:
     if count >= MAX_STOP_BLOCKS:
         return
     try:
-        worked, consulted = turn_summary(entries[start + 1 :])
+        worked, consulted, errored = turn_summary(entries[start + 1 :])
     except Exception:
         # A transcript the summary can't read is treated as work with no
         # review, so the turn blocks (still capped at MAX_STOP_BLOCKS) rather
         # than ending unchecked through main()'s fail-open.
-        worked, consulted = True, False
+        worked, consulted, errored = True, False, False
     if not worked or consulted:
+        return
+    if count >= 1 and errored:
+        # The advisor itself is failing: end the turn rather than loop on it.
+        _emit({"systemMessage": "Advisor errored; this turn ended unreviewed."})
         return
     if not _record_block(event, entries, start, count + 1) and event.get("stop_hook_active"):
         return
