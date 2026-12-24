@@ -1,8 +1,8 @@
-"""A resolved shadow, counterfactual or pump-desk row must not book a judge trade on replay.
+"""Shadow, counterfactual and pump-desk rows must not open or close judge trades on replay.
 
-Live opens skip these rows. The rebuild's resolved branch still closed them and
-wrote postmortems. The live-miss case is the control: it must still book one trade
-and one postmortem per judge, so the test can see the calls it forbids.
+Live skips these rows, and replay skips them whether they are pending or resolved.
+The council-row tests are controls. A council row with the same fields books a trade,
+so the tests that forbid trades cannot pass on an empty result.
 """
 
 import json
@@ -80,13 +80,13 @@ def _pending(**extra):
     return row
 
 
-def test_pending_pump_desk_row_opens_no_judge_position(tmp_path, postmortem_calls):
+def test_pending_pump_desk_row_opens_no_judge_position(tmp_path):
     data = _rebuild(tmp_path, [_pending(pick_source="pump_combined_exp")])
     for judge in JUDGES:
         assert data.get(judge, {}).get("open_positions", []) == []
 
 
-def test_pending_live_row_opens_one_position_per_judge(tmp_path, postmortem_calls):
+def test_pending_live_row_opens_one_position_per_judge(tmp_path):
     data = _rebuild(tmp_path, [_pending(pick_source="council")])
     for judge in JUDGES:
         assert len(data.get(judge, {}).get("open_positions", [])) == 1
