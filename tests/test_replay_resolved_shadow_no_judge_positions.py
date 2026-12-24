@@ -1,10 +1,3 @@
-"""Shadow, counterfactual and pump-desk rows must not open or close judge trades on replay.
-
-Live skips these rows, and replay skips them whether they are pending or resolved.
-The council-row tests are controls. A council row with the same fields books a trade,
-so the tests that forbid trades cannot pass on an empty result.
-"""
-
 import json
 
 import pytest
@@ -15,9 +8,9 @@ from internal.judges import postmortems
 JUDGES = ("oracle", "echo", "pulse")
 
 
-def _resolved_miss(**extra):
+def _row(status="pending", **extra):
     row = {
-        "id": "r-miss",
+        "id": "r-miss" if status == "resolved" else "p-row",
         "netuid": 1,
         "name": "A",
         "direction": "up",
@@ -25,12 +18,10 @@ def _resolved_miss(**extra):
         "reference_price": 10.0,
         "horizon_hours": 1,
         "created_at": "2026-07-01T10:00:00Z",
-        "status": "resolved",
-        "actual_pct": -2.0,
-        "outcome": "miss",
-        "correct": False,
-        "resolved_price": 9.8,
+        "status": status,
     }
+    if status == "resolved":
+        row.update(actual_pct=-2.0, outcome="miss", correct=False, resolved_price=9.8)
     row.update(extra)
     return row
 
@@ -53,47 +44,33 @@ def _rebuild(tmp_path, rows):
     [
         {"shadow": True},
         {"counterfactual": True},
+        {"pick_source": "pump_lead"},
         {"pick_source": "pump_combined_exp"},
     ],
-    ids=["shadow", "counterfactual", "pump_desk"],
+    ids=["shadow", "counterfactual", "pump_lead", "pump_combined_exp"],
 )
 def test_resolved_non_book_row_books_no_judge_trade(tmp_path, postmortem_calls, extra):
-    data = _rebuild(tmp_path, [_resolved_miss(**extra)])
+    data = _rebuild(tmp_path, [_row("resolved", **extra)])
     for judge in JUDGES:
-        assert data.get(judge, {}).get("summary", {}).get("total_closed", 0) == 0
+        assert data.get(judge, {}).get("closed_positions", []) == []
     assert postmortem_calls == []
 
 
-def _pending(**extra):
-    row = {
-        "id": "p-pump",
-        "netuid": 1,
-        "name": "A",
-        "direction": "up",
-        "predicted_pct": 3.0,
-        "reference_price": 10.0,
-        "horizon_hours": 1,
-        "created_at": "2026-07-01T10:00:00Z",
-        "status": "pending",
-    }
-    row.update(extra)
-    return row
-
-
-def test_pending_pump_desk_row_opens_no_judge_position(tmp_path):
-    data = _rebuild(tmp_path, [_pending(pick_source="pump_combined_exp")])
+@pytest.mark.parametrize("pick_source", ["pump_lead", "pump_combined_exp"])
+def test_pending_pump_desk_row_opens_no_judge_position(tmp_path, pick_source):
+    data = _rebuild(tmp_path, [_row("pending", pick_source=pick_source)])
     for judge in JUDGES:
         assert data.get(judge, {}).get("open_positions", []) == []
 
 
 def test_pending_live_row_opens_one_position_per_judge(tmp_path):
-    data = _rebuild(tmp_path, [_pending(pick_source="council")])
+    data = _rebuild(tmp_path, [_row("pending", pick_source="council")])
     for judge in JUDGES:
         assert len(data.get(judge, {}).get("open_positions", [])) == 1
 
 
 def test_resolved_live_miss_books_one_trade_and_postmortem_per_judge(tmp_path, postmortem_calls):
-    data = _rebuild(tmp_path, [_resolved_miss()])
+    data = _rebuild(tmp_path, [_row("resolved")])
     for judge in JUDGES:
         assert data.get(judge, {}).get("summary", {}).get("total_closed", 0) == 1
     assert len(postmortem_calls) == len(JUDGES)
