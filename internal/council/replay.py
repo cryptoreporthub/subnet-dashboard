@@ -67,13 +67,13 @@ def rebuild_judge_portfolios_from_stream(
         for pred in sorted_stream:
             if not isinstance(pred, dict):
                 continue
+            # Live never opens judge positions for shadow, counterfactual or pump-desk rows, so replay must not.
+            if pred.get("shadow") or pred.get("counterfactual") or is_pump_desk_claim(pred):
+                continue
             status = str(pred.get("status", "pending"))
             if status in {"duplicate", "expired"} and pred.get("outcome") == "duplicate":
                 continue
             if status in {"resolved", "expired", "ungradeable"}:
-                # Live opens skip shadow, counterfactual and pump-desk rows, so replay must not close them.
-                if pred.get("shadow") or pred.get("counterfactual") or is_pump_desk_claim(pred):
-                    continue
                 actual_pct = pred.get("actual_pct")
                 outcome = pred.get("outcome")
                 for name in ("oracle", "echo", "pulse"):
