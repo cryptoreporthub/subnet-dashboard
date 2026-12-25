@@ -529,6 +529,29 @@ def _drain_decision(
     return {"done": True, "reason": "decision_mirrored"}
 
 
+def _retire_prediction(data: Dict[str, Any], pred_id: str) -> bool:
+    """Mark every row with ``pred_id`` retracted and ungraded, moving pending ones to resolved."""
+    pending = data.get("predictions") or []
+    resolved = data.get("resolved") or []
+    matched = [row for row in [*pending, *resolved] if str(row.get("id")) == pred_id]
+    if not matched:
+        return False
+    for row in matched:
+        row.update(
+            shadow=True,
+            shadow_reason="retracted",
+            status="retracted",
+            outcome="retracted",
+            correct=None,
+            actual_pct=None,
+            resolved_price=None,
+        )
+        row.pop("learning_effects", None)
+    data["predictions"] = [row for row in pending if str(row.get("id")) != pred_id]
+    data["resolved"] = resolved + [row for row in pending if str(row.get("id")) == pred_id]
+    return True
+
+
 def _drain_retraction(
     payload: Dict[str, Any],
     *,
@@ -540,14 +563,7 @@ def _drain_retraction(
         return {"dead_letter": "missing_prediction_id"}
 
     def stamp(data, _raw):
-        changed = False
-        for bucket in ("predictions", "resolved"):
-            for row in data.get(bucket, []) or []:
-                if str(row.get("id")) != pred_id:
-                    continue
-                row["shadow"] = True
-                row["shadow_reason"] = "retracted"
-                changed = True
+        changed = _retire_prediction(data, pred_id)
         if changed:
             from internal.learning.predictions_store import update_stats
 

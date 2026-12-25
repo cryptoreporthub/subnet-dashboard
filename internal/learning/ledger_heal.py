@@ -99,23 +99,24 @@ def heal_daily_pick_ledger(
     predictions_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Backfill missing day ledger row for today's published LONG."""
-    try:
-        from datetime import datetime, timezone
+    from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 
-        from internal.council_ledger.paths import council_db_path, council_ledger_enabled
-        from internal.council_ledger.store import CouncilLedgerReader
+    ledger_on = council_ledger_enabled()
+    if ledger_on:
+        try:
+            from internal.council_ledger.store import CouncilLedgerReader
 
-        if council_ledger_enabled():
-            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
             db = council_db_path()
-            if os.path.isfile(db):
-                reader = CouncilLedgerReader(db)
-                if reader.get_active_terminal(today) is not None:
+            try:
+                os.stat(db)
+            except FileNotFoundError:
+                pass  # no DB yet: the presence check below decides
+            else:
+                if CouncilLedgerReader(db).get_active_terminal(_utcnow().date().isoformat()) is not None:
                     return {"ok": True, "healed": False, "reason": "ledger_owned"}
-    except FileNotFoundError:
-        pass
-    except Exception as exc:
-        logger.debug("ledger_owned heal guard skipped: %s", exc)
+        except Exception as exc:
+            logger.warning("ledger heal: council ledger read failed: %s", exc)
+            return {"ok": False, "healed": False, "reason": "ledger_read_failed"}
     picks_path = _resolve_picks_path(daily_picks_path, DAILY_PICKS_PATH)
     pred_path = predictions_path or predictions_store.PREDICTIONS_PATH
 
@@ -150,6 +151,10 @@ def heal_daily_pick_ledger(
 
     if _day_ledger_present(netuid, pred_data, pick_date=today_date):
         return {"ok": True, "healed": False, "reason": "ledger_present", "netuid": netuid}
+
+    if ledger_on:
+        # The council ledger is the only writer of day rows; heal never backfills under it.
+        return {"ok": True, "healed": False, "reason": "ledger_owned_no_terminal", "netuid": netuid}
 
     stored_pick = today_rec.get("pick") if isinstance(today_rec, dict) else None
     if not isinstance(stored_pick, dict):
@@ -457,7 +462,9 @@ def archive_predictions_epoch(
     if re_heal_daily:
         heal_summary = heal_daily_pick_ledger(dry_run=False, predictions_path=src)
 
-    if re_heal_daily and not heal_succeeded(heal_summary):
+    # A failed ledger read says nothing about today's LONG, so it must not downgrade it.
+    unread = heal_summary.get("reason") == "ledger_read_failed"
+    if re_heal_daily and not unread and not heal_succeeded(heal_summary):
         # ponytail: never leave LONG without ledger — downgrade to honest HOLD.
         downgraded = _downgrade_today_to_hold(
             reason="Epoch reset — ledger backfill failed; no gradeable row",
@@ -503,7 +510,11 @@ def _downgrade_today_to_hold(
         changed = False
         out: List[Dict[str, Any]] = []
         for rec in records:
-            if isinstance(rec, dict) and rec.get("date") == today:
+            if (
+                isinstance(rec, dict)
+                and rec.get("date") == today
+                and str(rec.get("action") or "").upper() not in ("HOLD", "NONE", "")
+            ):
                 rec = dict(rec)
                 rec["action"] = "HOLD"
                 rec["pick"] = None
