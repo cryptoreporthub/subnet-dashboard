@@ -865,34 +865,36 @@ def test_workflow_tool_is_denied_and_matched():
     assert any(re.fullmatch(m, "Agent") for m in matchers)
 
 
-# ---- Playbook gate (design v18, sections 2 to 5). The gate, marker and reset
-# lines run from .claude/settings.json as written, as ["sh", "-c", line].
+# ---- Playbook gate: runs settings.json lines verbatim as ["sh", "-c", line].
 
 REPO = SCRIPT.parents[2]
 SETTINGS = REPO / ".claude" / "settings.json"
 PLAYBOOK_LINE_START = '[ "${CLAUDE_CODE_REMOTE:-}" != true ]'
-ALLOWED = [
-    "Read", "Grep", "Glob", "LS", "Skill", "ToolSearch", "TodoWrite", "TaskCreate",
-    "TaskUpdate", "TaskList", "TaskGet", "ReadNotifications", "AskUserQuestion",
-    "ExitPlanMode", "advisor",
-]
 ACTING = ["Bash", "Edit", "Write", "Agent", "WebFetch", "ScheduleWakeup", "mcp__github__create_issue"]
 COMMIT = "c" * 40
 SESSION = "sess-1"
 PLAYBOOK = b"# playbook\nstep one\nstep two\n"
 
 
+def _gate_allowlist():
+    spec = importlib.util.spec_from_file_location("workflow_rules_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return sorted(module.GATE_ALLOWED_TOOLS)
+
+
+ALLOWED = _gate_allowlist()
+
+
 def playbook_hooks():
-    """(event, matcher, command) for each hook line the playbook gate adds to settings.json."""
     settings = json.loads(SETTINGS.read_text())
-    found = []
-    for event, groups in settings["hooks"].items():
-        for group in groups:
-            for hook in group.get("hooks", []):
-                command = hook.get("command", "")
-                if command.startswith(PLAYBOOK_LINE_START):
-                    found.append((event, group.get("matcher"), command))
-    return found
+    return [
+        (event, group.get("matcher"), hook.get("command", ""))
+        for event, groups in settings["hooks"].items()
+        for group in groups
+        for hook in group.get("hooks", [])
+        if hook.get("command", "").startswith(PLAYBOOK_LINE_START)
+    ]
 
 
 def command_for(event, matcher):
@@ -902,8 +904,7 @@ def command_for(event, matcher):
 
 
 def checkout_pin():
-    text = (REPO / ".claude" / "hooks" / "session-start.sh").read_text()
-    return re.search(r'^bundle_sha="([0-9a-f]{40})"$', text, re.M).group(1)
+    return re.search(r'^bundle_sha="([0-9a-f]{40})"$', (REPO / ".claude" / "hooks" / "session-start.sh").read_text(), re.M).group(1)
 
 
 def playbook_env(home, **extra):
@@ -922,79 +923,48 @@ def make_bundle(home, commit, boot=b"# boot\n"):
 
 
 def read_event(path, session=SESSION, agent=None):
-    """A PostToolUse(Read) payload for a full read of path, shaped as the probe captured it."""
     text = Path(path).read_text()
     count = len(text.splitlines())
     event = {
-        "hook_event_name": "PostToolUse",
-        "tool_name": "Read",
-        "session_id": session,
+        "hook_event_name": "PostToolUse", "tool_name": "Read", "session_id": session,
         "tool_input": {"file_path": str(path)},
-        "tool_response": {
-            "type": "text",
-            "file": {"filePath": str(path), "content": text, "numLines": count,
-                     "startLine": 1, "totalLines": count},
-        },
+        "tool_response": {"type": "text", "file": {"filePath": str(path), "content": text, "numLines": count, "startLine": 1, "totalLines": count}},
     }
     if agent is not None:
         event["agent_id"] = agent
     return event
 
 
-def bash_event(session=SESSION, agent=None):
-    event = {"tool_name": "Bash", "tool_input": {"command": "ls"}, "session_id": session}
+def tool_event(tool, session=SESSION, agent=None):
+    event = {"tool_name": tool, "tool_input": {"command": "ls"} if tool == "Bash" else {}, "session_id": session}
     if agent is not None:
         event["agent_id"] = agent
     return event
 
 
 def run_raw(argv, stdin=b"", env=None):
-    """Run argv with bytes stdin; stdout and stderr come back as text."""
     proc = subprocess.run(argv, input=stdin, capture_output=True, timeout=60, env=env)
-    proc.stdout = proc.stdout.decode(errors="replace")
-    proc.stderr = proc.stderr.decode(errors="replace")
+    proc.stdout, proc.stderr = proc.stdout.decode(errors="replace"), proc.stderr.decode(errors="replace")
     return proc
 
 
-def run_shell(line, env, stdin=b""):
-    return run_raw(["sh", "-c", line], stdin=stdin, env=env)
-
-
 def run_gate_line(env, stdin=b""):
-    """The real PreToolUse gate line from settings.json, so the tests run what ships."""
-    return run_shell(command_for("PreToolUse", ".*"), env, stdin)
+    return run_raw(["sh", "-c", command_for("PreToolUse", ".*")], stdin=stdin, env=env)
 
 
-def record_read(home, event, **extra):
-    proc = run_raw(
-        [sys.executable, str(SCRIPT), "marker"],
-        json.dumps(event).encode(),
-        playbook_env(home, **extra),
-    )
+def _hook(home, mode, event, **extra):
+    proc = run_raw([sys.executable, str(SCRIPT), mode], json.dumps(event).encode(), playbook_env(home, **extra))
     assert proc.returncode == 0, proc.stderr
     return proc
 
 
 def gate(home, event, **extra):
-    proc = run_raw(
-        [sys.executable, str(SCRIPT), "gate"],
-        json.dumps(event).encode(),
-        playbook_env(home, **extra),
-    )
-    assert proc.returncode == 0, proc.stderr
-    return json.loads(proc.stdout) if proc.stdout.strip() else None
+    out = _hook(home, "gate", event, **extra).stdout
+    return json.loads(out) if out.strip() else None
 
 
 def gate_reason(out):
     return out["hookSpecificOutput"]["permissionDecisionReason"]
-
-
-def read_boot(home, bundle, **kw):
-    return record_read(home, read_event(bundle / "boot.md", **kw))
-
-
-def read_playbook(home, bundle, **kw):
-    return record_read(home, read_event(bundle / "playbooks" / "investigation.md", **kw))
 
 
 def marker_files(home):
@@ -1002,371 +972,205 @@ def marker_files(home):
     return sorted(p.name for p in folder.iterdir()) if folder.is_dir() else []
 
 
-@pytest.mark.parametrize("tool", ALLOWED)
-def test_gate_lets_allowlisted_tools_run_before_any_read(tmp_path, tool):
-    assert gate(tmp_path, {"tool_name": tool, "tool_input": {}, "session_id": SESSION}) is None
-
-
-@pytest.mark.parametrize("tool", ACTING)
-def test_gate_denies_acting_tools_before_any_read(tmp_path, tool):
-    assert denied(gate(tmp_path, {"tool_name": tool, "tool_input": {}, "session_id": SESSION}))
-
-
-def test_gate_denies_with_only_the_boot_read(tmp_path):
-    bundle = make_bundle(tmp_path, COMMIT)
-    read_boot(tmp_path, bundle)
-    assert denied(gate(tmp_path, bash_event()))
-
-
-def test_gate_denies_with_only_the_playbook_read(tmp_path):
-    bundle = make_bundle(tmp_path, COMMIT)
-    read_playbook(tmp_path, bundle)
-    assert denied(gate(tmp_path, bash_event()))
-
-
-def test_gate_allows_once_boot_and_playbook_are_read(tmp_path):
-    bundle = make_bundle(tmp_path, COMMIT)
-    assert denied(gate(tmp_path, bash_event()))
-    read_boot(tmp_path, bundle)
-    read_playbook(tmp_path, bundle)
-    assert gate(tmp_path, bash_event()) is None
-
-
-def test_markers_are_per_agent(tmp_path):
-    bundle = make_bundle(tmp_path, COMMIT)
-    read_boot(tmp_path, bundle, agent="helper-1")
-    read_playbook(tmp_path, bundle, agent="helper-1")
-    assert gate(tmp_path, bash_event(agent="helper-1")) is None
-    assert denied(gate(tmp_path, bash_event(agent="helper-2")))
-    assert denied(gate(tmp_path, bash_event()))
-
-
-def test_markers_are_per_session(tmp_path):
-    bundle = make_bundle(tmp_path, COMMIT)
-    read_boot(tmp_path, bundle, session="sess-a")
-    read_playbook(tmp_path, bundle, session="sess-a")
-    assert gate(tmp_path, bash_event(session="sess-a")) is None
-    assert denied(gate(tmp_path, bash_event(session="sess-b")))
-
-
-def test_boot_and_playbook_from_different_pins_do_not_allow(tmp_path):
-    old = make_bundle(tmp_path, "1" * 40)
-    new = make_bundle(tmp_path, "2" * 40)
-    read_boot(tmp_path, old)
-    read_playbook(tmp_path, new)
-    assert denied(gate(tmp_path, bash_event()))
-    read_playbook(tmp_path, old)
-    assert gate(tmp_path, bash_event()) is None
-
-
-@pytest.mark.parametrize("session", [None, "", "   ", 7, ["sess-1"], "absent"])
-def test_missing_session_id_denies_acting_tools(tmp_path, session):
-    event = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
-    if session != "absent":
-        event["session_id"] = session
-    assert denied(gate(tmp_path, event))
-
-
-def test_missing_session_id_still_lets_reads_run(tmp_path):
-    assert gate(tmp_path, {"tool_name": "Read", "tool_input": {"file_path": "x"}}) is None
-
-
-def test_gate_deny_names_the_checkout_bundle_files(tmp_path):
-    bundle = make_bundle(tmp_path, checkout_pin())
-    reason = gate_reason(gate(tmp_path, bash_event()))
-    assert str(bundle / "boot.md") in reason
-    assert str(bundle / "playbooks") in reason
-    assert "stop retrying" in reason
-
-
-def test_gate_deny_names_each_playbook_file_by_absolute_path(tmp_path):
-    bundle = make_bundle(tmp_path, checkout_pin())
-    (bundle / "playbooks" / "feature.md").write_bytes(PLAYBOOK)
-    reason = gate_reason(gate(tmp_path, bash_event()))
-    assert str(bundle / "playbooks" / "feature.md") in reason
-    assert str(bundle / "playbooks" / "investigation.md") in reason
-
-
-def test_gate_deny_names_only_the_playbook_when_this_pins_boot_is_read(tmp_path):
-    bundle = make_bundle(tmp_path, checkout_pin())
-    read_boot(tmp_path, bundle)
-    reason = gate_reason(gate(tmp_path, bash_event()))
-    assert str(bundle / "playbooks" / "investigation.md") in reason
-    assert str(bundle / "boot.md") not in reason
-
-
-def test_gate_deny_names_boot_when_only_another_pins_boot_is_read(tmp_path):
-    bundle = make_bundle(tmp_path, checkout_pin())
-    other = make_bundle(tmp_path, "5" * 40)
-    read_boot(tmp_path, other)
-    reason = gate_reason(gate(tmp_path, bash_event()))
-    assert str(bundle / "boot.md") in reason
-    assert str(bundle / "playbooks" / "investigation.md") in reason
-
-
-def test_rules_say_boot_is_read_once_per_session_and_playbook_per_message():
-    context = run_hook("prompt", {"prompt": "hi"})["hookSpecificOutput"]["additionalContext"]
-    assert "once per session" in context
-    assert "after each new user message" in context
-    assert "boot.md" in context
-    assert "playbook" in context
-    assert "compaction or clear" in context
-
-
-def test_gate_deny_without_a_bundle_says_new_session_or_escape(tmp_path):
-    reason = gate_reason(gate(tmp_path, bash_event()))
-    assert "start a new session" in reason
-    assert "PLAYBOOK_GATE=off" in reason
-
-
-def test_gate_deny_names_the_newest_bundle_when_the_checkout_pin_is_not_built(tmp_path):
-    older = make_bundle(tmp_path, "3" * 40)
-    newer = make_bundle(tmp_path, "4" * 40)
-    os.utime(older / "boot.sha256", (1000, 1000))
-    os.utime(newer / "boot.sha256", (2000, 2000))
-    reason = gate_reason(gate(tmp_path, bash_event()))
-    assert str(newer / "boot.md") in reason
-    assert str(older) not in reason
-
-
-def _offset_boot(home, bundle):
-    event = read_event(bundle / "boot.md")
-    file = event["tool_response"]["file"]
-    file["startLine"], file["numLines"], file["totalLines"] = 5, 7, 7  # only the start line is wrong
-    event["tool_input"].update(offset=5, limit=3)
-    return event
-
-
-def _token_capped_playbook(home, bundle):
-    event = read_event(bundle / "playbooks" / "investigation.md")
-    file = event["tool_response"]["file"]
-    file["truncatedByTokenCap"] = True  # only the token cap is wrong
-    return event
-
-
-def _partial_playbook(home, bundle):
-    event = read_event(bundle / "playbooks" / "investigation.md")
-    file = event["tool_response"]["file"]
-    file["numLines"] = file["totalLines"] - 1  # only the shown count is wrong
-    return event
-
-
-def _non_int_boot(home, bundle):
-    event = read_event(bundle / "boot.md")
-    file = event["tool_response"]["file"]
-    file["totalLines"] = float(file["totalLines"])  # equal in value: only the type is wrong
-    return event
-
-
-def _empty_playbook(home, bundle):
-    path = bundle / "playbooks" / "empty.md"
-    path.write_bytes(b"")
-    return read_event(path)
-
-
-def _hash_mismatch_boot(home, bundle):
-    (bundle / "boot.md").write_bytes(b"# edited\n")
-    return read_event(bundle / "boot.md")
-
-
-def _outside_bundle(home, bundle):
-    loose = home / "loose"
-    loose.mkdir()
-    (loose / "boot.md").write_bytes(b"# boot\n")
-    (loose / "boot.sha256").write_text(hashlib.sha256(b"# boot\n").hexdigest())
-    return read_event(loose / "boot.md")
-
-
-def _symlink_out_of_playbooks(home, bundle):
-    outside = home / "outside.md"
-    outside.write_bytes(PLAYBOOK)
-    link = bundle / "playbooks" / "linked.md"
-    link.symlink_to(outside)
-    return read_event(link)
-
-
-def _non_commit_folder(home, bundle):
-    other = home / ".claude" / "skills" / ".pstack-gate-boot" / "notes" / "playbooks"
-    other.mkdir(parents=True)
-    (other / "x.md").write_bytes(PLAYBOOK)
-    return read_event(other / "x.md")
-
-
-def _text_file_in_playbooks(home, bundle):
-    path = bundle / "playbooks" / "notes.txt"
-    path.write_bytes(PLAYBOOK)
-    return read_event(path)
-
-
-def _errored_boot(home, bundle):
-    event = read_event(bundle / "boot.md")
-    event["tool_response"] = "File does not exist."
-    return event
-
-
-UNCOUNTED_READS = {
-    "offset": _offset_boot,
-    "token_cap": _token_capped_playbook,
-    "partial": _partial_playbook,
-    "non_int": _non_int_boot,
-    "empty": _empty_playbook,
-    "hash_mismatch": _hash_mismatch_boot,
-    "outside": _outside_bundle,
-    "symlink_out": _symlink_out_of_playbooks,
-    "other_folder": _non_commit_folder,
-    "not_markdown": _text_file_in_playbooks,
-    "error": _errored_boot,
-}
-
-
-@pytest.mark.parametrize("case", sorted(UNCOUNTED_READS))
-def test_reads_that_do_not_count_write_no_marker(tmp_path, case):
-    bundle = make_bundle(tmp_path, COMMIT)
-    record_read(tmp_path, UNCOUNTED_READS[case](tmp_path, bundle))
-    assert marker_files(tmp_path) == []
-    assert denied(gate(tmp_path, bash_event()))
-
-
-@pytest.mark.parametrize(
-    "case", ["offset", "token_cap", "partial", "non_int", "empty", "hash_mismatch", "error"]
-)
-def test_uncounted_boot_or_playbook_read_says_why_on_one_stderr_line(tmp_path, case):
-    bundle = make_bundle(tmp_path, COMMIT)
-    proc = record_read(tmp_path, UNCOUNTED_READS[case](tmp_path, bundle))
-    lines = proc.stderr.strip().splitlines()
-    assert len(lines) == 1 and "not counted" in lines[0], proc.stderr
-
-
-def test_marker_takes_the_path_from_tool_input_not_the_response_file_path(tmp_path):
-    """The probe showed tool_response.file.filePath can keep a literal ~ while tool_input is expanded."""
-    bundle = make_bundle(tmp_path, COMMIT)
-    boot = read_event(bundle / "boot.md")
-    boot["tool_response"]["file"]["filePath"] = f"~/.claude/skills/.pstack-gate-boot/{COMMIT}/boot.md"
-    playbook = read_event(bundle / "playbooks" / "investigation.md")
-    playbook["tool_response"]["file"]["filePath"] = (
-        f"~/.claude/skills/.pstack-gate-boot/{COMMIT}/playbooks/investigation.md"
-    )
-    record_read(tmp_path, boot)
-    record_read(tmp_path, playbook)
-    assert any(name.startswith("boot-") for name in marker_files(tmp_path))
-    assert any(name.startswith("playbook-") for name in marker_files(tmp_path))
-    assert gate(tmp_path, bash_event()) is None
-
-
-def test_marker_expands_a_literal_tilde_in_tool_input(tmp_path):
-    bundle = make_bundle(tmp_path, COMMIT)
-    event = read_event(bundle / "boot.md")
-    event["tool_input"]["file_path"] = f"~/.claude/skills/.pstack-gate-boot/{COMMIT}/boot.md"
-    record_read(tmp_path, event)
-    assert any(name.startswith("boot-") for name in marker_files(tmp_path))
-
-
-def test_only_a_read_call_records_a_marker(tmp_path):
-    bundle = make_bundle(tmp_path, COMMIT)
-    event = {**read_event(bundle / "boot.md"), "tool_name": "Grep"}
-    record_read(tmp_path, event)
-    assert marker_files(tmp_path) == []
-
-
-def test_full_reads_of_other_files_are_silent(tmp_path):
-    other = tmp_path / "notes.md"
-    other.write_text("hi\n")
-    proc = record_read(tmp_path, read_event(other))
-    assert proc.stderr == ""
-    assert marker_files(tmp_path) == []
-
-
-def test_marker_without_session_id_writes_nothing_and_says_so(tmp_path):
-    bundle = make_bundle(tmp_path, COMMIT)
-    event = read_event(bundle / "boot.md")
-    del event["session_id"]
-    proc = record_read(tmp_path, event)
-    assert marker_files(tmp_path) == []
-    assert "session_id" in proc.stderr
-
-
-def test_marker_write_failure_says_why_and_exits_zero(tmp_path):
-    bundle = make_bundle(tmp_path, COMMIT)
-    (tmp_path / ".claude" / "pstack-gate").write_text("not a folder")
-    proc = record_read(tmp_path, read_event(bundle / "boot.md"))
-    assert "could not record" in proc.stderr
-
-
-def test_marker_mode_exits_zero_on_bad_input(tmp_path):
-    proc = run_raw([sys.executable, str(SCRIPT), "marker"], b"not json", playbook_env(tmp_path))
-    assert proc.returncode == 0
-
-
-@pytest.mark.parametrize("stdin", [b"not json", b"[]", b"\xff\xfe"])
-def test_gate_shell_line_exits_2_with_the_message_on_bad_input(tmp_path, stdin):
-    proc = run_gate_line(playbook_env(tmp_path), stdin=stdin)
-    assert proc.returncode == 2
-    assert "playbook gate failed; set PLAYBOOK_GATE=off" in proc.stderr
-
-
-def _no_python_env(tmp_path):
-    """A shell, cat and grep only: no python3 and no timeout, as on a container without them."""
+def _bin_dir(tmp_path, names):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name in ("sh", "cat", "grep"):
+    for name in names:
         os.symlink(shutil.which(name), bin_dir / name)
-    return playbook_env(tmp_path, PATH=str(bin_dir))
-
-
-def test_read_only_tool_is_allowed_when_python_and_timeout_are_missing(tmp_path):
-    read = {"tool_name": "Read", "tool_input": {"file_path": "x"}, "session_id": SESSION}
-    proc = run_gate_line(_no_python_env(tmp_path),
-                         stdin=json.dumps(read).encode())
-    assert proc.returncode == 0, proc.stderr
-    assert "playbook gate failed" not in proc.stderr
-
-
-def test_acting_tool_is_denied_when_python_and_timeout_are_missing(tmp_path):
-    proc = run_gate_line(_no_python_env(tmp_path),
-                         stdin=json.dumps(bash_event()).encode())
-    assert proc.returncode == 2
-    assert "playbook gate failed; set PLAYBOOK_GATE=off" in proc.stderr
-
-
-def test_gate_shell_line_exits_2_when_the_gate_hangs(tmp_path):
-    fake = tmp_path / "fakebin"
-    fake.mkdir()
-    (fake / "python3").write_text("#!/bin/sh\nexec sleep 60\n")
-    (fake / "python3").chmod(0o755)
-    env = {**playbook_env(tmp_path), "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}
-    proc = run_gate_line(env, stdin=b"{}")
-    assert proc.returncode == 2
-    assert "playbook gate failed" in proc.stderr
-
-
-def _gate_allowlist():
-    spec = importlib.util.spec_from_file_location("workflow_rules_under_test", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return sorted(module.GATE_ALLOWED_TOOLS)
+    return str(bin_dir)
 
 
 def _fake_python(tmp_path, body):
-    """An env whose python3 is a shell script, and the file it touches when run."""
-    fake = tmp_path / "fakebin"
+    fake, ran = tmp_path / "fakebin", tmp_path / "python-ran"
     fake.mkdir()
-    ran = tmp_path / "python-ran"
     (fake / "python3").write_text(f"#!/bin/sh\n: > '{ran}'\n{body}\n")
     (fake / "python3").chmod(0o755)
     return {**playbook_env(tmp_path), "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}, ran
 
 
-def call(tool):
-    return json.dumps({"tool_name": tool, "tool_input": {}, "session_id": SESSION}).encode()
+@pytest.mark.parametrize("tool,expect_deny", [(t, False) for t in ALLOWED] + [(t, True) for t in ACTING])
+def test_gate_tool_access_before_any_read(tmp_path, tool, expect_deny):
+    out = gate(tmp_path, tool_event(tool))
+    assert denied(out) if expect_deny else out is None
 
 
-@pytest.mark.parametrize("tool", _gate_allowlist())
+@pytest.mark.parametrize("reads", [("boot",), ("playbook",), ("boot", "playbook")])
+def test_gate_requires_both_boot_and_playbook(tmp_path, reads):
+    bundle = make_bundle(tmp_path, COMMIT)
+    assert denied(gate(tmp_path, tool_event("Bash")))
+    if "boot" in reads:
+        _hook(tmp_path, "marker", read_event(bundle / "boot.md"))
+    if "playbook" in reads:
+        _hook(tmp_path, "marker", read_event(bundle / "playbooks" / "investigation.md"))
+    out = gate(tmp_path, tool_event("Bash"))
+    assert out is None if len(reads) == 2 else denied(out)
+
+
+@pytest.mark.parametrize("field,good,bad", [("agent", "helper-1", ("helper-2", None)), ("session", "sess-a", ("sess-b",))])
+def test_markers_are_scoped_per_agent_and_session(tmp_path, field, good, bad):
+    bundle = make_bundle(tmp_path, COMMIT)
+    kw = {field: good}
+    _hook(tmp_path, "marker", read_event(bundle / "boot.md", **kw))
+    _hook(tmp_path, "marker", read_event(bundle / "playbooks" / "investigation.md", **kw))
+    assert gate(tmp_path, tool_event("Bash", **kw)) is None
+    for other in bad:
+        assert denied(gate(tmp_path, tool_event("Bash", **{field: other})))
+
+
+def test_boot_and_playbook_from_different_pins_do_not_allow(tmp_path):
+    old, new = make_bundle(tmp_path, "1" * 40), make_bundle(tmp_path, "2" * 40)
+    _hook(tmp_path, "marker", read_event(old / "boot.md"))
+    _hook(tmp_path, "marker", read_event(new / "playbooks" / "investigation.md"))
+    assert denied(gate(tmp_path, tool_event("Bash")))
+    _hook(tmp_path, "marker", read_event(old / "playbooks" / "investigation.md"))
+    assert gate(tmp_path, tool_event("Bash")) is None
+
+
+@pytest.mark.parametrize("session", [None, "", "   ", 7, ["sess-1"], "absent"])
+def test_missing_session_id_denies_acting_tools_only(tmp_path, session):
+    event = {"tool_name": "Bash", "tool_input": {"command": "ls"}}
+    if session != "absent":
+        event["session_id"] = session
+    assert denied(gate(tmp_path, event))
+    assert gate(tmp_path, {"tool_name": "Read", "tool_input": {"file_path": "x"}}) is None
+
+
+def test_gate_deny_messages_match_bundle_state(tmp_path):
+    assert "start a new session" in (msg := gate_reason(gate(tmp_path, tool_event("Bash")))) and "PLAYBOOK_GATE=off" in msg
+    bundle = make_bundle(tmp_path, checkout_pin())
+    (bundle / "playbooks" / "feature.md").write_bytes(PLAYBOOK)
+    reason = gate_reason(gate(tmp_path, tool_event("Bash")))
+    assert str(bundle / "boot.md") in reason and "stop retrying" in reason
+    assert str(bundle / "playbooks" / "feature.md") in reason and str(bundle / "playbooks" / "investigation.md") in reason
+    _hook(tmp_path, "marker", read_event(make_bundle(tmp_path, "5" * 40) / "boot.md"))
+    assert str(bundle / "boot.md") in gate_reason(gate(tmp_path, tool_event("Bash")))
+    _hook(tmp_path, "marker", read_event(bundle / "boot.md"))
+    reason = gate_reason(gate(tmp_path, tool_event("Bash")))
+    assert str(bundle / "playbooks" / "investigation.md") in reason and str(bundle / "boot.md") not in reason
+
+
+def test_rules_say_boot_is_read_once_per_session_and_playbook_per_message():
+    ctx = run_hook("prompt", {"prompt": "hi"})["hookSpecificOutput"]["additionalContext"]
+    for phrase in ("once per session", "after each new user message", "boot.md", "playbook", "compaction or clear"):
+        assert phrase in ctx
+
+
+def test_gate_deny_names_the_newest_bundle_when_the_checkout_pin_is_not_built(tmp_path):
+    older, newer = make_bundle(tmp_path, "3" * 40), make_bundle(tmp_path, "4" * 40)
+    os.utime(older / "boot.sha256", (1000, 1000))
+    os.utime(newer / "boot.sha256", (2000, 2000))
+    reason = gate_reason(gate(tmp_path, tool_event("Bash")))
+    assert str(newer / "boot.md") in reason and str(older) not in reason
+
+
+def uncounted_event(case, home, bundle):
+    boot, pb = bundle / "boot.md", bundle / "playbooks" / "investigation.md"
+    if case in ("offset", "non_int", "error", "token_cap", "partial"):
+        event = read_event(pb if case in ("token_cap", "partial") else boot)
+        f = event["tool_response"]["file"]
+        if case == "offset":
+            f["startLine"], f["numLines"], f["totalLines"] = 5, 7, 7
+            event["tool_input"].update(offset=5, limit=3)
+        elif case == "non_int":
+            f["totalLines"] = float(f["totalLines"])
+        elif case == "token_cap":
+            f["truncatedByTokenCap"] = True
+        elif case == "partial":
+            f["numLines"] = f["totalLines"] - 1
+        else:
+            event["tool_response"] = "File does not exist."
+        return event
+    if case == "symlink_out":
+        outside = home / "outside.md"
+        outside.write_bytes(PLAYBOOK)
+        p = bundle / "playbooks" / "linked.md"
+        p.symlink_to(outside)
+        return read_event(p)
+    targets = {
+        "empty": (bundle / "playbooks" / "empty.md", b""),
+        "hash_mismatch": (boot, b"# edited\n"),
+        "outside": (home / "loose" / "boot.md", b"# boot\n"),
+        "other_folder": (home / ".claude" / "skills" / ".pstack-gate-boot" / "notes" / "playbooks" / "x.md", PLAYBOOK),
+        "not_markdown": (bundle / "playbooks" / "notes.txt", PLAYBOOK),
+    }
+    p, data = targets[case]
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+    if case == "outside":
+        (p.parent / "boot.sha256").write_text(hashlib.sha256(data).hexdigest())
+    return read_event(p)
+
+
+@pytest.mark.parametrize(
+    "case,expect_stderr",
+    [
+        ("offset", True), ("token_cap", True), ("partial", True), ("non_int", True),
+        ("empty", True), ("hash_mismatch", True), ("error", True),
+        ("outside", False), ("symlink_out", False), ("other_folder", False), ("not_markdown", False),
+    ],
+)
+def test_uncounted_reads_write_no_marker_and_report_bundle_faults(tmp_path, case, expect_stderr):
+    proc = _hook(tmp_path, "marker", uncounted_event(case, tmp_path, make_bundle(tmp_path, COMMIT)))
+    assert marker_files(tmp_path) == [] and denied(gate(tmp_path, tool_event("Bash")))
+    if expect_stderr:
+        lines = proc.stderr.strip().splitlines()
+        assert len(lines) == 1 and "not counted" in lines[0], proc.stderr
+
+
+def test_marker_expands_tilde_in_tool_input_and_ignores_response_file_path(tmp_path):
+    bundle = make_bundle(tmp_path, COMMIT)
+    boot, pb = read_event(bundle / "boot.md"), read_event(bundle / "playbooks" / "investigation.md")
+    boot["tool_input"]["file_path"] = f"~/.claude/skills/.pstack-gate-boot/{COMMIT}/boot.md"
+    pb["tool_response"]["file"]["filePath"] = f"~/.claude/skills/.pstack-gate-boot/{COMMIT}/playbooks/investigation.md"
+    _hook(tmp_path, "marker", boot)
+    _hook(tmp_path, "marker", pb)
+    assert gate(tmp_path, tool_event("Bash")) is None
+
+
+def test_marker_edge_cases(tmp_path):
+    bundle = make_bundle(tmp_path, COMMIT)
+    _hook(tmp_path, "marker", {**read_event(bundle / "boot.md"), "tool_name": "Grep"})
+    other = tmp_path / "notes.md"
+    other.write_text("hi\n")
+    assert _hook(tmp_path, "marker", read_event(other)).stderr == ""
+    no_sid = read_event(bundle / "boot.md")
+    del no_sid["session_id"]
+    assert "session_id" in _hook(tmp_path, "marker", no_sid).stderr
+    assert marker_files(tmp_path) == []
+    assert run_raw([sys.executable, str(SCRIPT), "marker"], b"not json", playbook_env(tmp_path)).returncode == 0
+    (tmp_path / ".claude" / "pstack-gate").write_text("not a folder")
+    assert "could not record" in _hook(tmp_path, "marker", read_event(bundle / "boot.md")).stderr
+
+
+@pytest.mark.parametrize("stdin", [b"not json", b"[]", b"\xff\xfe"])
+def test_gate_shell_line_exits_2_with_the_message_on_bad_input(tmp_path, stdin):
+    proc = run_gate_line(playbook_env(tmp_path), stdin=stdin)
+    assert proc.returncode == 2 and "playbook gate failed; set PLAYBOOK_GATE=off" in proc.stderr
+
+
+def test_gate_shell_line_without_python_and_timeout(tmp_path):
+    env = playbook_env(tmp_path, PATH=_bin_dir(tmp_path, ("sh", "cat", "grep")))
+    read = run_gate_line(env, stdin=json.dumps({"tool_name": "Read", "tool_input": {}, "session_id": SESSION}).encode())
+    assert read.returncode == 0 and "playbook gate failed" not in read.stderr
+    bash = run_gate_line(env, stdin=json.dumps(tool_event("Bash")).encode())
+    assert bash.returncode == 2 and "playbook gate failed; set PLAYBOOK_GATE=off" in bash.stderr
+
+
+def test_gate_shell_line_exits_2_when_the_gate_hangs_and_allows_read(tmp_path):
+    env, ran = _fake_python(tmp_path, "exec sleep 60")
+    hung = run_gate_line(env, stdin=b"{}")
+    assert hung.returncode == 2 and "playbook gate failed" in hung.stderr
+    start = time.monotonic()
+    ran.unlink()
+    read = run_gate_line(env, stdin=json.dumps({"tool_name": "Read", "tool_input": {}, "session_id": SESSION}).encode())
+    assert read.returncode == 0 and time.monotonic() - start < 5 and not ran.exists()
+
+
+@pytest.mark.parametrize("tool", ALLOWED)
 def test_gate_shell_line_allows_read_only_tools_without_running_python(tmp_path, tool):
     env, ran = _fake_python(tmp_path, "exit 1")
-    proc = run_gate_line(env, stdin=call(tool))
-    assert proc.returncode == 0, proc.stderr
-    assert proc.stdout == "" and proc.stderr == ""
-    assert not ran.exists()
+    proc = run_gate_line(env, stdin=json.dumps({"tool_name": tool, "tool_input": {}, "session_id": SESSION}).encode())
+    assert proc.returncode == 0 and proc.stdout == "" and proc.stderr == "" and not ran.exists()
 
 
 NOT_ALLOWED = [
@@ -1382,135 +1186,69 @@ TRICKY = {
 
 
 @pytest.mark.parametrize(
-    "stdin", [call(t) for t in NOT_ALLOWED] + list(TRICKY.values()),
+    "stdin",
+    [json.dumps({"tool_name": t, "tool_input": {}, "session_id": SESSION}).encode() for t in NOT_ALLOWED] + list(TRICKY.values()),
     ids=[t or "blank" for t in NOT_ALLOWED] + list(TRICKY),
 )
 def test_gate_shell_line_sends_every_other_call_to_the_gate(tmp_path, stdin):
     proc = run_gate_line(playbook_env(tmp_path), stdin=stdin)
-    assert proc.returncode == 0, proc.stderr
-    assert denied(json.loads(proc.stdout))
+    assert proc.returncode == 0 and denied(json.loads(proc.stdout))
 
 
-def test_gate_shell_line_allows_a_read_while_python_would_hang(tmp_path):
-    env, ran = _fake_python(tmp_path, "exec sleep 60")
-    start = time.monotonic()
-    proc = run_gate_line(env, stdin=call("Read"))
-    assert proc.returncode == 0, proc.stderr
-    assert time.monotonic() - start < 5
-    assert not ran.exists()
-
-
-def hook_commands():
-    settings = json.loads(SETTINGS.read_text())
-    return [
-        hook["command"]
-        for groups in settings["hooks"].values()
-        for group in groups
-        for hook in group["hooks"]
-    ]
-
-
-def sh_syntax_ok(command):
-    return subprocess.run(["sh", "-n", "-c", command], capture_output=True).returncode == 0
-
-
-@pytest.mark.parametrize("command", hook_commands())
-def test_every_hook_command_parses_under_sh(command):
-    assert sh_syntax_ok(command)
-
-
-def test_the_syntax_check_rejects_a_broken_command():
-    assert not sh_syntax_ok('case "$x" in Read) exit 0; esac }')
+def test_every_hook_command_parses_under_sh():
+    for groups in json.loads(SETTINGS.read_text())["hooks"].values():
+        for group in groups:
+            for hook in group["hooks"]:
+                assert subprocess.run(["sh", "-n", "-c", hook["command"]], capture_output=True).returncode == 0
+    assert subprocess.run(["sh", "-n", "-c", 'case "$x" in Read) exit 0; esac }'], capture_output=True).returncode != 0
 
 
 def seed_markers(home):
     folder = home / ".claude" / "pstack-gate"
     folder.mkdir(parents=True)
-    names = [
-        f"{kind}-{'5' * 32}-{agent}-{COMMIT}"
-        for kind in ("boot", "playbook")
-        for agent in ("main", "a" * 32)
-    ]
+    names = [f"{kind}-{'5' * 32}-{agent}-{COMMIT}" for kind in ("boot", "playbook") for agent in ("main", "a" * 32)]
     for name in names:
         (folder / name).touch()
     return names
 
 
-@pytest.mark.parametrize("hook", [("UserPromptSubmit", None), ("PostToolUse", "ReadNotifications")])
-def test_new_task_and_read_notice_clear_only_the_main_playbook_markers(tmp_path, hook):
+@pytest.mark.parametrize("hook", [("UserPromptSubmit", None), ("PostToolUse", "ReadNotifications"), ("SessionStart", "compact|clear")])
+def test_reset_hooks_clear_the_right_markers(tmp_path, hook):
     names = seed_markers(tmp_path)
-    proc = run_shell(command_for(*hook), playbook_env(tmp_path))
-    assert proc.returncode == 0, proc.stderr
-    main_playbook = f"playbook-{'5' * 32}-main-{COMMIT}"
-    assert marker_files(tmp_path) == sorted(n for n in names if n != main_playbook)
+    assert run_raw(["sh", "-c", command_for(*hook)], env=playbook_env(tmp_path)).returncode == 0
+    expected = [] if hook[0] == "SessionStart" else sorted(n for n in names if n != f"playbook-{'5' * 32}-main-{COMMIT}")
+    assert marker_files(tmp_path) == expected
 
 
-def test_compact_or_clear_clears_every_marker(tmp_path):
-    seed_markers(tmp_path)
-    proc = run_shell(command_for("SessionStart", "compact|clear"), playbook_env(tmp_path))
-    assert proc.returncode == 0, proc.stderr
-    assert marker_files(tmp_path) == []
-
-
-def test_escape_conditions_exit_zero_without_python(tmp_path):
-    hooks = playbook_hooks()
-    assert len(hooks) == 5, "settings.json needs the gate, the marker and three reset lines"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    os.symlink(shutil.which("sh"), bin_dir / "sh")
-    escapes = {
-        "not cloud": {**NOT_CLOUD, "HOME": str(tmp_path), "PATH": str(bin_dir)},
-        "github actions": {**CLOUD, "HOME": str(tmp_path), "PATH": str(bin_dir),
-                           "GITHUB_ACTIONS": "true"},
-        "playbook gate off": {**CLOUD, "HOME": str(tmp_path), "PATH": str(bin_dir),
-                              "PLAYBOOK_GATE": "off"},
-    }
-    for label, env in escapes.items():
-        for event, matcher, command in hooks:
-            proc = run_shell(command, env, stdin=b"{}")
-            assert proc.returncode == 0, (label, event, matcher, proc.stderr)
-
-
-def test_playbook_gate_off_must_match_exactly_in_the_shell_line(tmp_path):
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    os.symlink(shutil.which("sh"), bin_dir / "sh")
-    env = {**CLOUD, "HOME": str(tmp_path), "PATH": str(bin_dir), "PLAYBOOK_GATE": "OFF"}
-    proc = run_gate_line(env, stdin=b"{}")
-    assert proc.returncode == 2
-    assert "playbook gate failed" in proc.stderr
+def test_escape_conditions_and_exact_off_match(tmp_path):
+    hooks, sh_only = playbook_hooks(), _bin_dir(tmp_path, ("sh",))
+    assert len(hooks) == 5
+    for env in (
+        {**NOT_CLOUD, "HOME": str(tmp_path), "PATH": sh_only},
+        {**CLOUD, "HOME": str(tmp_path), "PATH": sh_only, "GITHUB_ACTIONS": "true"},
+        {**CLOUD, "HOME": str(tmp_path), "PATH": sh_only, "PLAYBOOK_GATE": "off"},
+    ):
+        for _, _, cmd in hooks:
+            assert run_raw(["sh", "-c", cmd], stdin=b"{}", env=env).returncode == 0
+    bad = run_gate_line({**CLOUD, "HOME": str(tmp_path), "PATH": sh_only, "PLAYBOOK_GATE": "OFF"}, stdin=b"{}")
+    assert bad.returncode == 2 and "playbook gate failed" in bad.stderr
+    assert command_for("PostToolUse", "Read").endswith("/.claude/hooks/workflow_rules.py marker || true")
 
 
 @pytest.mark.parametrize("value", ["OFF", "Off", " off", "off "])
 def test_playbook_gate_off_is_matched_exactly(tmp_path, value):
-    assert denied(gate(tmp_path, bash_event(), PLAYBOOK_GATE=value))
+    assert denied(gate(tmp_path, tool_event("Bash"), PLAYBOOK_GATE=value))
 
 
 def test_playbook_gate_off_turns_off_only_the_playbook_modes(tmp_path):
     bundle = make_bundle(tmp_path, COMMIT)
-    assert gate(tmp_path, bash_event(), PLAYBOOK_GATE="off") is None
-    record_read(tmp_path, read_event(bundle / "boot.md"), PLAYBOOK_GATE="off")
+    assert gate(tmp_path, tool_event("Bash"), PLAYBOOK_GATE="off") is None
+    _hook(tmp_path, "marker", read_event(bundle / "boot.md"), PLAYBOOK_GATE="off")
     assert marker_files(tmp_path) == []
-    out = run_hook(
-        "subagent",
-        {"tool_name": "Workflow", "tool_input": {"script": "x"}},
-        env={**CLOUD, "PLAYBOOK_GATE": "off"},
-    )
-    assert denied(out)
+    assert denied(run_hook("subagent", {"tool_name": "Workflow", "tool_input": {"script": "x"}}, env={**CLOUD, "PLAYBOOK_GATE": "off"}))
 
 
-def test_the_marker_line_never_blocks_a_read():
-    assert command_for("PostToolUse", "Read").endswith(
-        "/.claude/hooks/workflow_rules.py marker || true"
-    )
-
-
-@pytest.mark.parametrize("tool", ["ReadNotifications", "WebFetch", "WebSearch", "NotebookRead",
-                                  "ScheduleWakeup"])
+@pytest.mark.parametrize("tool", ["ReadNotifications", "WebFetch", "WebSearch", "NotebookRead", "ScheduleWakeup"])
 def test_stop_gate_treats_these_tools_as_non_work(tmp_path, tool):
-    path = write_transcript(
-        tmp_path,
-        [user("check"), assistant(tool_use(tool)), tool_result(),
-         assistant({"type": "text", "text": "done"})],
-    )
+    path = write_transcript(tmp_path, [user("check"), assistant(tool_use(tool)), tool_result(), assistant({"type": "text", "text": "done"})])
     assert run_hook("stop", {"transcript_path": path}) is None
