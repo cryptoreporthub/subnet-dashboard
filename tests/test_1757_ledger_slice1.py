@@ -188,6 +188,25 @@ def _council_row(**extra) -> dict:
     return row
 
 
+def test_retraction_before_reconcile_opens_leaves_no_positions(env, monkeypatch):
+    _write(env["predictions"], {"predictions": [_council_row()], "resolved": [], "stats": {}})
+    real_open = portfolios.open_positions_for_prediction
+    drains = []
+
+    def retract_then_open(prediction, scores):
+        # Record only: reconcile swallows exceptions from this call.
+        drains.append(_retract(env, "p-r"))
+        real_open(prediction, scores)
+
+    monkeypatch.setattr(portfolios, "open_positions_for_prediction", retract_then_open)
+
+    reconcile_judge_positions(predictions_path=env["predictions"])
+
+    assert [d["pending"] for d in drains] == [0]
+    book = portfolios.observe_portfolios()["data"]
+    assert [book.get(j, {}).get("open_positions", []) for j in JUDGES] == [[], [], []]
+
+
 def test_retracted_hit_is_not_closed_or_graded_after_failed_close(env, monkeypatch):
     row = _council_row(
         status="resolved", outcome="hit", correct=True, actual_pct=3.0, resolved_price=1.03
