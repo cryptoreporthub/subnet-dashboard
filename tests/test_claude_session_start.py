@@ -823,12 +823,9 @@ def test_without_flock_nothing_shared_is_touched(env):
     # An interrupted swap: without the lock even its recovery must wait.
     stale = share / "session-ditto-cli.old.1"
     stale.mkdir()
-    stub_bin = env["env"]["PATH"].split(os.pathsep)[0]
-    no_flock = {**env["env"], "PATH": f"{stub_bin}:{path_without_flock(env['tmp'])}"}
+    no_flock = no_flock_env(env, env["tmp"])
     assert subprocess.run(["bash", "-c", "command -v flock"], env=no_flock).returncode != 0
-    proc = subprocess.run(
-        ["bash", str(script)], env=no_flock, capture_output=True, text=True, timeout=60
-    )
+    proc = run_raw(env, script, no_flock)
     assert proc.returncode == 0, proc.stderr
     assert "flock not found" in proc.stderr
     assert not env["npm_log"].exists()
@@ -972,52 +969,28 @@ def no_flock_env(env, tmp):
 
 def test_boot_bundle_is_built_without_flock(env):
     sha = publish_tree(env["work"], PIN_BUNDLE)
-    proc = subprocess.run(
-        ["bash", str(pinned_script(env["tmp"], sha))], env=no_flock_env(env, env["tmp"]),
-        capture_output=True, text=True, timeout=60,
-    )
+    proc = run_raw(env, pinned_script(env["tmp"], sha), no_flock_env(env, env["tmp"]))
     assert proc.returncode == 0, proc.stderr
     assert "flock not found" in proc.stderr
     assert_boot_built(env, sha, PIN_BUNDLE)
 
 
-def test_two_builds_of_one_pin_in_parallel(env):
-    sha = publish_tree(env["work"], PIN_BUNDLE)
-    script = pinned_script(env["tmp"], sha)
+@pytest.mark.parametrize("pins", [1, 2], ids=["one_pin", "two_pins"])
+def test_parallel_builds_each_leave_their_pin_whole(env, pins):
+    bundles = [PIN_BUNDLE, {**PIN_BUNDLE, "poteto-mode/SKILL.md": "POTETO V2\n"}][:pins]
+    shas = [publish_tree(env["work"], bundle) for bundle in bundles]
+    # Written before any run starts: rewriting a script bash is reading would race.
+    scripts = [pinned_script(env["tmp"], sha) for sha in shas]
     procs = [
-        subprocess.Popen(["bash", str(script)], env=env["env"],
+        subprocess.Popen(["bash", str(scripts[i % pins])], env=env["env"],
                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        for _ in range(4)
+        for i in range(4)
     ]
     for p in procs:
         out, err = p.communicate(timeout=60)
         assert p.returncode == 0, err
-    assert_boot_built(env, sha, PIN_BUNDLE)
-
-
-def test_builds_of_two_pins_in_parallel_stay_separate(env):
-    v1 = publish_tree(env["work"], PIN_BUNDLE)
-    v2_bundle = {**PIN_BUNDLE, "poteto-mode/SKILL.md": "POTETO V2\n"}
-    v2 = publish_tree(env["work"], v2_bundle)
-    procs = [
-        subprocess.Popen(["bash", str(pinned_script(env["tmp"], sha))], env=env["env"],
-                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        for sha in (v1, v2)
-    ]
-    for p in procs:
-        out, err = p.communicate(timeout=60)
-        assert p.returncode == 0, err
-    assert_boot_built(env, v1, PIN_BUNDLE)
-    assert_boot_built(env, v2, v2_bundle)
-
-
-def test_symlink_in_boot_sources_fails_the_build(env):
-    sha = publish_tree(env["work"], {**PIN_BUNDLE, "poteto-mode/leak": ("link", "SKILL.md")})
-    proc = run_raw(env, pinned_script(env["tmp"], sha))
-    assert proc.returncode == 0, proc.stderr
-    assert "boot bundle" in proc.stderr
-    assert not (boot_dir(env, sha) / "boot.sha256").exists()
-    assert not (boot_dir(env, sha) / "boot.md").exists()
+    for sha, bundle in zip(shas, bundles):
+        assert_boot_built(env, sha, bundle)
 
 
 def test_failed_file_read_writes_no_boot_files_and_renames_nothing(env):
@@ -1033,12 +1006,15 @@ def test_failed_file_read_writes_no_boot_files_and_renames_nothing(env):
 @pytest.mark.parametrize(
     "files",
     [
+        {**PIN_BUNDLE, "poteto-mode/leak": ("link", "SKILL.md")},
+        # principle skills alone: the gate needs poteto-mode/SKILL.md itself
+        {"principle-a/SKILL.md": "PRINCIPLE A\n", "poteto-mode/playbooks/feature.md": "F\n"},
         {"poteto-mode/SKILL.md": "x" * 81921 + "\n"},  # over 80 KB
         {"poteto-mode/SKILL.md": "x\n" * 1501},  # over 1,500 lines
     ],
-    ids=["bytes", "lines"],
+    ids=["symlink", "no_poteto_mode", "bytes", "lines"],
 )
-def test_oversized_boot_bundle_fails_the_build(env, files):
+def test_a_rejected_bundle_builds_nothing(env, files):
     sha = publish_tree(env["work"], files)
     proc = run_raw(env, pinned_script(env["tmp"], sha))
     assert proc.returncode == 0, proc.stderr
@@ -1112,50 +1088,33 @@ def test_damaged_playbook_in_an_existing_pin_dir_is_rebuilt(env):
     assert_boot_built(env, sha, PIN_BUNDLE)
 
 
-def test_failed_fetch_is_retried_once_after_a_second(env):
-    # The commit is absent, so the first fetch runs; the shim fails the first
-    # fetch only and records each attempt with its time.
-    sha = publish_tree(env["work"], PIN_BUNDLE)
-    script = pinned_script(env["tmp"], sha)
-    log = env["tmp"] / "fetches.log"
-    counter = env["tmp"] / "fetch-count"
-    counter.write_text("0")
-    shim = env["tmp"] / "fetch-fails-once.sh"
-    shim.write_text(
-        'git() {\n'
-        '  case " $* " in *" fetch "*)\n'
-        '    n=$(( $(<%(c)s) + 1 )); builtin printf "%%s" "$n" > %(c)s\n'
-        '    builtin printf "%%s\\n" "$(date +%%s.%%N)" >> %(l)s\n'
-        '    [ "$n" = 1 ] && return 1 ;;\n'
-        '  esac\n'
-        '  command git "$@"\n'
-        '}\n' % {"c": counter, "l": log}
-    )
-    proc = run_raw(env, script, {"BASH_ENV": str(shim)})
-    assert proc.returncode == 0, proc.stderr
-    times = [float(t) for t in log.read_text().split()]
-    assert len(times) >= 2
-    assert 0.9 <= times[1] - times[0] <= 5
-    assert len(times) == 2
-    assert skill(env["home"], "poteto-mode") == "POTETO SKILL\n"
-    assert_boot_built(env, sha, PIN_BUNDLE)
-
-
 def fail_fetches_shim(env, first):
-    """A BASH_ENV shim that fails the first `first` git fetches and counts every fetch."""
-    counter = env["tmp"] / "fetch-count"
-    counter.write_text("0")
+    """A BASH_ENV shim that fails the first `first` git fetches and logs each one's time."""
+    log = env["tmp"] / "fetches.log"
+    log.touch()
     shim = env["tmp"] / "fetch-shim.sh"
     shim.write_text(
         'git() {\n'
         '  case " $* " in *" fetch "*)\n'
-        '    n=$(( $(<%(c)s) + 1 )); builtin printf "%%s" "$n" > %(c)s\n'
-        '    [ "$n" -le %(f)d ] && return 1 ;;\n'
+        '    date +%%s.%%N >> %(l)s\n'
+        '    [ "$(wc -l < %(l)s)" -le %(f)d ] && return 1 ;;\n'
         '  esac\n'
         '  command git "$@"\n'
-        '}\n' % {"c": counter, "f": first}
+        '}\n' % {"l": log, "f": first}
     )
-    return {"BASH_ENV": str(shim)}, counter
+    return {"BASH_ENV": str(shim)}, log
+
+
+def test_failed_fetch_is_retried_once_after_a_second(env):
+    sha = publish_tree(env["work"], PIN_BUNDLE)
+    extra, log = fail_fetches_shim(env, first=1)
+    proc = run_raw(env, pinned_script(env["tmp"], sha), extra)
+    assert proc.returncode == 0, proc.stderr
+    times = [float(t) for t in log.read_text().split()]
+    assert len(times) == 2
+    assert 0.9 <= times[1] - times[0] <= 5
+    assert skill(env["home"], "poteto-mode") == "POTETO SKILL\n"
+    assert_boot_built(env, sha, PIN_BUNDLE)
 
 
 def test_retry_rebuilds_when_only_boot_sha_is_left(env):
@@ -1170,24 +1129,12 @@ def test_retry_rebuilds_when_only_boot_sha_is_left(env):
     assert_boot_built(env, sha, PIN_BUNDLE)
 
 
-def test_bundle_without_poteto_mode_skill_is_not_built(env):
-    # Principle skills alone are not a boot bundle: the gate needs poteto-mode/SKILL.md itself.
-    sha = publish_tree(
-        env["work"],
-        {"principle-a/SKILL.md": "PRINCIPLE A\n", "poteto-mode/playbooks/feature.md": "FEATURE\n"},
-    )
-    proc = run_raw(env, pinned_script(env["tmp"], sha))
-    assert proc.returncode == 0, proc.stderr
-    assert not (boot_dir(env, sha) / "boot.md").exists()
-    assert not (boot_dir(env, sha) / "boot.sha256").exists()
-
-
 def test_offline_cold_start_fetches_the_bundle_at_most_twice(env):
     sha = publish_tree(env["work"], PIN_BUNDLE)
-    extra, counter = fail_fetches_shim(env, first=99)
+    extra, log = fail_fetches_shim(env, first=99)
     proc = run_raw(env, pinned_script(env["tmp"], sha), extra)
     assert proc.returncode == 0, proc.stderr
-    assert counter.read_text() == "2"
+    assert len(log.read_text().split()) == 2
 
 
 def test_failed_temp_copy_leaves_no_temp_files(env):
