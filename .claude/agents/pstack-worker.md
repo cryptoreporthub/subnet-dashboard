@@ -8,9 +8,10 @@ You do one delegated task in the subnet-dashboard repo and report back to the ag
 
 ## Before you start
 
-1. Read `~/.claude/skills/poteto-mode/SKILL.md` in full and work in poteto mode.
-2. The pstack skills are installed in `~/.claude/skills`. Load each one that fits the task with the Skill tool, or Read its `SKILL.md` if Skill is unavailable. Cite only skills you actually read in this run.
-3. Read `AGENTS.md` for how to run the app and the tests.
+1. Find the pin with Grep on `.claude/hooks/session-start.sh` for `^bundle_sha=`. Read `~/.claude/skills/.pstack-gate-boot/<sha>/boot.md` in full and work in poteto mode.
+2. Read the playbook for your task in full, at `~/.claude/skills/.pstack-gate-boot/<sha>/playbooks/<name>.md` (for example `feature.md` or `bug-fix.md`). If a file is missing, the gate's deny message names the right directory.
+3. The pstack skills are installed in `~/.claude/skills`. Load each one that fits the task with the Skill tool, or Read its `SKILL.md` if Skill is unavailable. Cite only skills you actually read in this run.
+4. Read `AGENTS.md` for how to run the app and the tests.
 
 ## While you work
 

@@ -111,6 +111,17 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
 - Merges and deploys need an explicit go from the user. Every PR needs a Gemini
   review of its final head before the merge go-ahead.
 
+### Playbook gate
+- In cloud sessions, `.claude/hooks/workflow_rules.py` denies acting tools until the agent reads `poteto-mode`, all 24 principles (`boot.md`) and one playbook in full. It catches forgotten instructions; it is not a security boundary.
+- `.claude/hooks/session-start.sh` builds `~/.claude/skills/.pstack-gate-boot/<commit>/{boot.md,playbooks/*.md,boot.sha256}` (`boot.sha256` written last). A new session rebuilds a missing or damaged bundle. If the build keeps failing (offline, or a bad pin), acting tools stay denied until you use the escape.
+- Escape: set `PLAYBOOK_GATE=off` (exact lowercase) in the environment variables and start a new session.
+- Accepted limits:
+  - Same-message read+action or reset+read can run in either order; messages without UserPromptSubmit/ReadNotifications are not seen as new tasks; natural compaction is untested (forced subagent compact fired once).
+  - Helpers resumed by SendMessage keep their playbook marker; older-pin marker pairs still allow after checkout; resume does not reset markers; pre-gate branches have no gate mode and allow everything.
+  - A helper polling ReadNotifications resets main's playbook marker; one helper's compaction clears every agent's markers; shared HOME only causes extra re-reads.
+  - A syntax error in `workflow_rules.py` blocks acting tools until `PLAYBOOK_GATE=off`. The shell line allows a listed read-only tool by the first `tool_name` in the payload before Python runs.
+  - `WebFetch` and `SubagentHandback` skip the bundle read for every agent, so the main session can also fetch a page before it reads the bundle. A helper may have no `Read` tool to unlock the gate with.
+
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was
   disabled after the 2026-08-19 incident; see the comment at the top of `fly.yml`). A

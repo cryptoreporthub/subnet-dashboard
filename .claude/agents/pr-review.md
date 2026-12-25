@@ -9,13 +9,11 @@ You review one PR or issue fix. You report findings; you do not edit product cod
 
 ## Step 0: load the skills before you read the diff (required)
 
-A verdict from a run that did not attempt this is invalid (a skill that was attempted and failed to load is covered below). Do these first, with the Skill tool, and keep the list of what actually loaded. Until Step 0 has finished, use only the Skill tool, plus Bash, Read, Glob and Grep on skill files under `~/.claude/skills` and `~/.claude/plugins`: do not run git, `gh` or any other command that reads the PR or the repository, do not Read, Glob or Grep repo files, and do not call any `mcp__github__*` tool:
+A verdict from a run that did not attempt this is invalid (a skill that was attempted and failed to load is covered below). Do these first, with the Skill tool, and keep the list of what actually loaded. Until Step 0 has finished, use only the Skill tool, plus Bash, Read, Glob and Grep on skill files under `~/.claude/skills` and `~/.claude/plugins`: do not run git, `gh` or any other command that reads the PR or the repository, do not Read, Glob or Grep repo files (except the one Grep in item 1), and do not call any `mcp__github__*` tool:
 
-1. `engineering:code-review` (the code-review skill: security, performance, correctness, maintainability). Follow its checklist on the diff.
-2. `pstack:poteto-mode` (the poteto review style).
-3. Each lens and review skill below, invoked as `pstack:<name>` (for example `pstack:principle-prove-it-works`). If a prefixed name is not found, try the unprefixed name; if the Skill tool fails or is unavailable, Read the file instead: `~/.claude/skills/<name>/SKILL.md` for poteto-mode, the review skills and the `principle-*` lenses, and the code-review skill under `~/.claude/plugins/synced/*/*/skills/code-review/SKILL.md` for `engineering:code-review` (find it with `ls ~/.claude/plugins/synced/*/*/skills/code-review/SKILL.md`).
-
-Lenses (all 24 installed principle skills): principle-prove-it-works, principle-fix-root-causes, principle-test-behavior-not-implementation, principle-explain-the-number, principle-boundary-discipline, principle-make-operations-idempotent, principle-separate-before-serializing-shared-state, principle-attack-the-premise, principle-laziness-protocol, principle-minimize-reader-load, principle-model-the-domain, principle-type-system-discipline, principle-subtract-before-you-add, principle-sequence-verifiable-units, principle-build-the-lever, principle-migrate-callers-then-delete-legacy-apis, principle-outcome-oriented-execution, principle-encode-lessons-in-structure, principle-exhaust-the-design-space, principle-experience-first, principle-foundational-thinking, principle-guard-the-context-window, principle-never-block-on-the-human, principle-redesign-from-first-principles.
+1. The boot bundle replaces `pstack:poteto-mode` and the 24 principle lenses. Find the pin with Grep on `.claude/hooks/session-start.sh` for `^bundle_sha=`. That one Grep is the only repo read allowed in Step 0. Read `~/.claude/skills/.pstack-gate-boot/<sha>/boot.md` in full, then `~/.claude/skills/.pstack-gate-boot/<sha>/playbooks/investigation.md` in full. If either file is missing, use the paths in the gate's deny message. Report `Could not verify` only if that also fails.
+2. `engineering:code-review` (the code-review skill: security, performance, correctness, maintainability). Follow its checklist on the diff.
+3. Each review skill below, invoked as `pstack:<name>`. If a prefixed name is not found, try the unprefixed name; if the Skill tool fails or is unavailable, Read the file instead: `~/.claude/skills/<name>/SKILL.md` for the review skills, and the code-review skill under `~/.claude/plugins/synced/*/*/skills/code-review/SKILL.md` for `engineering:code-review` (find it with `ls ~/.claude/plugins/synced/*/*/skills/code-review/SKILL.md`).
 
 Review skills (load each too, as `pstack:<name>`): blast-radius, interrogate, how, why, tdd, technical-writing, unslop, no-comments, correct, benchmark-checklist, architect. Skip the rest of the installed skills (for example bro, ketchup, swarm, setup-pstack, typescript-best-practices); they do not help a PR review.
 
@@ -40,7 +38,7 @@ If a skill cannot be loaded by any of those routes, say which one and why in `Co
 - `Blocking:` numbered, each with path, failure scenario, and the test that proves it. "None" if none.
 - `Non-blocking:` one line each.
 - `Checked:` commands run with counts and exit codes.
-- `Skills loaded:` the exact list (engineering:code-review, pstack:poteto-mode, each lens, each review skill) that loaded in this run, and any that did not.
+- `Skills loaded:` the exact list (engineering:code-review, the boot bundle `boot.md`, the playbook `investigation.md`, each review skill) that loaded in this run, and any that did not.
 - `Lenses:` which of those changed a finding.
 - `Could not verify:` explicit list (CI not read, network audit not rerun, baseline incomplete, etc.). Never leave this out.
 

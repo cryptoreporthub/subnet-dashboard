@@ -56,6 +56,8 @@ jobs:
           python scripts/check_score_snapshot_seed.py
       - name: Compile server entrypoint
         run: python -m py_compile server.py
+      - name: Compile workflow hook
+        run: python3 -m py_compile .claude/hooks/workflow_rules.py
       - name: Restless OpenAPI spec sync
         env:
           DISABLE_BACKGROUND_SCANS: "1"
@@ -123,7 +125,9 @@ jobs:
             tests/test_mindmap_state_cache.py \
             tests/test_api_errors.py \
             tests/test_health_routes.py \
-            tests/test_raw_errors_issue_1.py -q 2>&1 | tee ci-test-output.txt
+            tests/test_raw_errors_issue_1.py \
+            tests/test_claude_session_start.py \
+            tests/test_claude_workflow_hooks.py -q 2>&1 | tee ci-test-output.txt
       - name: Upload test output artifact
         if: failure()
         continue-on-error: true
