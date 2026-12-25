@@ -465,8 +465,7 @@ def archive_predictions_epoch(
         heal_summary = heal_daily_pick_ledger(dry_run=False, predictions_path=src)
 
     # A failed ledger read says nothing about today's LONG, so it must not downgrade it.
-    unread = heal_summary.get("reason") == "ledger_read_failed"
-    if re_heal_daily and not unread and not heal_succeeded(heal_summary):
+    if re_heal_daily and heal_summary.get("reason") != "ledger_read_failed" and not heal_succeeded(heal_summary):
         # ponytail: never leave LONG without ledger — downgrade to honest HOLD.
         downgraded = _downgrade_today_to_hold(
             reason="Epoch reset — ledger backfill failed; no gradeable row",

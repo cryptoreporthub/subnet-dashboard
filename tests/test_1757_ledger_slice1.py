@@ -6,6 +6,7 @@ import copy
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -143,16 +144,13 @@ def test_epoch_reset_leaves_non_long_record_alone(env, action):
 
 
 def _retract(env, pred_id: str) -> dict:
-    writer = CouncilLedgerWriter(env["db"])
-    try:
+    with CouncilLedgerWriter(env["db"]) as writer:
         writer._insert_outbox_event(
             pick_date_utc=_today(),
             kind="mirror_retraction_stamp",
             payload={"prediction_id": pred_id, "pick_date_utc": _today(), "netuid": 7},
         )
         return drain_outbox_events(writer, today_utc=_today(), predictions_path=env["predictions"])
-    finally:
-        writer.close()
 
 
 def _council_row(**extra) -> dict:
@@ -232,11 +230,7 @@ def test_retracted_hit_is_not_closed_or_graded_after_failed_close(env, monkeypat
         assert portfolios.open_position(judge, row) is not None
     _write(env["predictions"], {"predictions": [], "resolved": [row], "stats": {}})
 
-    def fail_close(*_args, **_kwargs):
-        raise RuntimeError("forced close failure")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(portfolios, "close_position", fail_close)
+    with patch.object(portfolios, "close_position", side_effect=RuntimeError("forced close failure")):
         assert _retract(env, "p-r")["pending"] == 1
 
     reconcile_judge_positions(predictions_path=env["predictions"])

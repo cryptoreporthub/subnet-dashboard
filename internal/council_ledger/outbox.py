@@ -580,22 +580,9 @@ def _drain_retraction(
         trigger="retraction_stamp",
     )
     if result.outcome is PersistOutcome.APPLIED:
-        if not result.committed_keys:
-            ledger = result.ledger or {}
-            already = False
-            for bucket in ("predictions", "resolved"):
-                for row in ledger.get(bucket) or []:
-                    if not isinstance(row, dict):
-                        continue
-                    if str(row.get("id")) != pred_id:
-                        continue
-                    if row.get("shadow_reason") == "retracted":
-                        already = True
-                        break
-                if already:
-                    break
-            if not already and primary_still_pending:
-                return {"pending_reason": "prediction_not_on_disk"}
+        # No committed keys means no row has this id yet.
+        if not result.committed_keys and primary_still_pending:
+            return {"pending_reason": "prediction_not_on_disk"}
         try:
             from internal.judges.portfolios import close_open_positions_for_retracted
 
