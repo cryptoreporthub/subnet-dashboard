@@ -1241,3 +1241,18 @@ def test_boot_is_built_once_under_the_setup_lock(env, files):
     proc = run_raw(env, pinned_script(env["tmp"], sha), extra)
     assert proc.returncode == 0, proc.stderr
     assert log.read_text().split() == ["held"]
+
+
+def test_a_hash_that_is_not_sha256_publishes_no_boot_bundle(env):
+    # sha256sum prints something else: no boot.sha256 is written, and a boot.md
+    # left without one is not announced.
+    sha = publish_tree(env["work"], PIN_BUNDLE)
+    boot_dir(env, sha).mkdir(parents=True)
+    (boot_dir(env, sha) / "boot.md").write_text("left over")
+    shim = env["tmp"] / "bad-sha.sh"
+    shim.write_text('sha256sum() { builtin echo "bad  -"; }\n')
+    proc = run_raw(env, pinned_script(env["tmp"], sha), {"BASH_ENV": str(shim)})
+    assert proc.returncode == 0, proc.stderr
+    assert not (boot_dir(env, sha) / "boot.sha256").exists()
+    assert "poteto-mode/SKILL.md" in proc.stdout
+    assert str(boot_dir(env, sha)) not in proc.stdout

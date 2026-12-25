@@ -1268,6 +1268,13 @@ def test_marker_expands_a_literal_tilde_in_tool_input(tmp_path):
     assert any(name.startswith("boot-") for name in marker_files(tmp_path))
 
 
+def test_only_a_read_call_records_a_marker(tmp_path):
+    bundle = make_bundle(tmp_path, COMMIT)
+    event = {**read_event(bundle / "boot.md"), "tool_name": "Grep"}
+    record_read(tmp_path, event)
+    assert marker_files(tmp_path) == []
+
+
 def test_full_reads_of_other_files_are_silent(tmp_path):
     other = tmp_path / "notes.md"
     other.write_text("hi\n")
