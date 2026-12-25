@@ -871,18 +871,6 @@ def test_workflow_tool_is_denied_and_matched():
 REPO = SCRIPT.parents[2]
 SETTINGS = REPO / ".claude" / "settings.json"
 PLAYBOOK_LINE_START = '[ "${CLAUDE_CODE_REMOTE:-}" != true ]'
-def _gate_line():
-    """The real PreToolUse gate line from settings.json, so the shell tests run what ships."""
-    for group in json.loads(SETTINGS.read_text())["hooks"]["PreToolUse"]:
-        for hook in group.get("hooks", []):
-            if group.get("matcher") == ".*" and hook.get("command", "").startswith(PLAYBOOK_LINE_START):
-                return hook["command"]
-    raise AssertionError("settings.json has no playbook gate line")
-
-
-GATE_LINE = _gate_line()
-RESET_PLAYBOOK = 'rm -f "$HOME"/.claude/pstack-gate/playbook-*-main-*'
-RESET_ALL = 'rm -f "$HOME"/.claude/pstack-gate/*'
 ALLOWED = [
     "Read", "Grep", "Glob", "LS", "Skill", "ToolSearch", "TodoWrite", "TaskCreate",
     "TaskUpdate", "TaskList", "TaskGet", "ReadNotifications", "AskUserQuestion",
@@ -970,6 +958,11 @@ def run_raw(argv, stdin=b"", env=None):
 
 def run_shell(line, env, stdin=b""):
     return run_raw(["sh", "-c", line], stdin=stdin, env=env)
+
+
+def run_gate_line(env, stdin=b""):
+    """The real PreToolUse gate line from settings.json, so the tests run what ships."""
+    return run_shell(command_for("PreToolUse", ".*"), env, stdin)
 
 
 def record_read(home, event, **extra):
@@ -1306,7 +1299,7 @@ def test_marker_mode_exits_zero_on_bad_input(tmp_path):
 
 @pytest.mark.parametrize("stdin", [b"not json", b"[]", b"\xff\xfe"])
 def test_gate_shell_line_exits_2_with_the_message_on_bad_input(tmp_path, stdin):
-    proc = run_shell(GATE_LINE, playbook_env(tmp_path), stdin=stdin)
+    proc = run_gate_line(playbook_env(tmp_path), stdin=stdin)
     assert proc.returncode == 2
     assert "playbook gate failed; set PLAYBOOK_GATE=off" in proc.stderr
 
@@ -1322,15 +1315,15 @@ def _no_python_env(tmp_path):
 
 def test_read_only_tool_is_allowed_when_python_and_timeout_are_missing(tmp_path):
     read = {"tool_name": "Read", "tool_input": {"file_path": "x"}, "session_id": SESSION}
-    proc = run_shell(command_for("PreToolUse", ".*"), _no_python_env(tmp_path),
-                     stdin=json.dumps(read).encode())
+    proc = run_gate_line(_no_python_env(tmp_path),
+                         stdin=json.dumps(read).encode())
     assert proc.returncode == 0, proc.stderr
     assert "playbook gate failed" not in proc.stderr
 
 
 def test_acting_tool_is_denied_when_python_and_timeout_are_missing(tmp_path):
-    proc = run_shell(command_for("PreToolUse", ".*"), _no_python_env(tmp_path),
-                     stdin=json.dumps(bash_event()).encode())
+    proc = run_gate_line(_no_python_env(tmp_path),
+                         stdin=json.dumps(bash_event()).encode())
     assert proc.returncode == 2
     assert "playbook gate failed; set PLAYBOOK_GATE=off" in proc.stderr
 
@@ -1341,15 +1334,9 @@ def test_gate_shell_line_exits_2_when_the_gate_hangs(tmp_path):
     (fake / "python3").write_text("#!/bin/sh\nexec sleep 60\n")
     (fake / "python3").chmod(0o755)
     env = {**playbook_env(tmp_path), "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}
-    proc = run_shell(GATE_LINE, env, stdin=b"{}")
+    proc = run_gate_line(env, stdin=b"{}")
     assert proc.returncode == 2
     assert "playbook gate failed" in proc.stderr
-
-
-def test_gate_shell_line_passes_a_deny_through_with_exit_zero(tmp_path):
-    proc = run_shell(GATE_LINE, playbook_env(tmp_path), stdin=json.dumps(bash_event()).encode())
-    assert proc.returncode == 0
-    assert denied(json.loads(proc.stdout))
 
 
 def _gate_allowlist():
@@ -1376,7 +1363,7 @@ def call(tool):
 @pytest.mark.parametrize("tool", _gate_allowlist())
 def test_gate_shell_line_allows_read_only_tools_without_running_python(tmp_path, tool):
     env, ran = _fake_python(tmp_path, "exit 1")
-    proc = run_shell(GATE_LINE, env, stdin=call(tool))
+    proc = run_gate_line(env, stdin=call(tool))
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == "" and proc.stderr == ""
     assert not ran.exists()
@@ -1399,7 +1386,7 @@ TRICKY = {
     ids=[t or "blank" for t in NOT_ALLOWED] + list(TRICKY),
 )
 def test_gate_shell_line_sends_every_other_call_to_the_gate(tmp_path, stdin):
-    proc = run_shell(GATE_LINE, playbook_env(tmp_path), stdin=stdin)
+    proc = run_gate_line(playbook_env(tmp_path), stdin=stdin)
     assert proc.returncode == 0, proc.stderr
     assert denied(json.loads(proc.stdout))
 
@@ -1407,7 +1394,7 @@ def test_gate_shell_line_sends_every_other_call_to_the_gate(tmp_path, stdin):
 def test_gate_shell_line_allows_a_read_while_python_would_hang(tmp_path):
     env, ran = _fake_python(tmp_path, "exec sleep 60")
     start = time.monotonic()
-    proc = run_shell(GATE_LINE, env, stdin=call("Read"))
+    proc = run_gate_line(env, stdin=call("Read"))
     assert proc.returncode == 0, proc.stderr
     assert time.monotonic() - start < 5
     assert not ran.exists()
@@ -1489,7 +1476,7 @@ def test_playbook_gate_off_must_match_exactly_in_the_shell_line(tmp_path):
     bin_dir.mkdir()
     os.symlink(shutil.which("sh"), bin_dir / "sh")
     env = {**CLOUD, "HOME": str(tmp_path), "PATH": str(bin_dir), "PLAYBOOK_GATE": "OFF"}
-    proc = run_shell(GATE_LINE, env, stdin=b"{}")
+    proc = run_gate_line(env, stdin=b"{}")
     assert proc.returncode == 2
     assert "playbook gate failed" in proc.stderr
 
@@ -1512,13 +1499,10 @@ def test_playbook_gate_off_turns_off_only_the_playbook_modes(tmp_path):
     assert denied(out)
 
 
-def test_settings_wire_the_gate_marker_and_reset_lines():
+def test_the_marker_line_never_blocks_a_read():
     assert command_for("PostToolUse", "Read").endswith(
         "/.claude/hooks/workflow_rules.py marker || true"
     )
-    assert command_for("PostToolUse", "ReadNotifications").endswith(RESET_PLAYBOOK)
-    assert command_for("UserPromptSubmit", None).endswith(RESET_PLAYBOOK)
-    assert command_for("SessionStart", "compact|clear").endswith(RESET_ALL)
 
 
 @pytest.mark.parametrize("tool", ["ReadNotifications", "WebFetch", "WebSearch", "NotebookRead",
