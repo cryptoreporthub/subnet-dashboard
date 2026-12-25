@@ -1147,6 +1147,29 @@ def test_failed_fetch_is_retried_once_after_a_second(env):
     assert_boot_built(env, sha, PIN_BUNDLE)
 
 
+def test_boot_is_built_when_a_later_fetch_succeeds(env):
+    # build_boot runs before the locked install. Its two fetches fail here, and
+    # the install's later fetch succeeds. The bundle must still be built.
+    sha = publish_tree(env["work"], PIN_BUNDLE)
+    script = pinned_script(env["tmp"], sha)
+    counter = env["tmp"] / "fetch-count"
+    counter.write_text("0")
+    shim = env["tmp"] / "fetch-fails-twice.sh"
+    shim.write_text(
+        'git() {\n'
+        '  case " $* " in *" fetch "*)\n'
+        '    n=$(( $(<%(c)s) + 1 )); builtin printf "%%s" "$n" > %(c)s\n'
+        '    [ "$n" -le 2 ] && return 1 ;;\n'
+        '  esac\n'
+        '  command git "$@"\n'
+        '}\n' % {"c": counter}
+    )
+    proc = run_raw(env, script, {"BASH_ENV": str(shim)})
+    assert proc.returncode == 0, proc.stderr
+    assert counter.read_text() == "3"
+    assert_boot_built(env, sha, PIN_BUNDLE)
+
+
 def test_failed_temp_copy_leaves_no_temp_files(env):
     # cp fails on a boot temp after mktemp made it: no temp may be left in the pin dir.
     sha = publish_tree(env["work"], PIN_BUNDLE)
