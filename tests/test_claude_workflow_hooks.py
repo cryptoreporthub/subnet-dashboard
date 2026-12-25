@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -865,7 +866,7 @@ def test_workflow_tool_is_denied_and_matched():
 
 
 # ---- Playbook gate (design v18, sections 2 to 5). The gate, marker and reset
-# lines run from .claude/settings.json as written, as ["bash", "-c", line].
+# lines run from .claude/settings.json as written, as ["sh", "-c", line].
 
 REPO = SCRIPT.parents[2]
 SETTINGS = REPO / ".claude" / "settings.json"
@@ -968,7 +969,7 @@ def run_raw(argv, stdin=b"", env=None):
 
 
 def run_shell(line, env, stdin=b""):
-    return run_raw(["bash", "-c", line], stdin=stdin, env=env)
+    return run_raw(["sh", "-c", line], stdin=stdin, env=env)
 
 
 def record_read(home, event, **extra):
@@ -1159,7 +1160,8 @@ def _partial_playbook(home, bundle):
 
 def _non_int_boot(home, bundle):
     event = read_event(bundle / "boot.md")
-    event["tool_response"]["file"]["numLines"] = "7"  # only the type is wrong
+    file = event["tool_response"]["file"]
+    file["totalLines"] = float(file["totalLines"])  # equal in value: only the type is wrong
     return event
 
 
@@ -1303,10 +1305,10 @@ def test_gate_shell_line_exits_2_with_the_message_on_bad_input(tmp_path, stdin):
 
 
 def _no_python_env(tmp_path):
-    """Coreutils and bash only: no python3 and no timeout, as on a container without them."""
+    """A shell, cat and grep only: no python3 and no timeout, as on a container without them."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name in ("bash", "cat", "grep"):
+    for name in ("sh", "cat", "grep"):
         os.symlink(shutil.which(name), bin_dir / name)
     return playbook_env(tmp_path, PATH=str(bin_dir))
 
@@ -1343,6 +1345,90 @@ def test_gate_shell_line_passes_a_deny_through_with_exit_zero(tmp_path):
     assert denied(json.loads(proc.stdout))
 
 
+def _gate_allowlist():
+    spec = importlib.util.spec_from_file_location("workflow_rules_under_test", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return sorted(module.GATE_ALLOWED_TOOLS)
+
+
+def _fake_python(tmp_path, body):
+    """An env whose python3 is a shell script, and the file it touches when run."""
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    ran = tmp_path / "python-ran"
+    (fake / "python3").write_text(f"#!/bin/sh\n: > '{ran}'\n{body}\n")
+    (fake / "python3").chmod(0o755)
+    return {**playbook_env(tmp_path), "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}, ran
+
+
+def call(tool):
+    return json.dumps({"tool_name": tool, "tool_input": {}, "session_id": SESSION}).encode()
+
+
+@pytest.mark.parametrize("tool", _gate_allowlist())
+def test_gate_shell_line_allows_read_only_tools_without_running_python(tmp_path, tool):
+    env, ran = _fake_python(tmp_path, "exit 1")
+    proc = run_shell(GATE_LINE, env, stdin=call(tool))
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "" and proc.stderr == ""
+    assert not ran.exists()
+
+
+NOT_ALLOWED = [
+    "Bash", "Edit", "Write", "NotebookEdit", "Agent", "Task", "Workflow", "SendMessage",
+    "WebFetch", "WebSearch", "NotebookRead", "ScheduleWakeup", "mcp__github__create_issue",
+    "ReadX", "XRead", "read", "",
+]
+TRICKY = {
+    "nested_read_after_bash": b'{"tool_name":"Bash","session_id":"s","tool_input":{"tool_name":"Read"}}',
+    "no_tool_name": b'{"session_id":"s","tool_input":{}}',
+    "quoted_in_a_string": b'{"session_id":"s","tool_input":{"command":"\\"tool_name\\":\\"Read\\""},"tool_name":"Bash"}',
+}
+
+
+@pytest.mark.parametrize(
+    "stdin", [call(t) for t in NOT_ALLOWED] + list(TRICKY.values()),
+    ids=[t or "blank" for t in NOT_ALLOWED] + list(TRICKY),
+)
+def test_gate_shell_line_sends_every_other_call_to_the_gate(tmp_path, stdin):
+    proc = run_shell(GATE_LINE, playbook_env(tmp_path), stdin=stdin)
+    assert proc.returncode == 0, proc.stderr
+    assert denied(json.loads(proc.stdout))
+
+
+def test_gate_shell_line_allows_a_read_while_python_would_hang(tmp_path):
+    env, ran = _fake_python(tmp_path, "exec sleep 60")
+    start = time.monotonic()
+    proc = run_shell(GATE_LINE, env, stdin=call("Read"))
+    assert proc.returncode == 0, proc.stderr
+    assert time.monotonic() - start < 5
+    assert not ran.exists()
+
+
+def hook_commands():
+    settings = json.loads(SETTINGS.read_text())
+    return [
+        hook["command"]
+        for groups in settings["hooks"].values()
+        for group in groups
+        for hook in group["hooks"]
+    ]
+
+
+def sh_syntax_ok(command):
+    return subprocess.run(["sh", "-n", "-c", command], capture_output=True).returncode == 0
+
+
+@pytest.mark.parametrize("command", hook_commands())
+def test_every_hook_command_parses_under_sh(command):
+    assert sh_syntax_ok(command)
+
+
+def test_the_syntax_check_rejects_a_broken_command():
+    assert not sh_syntax_ok('case "$x" in Read) exit 0; esac }')
+
+
 def seed_markers(home):
     folder = home / ".claude" / "pstack-gate"
     folder.mkdir(parents=True)
@@ -1377,7 +1463,7 @@ def test_escape_conditions_exit_zero_without_python(tmp_path):
     assert len(hooks) == 5, "settings.json needs the gate, the marker and three reset lines"
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    os.symlink(shutil.which("bash"), bin_dir / "bash")
+    os.symlink(shutil.which("sh"), bin_dir / "sh")
     escapes = {
         "not cloud": {**NOT_CLOUD, "HOME": str(tmp_path), "PATH": str(bin_dir)},
         "github actions": {**CLOUD, "HOME": str(tmp_path), "PATH": str(bin_dir),
@@ -1394,7 +1480,7 @@ def test_escape_conditions_exit_zero_without_python(tmp_path):
 def test_playbook_gate_off_must_match_exactly_in_the_shell_line(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    os.symlink(shutil.which("bash"), bin_dir / "bash")
+    os.symlink(shutil.which("sh"), bin_dir / "sh")
     env = {**CLOUD, "HOME": str(tmp_path), "PATH": str(bin_dir), "PLAYBOOK_GATE": "OFF"}
     proc = run_shell(GATE_LINE, env, stdin=b"{}")
     assert proc.returncode == 2

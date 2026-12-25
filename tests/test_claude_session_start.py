@@ -838,7 +838,8 @@ def test_without_flock_nothing_shared_is_touched(env):
 
 
 def test_lock_that_cannot_be_opened_skips_the_installs(env):
-    script = pinned_script(env["tmp"], publish_bundle(env["work"], {"poteto-mode": "v1"}))
+    sha = publish_bundle(env["work"], {"poteto-mode": "v1"})
+    script = pinned_script(env["tmp"], sha)
     # A directory where the lock file should be: the open fails.
     (env["home"] / ".local" / "share" / "session-setup.lock").mkdir(parents=True)
     proc = subprocess.run(
@@ -846,6 +847,7 @@ def test_lock_that_cannot_be_opened_skips_the_installs(env):
     )
     assert proc.returncode == 0, proc.stderr
     assert "could not open" in proc.stderr
+    assert (boot_dir(env, sha) / "boot.md").read_text() == "v1"
     assert not env["npm_log"].exists()
     assert not (env["home"] / ".local" / "bin" / "heyditto").exists()
     assert skill(env["home"], "poteto-mode") is None
@@ -1134,29 +1136,8 @@ def test_failed_fetch_is_retried_once_after_a_second(env):
     times = [float(t) for t in log.read_text().split()]
     assert len(times) >= 2
     assert 0.9 <= times[1] - times[0] <= 5
-    assert_boot_built(env, sha, PIN_BUNDLE)
-
-
-def test_boot_is_built_when_a_later_fetch_succeeds(env):
-    # build_boot runs before the locked install. Its two fetches fail here, and
-    # the install's later fetch succeeds. The bundle must still be built.
-    sha = publish_tree(env["work"], PIN_BUNDLE)
-    script = pinned_script(env["tmp"], sha)
-    counter = env["tmp"] / "fetch-count"
-    counter.write_text("0")
-    shim = env["tmp"] / "fetch-fails-twice.sh"
-    shim.write_text(
-        'git() {\n'
-        '  case " $* " in *" fetch "*)\n'
-        '    n=$(( $(<%(c)s) + 1 )); builtin printf "%%s" "$n" > %(c)s\n'
-        '    [ "$n" -le 2 ] && return 1 ;;\n'
-        '  esac\n'
-        '  command git "$@"\n'
-        '}\n' % {"c": counter}
-    )
-    proc = run_raw(env, script, {"BASH_ENV": str(shim)})
-    assert proc.returncode == 0, proc.stderr
-    assert counter.read_text() == "3"
+    assert len(times) == 2
+    assert skill(env["home"], "poteto-mode") == "POTETO SKILL\n"
     assert_boot_built(env, sha, PIN_BUNDLE)
 
 
@@ -1183,7 +1164,7 @@ def test_retry_rebuilds_when_only_boot_sha_is_left(env):
     script = pinned_script(env["tmp"], sha)
     boot_dir(env, sha).mkdir(parents=True)
     (boot_dir(env, sha) / "boot.sha256").write_text(sha256_hex(b"stale"))
-    extra, _ = fail_fetches_shim(env, first=2)
+    extra, _ = fail_fetches_shim(env, first=1)
     proc = run_raw(env, script, extra)
     assert proc.returncode == 0, proc.stderr
     assert_boot_built(env, sha, PIN_BUNDLE)
@@ -1201,12 +1182,12 @@ def test_bundle_without_poteto_mode_skill_is_not_built(env):
     assert not (boot_dir(env, sha) / "boot.sha256").exists()
 
 
-def test_offline_cold_start_fetches_the_bundle_at_most_four_times(env):
+def test_offline_cold_start_fetches_the_bundle_at_most_twice(env):
     sha = publish_tree(env["work"], PIN_BUNDLE)
     extra, counter = fail_fetches_shim(env, first=99)
     proc = run_raw(env, pinned_script(env["tmp"], sha), extra)
     assert proc.returncode == 0, proc.stderr
-    assert int(counter.read_text()) <= 4, counter.read_text()
+    assert counter.read_text() == "2"
 
 
 def test_failed_temp_copy_leaves_no_temp_files(env):
@@ -1223,3 +1204,40 @@ def test_failed_temp_copy_leaves_no_temp_files(env):
     assert not (d / "boot.md").exists()
     assert list((d / "playbooks").glob("*.md")) == []
     assert files_under(d) == []
+
+
+def build_log_shim(env):
+    """A BASH_ENV shim that logs, at each boot build, whether the setup lock is held.
+
+    Only build_boot runs git ls-tree. A second open of the lock file can't take
+    the lock while the hook holds it.
+    """
+    log = env["tmp"] / "builds.log"
+    lock = env["home"] / ".local" / "share" / "session-setup.lock"
+    # Without its folder, flock fails to open the file and would read as "held".
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    shim = env["tmp"] / "build-log.sh"
+    shim.write_text(
+        'git() {\n'
+        '  case " $* " in *" ls-tree "*)\n'
+        '    if flock -n "%(lock)s" true; then builtin echo free >> "%(log)s"\n'
+        '    else builtin echo held >> "%(log)s"; fi ;;\n'
+        '  esac\n'
+        '  command git "$@"\n'
+        '}\n' % {"lock": lock, "log": log}
+    )
+    return {"BASH_ENV": str(shim)}, log
+
+
+@pytest.mark.skipif(shutil.which("flock") is None, reason="needs flock")
+@pytest.mark.parametrize(
+    "files",
+    [PIN_BUNDLE, {"principle-a/SKILL.md": "PRINCIPLE A\n"}],
+    ids=["good", "rejected"],
+)
+def test_boot_is_built_once_under_the_setup_lock(env, files):
+    sha = publish_tree(env["work"], files)
+    extra, log = build_log_shim(env)
+    proc = run_raw(env, pinned_script(env["tmp"], sha), extra)
+    assert proc.returncode == 0, proc.stderr
+    assert log.read_text().split() == ["held"]
