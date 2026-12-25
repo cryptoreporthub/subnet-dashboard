@@ -323,8 +323,8 @@ install_ditto_cli() {
 # parallel builds cannot clash. A bundle that fails any check writes nothing and
 # says why.
 build_boot() {
-  local commit="$bundle_sha" dir="$boot_root/$bundle_sha" tmp rec meta path mode p bad=0 t i
-  local -a sel=() sorted=() skills=() plays=() pairs=() moves=() tmps=()
+  local commit="$bundle_sha" dir="$boot_root/$bundle_sha" tmp rec meta path mode p src dest bad=0 t i
+  local -a sel=() sorted=() skills=() plays=() moves=() tmps=()
   if ! ensure_bundle_commit; then
     log "boot bundle: pinned bundle ${commit:0:7} not found"
     return 0
@@ -387,15 +387,13 @@ build_boot() {
   fi
   # Every output goes to a temp file beside its target first. Nothing is renamed
   # until all of them exist: playbooks, then boot.md, then boot.sha256.
-  for p in "${plays[@]}"; do
-    pairs+=("$tmp/src/$p" "$dir/playbooks/${p##*/}")
-  done
-  pairs+=("$tmp/boot.md" "$dir/boot.md")
-  for ((i = 0; i < ${#pairs[@]}; i += 2)); do
-    t="$(mktemp "$(dirname "${pairs[i+1]}")/.tmp.XXXXXX")" || { bad=1; break; }
+  for p in "${plays[@]}" boot.md; do
+    src="$tmp/src/$p" dest="$dir/playbooks/${p##*/}"
+    [ "$p" = boot.md ] && src="$tmp/boot.md" dest="$dir/boot.md"
+    t="$(mktemp "$(dirname "$dest")/.tmp.XXXXXX")" || { bad=1; break; }
     tmps+=("$t")
-    cp "${pairs[i]}" "$t" || { bad=1; break; }
-    moves+=("$t" "${pairs[i+1]}")
+    cp "$src" "$t" || { bad=1; break; }
+    moves+=("$t" "$dest")
   done
   # The hash is taken from the boot.md temp file, before it is renamed.
   if [ "$bad" = 0 ]; then
