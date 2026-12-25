@@ -921,35 +921,27 @@ PIN_BUNDLE = {
 }
 
 
-def boot_root(env):
-    return env["home"] / ".claude" / "skills" / ".pstack-gate-boot"
-
-
 def boot_dir(env, sha):
-    return boot_root(env) / sha
+    return env["home"] / ".claude" / "skills" / ".pstack-gate-boot" / sha
 
 
 def sha256_hex(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def files_under(path):
-    if not path.exists():
-        return []
-    return [p for p in path.rglob("*") if p.is_file()]
+def bash_shim(env, name, body):
+    shim = env["tmp"] / f"{name}.sh"
+    shim.write_text(body)
+    return {"BASH_ENV": str(shim)}
 
 
 def assert_boot_built(env, sha, bundle):
     d = boot_dir(env, sha)
-    boot = (d / "boot.md").read_bytes()
-    sha_text = (d / "boot.sha256").read_text()
-    assert re.fullmatch(r"[0-9a-f]{64}", sha_text), sha_text
-    assert sha_text == sha256_hex(boot)
-    # poteto-mode first, then each principle, in path order; playbooks stay out of boot.md.
+    boot, sha_text = (d / "boot.md").read_bytes(), (d / "boot.sha256").read_text()
+    assert re.fullmatch(r"[0-9a-f]{64}", sha_text) and sha_text == sha256_hex(boot)
     text = boot.decode()
     positions = [text.index(v) for k, v in bundle.items() if k.endswith("SKILL.md")]
-    assert positions == sorted(positions)
-    assert "FEATURE PLAYBOOK" not in text
+    assert positions == sorted(positions) and "FEATURE PLAYBOOK" not in text
     for k, v in bundle.items():
         if k.startswith("poteto-mode/playbooks/"):
             assert (d / "playbooks" / k.rsplit("/", 1)[1]).read_text() == v
@@ -970,16 +962,14 @@ def no_flock_env(env, tmp):
 def test_boot_bundle_is_built_without_flock(env):
     sha = publish_tree(env["work"], PIN_BUNDLE)
     proc = run_raw(env, pinned_script(env["tmp"], sha), no_flock_env(env, env["tmp"]))
-    assert proc.returncode == 0, proc.stderr
-    assert "flock not found" in proc.stderr
+    assert proc.returncode == 0 and "flock not found" in proc.stderr
     assert_boot_built(env, sha, PIN_BUNDLE)
 
 
 @pytest.mark.parametrize("pins", [1, 2], ids=["one_pin", "two_pins"])
 def test_parallel_builds_each_leave_their_pin_whole(env, pins):
     bundles = [PIN_BUNDLE, {**PIN_BUNDLE, "poteto-mode/SKILL.md": "POTETO V2\n"}][:pins]
-    shas = [publish_tree(env["work"], bundle) for bundle in bundles]
-    # Written before any run starts: rewriting a script bash is reading would race.
+    shas = [publish_tree(env["work"], b) for b in bundles]
     scripts = [pinned_script(env["tmp"], sha) for sha in shas]
     procs = [
         subprocess.Popen(["bash", str(scripts[i % pins])], env=env["env"],
@@ -987,93 +977,74 @@ def test_parallel_builds_each_leave_their_pin_whole(env, pins):
         for i in range(4)
     ]
     for p in procs:
-        out, err = p.communicate(timeout=60)
+        _, err = p.communicate(timeout=60)
         assert p.returncode == 0, err
     for sha, bundle in zip(shas, bundles):
         assert_boot_built(env, sha, bundle)
 
 
-def test_failed_file_read_writes_no_boot_files_and_renames_nothing(env):
+@pytest.mark.parametrize(
+    "name,body",
+    [
+        ("archive-fails", 'git() { case " $* " in *" archive "*) return 1 ;; esac; command git "$@"; }\n'),
+        ("cp-fails", 'cp() { case "${@: -1}" in */.pstack-gate-boot/*/.tmp.*) return 1 ;; esac; command cp "$@"; }\n'),
+    ],
+    ids=["archive", "cp"],
+)
+def test_failed_stage_leaves_no_boot_files(env, name, body):
     sha = publish_tree(env["work"], PIN_BUNDLE)
-    shim = env["tmp"] / "archive-fails.sh"
-    shim.write_text('git() { case " $* " in *" archive "*) return 1 ;; esac; command git "$@"; }\n')
-    proc = run_raw(env, pinned_script(env["tmp"], sha), {"BASH_ENV": str(shim)})
-    assert proc.returncode == 0, proc.stderr
-    assert not (boot_dir(env, sha) / "boot.sha256").exists()
-    assert files_under(boot_dir(env, sha)) == []
+    proc = run_raw(env, pinned_script(env["tmp"], sha), bash_shim(env, name, body))
+    assert proc.returncode == 0 and [p for p in boot_dir(env, sha).rglob("*") if p.is_file()] == []
 
 
 @pytest.mark.parametrize(
     "files",
     [
         {**PIN_BUNDLE, "poteto-mode/leak": ("link", "SKILL.md")},
-        # principle skills alone: the gate needs poteto-mode/SKILL.md itself
         {"principle-a/SKILL.md": "PRINCIPLE A\n", "poteto-mode/playbooks/feature.md": "F\n"},
-        {"poteto-mode/SKILL.md": "x" * 81921 + "\n"},  # over 80 KB
-        {"poteto-mode/SKILL.md": "x\n" * 1501},  # over 1,500 lines
+        {"poteto-mode/SKILL.md": "x" * 81921 + "\n"},
+        {"poteto-mode/SKILL.md": "x\n" * 1501},
     ],
     ids=["symlink", "no_poteto_mode", "bytes", "lines"],
 )
 def test_a_rejected_bundle_builds_nothing(env, files):
     sha = publish_tree(env["work"], files)
     proc = run_raw(env, pinned_script(env["tmp"], sha))
-    assert proc.returncode == 0, proc.stderr
-    assert "boot bundle" in proc.stderr
-    assert not (boot_dir(env, sha) / "boot.sha256").exists()
-    assert not (boot_dir(env, sha) / "boot.md").exists()
+    assert proc.returncode == 0 and "boot bundle" in proc.stderr
+    assert not (boot_dir(env, sha) / "boot.sha256").exists() and not (boot_dir(env, sha) / "boot.md").exists()
 
 
-def test_boot_bundle_at_the_line_limit_is_built(env):
-    sha = publish_tree(env["work"], {"poteto-mode/SKILL.md": "x\n" * 1500})
-    run(env["env"], pinned_script(env["tmp"], sha))
-    assert (boot_dir(env, sha) / "boot.sha256").exists()
-
-
-def test_bundle_without_principles_or_playbooks_still_turns_poteto_on(env):
-    sha = publish_tree(env["work"], {"poteto-mode/SKILL.md": "POTETO ONLY\n"})
-    out = run(env["env"], pinned_script(env["tmp"], sha))
-    assert "Poteto mode is on" in out
-    d = boot_dir(env, sha)
-    assert (d / "boot.md").read_text() == "POTETO ONLY\n"
-    assert (d / "boot.sha256").read_text() == sha256_hex(b"POTETO ONLY\n")
-    assert list((d / "playbooks").glob("*.md")) == []
+@pytest.mark.parametrize("text", ["x\n" * 1500, "POTETO ONLY\n"], ids=["at_line_limit", "minimal"])
+def test_minimal_and_limit_bundles_build(env, text):
+    sha = publish_tree(env["work"], {"poteto-mode/SKILL.md": text})
+    out, d = run(env["env"], pinned_script(env["tmp"], sha)), boot_dir(env, sha)
+    assert "Poteto mode is on" in out and (d / "boot.md").read_text() == text
+    assert (d / "boot.sha256").read_text() == sha256_hex(text.encode()) and list((d / "playbooks").glob("*.md")) == []
 
 
 def test_boot_sha_is_bare_hex_and_written_last(env):
-    sha = publish_tree(env["work"], PIN_BUNDLE)
-    log = env["tmp"] / "renames.log"
-    shim = env["tmp"] / "log-mv.sh"
-    shim.write_text(
-        'mv() {\n'
-        '  case "${@: -1}" in *".pstack-gate-boot"*) builtin printf "%%s\\n" "${@: -1}" >> %s ;; esac\n'
-        '  command mv "$@"\n'
-        '}\n' % log
+    sha, log = publish_tree(env["work"], PIN_BUNDLE), env["tmp"] / "renames.log"
+    extra = bash_shim(
+        env, "log-mv",
+        f'mv() {{\n  case "${{@: -1}}" in *".pstack-gate-boot"*) builtin printf "%s\\n" "${{@: -1}}" >> {log} ;; esac\n  command mv "$@"\n}}\n',
     )
-    proc = run_raw(env, pinned_script(env["tmp"], sha), {"BASH_ENV": str(shim)})
-    assert proc.returncode == 0, proc.stderr
-    targets = log.read_text().splitlines()
-    d = boot_dir(env, sha)
-    assert targets[-1] == str(d / "boot.sha256")
+    proc = run_raw(env, pinned_script(env["tmp"], sha), extra)
+    targets, d = log.read_text().splitlines(), boot_dir(env, sha)
+    assert proc.returncode == 0 and targets[-1] == str(d / "boot.sha256")
     assert targets.index(str(d / "boot.md")) < len(targets) - 1
     assert re.fullmatch(r"[0-9a-f]{64}", (d / "boot.sha256").read_text())
 
 
 def test_boot_is_built_when_recover_set_aside_fails(env):
-    # A platform copy in the stage can't be put back (the name is taken and
-    # ~/.claude/.pstack-orphans is a file), so install_pstack_skills returns
-    # early. The boot build must still run, and the message names both files.
-    sha = publish_tree(env["work"], PIN_BUNDLE)
-    home = env["home"]
-    (home / ".claude" / ".pstack-stage" / "old" / "z-platform").mkdir(parents=True)
-    (home / ".claude" / ".pstack-stage" / "old" / "z-platform" / "SKILL.md").write_text("p")
-    (home / ".claude" / "skills" / "z-platform").mkdir()
-    (home / ".claude" / "skills" / "z-platform" / "SKILL.md").write_text("taken")
-    (home / ".claude" / ".pstack-orphans").write_text("a file, so mkdir -p fails")
-    proc = run_raw(env, pinned_script(env["tmp"], sha))
-    assert proc.returncode == 0, proc.stderr
-    assert skill(home, "poteto-mode") is None  # install skipped
+    sha, home = publish_tree(env["work"], PIN_BUNDLE), env["home"]
+    for sub, txt in [(".pstack-stage/old/z-platform/SKILL.md", "p"), ("skills/z-platform/SKILL.md", "taken")]:
+        p = home / ".claude" / sub
+        p.parent.mkdir(parents=True)
+        p.write_text(txt)
+    (home / ".claude" / ".pstack-orphans").write_text("blocks mkdir -p")
+    proc, d = run_raw(env, pinned_script(env["tmp"], sha)), boot_dir(env, sha)
+    assert proc.returncode == 0 and skill(home, "poteto-mode") is None
     assert_boot_built(env, sha, PIN_BUNDLE)
-    d = boot_dir(env, sha)
     assert f"{d}/boot.md" in proc.stdout and f"{d}/playbooks" in proc.stdout
 
 
@@ -1081,125 +1052,66 @@ def test_damaged_playbook_in_an_existing_pin_dir_is_rebuilt(env):
     sha = publish_tree(env["work"], PIN_BUNDLE)
     script = pinned_script(env["tmp"], sha)
     run(env["env"], script)
-    playbook = boot_dir(env, sha) / "playbooks" / "feature.md"
-    playbook.write_text("damaged")
+    (boot_dir(env, sha) / "playbooks" / "feature.md").write_text("damaged")
     (boot_dir(env, sha) / "boot.md").write_text("damaged")
     run(env["env"], script)
     assert_boot_built(env, sha, PIN_BUNDLE)
 
 
 def fail_fetches_shim(env, first):
-    """A BASH_ENV shim that fails the first `first` git fetches and logs each one's time."""
     log = env["tmp"] / "fetches.log"
     log.touch()
-    shim = env["tmp"] / "fetch-shim.sh"
-    shim.write_text(
-        'git() {\n'
-        '  case " $* " in *" fetch "*)\n'
-        '    date +%%s.%%N >> %(l)s\n'
-        '    [ "$(wc -l < %(l)s)" -le %(f)d ] && return 1 ;;\n'
-        '  esac\n'
-        '  command git "$@"\n'
-        '}\n' % {"l": log, "f": first}
+    body = (
+        f'git() {{\n  case " $* " in *" fetch "*)\n    date +%s.%N >> {log}\n'
+        f'    [ "$(wc -l < {log})" -le {first} ] && return 1 ;;\n  esac\n  command git "$@"\n}}\n'
     )
-    return {"BASH_ENV": str(shim)}, log
+    return bash_shim(env, "fetch-shim", body), log
 
 
 def test_failed_fetch_is_retried_once_after_a_second(env):
     sha = publish_tree(env["work"], PIN_BUNDLE)
     extra, log = fail_fetches_shim(env, first=1)
     proc = run_raw(env, pinned_script(env["tmp"], sha), extra)
-    assert proc.returncode == 0, proc.stderr
     times = [float(t) for t in log.read_text().split()]
-    assert len(times) == 2
-    assert 0.9 <= times[1] - times[0] <= 5
+    assert proc.returncode == 0 and len(times) == 2 and 0.9 <= times[1] - times[0] <= 5
     assert skill(env["home"], "poteto-mode") == "POTETO SKILL\n"
     assert_boot_built(env, sha, PIN_BUNDLE)
 
 
 def test_retry_rebuilds_when_only_boot_sha_is_left(env):
-    # boot.sha256 without boot.md must not stop the retry build from rebuilding.
     sha = publish_tree(env["work"], PIN_BUNDLE)
-    script = pinned_script(env["tmp"], sha)
     boot_dir(env, sha).mkdir(parents=True)
     (boot_dir(env, sha) / "boot.sha256").write_text(sha256_hex(b"stale"))
     extra, _ = fail_fetches_shim(env, first=1)
-    proc = run_raw(env, script, extra)
-    assert proc.returncode == 0, proc.stderr
+    assert run_raw(env, pinned_script(env["tmp"], sha), extra).returncode == 0
     assert_boot_built(env, sha, PIN_BUNDLE)
 
 
 def test_offline_cold_start_fetches_the_bundle_at_most_twice(env):
     sha = publish_tree(env["work"], PIN_BUNDLE)
     extra, log = fail_fetches_shim(env, first=99)
-    proc = run_raw(env, pinned_script(env["tmp"], sha), extra)
-    assert proc.returncode == 0, proc.stderr
+    assert run_raw(env, pinned_script(env["tmp"], sha), extra).returncode == 0
     assert len(log.read_text().split()) == 2
 
 
-def test_failed_temp_copy_leaves_no_temp_files(env):
-    # cp fails on a boot temp after mktemp made it: no temp may be left in the pin dir.
-    sha = publish_tree(env["work"], PIN_BUNDLE)
-    shim = env["tmp"] / "cp-fails-on-temp.sh"
-    shim.write_text(
-        'cp() { case "${@: -1}" in */.pstack-gate-boot/*/.tmp.*) return 1 ;; esac; command cp "$@"; }\n'
-    )
-    proc = run_raw(env, pinned_script(env["tmp"], sha), {"BASH_ENV": str(shim)})
-    assert proc.returncode == 0, proc.stderr
-    d = boot_dir(env, sha)
-    assert not (d / "boot.sha256").exists()
-    assert not (d / "boot.md").exists()
-    assert list((d / "playbooks").glob("*.md")) == []
-    assert files_under(d) == []
-
-
-def build_log_shim(env):
-    """A BASH_ENV shim that logs, at each boot build, whether the setup lock is held.
-
-    Only build_boot runs git ls-tree. A second open of the lock file can't take
-    the lock while the hook holds it.
-    """
-    log = env["tmp"] / "builds.log"
-    lock = env["home"] / ".local" / "share" / "session-setup.lock"
-    # Without its folder, flock fails to open the file and would read as "held".
-    lock.parent.mkdir(parents=True, exist_ok=True)
-    shim = env["tmp"] / "build-log.sh"
-    shim.write_text(
-        'git() {\n'
-        '  case " $* " in *" ls-tree "*)\n'
-        '    if flock -n "%(lock)s" true; then builtin echo free >> "%(log)s"\n'
-        '    else builtin echo held >> "%(log)s"; fi ;;\n'
-        '  esac\n'
-        '  command git "$@"\n'
-        '}\n' % {"lock": lock, "log": log}
-    )
-    return {"BASH_ENV": str(shim)}, log
-
-
 @pytest.mark.skipif(shutil.which("flock") is None, reason="needs flock")
-@pytest.mark.parametrize(
-    "files",
-    [PIN_BUNDLE, {"principle-a/SKILL.md": "PRINCIPLE A\n"}],
-    ids=["good", "rejected"],
-)
+@pytest.mark.parametrize("files", [PIN_BUNDLE, {"principle-a/SKILL.md": "PRINCIPLE A\n"}], ids=["good", "rejected"])
 def test_boot_is_built_once_under_the_setup_lock(env, files):
-    sha = publish_tree(env["work"], files)
-    extra, log = build_log_shim(env)
-    proc = run_raw(env, pinned_script(env["tmp"], sha), extra)
-    assert proc.returncode == 0, proc.stderr
+    sha, log = publish_tree(env["work"], files), env["tmp"] / "builds.log"
+    lock = env["home"] / ".local" / "share" / "session-setup.lock"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    extra = bash_shim(
+        env, "build-log",
+        f'git() {{\n  case " $* " in *" ls-tree "*)\n    if flock -n "{lock}" true; then builtin echo free >> "{log}"\n    else builtin echo held >> "{log}"; fi ;;\n  esac\n  command git "$@"\n}}\n',
+    )
+    assert run_raw(env, pinned_script(env["tmp"], sha), extra).returncode == 0
     assert log.read_text().split() == ["held"]
 
 
 def test_a_hash_that_is_not_sha256_publishes_no_boot_bundle(env):
-    # sha256sum prints something else: no boot.sha256 is written, and a boot.md
-    # left without one is not announced.
     sha = publish_tree(env["work"], PIN_BUNDLE)
     boot_dir(env, sha).mkdir(parents=True)
     (boot_dir(env, sha) / "boot.md").write_text("left over")
-    shim = env["tmp"] / "bad-sha.sh"
-    shim.write_text('sha256sum() { builtin echo "bad  -"; }\n')
-    proc = run_raw(env, pinned_script(env["tmp"], sha), {"BASH_ENV": str(shim)})
-    assert proc.returncode == 0, proc.stderr
-    assert not (boot_dir(env, sha) / "boot.sha256").exists()
-    assert "poteto-mode/SKILL.md" in proc.stdout
-    assert str(boot_dir(env, sha)) not in proc.stdout
+    proc = run_raw(env, pinned_script(env["tmp"], sha), bash_shim(env, "bad-sha", 'sha256sum() { builtin echo "bad  -"; }\n'))
+    assert proc.returncode == 0 and not (boot_dir(env, sha) / "boot.sha256").exists()
+    assert "poteto-mode/SKILL.md" in proc.stdout and str(boot_dir(env, sha)) not in proc.stdout
