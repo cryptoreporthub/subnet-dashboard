@@ -55,7 +55,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ \"${CLAUDE_CODE_REMOTE:-}\" != true ] || [ \"${GITHUB_ACTIONS:-}\" = true ] || [ \"${PLAYBOOK_GATE:-}\" = off ] && exit 0; input=$(cat); printf '%s' \"$input\" | timeout -k 2 10 python3 \"${CLAUDE_PROJECT_DIR:-.}\"/.claude/hooks/workflow_rules.py gate || { printf '%s' \"$input\" | grep -Eq '\"tool_name\"[[:space:]]*:[[:space:]]*\"(Read|Grep|Glob|LS|Skill|ToolSearch|TodoWrite|TaskCreate|TaskUpdate|TaskList|TaskGet|ReadNotifications|AskUserQuestion|ExitPlanMode|advisor)\"' && exit 0; echo \"playbook gate failed; set PLAYBOOK_GATE=off in the environment variables and start a new session\" >&2; exit 2; }"
+            "command": "[ \"${CLAUDE_CODE_REMOTE:-}\" != true ] || [ \"${GITHUB_ACTIONS:-}\" = true ] || [ \"${PLAYBOOK_GATE:-}\" = off ] && exit 0; input=$(cat); first=$(printf '%s' \"$input\" | grep -Eo '\"tool_name\"[[:space:]]*:[[:space:]]*\"[^\"]*\"' | { read -r line; printf '%s' \"$line\"; }); case \"$first\" in *'\"Read\"'|*'\"Grep\"'|*'\"Glob\"'|*'\"LS\"'|*'\"Skill\"'|*'\"ToolSearch\"'|*'\"TodoWrite\"'|*'\"TaskCreate\"'|*'\"TaskUpdate\"'|*'\"TaskList\"'|*'\"TaskGet\"'|*'\"ReadNotifications\"'|*'\"AskUserQuestion\"'|*'\"ExitPlanMode\"'|*'\"advisor\"') exit 0;; esac; printf '%s' \"$input\" | timeout -k 2 10 python3 \"${CLAUDE_PROJECT_DIR:-.}\"/.claude/hooks/workflow_rules.py gate || { echo \"playbook gate failed; set PLAYBOOK_GATE=off in the environment variables and start a new session\" >&2; exit 2; }"
           }
         ]
       }

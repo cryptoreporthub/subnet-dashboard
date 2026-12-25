@@ -21,8 +21,10 @@ under GitHub Actions (GITHUB_ACTIONS=true), so the Claude review and mention
 workflows in this repo run without these rules. PLAYBOOK_GATE=off turns off
 the marker and gate modes.
 Stdlib only. Any error in the prompt, subagent and stop modes allows the action,
-so a broken hook never wedges a session. Gate mode fails closed: any error
-exits non-zero, and its shell line turns that into a deny.
+so a broken hook never wedges a session. The gate's shell line lets the
+allowlisted tools through before Python runs, going by the first tool_name in
+the payload. For every other tool gate mode fails closed: any error exits
+non-zero, and the shell line turns that into a deny.
 """
 
 from __future__ import annotations

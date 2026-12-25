@@ -141,6 +141,8 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   - One helper's compaction makes every agent read again. Sessions sharing a HOME only
     cause extra re-reads.
   - A syntax error in `workflow_rules.py` blocks acting tools until `PLAYBOOK_GATE=off`.
+  - The shell line allows a listed read-only tool by the first `tool_name` in the
+    payload, before Python runs.
 
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was

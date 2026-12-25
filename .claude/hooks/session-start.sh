@@ -125,12 +125,8 @@ ensure_bundle_commit() {
   if git -C "$repo" cat-file -e "$bundle_sha^{commit}" 2>/dev/null; then
     return 0
   fi
-  # The first call in a run makes two attempts. Later calls make one, so an offline
-  # start fetches at most four times: two here, one in the install, one in the retry.
-  if [ -n "${bundle_fetch_tried:-}" ]; then
-    git -C "$repo" -c gc.autoDetach=false fetch --quiet origin "+refs/heads/$bundle_branch:$ref" 9>&- ||
-      log "could not fetch $bundle_branch"
-  else
+  # One attempt and one retry per run; later calls only look again.
+  if [ -z "${bundle_fetch_tried:-}" ]; then
     bundle_fetch_tried=1
     git -C "$repo" -c gc.autoDetach=false fetch --quiet origin "+refs/heads/$bundle_branch:$ref" 9>&- ||
       { sleep 1; git -C "$repo" -c gc.autoDetach=false fetch --quiet origin "+refs/heads/$bundle_branch:$ref" 9>&-; } ||
@@ -322,10 +318,10 @@ install_ditto_cli() {
 
 # Boot bundle for the pin, read by the workflow gate: boot.md (the poteto-mode
 # skill, then each principle skill), playbooks/*.md, and boot.sha256 last. It
-# runs before and outside the setup lock. It writes only its own pin dir, and
-# each output is a temp file renamed into place once the whole build has passed,
-# so parallel builds of one pin, or of two pins, cannot clash. A bundle that
-# fails any check writes nothing and says why.
+# writes only its own pin dir, and each output is a temp file renamed into place
+# once the whole build has passed, so it is safe even without the setup lock and
+# parallel builds cannot clash. A bundle that fails any check writes nothing and
+# says why.
 build_boot() {
   local commit="$bundle_sha" dir="$boot_root/$bundle_sha" tmp rec meta path mode p bad=0 t i
   local -a sel=() sorted=() skills=() plays=() pairs=() moves=() tmps=()
@@ -425,12 +421,11 @@ build_boot() {
 # Two sessions sharing one HOME must not install at the same time: both installs
 # replace directories in place. The lock is held until this script exits.
 # Without the lock nothing shared is touched (fail closed): no flock, or a lock
-# file that can't be opened, skips both installs. The boot bundle is built
-# before the lock, since it writes only its own pin dir (build_boot). If its
-# fetches all fail there, the locked block builds it again after the install's fetch.
+# file that can't be opened, skips both installs. The boot bundle is built once,
+# after the install (and its fetch), or on its own when there is no lock, since
+# it writes only its own pin dir (build_boot).
 # ponytail: ceiling: a session that waits past 120s skips both installs for
 # that run; the next session does them.
-build_boot
 setup_lock="$HOME/.local/share/session-setup.lock"
 locked=0
 if ! command -v flock >/dev/null 2>&1; then
@@ -444,8 +439,10 @@ else
 fi
 if [ "$locked" = 1 ]; then
   install_pstack_skills
-  [ -f "$boot_root/$bundle_sha/boot.md" ] && [ -f "$boot_root/$bundle_sha/boot.sha256" ] || build_boot 9>&-
+  build_boot 9>&-
   install_ditto_cli
+else
+  build_boot
 fi
 # Put the locked heyditto ahead of any other copy for this session's commands.
 if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
