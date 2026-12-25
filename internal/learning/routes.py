@@ -435,7 +435,7 @@ def _learning_snapshot() -> Dict[str, Any]:
             "pump_evaluation": pump_evaluation,
             "resolver_state": resolver_state,
             "loop_learned": loop_learned,
-            "recent": resolved[-10:],
+            "recent": [row for row in resolved if row.get("shadow_reason") != "retracted"][-10:],
             "scenario": _scenario_memory_summary(),
             "expert_weights": weights,
             "judge_weights": _judge_weights_for_snapshot(),

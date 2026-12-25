@@ -100,7 +100,10 @@ def _build_runtime_status() -> Dict[str, str]:
         stats = _compute_stats(data)
         trust = build_trust_banner(stats)
         council = "live" if trust.get("ready") else (
-            "evidence_building" if data.get("predictions") or data.get("resolved") else "blocked"
+            "evidence_building"
+            if data.get("predictions")
+            or any(row.get("shadow_reason") != "retracted" for row in data.get("resolved") or [])
+            else "blocked"
         )
     except Exception:
         council = "blocked"
@@ -192,9 +195,11 @@ def _trail_from_predictions() -> List[Dict[str, Any]]:
                     },
                 }
             )
-        for pred in (data.get("resolved") or [])[-30:]:
-            if not isinstance(pred, dict):
-                continue
+        resolved = [
+            row for row in data.get("resolved") or []
+            if isinstance(row, dict) and row.get("shadow_reason") != "retracted"
+        ]
+        for pred in resolved[-30:]:
             events.append(
                 {
                     "time": pred.get("resolved_at") or pred.get("created_at"),
