@@ -113,16 +113,13 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
 
 ### Playbook gate
 - In cloud sessions, `.claude/hooks/workflow_rules.py` denies acting tools until the
-  agent has read the poteto-mode skill and all 24 principle skills in full, plus one
-  playbook for its task. It catches a model that forgot to load its instructions.
-- It is not a security boundary. It does not stop a model or user that sets out to
-  bypass it.
-- `.claude/hooks/session-start.sh` builds the boot bundle for the checkout's pinned
-  skills at `~/.claude/skills/.pstack-gate-boot/<commit>/`: `boot.md`,
-  `playbooks/*.md`, and `boot.sha256`, written last. A missing or damaged bundle is
-  fixed by a new session.
+  agent has read the poteto-mode skill, all 24 principle skills and one playbook in
+  full. It catches a model that forgot its instructions; it is not a security boundary.
+- `.claude/hooks/session-start.sh` builds that bundle for the pinned skills in
+  `~/.claude/skills/.pstack-gate-boot/<commit>/` (`boot.md`, `playbooks/*.md`,
+  `boot.sha256` written last). A new session fixes a missing or damaged bundle.
 - To escape, set `PLAYBOOK_GATE=off` (exact lowercase value) in the environment
-  variables. It takes effect in a new session, not the current one.
+  variables. It takes effect in a new session.
 - Accepted limits:
   - A read and an acting tool, or a reset and a read, in one assistant message can run
     in either order.
