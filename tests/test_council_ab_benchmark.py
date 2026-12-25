@@ -20,7 +20,7 @@ def test_record_snapshot_keeps_daily_and_judge_top_five_in_one_universe(tmp_path
     def fake_day(row, _ctx):
         return {"total_score": daily_scores[row["netuid"]], "confidence": 0.6}
 
-    def fake_judges(rows, market_context=None, use_chain=False):
+    def fake_judges(rows, market_context=None):
         return [
             {
                 "netuid": row["netuid"],

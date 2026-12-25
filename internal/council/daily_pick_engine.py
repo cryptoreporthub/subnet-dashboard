@@ -143,8 +143,8 @@ def _save(
         disk_today = _find_today(disk, target_date)
         incoming_hold = isinstance(incoming_today, dict) and bool(incoming_today.get("scheduler_hold"))
         disk_hold = isinstance(disk_today, dict) and bool(disk_today.get("scheduler_hold"))
-        if incoming_hold and not disk_hold and isinstance(disk_today, dict) and disk_today.get("pick"):
-            logger.info("daily pick hold skipped: a published pick is already on disk")
+        if incoming_hold and isinstance(disk_today, dict) and _is_real_row(disk_today):
+            logger.info("daily pick hold skipped: a real row is already on disk")
             return False
         incoming_seq, disk_seq = _row_seq(incoming_today), _row_seq(disk_today)
         if source == "ledger_outbox" and incoming_seq is not None:
@@ -575,8 +575,7 @@ def write_scheduler_hold(reason: str) -> Dict[str, Any]:
     op_date = started[:10]
     payload = _scheduler_hold_row(reason, op_date, started)
     existing = _find_today(records, op_date)
-    if isinstance(existing, dict) and not existing.get("scheduler_hold") and existing.get("pick"):
-        # Never clobber a real published pick.
+    if isinstance(existing, dict) and _is_real_row(existing):
         return existing
     records = _upsert_today(records, payload)
     if not _save(records, target_date=op_date, source="scheduler_hold"):

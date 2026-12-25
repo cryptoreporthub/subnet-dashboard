@@ -226,7 +226,7 @@ def _aggregate_portfolios(portfolios: Dict[str, Any]) -> Dict[str, Any]:
 def _score_all_judges(subnets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     from internal.judges.subnet_judges import score_all_subnets
 
-    return _deduplicate_subnets(score_all_subnets(subnets, use_chain=False))
+    return _deduplicate_subnets(score_all_subnets(subnets))
 
 
 @council_router.get("/api/council")

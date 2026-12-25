@@ -134,32 +134,36 @@ def normalize_price_cache_keys(cache_path: str = PRICE_CACHE_PATH) -> int:
     so in practice this function is a safety net for existing files written by
     older code or external tools.
 
-    The read and replace share ``_locked_price_cache`` with ``fetch_ohlcv`` and
+    The read and replace share ``update_price_cache`` with ``fetch_ohlcv`` and
     ``_bust_cache_ttl``. A startup rename must not replace the file out from
     under a sibling netuid write.
     """
-    from internal.indicators.price_fetcher import _locked_price_cache
+    from internal.indicators.price_fetcher import update_price_cache
+
+    renamed_holder = {"count": 0}
+
+    def mutate(data: Dict[str, Any]) -> bool:
+        count, normalised = _renormalize_price_cache_dict(data)
+        renamed_holder["count"] = count
+        if count:
+            data.clear()
+            data.update(normalised)
+            return True
+        return False
 
     try:
-        with _locked_price_cache(cache_path):
-            return _normalize_price_cache_keys_locked(cache_path)
-    except TimeoutError as exc:
+        update_price_cache(cache_path, mutate)
+    except (TimeoutError, OSError) as exc:
         logger.warning(
             "normalize_price_cache_keys: lock timeout %s: %s", cache_path, exc
         )
         return 0
+    return renamed_holder["count"]
 
 
-def _normalize_price_cache_keys_locked(cache_path: str) -> int:
-    try:
-        with open(cache_path, "r", encoding="utf-8") as fh:
-            disk: Dict[str, Any] = json.load(fh)
-        if not isinstance(disk, dict):
-            return 0
-    except Exception as exc:
-        logger.warning("normalize_price_cache_keys: could not read %s: %s", cache_path, exc)
-        return 0
-
+def _renormalize_price_cache_dict(disk: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
+    if not isinstance(disk, dict):
+        return 0, {}
     renamed = 0
     normalised: Dict[str, Any] = {}
     for raw_key, block in disk.items():
@@ -172,10 +176,9 @@ def _normalize_price_cache_keys_locked(cache_path: str) -> int:
 
         if canonical != raw_key:
             logger.warning(
-                "normalize_price_cache_keys: renaming cache key %r → %r in %s",
+                "normalize_price_cache_keys: renaming cache key %r → %r",
                 raw_key,
                 canonical,
-                cache_path,
             )
             renamed += 1
 
@@ -190,19 +193,7 @@ def _normalize_price_cache_keys_locked(cache_path: str) -> int:
             )
         normalised[canonical] = block
 
-    if renamed:
-        os.makedirs(os.path.dirname(cache_path) or ".", exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(cache_path) or ".", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w") as fh:
-                json.dump(normalised, fh)
-            os.replace(tmp, cache_path)
-        except Exception as exc:
-            logger.warning("normalize_price_cache_keys: could not write %s: %s", cache_path, exc)
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-
-    return renamed
+    return renamed, normalised
 
 
 def audit_cache_coverage(
@@ -578,18 +569,23 @@ def _bust_cache_ttl(netuid: Any, cache_path: str) -> None:
     use_cache=True would serve the stale-but-window-missing entry straight back
     within CACHE_TTL, making the hydration a silent no-op.
     """
-    from internal.indicators.price_fetcher import _load_json, _locked_price_cache, _save_json
+    from internal.indicators.price_fetcher import update_price_cache
 
     key = str(netuid)
-    with _locked_price_cache(cache_path):
-        disk = _load_json(cache_path)
-        block = disk.get(key)
+
+    def mutate(data: Dict[str, Any]) -> bool:
+        block = data.get(key)
         if not isinstance(block, dict):
-            return
+            return False
         block = dict(block)
         block["cached_at"] = 0.0
-        disk[key] = block
-        _save_json(cache_path, disk)
+        data[key] = block
+        return True
+
+    try:
+        update_price_cache(cache_path, mutate)
+    except (TimeoutError, OSError) as exc:
+        logger.warning("_bust_cache_ttl skipped for %s: %s", key, exc)
 
 
 def hydrate_candles_for_netuid(netuid: Any, cache_path: str = PRICE_CACHE_PATH) -> bool:

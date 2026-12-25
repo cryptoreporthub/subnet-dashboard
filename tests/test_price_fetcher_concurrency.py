@@ -186,12 +186,10 @@ def test_lock_timeout_returns_fetched_candles(tmp_path, monkeypatch):
 
     from contextlib import contextmanager
 
-    @contextmanager
-    def boom(path, timeout_seconds=5.0):
+    def boom(*_a, **_k):
         raise TimeoutError("locked")
-        yield  # pragma: no cover
 
-    monkeypatch.setattr(pf, "_locked_price_cache", boom)
+    monkeypatch.setattr(pf, "update_price_cache", boom)
     candles = pf.fetch_ohlcv(
         "3", cache_path=str(cache_path), pairs_path=_tmc_only_pairs(tmp_path, "3"), use_cache=True
     )
@@ -208,7 +206,9 @@ def test_normalize_waits_for_price_cache_lock(tmp_path):
     release = threading.Event()
 
     def hold():
-        with pf._locked_price_cache(str(cache_path)):
+        from internal.file_utils import file_lock
+
+        with file_lock(str(cache_path)):
             started.set()
             assert release.wait(timeout=5)
             latest = pf._load_json(str(cache_path))

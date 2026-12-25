@@ -92,6 +92,11 @@ jobs:
             tests/test_scheduler_contract.py \
             tests/test_indicators.py \
             tests/test_indicators_routes.py \
+            tests/test_1732_storage_hotfixes.py \
+            tests/test_lazy_ohlcv_fill.py \
+            tests/test_price_fetcher_concurrency.py \
+            tests/test_patchd_mutation_log.py \
+            tests/test_judges.py \
             tests/test_issue_1639_oscillators.py \
             tests/test_subnet_grouping_degraded.py \
             tests/test_honest_depth_s4.py \

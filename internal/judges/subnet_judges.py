@@ -2,15 +2,10 @@
 
 from __future__ import annotations
 
-import json
-import os
 import statistics
 from typing import Any, Dict, List, Optional
 
-from internal.chain_client import ChainClient
 from internal.judges.judges import ECHO, ORACLE, PULSE
-
-DATA_DIR = os.environ.get("DATA_DIR", "data")
 
 
 def _flat_subnet_for_judges(subnet: Dict[str, Any]) -> Dict[str, Any]:
@@ -26,8 +21,6 @@ def _flat_subnet_for_judges(subnet: Dict[str, Any]) -> Dict[str, Any]:
         "social_mentions": subnet.get("social_mentions", subnet.get("mentions", 0)),
         "social_sentiment": subnet.get("social_sentiment", subnet.get("sentiment", 0.5)),
         "yield_trap": subnet.get("yield_trap"),
-        "blockmachine_alpha_price": subnet.get("blockmachine_alpha_price"),
-        "blockmachine_price_delta": subnet.get("blockmachine_price_delta"),
     }
 
 
@@ -161,7 +154,6 @@ def score_subnet(
     netuid: int,
     subnet: Dict[str, Any],
     market_context: Optional[Dict] = None,
-    chain_client: Optional[ChainClient] = None,
 ) -> Dict[str, Any]:
     """Score a single subnet with all three judges + consensus."""
     name = subnet.get("name", f"Subnet {netuid}")
@@ -217,36 +209,6 @@ def score_subnet(
         echo_error = str(exc)
 
     pulse_subnet = dict(flat)
-    on_chain_price_delta = None
-    if chain_client is not None:
-        try:
-            if chain_client.is_healthy():
-                alpha_price = chain_client.get_alpha_price(netuid)
-                if alpha_price and alpha_price > 0:
-                    cache_path = os.path.join(DATA_DIR, "price_cache.json")
-                    cached = {}
-                    if os.path.exists(cache_path):
-                        try:
-                            with open(cache_path) as f:
-                                cached = json.load(f)
-                        except Exception:
-                            pass
-                    key = f"{netuid}.alpha"
-                    prev = cached.get(key)
-                    if prev and prev > 0:
-                        on_chain_price_delta = (alpha_price - prev) / prev
-                    cached[key] = alpha_price
-                    try:
-                        os.makedirs(DATA_DIR, exist_ok=True)
-                        with open(cache_path, "w") as f:
-                            json.dump(cached, f)
-                    except Exception:
-                        pass
-                    pulse_subnet["blockmachine_alpha_price"] = alpha_price
-                    if on_chain_price_delta is not None:
-                        pulse_subnet["blockmachine_price_delta"] = on_chain_price_delta
-        except Exception:
-            pass
 
     try:
         pulse_result = PULSE.evaluate(
@@ -257,8 +219,6 @@ def score_subnet(
         pulse_degraded = False
         pulse_error = None
         if pulse_score is None:
-            pulse_degraded = True
-        if chain_client and (on_chain_price_delta is None):
             pulse_degraded = True
     except Exception as exc:
         pulse_score = None
@@ -364,10 +324,7 @@ def score_subnet(
         "pulse": _judge_out(
             pulse_score,
             pulse_confidence,
-            {
-                "on_chain_price_delta": on_chain_price_delta,
-                "on_chain_degraded": pulse_degraded if chain_client else False,
-            },
+            {},
             pulse_degraded,
             pulse_error,
             "pulse",
@@ -383,7 +340,6 @@ def score_subnet(
 def score_all_subnets(
     subnets: Optional[List[Dict[str, Any]]] = None,
     market_context: Optional[Dict] = None,
-    use_chain: bool = True,
 ) -> List[Dict[str, Any]]:
     """Score all subnets and return sorted by consensus score descending."""
     if subnets is None:
@@ -401,18 +357,11 @@ def score_all_subnets(
             logging.getLogger(__name__).warning("Failed to fetch merged data: %s", exc)
             subnets = []
 
-    chain_client = None
-    if use_chain:
-        try:
-            chain_client = ChainClient(timeout=10)
-        except Exception:
-            pass
-
     results = []
     for subnet in subnets:
         netuid = subnet.get("netuid", subnet.get("id", 0))
         try:
-            result = score_subnet(netuid, subnet, market_context, chain_client)
+            result = score_subnet(netuid, subnet, market_context)
             results.append(result)
         except Exception as exc:
             results.append(
