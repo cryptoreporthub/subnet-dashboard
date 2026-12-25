@@ -111,6 +111,37 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
 - Merges and deploys need an explicit go from the user. Every PR needs a Gemini
   review of its final head before the merge go-ahead.
 
+### Playbook gate
+- In cloud sessions, `.claude/hooks/workflow_rules.py` denies acting tools until the
+  agent has read the poteto-mode skill and all 24 principle skills in full, plus one
+  playbook for its task. It catches a model that forgot to load its instructions.
+- It is not a security boundary. It does not stop a model or user that sets out to
+  bypass it.
+- `.claude/hooks/session-start.sh` builds the boot bundle for the checkout's pinned
+  skills at `~/.claude/skills/.pstack-gate-boot/<commit>/`: `boot.md`,
+  `playbooks/*.md`, and `boot.sha256`, written last. A missing or damaged bundle is
+  fixed by a new session.
+- To escape, set `PLAYBOOK_GATE=off` (exact lowercase value) in the environment
+  variables. It takes effect in a new session, not the current one.
+- Accepted limits:
+  - A read and an acting tool, or a reset and a read, in one assistant message can run
+    in either order.
+  - A message that reaches a running turn without UserPromptSubmit or ReadNotifications
+    is not seen as a new task.
+  - Subagent compaction fired the compact event in one forced run. Natural compaction
+    is untested.
+  - A helper resumed by SendMessage keeps its playbook marker, so its new task does not
+    force a new playbook read.
+  - A marker pair from an older pin still allows after checking out a newer one.
+  - Resume does not reset markers.
+  - Checking out a branch from before the gate runs a `workflow_rules.py` with no gate
+    mode, which allows everything.
+  - A helper that polls ReadNotifications resets main's playbook marker and keeps its
+    own.
+  - One helper's compaction makes every agent read again. Sessions sharing a HOME only
+    cause extra re-reads.
+  - A syntax error in `workflow_rules.py` blocks acting tools until `PLAYBOOK_GATE=off`.
+
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was
   disabled after the 2026-08-19 incident; see the comment at the top of `fly.yml`). A
