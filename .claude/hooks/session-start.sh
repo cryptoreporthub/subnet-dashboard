@@ -316,104 +316,61 @@ install_ditto_cli() {
   fi
 }
 
-# Boot bundle for the pin, read by the workflow gate: boot.md (the poteto-mode
-# skill, then each principle skill), playbooks/*.md, and boot.sha256 last. It
-# writes only its own pin dir, and each output is a temp file renamed into place
-# once the whole build has passed, so it is safe even without the setup lock and
-# parallel builds cannot clash. A bundle that fails any check writes nothing and
-# says why.
+# Per-pin boot bundle (boot.md, playbooks/*.md, boot.sha256 last). Outputs stage
+# beside each target and rename only after every check passes, so parallel or
+# unlocked runs never leave a partial bundle.
 build_boot() {
-  local commit="$bundle_sha" dir="$boot_root/$bundle_sha" tmp rec meta path mode p src dest bad=0 t i
-  local -a sel=() sorted=() skills=() plays=() moves=() tmps=()
-  if ! ensure_bundle_commit; then
-    log "boot bundle: pinned bundle ${commit:0:7} not found"
-    return 0
-  fi
-  tmp="$(mktemp -d)" && mkdir -p "$dir/playbooks" || {
-    log "boot bundle: could not prepare $dir"
-    rm -rf "${tmp:-}"
-    return 0
-  }
-  if ! git -C "$repo" ls-tree -r -z "$commit" -- pstack-skills > "$tmp/ls"; then
-    log "boot bundle: could not list pinned bundle ${commit:0:7}; not built"
-    rm -rf "$tmp"
-    return 0
-  fi
-  # Only regular files count. A symlink or other entry in the sources fails the build.
-  while IFS= read -r -d '' rec; do
-    meta="${rec%%$'\t'*}"
-    path="${rec#*$'\t'}"
-    mode="${meta%% *}"
-    case "$path" in pstack-skills/poteto-mode/* | pstack-skills/principle-*/*) ;; *) continue ;; esac
-    case "$mode" in
-      100644 | 100755) sel+=("$path") ;;
-      *) bad=1 ;;
-    esac
-  done < "$tmp/ls"
-  if [ "$bad" = 1 ]; then
-    log "boot bundle: ${commit:0:7} has a symlink or non-file source; not built"
-    rm -rf "$tmp"
-    return 0
-  fi
-  if [ "${#sel[@]}" -gt 0 ] && ! { mkdir "$tmp/src" && git -C "$repo" archive "$commit" -- "${sel[@]}" | tar -x -C "$tmp/src"; }; then
-    log "boot bundle: could not read pinned bundle ${commit:0:7}; not built"
-    rm -rf "$tmp"
-    return 0
-  fi
-  mapfile -t sorted < <(printf '%s\n' "${sel[@]}" | LC_ALL=C sort)
-  for p in "${sorted[@]}"; do
-    case "$p" in
-      pstack-skills/poteto-mode/SKILL.md | pstack-skills/principle-*/SKILL.md) skills+=("$p") ;;
-      pstack-skills/poteto-mode/playbooks/*.md) plays+=("$p") ;;
-    esac
-  done
-  case " ${skills[*]} " in
-    *" pstack-skills/poteto-mode/SKILL.md "*) ;;
-    *)
-      log "boot bundle: ${commit:0:7} has no poteto-mode skill; not built"
-      rm -rf "$tmp"
-      return 0
-      ;;
-  esac
-  : > "$tmp/boot.md"
-  for p in "${skills[@]}"; do
-    cat "$tmp/src/$p" >> "$tmp/boot.md" || bad=1
-  done
-  if [ "$bad" = 1 ] || [ "$(wc -c < "$tmp/boot.md")" -gt "$boot_max_bytes" ] \
-    || [ "$(wc -l < "$tmp/boot.md")" -gt "$boot_max_lines" ]; then
-    log "boot bundle: ${commit:0:7} is over 80 KB or 1,500 lines, or unreadable; not built"
-    rm -rf "$tmp"
-    return 0
-  fi
-  # Every output goes to a temp file beside its target first. Nothing is renamed
-  # until all of them exist: playbooks, then boot.md, then boot.sha256.
-  for p in "${plays[@]}" boot.md; do
-    src="$tmp/src/$p" dest="$dir/playbooks/${p##*/}"
-    [ "$p" = boot.md ] && src="$tmp/boot.md" dest="$dir/boot.md"
-    t="$(mktemp "$(dirname "$dest")/.tmp.XXXXXX")" || { bad=1; break; }
-    tmps+=("$t")
-    cp "$src" "$t" || { bad=1; break; }
-    moves+=("$t" "$dest")
-  done
-  # The hash is taken from the boot.md temp file, before it is renamed.
-  if [ "$bad" = 0 ]; then
-    p="$(sha256sum "${moves[-2]}" | cut -d' ' -f1)"
-    if [[ "$p" =~ ^[0-9a-f]{64}$ ]] && t="$(mktemp "$dir/.tmp.XXXXXX")"; then
-      tmps+=("$t")
-      printf '%s' "$p" > "$t" && moves+=("$t" "$dir/boot.sha256") || bad=1
-    else
-      bad=1
+  local commit="$bundle_sha" dir="$boot_root/$bundle_sha"
+  ensure_bundle_commit || { log "boot bundle: pinned bundle ${commit:0:7} not found"; return 0; }
+  (
+    tmp="$(mktemp -d)" || { log "boot bundle: could not prepare $dir"; exit 0; }
+    tmps=() sel=() skills=() plays=() moves=() bad=0
+    trap 'rm -f ${tmps[@]+"${tmps[@]}"}; rm -rf "$tmp"' EXIT
+    mkdir -p "$dir/playbooks" || { log "boot bundle: could not prepare $dir"; exit 0; }
+    git -C "$repo" ls-tree -r -z "$commit" -- pstack-skills > "$tmp/ls" || {
+      log "boot bundle: could not list pinned bundle ${commit:0:7}; not built"; exit 0
+    }
+    # Only regular files count; any symlink or other entry fails the build.
+    while IFS= read -r -d '' rec; do
+      meta="${rec%%$'\t'*}" path="${rec#*$'\t'}" mode="${meta%% *}"
+      case "$path" in pstack-skills/poteto-mode/* | pstack-skills/principle-*/*) ;; *) continue ;; esac
+      case "$mode" in 100644 | 100755) sel+=("$path") ;; *) bad=1 ;; esac
+    done < "$tmp/ls"
+    [ "$bad" = 0 ] || { log "boot bundle: ${commit:0:7} has a symlink or non-file source; not built"; exit 0; }
+    if [ "${#sel[@]}" -gt 0 ] && ! { mkdir "$tmp/src" && git -C "$repo" archive "$commit" -- "${sel[@]}" | tar -x -C "$tmp/src"; }; then
+      log "boot bundle: could not read pinned bundle ${commit:0:7}; not built"; exit 0
     fi
-  fi
-  if [ "$bad" = 0 ]; then
+    while IFS= read -r p; do
+      case "$p" in
+        pstack-skills/poteto-mode/SKILL.md | pstack-skills/principle-*/SKILL.md) skills+=("$p") ;;
+        pstack-skills/poteto-mode/playbooks/*.md) plays+=("$p") ;;
+      esac
+    done < <(printf '%s\n' "${sel[@]}" | LC_ALL=C sort)
+    [[ " ${skills[*]} " == *" pstack-skills/poteto-mode/SKILL.md "* ]] || {
+      log "boot bundle: ${commit:0:7} has no poteto-mode skill; not built"; exit 0
+    }
+    : > "$tmp/boot.md"
+    for p in "${skills[@]}"; do cat "$tmp/src/$p" >> "$tmp/boot.md" || bad=1; done
+    if [ "$bad" = 1 ] || [ "$(wc -c < "$tmp/boot.md")" -gt "$boot_max_bytes" ] || [ "$(wc -l < "$tmp/boot.md")" -gt "$boot_max_lines" ]; then
+      log "boot bundle: ${commit:0:7} is over 80 KB or 1,500 lines, or unreadable; not built"; exit 0
+    fi
+    # Rename order: playbooks, then boot.md, then boot.sha256 (hashed from temp).
+    for p in "${plays[@]}" boot.md; do
+      src="$tmp/src/$p" dest="$dir/playbooks/${p##*/}"
+      [ "$p" = boot.md ] && src="$tmp/boot.md" dest="$dir/boot.md"
+      t="$(mktemp "$(dirname "$dest")/.tmp.XXXXXX")" && tmps+=("$t") && cp "$src" "$t" && moves+=("$t" "$dest") || { bad=1; break; }
+    done
+    if [ "$bad" = 0 ]; then
+      p="$(sha256sum "${moves[-2]}" | cut -d' ' -f1)"
+      if [[ "$p" =~ ^[0-9a-f]{64}$ ]] && t="$(mktemp "$dir/.tmp.XXXXXX")"; then
+        tmps+=("$t"); printf '%s' "$p" > "$t" && moves+=("$t" "$dir/boot.sha256") || bad=1
+      else bad=1; fi
+    fi
+    [ "$bad" = 0 ] || { log "boot bundle: could not stage ${commit:0:7}; not built"; exit 0; }
     for ((i = 0; i < ${#moves[@]}; i += 2)); do
       mv -f "${moves[i]}" "${moves[i+1]}" || { log "boot bundle: could not place ${moves[i+1]}"; break; }
     done
-  else
-    log "boot bundle: could not stage ${commit:0:7}; not built"
-  fi
-  rm -f ${tmps[@]+"${tmps[@]}"}
-  rm -rf "$tmp"
+  )
 }
 
 # Two sessions sharing one HOME must not install at the same time: both installs
