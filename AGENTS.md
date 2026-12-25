@@ -113,7 +113,7 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
 
 ### Playbook gate
 - In cloud sessions, `.claude/hooks/workflow_rules.py` denies acting tools until the agent reads `poteto-mode`, all 24 principles (`boot.md`) and one playbook in full. It catches forgotten instructions; it is not a security boundary.
-- `.claude/hooks/session-start.sh` builds `~/.claude/skills/.pstack-gate-boot/<commit>/{boot.md,playbooks/*.md,boot.sha256}` (`boot.sha256` written last). A new session fixes a missing or damaged bundle.
+- `.claude/hooks/session-start.sh` builds `~/.claude/skills/.pstack-gate-boot/<commit>/{boot.md,playbooks/*.md,boot.sha256}` (`boot.sha256` written last). A new session rebuilds a missing or damaged bundle. If the build keeps failing (offline, or a bad pin), acting tools stay denied until you use the escape.
 - Escape: set `PLAYBOOK_GATE=off` (exact lowercase) in the environment variables and start a new session.
 - Accepted limits:
   - Same-message read+action or reset+read can run in either order; messages without UserPromptSubmit/ReadNotifications are not seen as new tasks; natural compaction is untested (forced subagent compact fired once).

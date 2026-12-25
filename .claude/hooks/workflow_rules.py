@@ -51,19 +51,20 @@ AGENT_TOOLS = {"Agent", "Task"}
 SCRIPTED_AGENT_TOOLS = {"Workflow"}
 # The gate's allowlist: the only tools a session may use before it has read the
 # workflow bundle. Each is bookkeeping, a read-only lookup, a question or a plan.
+# WebFetch and SubagentHandback (how a helper reports back) are here because a
+# helper may have no Read tool, so it could never earn the markers.
 # SendMessage is left out: it can resume a subagent that then changes things.
 GATE_ALLOWED_TOOLS = frozenset(
     {
         "Read", "Grep", "Glob", "LS", "Skill", "ToolSearch", "TodoWrite", "TaskCreate",
         "TaskUpdate", "TaskList", "TaskGet", "ReadNotifications", "AskUserQuestion",
-        "ExitPlanMode", "advisor",
+        "ExitPlanMode", "advisor", "WebFetch", "SubagentHandback",
     }
 )
 # Tools that change nothing, so they don't count as work: the gate's allowlist, and
-# also the lookups that reach outside (WebFetch, WebSearch, NotebookRead) and
-# ScheduleWakeup. The gate still denies those last four. Bash always counts, since
-# a command can change anything.
-NON_WORK_TOOLS = GATE_ALLOWED_TOOLS | {"WebFetch", "WebSearch", "NotebookRead", "ScheduleWakeup"}
+# also WebSearch, NotebookRead and ScheduleWakeup, which the gate still denies.
+# Bash always counts, since a command can change anything.
+NON_WORK_TOOLS = GATE_ALLOWED_TOOLS | {"WebSearch", "NotebookRead", "ScheduleWakeup"}
 # ponytail: Skill counts as non-work because the pstack skills are instructions
 # loaded in place. A skill whose frontmatter sets context: fork (or an agent or
 # model) runs in its own subagent that this gate never sees; no installed skill
@@ -644,8 +645,8 @@ def _gate_deny(no_session: bool, session: str | None = None, agent: str = "main"
     bundle = _bundle_to_read()
     if bundle is None:
         return (
-            f"{lead}No workflow bundle is built here. Start a new session, which builds it, or "
-            "set PLAYBOOK_GATE=off in the environment variables and start a new session."
+            f"{lead}No workflow bundle is built here. A new session tries the build again. If that fails "
+            "too, set PLAYBOOK_GATE=off in the environment variables and start a new session."
         )
     try:
         names = sorted(p.name for p in (bundle / "playbooks").glob("*.md") if p.is_file())
