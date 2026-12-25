@@ -414,7 +414,8 @@ build_boot() {
 # replace directories in place. The lock is held until this script exits.
 # Without the lock nothing shared is touched (fail closed): no flock, or a lock
 # file that can't be opened, skips both installs. The boot bundle is built
-# before the lock, since it writes only its own pin dir (build_boot).
+# before the lock, since it writes only its own pin dir (build_boot). If its
+# fetches all fail there, the locked block builds it again after the install's fetch.
 # ponytail: ceiling: a session that waits past 120s skips both installs for
 # that run; the next session does them.
 build_boot
@@ -431,6 +432,7 @@ else
 fi
 if [ "$locked" = 1 ]; then
   install_pstack_skills
+  [ -f "$boot_root/$bundle_sha/boot.sha256" ] || build_boot 9>&-
   install_ditto_cli
 fi
 # Put the locked heyditto ahead of any other copy for this session's commands.
