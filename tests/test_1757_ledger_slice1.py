@@ -195,6 +195,35 @@ def test_retraction_before_reconcile_opens_leaves_no_positions(env, monkeypatch)
     assert [book.get(j, {}).get("open_positions", []) for j in JUDGES] == [[], [], []]
 
 
+def test_retraction_then_epoch_reset_before_locked_open_leaves_no_positions(env, monkeypatch):
+    graded = _council_row(id="p-g", netuid=8, status="resolved", outcome="hit", correct=True, actual_pct=3.0)
+    _write(env["predictions"], {"predictions": [_council_row()], "resolved": [graded], "stats": {}})
+    real_open_locked = portfolios._open_positions_for_prediction_locked
+    drains, resets = [], []
+
+    def retract_reset_then_open(prediction, scores):
+        # Record only: reconcile swallows exceptions from this call.
+        drains.append(_retract(env, "p-r"))
+        resets.append(archive_predictions_epoch(
+            reset_request_id=RESET_ID,
+            predictions_path=env["predictions"],
+            archive_dir=env["archive"],
+            re_heal_daily=False,
+        ))
+        real_open_locked(prediction, scores)
+
+    monkeypatch.setattr(portfolios, "_open_positions_for_prediction_locked", retract_reset_then_open)
+
+    reconciled = reconcile_judge_positions(predictions_path=env["predictions"])
+
+    assert [d["pending"] for d in drains] == [0]
+    assert [r["ok"] for r in resets] == [True]
+    assert "p-g" not in [r["id"] for r in _rows(env)]
+    assert reconciled == 1
+    book = portfolios.observe_portfolios()["data"]
+    assert [book.get(j, {}).get("open_positions", []) for j in JUDGES] == [[], [], []]
+
+
 def test_retracted_hit_is_not_closed_or_graded_after_failed_close(env, monkeypatch):
     row = _council_row(
         status="resolved", outcome="hit", correct=True, actual_pct=3.0, resolved_price=1.03
