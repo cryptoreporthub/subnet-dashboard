@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -10,10 +11,12 @@ import pytest
 
 import internal.owner_guard as og
 from internal.council import resolver
+from internal.council.capture import build_capture_telemetry
 from internal.council.deduplication import mark_duplicates_in_resolved
 from internal.council_ledger.outbox import drain_outbox_events, reset_outbox_drain_state_for_tests
 from internal.council_ledger.store import CouncilLedgerWriter
 from internal.judges import portfolios
+from internal.learning import predictions_store
 from internal.learning.ledger_heal import archive_predictions_epoch, heal_daily_pick_ledger
 from internal.learning.prediction_loop import reconcile_judge_positions
 from tests.council_ledger_test_isolation import isolate_ledger_data_paths
@@ -241,3 +244,33 @@ def test_calibration_dedupe_ignores_retracted_row():
     hold = {**base, "id": "b", "shadow_reason": "hold_near_call", "status": "resolved", "outcome": "hit", "correct": True}
 
     assert mark_duplicates_in_resolved([retracted, hold]) == [retracted, hold]
+
+
+@pytest.mark.parametrize("limit", [500, 2], ids=["default_limit", "small_limit"])
+def test_capture_telemetry_ignores_retracted_rows(limit):
+    hit = {"id": "ok", "netuid": 7, "band": "hit", "correct": True}
+    retired = {"netuid": 7, "shadow": True, "shadow_reason": "retracted", "correct": None}
+    rows = [hit, {**retired, "id": "old-band", "band": "hit"}, {**retired, "id": "no-band"}]
+
+    out = build_capture_telemetry(rows, limit=limit)
+
+    assert (out["outcomes"]["hit"], out["outcomes"]["miss"]) == (1, 0)
+    assert [r["id"] for r in out["rows"]] == ["ok"]
+
+
+def test_stale_merge_does_not_restore_retired_row(env):
+    _write(env["predictions"], {"predictions": [_council_row()], "resolved": [], "stats": {}})
+    before = predictions_store.load_predictions(path=env["predictions"])
+    after = copy.deepcopy(before)
+    graded = after["predictions"].pop()
+    graded.update(status="resolved", outcome="hit", correct=True, actual_pct=3.0, resolved_price=1.03)
+    after["resolved"].append(graded)
+    assert _retract(env, "p-r")["pending"] == 0
+
+    result = predictions_store.merge_ledger_changes(
+        before, after, path=env["predictions"], caller="resolver", trigger="test"
+    )
+
+    assert result.outcome is predictions_store.PersistOutcome.REFUSED
+    (row,) = _rows(env)
+    assert (row["shadow_reason"], row["outcome"]) == ("retracted", "retracted")
