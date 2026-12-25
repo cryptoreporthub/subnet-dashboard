@@ -685,7 +685,7 @@ def test_retraction_stamp_after_primary_marks_shadow(tmp_path, monkeypatch):
         drain_outbox_events(w, today_utc=day, predictions_path=paths["predictions"])
         rows = [
             r
-            for r in (load_predictions().get("predictions") or [])
+            for r in (load_predictions().get("resolved") or [])
             if isinstance(r, dict) and r.get("id") == "pred-same"
         ]
         assert rows, "primary must land on the JSON ledger"

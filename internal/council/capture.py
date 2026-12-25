@@ -257,7 +257,9 @@ def build_capture_telemetry(
     """Phase A observe payload for /api/ops/evidence. Read-only; never writes."""
     from collections import defaultdict
 
-    resolved = [r for r in (rows or []) if isinstance(r, dict)][-int(limit) :]
+    resolved = [
+        r for r in (rows or []) if isinstance(r, dict) and r.get("shadow_reason") != "retracted"
+    ][-int(limit) :]
     outcomes = {
         BAND_HIT: 0,
         BAND_NEAR_HIT: 0,

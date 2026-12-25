@@ -92,6 +92,10 @@ def mark_duplicates_in_resolved(resolved: List[Dict[str, Any]]) -> List[Dict[str
         if str(row.get("outcome")) == "duplicate" or str(row.get("status")) == "duplicate":
             out.append(row)
             continue
+        # A retracted row is not a call: it keeps its marks and claims no key.
+        if row.get("shadow_reason") == "retracted":
+            out.append(row)
+            continue
         if str(pred.get("horizon_type") or "hour") == "day":
             # Day rows are keyed by (netuid, shadow, pick date); two rows on the
             # SAME pick date and SAME shadow-ness are duplicates, distinct

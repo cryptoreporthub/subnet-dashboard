@@ -529,7 +529,7 @@ def _write_predictions_unlocked(
 
 
 def prediction_is_terminal(pred_id: Any, *, path: Optional[str] = None) -> bool:
-    """True when a prediction id is already resolved/expired/ungradeable on the ledger.
+    """True when a prediction id is already graded or retracted on the ledger.
 
     Fail-open: an unreadable ledger does not block a new open.
     """
@@ -539,9 +539,9 @@ def prediction_is_terminal(pred_id: Any, *, path: Optional[str] = None) -> bool:
         data = load_predictions(path=path)
     except Exception:
         return False
-    # Only a graded resolution blocks a late live open. Expired/ungradeable
+    # A graded resolution or a retraction blocks a late live open. Expired/ungradeable
     # rows may still have (or need) open paper positions for recovery to close.
-    terminal_status = {"resolved"}
+    terminal_status = {"resolved", "retracted"}
     terminal_outcome = {"hit", "miss"}
     terminal = False
     for bucket in ("predictions", "resolved"):
