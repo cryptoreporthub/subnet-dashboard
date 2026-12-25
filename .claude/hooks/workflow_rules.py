@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Claude Code hooks that enforce this repo's session workflow.
 
-One script, three modes, picked by the first argument:
+One script, five modes, picked by the first argument:
 
   prompt    UserPromptSubmit: restate the workflow rules every turn.
   subagent  PreToolUse on Agent/Task: deny a subagent that would not run on
@@ -11,12 +11,18 @@ One script, three modes, picked by the first argument:
             the last advisor call. Re-checks after each block (so work done on
             the advisor's FIX FIRST is reviewed too), up to MAX_STOP_BLOCKS
             blocks per turn.
+  marker    PostToolUse on Read: record a full read of the workflow bundle's
+            boot.md or of one of its playbooks.
+  gate      PreToolUse on every tool: deny an acting tool until the session
+            has read boot.md and a playbook from the same bundle.
 
 Active only in Claude Code cloud sessions (CLAUDE_CODE_REMOTE=true) and never
 under GitHub Actions (GITHUB_ACTIONS=true), so the Claude review and mention
-workflows in this repo run without these rules.
-Stdlib only. Any error in this script allows the action, so a broken hook
-never wedges a session.
+workflows in this repo run without these rules. PLAYBOOK_GATE=off turns off
+the marker and gate modes.
+Stdlib only. Any error in the prompt, subagent and stop modes allows the action,
+so a broken hook never wedges a session. Gate mode fails closed: any error
+exits non-zero, and its shell line turns that into a deny.
 """
 
 from __future__ import annotations
@@ -24,9 +30,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import tempfile
+from pathlib import Path
 
 ADVISOR_AGENT = "opus-advisor"
 WORKER_AGENT = "pstack-worker"
@@ -39,16 +47,21 @@ AGENT_TOOLS = {"Agent", "Task"}
 # denied, so agents go through the Agent tool and its model check. (The other
 # known route, a skill with context: fork, is in the ponytail below.)
 SCRIPTED_AGENT_TOOLS = {"Workflow"}
-# Tools that change nothing, so they don't count as work: bookkeeping, and
-# read-only lookups, so a turn that only reads and answers needs no advisor.
-# Bash always counts, since a command can change anything.
-NON_WORK_TOOLS = {
-    "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet", "ToolSearch", "Skill",
-    "Read", "Grep", "Glob", "LS", "WebFetch", "WebSearch", "NotebookRead",
-    # Asking the user or planning changes nothing either. SendMessage stays work:
-    # it can resume a subagent that then changes things.
-    "AskUserQuestion", "ExitPlanMode", "ScheduleWakeup",
-}
+# The gate's allowlist: the only tools a session may use before it has read the
+# workflow bundle. Each is bookkeeping, a read-only lookup, a question or a plan.
+# SendMessage is left out: it can resume a subagent that then changes things.
+GATE_ALLOWED_TOOLS = frozenset(
+    {
+        "Read", "Grep", "Glob", "LS", "Skill", "ToolSearch", "TodoWrite", "TaskCreate",
+        "TaskUpdate", "TaskList", "TaskGet", "ReadNotifications", "AskUserQuestion",
+        "ExitPlanMode", "advisor",
+    }
+)
+# Tools that change nothing, so they don't count as work: the gate's allowlist, and
+# also the lookups that reach outside (WebFetch, WebSearch, NotebookRead) and
+# ScheduleWakeup. The gate still denies those last four. Bash always counts, since
+# a command can change anything.
+NON_WORK_TOOLS = GATE_ALLOWED_TOOLS | {"WebFetch", "WebSearch", "NotebookRead", "ScheduleWakeup"}
 # ponytail: Skill counts as non-work because the pstack skills are instructions
 # loaded in place. A skill whose frontmatter sets context: fork (or an agent or
 # model) runs in its own subagent that this gate never sees; no installed skill
@@ -77,10 +90,16 @@ GEMINI_ITEMS = (
 )
 
 RULES = (
-    "Workflow rules for this repo (hooks back up rules 2 and 3 when they run; "
+    "Workflow rules for this repo (hooks back up rules 1 to 3 when they run; "
     "follow all four yourself):\n"
-    "1. Poteto mode is on: follow ~/.claude/skills/poteto-mode/SKILL.md and the "
-    "pstack skills in ~/.claude/skills.\n"
+    "1. Poteto mode is on. Read the workflow bundle before any action. boot.md, which "
+    "holds poteto-mode's SKILL.md and the principles, is read in full once per session, "
+    "and again after a compaction or clear. Then read one playbook for your task in full, "
+    "from the playbooks folder beside it, after each new user message. Both are under "
+    "~/.claude/skills/.pstack-gate-boot/<commit>/, the folder session-start names. "
+    "The gate denies acting tools until both are read for the current task. A subagent "
+    "that acts reads both itself, so give it the two paths in its brief. Do one-file "
+    "edits in the main session.\n"
     "2. Subagents: non-basic tasks (coding, design, debugging, tests, docs, "
     f"multi-file research) go to a Sonnet pstack subagent: the `{WORKER_AGENT}` "
     "agent (or another agent with model sonnet), in the foreground. Basic tasks "
@@ -108,6 +127,18 @@ RULES = (
 
 def _emit(payload: dict) -> None:
     sys.stdout.write(json.dumps(payload))
+
+
+def _deny(reason: str) -> None:
+    _emit(
+        {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        }
+    )
 
 
 def on_prompt(_event: dict) -> None:
@@ -202,15 +233,7 @@ def on_subagent(event: dict) -> None:
         return
     if reason is None:
         return
-    _emit(
-        {
-            "hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "permissionDecision": "deny",
-                "permissionDecisionReason": reason,
-            }
-        }
-    )
+    _deny(reason)
 
 
 def _message(entry: dict) -> dict:
@@ -402,9 +425,13 @@ def _state_dir() -> str:
     return path
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
 def _state_path(event: dict) -> str:
     session = str(event.get("session_id") or event.get("transcript_path"))
-    name = hashlib.sha256(session.encode()).hexdigest()[:32] + ".json"
+    name = _digest(session) + ".json"
     return os.path.join(_state_dir(), name)
 
 
@@ -483,7 +510,214 @@ def on_stop(event: dict) -> None:
     )
 
 
-MODES = {"prompt": on_prompt, "subagent": on_subagent, "stop": on_stop}
+# The workflow bundle: session-start builds one folder per pinned commit under
+# BOOT_ROOT, holding boot.md, boot.sha256 (bare hex of boot.md) and playbooks/*.md.
+# Markers live under MARKER_DIR: boot-<session>-<agent>-<commit> and
+# playbook-<session>-<agent>-<commit>, with <session> and <agent> hashed, and
+# <agent> the literal "main" for the session's own calls.
+COMMIT_RE = re.compile(r"[0-9a-f]{40}")
+
+
+def _boot_root() -> Path:
+    return Path.home() / ".claude" / "skills" / ".pstack-gate-boot"
+
+
+def _marker_dir() -> Path:
+    return Path.home() / ".claude" / "pstack-gate"
+
+
+def _session_key(event: dict) -> str | None:
+    """The hashed session_id, or None when it is missing, not text or blank."""
+    session = event.get("session_id")
+    if not isinstance(session, str) or not session.strip():
+        return None
+    return _digest(session)
+
+
+def _agent_key(event: dict) -> str:
+    """The hashed agent_id of a subagent's call, or "main" for the session's own."""
+    agent = event.get("agent_id")
+    return _digest(agent) if isinstance(agent, str) and agent.strip() else "main"
+
+
+def _marker_path(kind: str, session: str, agent: str, commit: str) -> Path:
+    return _marker_dir() / f"{kind}-{session}-{agent}-{commit}"
+
+
+def _bundle_file(file_path: str) -> tuple[str, str, Path] | None:
+    """(kind, commit, resolved path) for a boot.md or playbook in a pin's bundle, else None."""
+    if not file_path:
+        return None
+    root = _boot_root().resolve()
+    path = Path(os.path.expanduser(file_path)).resolve()
+    if not path.is_relative_to(root):
+        return None
+    parts = path.relative_to(root).parts
+    if len(parts) == 2 and parts[1] == "boot.md" and COMMIT_RE.fullmatch(parts[0]):
+        return "boot", parts[0], path
+    if len(parts) >= 3 and parts[1] == "playbooks" and COMMIT_RE.fullmatch(parts[0]):
+        playbooks = (root / parts[0] / "playbooks").resolve()
+        if path.suffix == ".md" and path.is_relative_to(playbooks):
+            return "playbook", parts[0], path
+    return None
+
+
+def _full_read_problem(response: object) -> str | None:
+    """None when the read returned the whole file, else why it does not count."""
+    body = response.get("file") if isinstance(response, dict) else None
+    if not isinstance(body, dict):
+        return "the read returned no file"
+    if body.get("truncatedByTokenCap"):
+        return "the read was cut by the token cap"
+    start, shown, total = (body.get(k) for k in ("startLine", "numLines", "totalLines"))
+    if not all(type(v) is int for v in (start, shown, total)):
+        return "the read has no line counts"
+    if start != 1:
+        return f"the read starts at line {start}"
+    if total <= 0:
+        return "the file is empty"
+    if shown != total:
+        return f"the read shows {shown} of {total} lines"
+    return None
+
+
+def _boot_problem(bundle: Path) -> str | None:
+    """None when boot.md matches the bundle's boot.sha256."""
+    try:
+        expected = (bundle / "boot.sha256").read_text(encoding="utf-8").strip()
+        actual = hashlib.sha256((bundle / "boot.md").read_bytes()).hexdigest()
+    except OSError as exc:
+        return f"could not check boot.md ({exc.strerror or exc})"
+    return None if expected == actual else "boot.md does not match boot.sha256"
+
+
+def on_marker(event: dict) -> None:
+    if event.get("tool_name") != "Read":
+        return
+    session = _session_key(event)
+    if session is None:
+        sys.stderr.write("playbook marker: no session_id, so nothing was recorded\n")
+        return
+    tool_input = event.get("tool_input")
+    file_path = _field(tool_input, "file_path") if isinstance(tool_input, dict) else ""
+    found = _bundle_file(file_path)
+    if found is None:
+        return
+    kind, commit, path = found
+    reason = _full_read_problem(event.get("tool_response"))
+    if reason is None and kind == "boot":
+        reason = _boot_problem(path.parent)
+    if reason is not None:
+        sys.stderr.write(f"playbook marker: {file_path} not counted: {reason}\n")
+        return
+    try:
+        _marker_dir().mkdir(mode=0o700, parents=True, exist_ok=True)
+        _marker_path(kind, session, _agent_key(event), commit).touch()
+    except OSError as exc:
+        sys.stderr.write(f"playbook marker: could not record the {kind} read: {exc}\n")
+
+
+def _checkout_pin() -> str | None:
+    """The bundle_sha that session-start.sh pins in this checkout, or None."""
+    project = os.environ.get("CLAUDE_PROJECT_DIR") or "."
+    try:
+        text = (Path(project) / ".claude" / "hooks" / "session-start.sh").read_text(
+            encoding="utf-8"
+        )
+    except OSError:
+        return None
+    match = re.search(r'^bundle_sha="([0-9a-f]{40})"$', text, re.M)
+    return match.group(1) if match else None
+
+
+def _built(bundle: Path) -> bool:
+    return (bundle / "boot.md").is_file() and (bundle / "boot.sha256").is_file()
+
+
+def _bundle_to_read() -> Path | None:
+    """This checkout's bundle if built, else the newest built one, else None."""
+    root = _boot_root()
+    pin = _checkout_pin()
+    if pin and _built(root / pin):
+        return root / pin
+    try:
+        builds = [d for d in root.iterdir() if COMMIT_RE.fullmatch(d.name) and _built(d)]
+    except OSError:
+        return None
+    return max(builds, key=lambda d: (d / "boot.sha256").stat().st_mtime, default=None)
+
+
+def _gate_deny(no_session: bool, session: str | None = None, agent: str = "main") -> str:
+    lead = (
+        "Denied: this call has no session_id, so the playbook gate cannot check it. "
+        if no_session
+        else "Denied: read the workflow bundle before you use this tool. "
+    )
+    bundle = _bundle_to_read()
+    if bundle is None:
+        return lead + (
+            "No workflow bundle is built here. Start a new session, which builds it, or "
+            "set PLAYBOOK_GATE=off in the environment variables and start a new session."
+        )
+    try:
+        names = sorted(p.name for p in (bundle / "playbooks").glob("*.md") if p.is_file())
+    except OSError:
+        names = []
+    choices = ", ".join(str(bundle / "playbooks" / name) for name in names) or str(
+        bundle / "playbooks"
+    )
+    # boot.md is read once per session, so a boot marker for this same pin
+    # means only the playbook is still owed. A pin's marker never counts for another pin.
+    boot_read = (
+        session is not None and _marker_path("boot", session, agent, bundle.name).exists()
+    )
+    if boot_read:
+        return lead + (
+            f"Read one playbook for your task in full, one of: {choices}. If this same "
+            "call is denied again after you read it, stop retrying and tell the user."
+        )
+    return lead + (
+        f"Read these files now, before you retry: {bundle / 'boot.md'} in full, then one "
+        f"playbook for your task in full, one of: {choices}. If this same call is "
+        "denied again after you read them, stop retrying and tell the user."
+    )
+
+
+def gate_verdict(event: dict) -> str | None:
+    """A deny reason, or None when the tool call may run."""
+    tool = event.get("tool_name")
+    if isinstance(tool, str) and tool in GATE_ALLOWED_TOOLS:
+        return None
+    session = _session_key(event)
+    if session is None:
+        return _gate_deny(no_session=True)
+    agent = _agent_key(event)
+    for boot in _marker_dir().glob(f"boot-{session}-{agent}-*"):
+        if _marker_path("playbook", session, agent, boot.name.rsplit("-", 1)[1]).exists():
+            return None
+    return _gate_deny(no_session=False, session=session, agent=agent)
+
+
+def on_gate(event: dict) -> None:
+    reason = gate_verdict(event)
+    if reason is not None:
+        _deny(reason)
+
+
+MODES = {
+    "prompt": on_prompt,
+    "subagent": on_subagent,
+    "stop": on_stop,
+    "marker": on_marker,
+    "gate": on_gate,
+}
+# The modes that only the playbook gate's shell lines run. PLAYBOOK_GATE=off turns them off.
+PLAYBOOK_MODES = {"marker", "gate"}
+
+
+def _read_event() -> dict:
+    raw = sys.stdin.read()
+    return json.loads(raw) if raw.strip() else {}
 
 
 def main() -> int:
@@ -495,9 +729,14 @@ def main() -> int:
     handler = MODES.get(mode)
     if handler is None:
         return 0
+    if mode in PLAYBOOK_MODES and os.environ.get("PLAYBOOK_GATE") == "off":
+        return 0
+    if mode == "gate":
+        # No catch-all: an error exits non-zero, and the gate's shell line denies.
+        handler(_read_event())
+        return 0
     try:
-        raw = sys.stdin.read()
-        handler(json.loads(raw) if raw.strip() else {})
+        handler(_read_event())
     except Exception as exc:  # never wedge a session on a hook bug
         sys.stderr.write(f"workflow_rules {mode}: {exc}\n")
     return 0
