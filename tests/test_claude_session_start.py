@@ -1160,6 +1160,55 @@ def test_boot_is_built_when_a_later_fetch_succeeds(env):
     assert_boot_built(env, sha, PIN_BUNDLE)
 
 
+def fail_fetches_shim(env, first):
+    """A BASH_ENV shim that fails the first `first` git fetches and counts every fetch."""
+    counter = env["tmp"] / "fetch-count"
+    counter.write_text("0")
+    shim = env["tmp"] / "fetch-shim.sh"
+    shim.write_text(
+        'git() {\n'
+        '  case " $* " in *" fetch "*)\n'
+        '    n=$(( $(<%(c)s) + 1 )); builtin printf "%%s" "$n" > %(c)s\n'
+        '    [ "$n" -le %(f)d ] && return 1 ;;\n'
+        '  esac\n'
+        '  command git "$@"\n'
+        '}\n' % {"c": counter, "f": first}
+    )
+    return {"BASH_ENV": str(shim)}, counter
+
+
+def test_retry_rebuilds_when_only_boot_sha_is_left(env):
+    # boot.sha256 without boot.md must not stop the retry build from rebuilding.
+    sha = publish_tree(env["work"], PIN_BUNDLE)
+    script = pinned_script(env["tmp"], sha)
+    boot_dir(env, sha).mkdir(parents=True)
+    (boot_dir(env, sha) / "boot.sha256").write_text(sha256_hex(b"stale"))
+    extra, _ = fail_fetches_shim(env, first=2)
+    proc = run_raw(env, script, extra)
+    assert proc.returncode == 0, proc.stderr
+    assert_boot_built(env, sha, PIN_BUNDLE)
+
+
+def test_bundle_without_poteto_mode_skill_is_not_built(env):
+    # Principle skills alone are not a boot bundle: the gate needs poteto-mode/SKILL.md itself.
+    sha = publish_tree(
+        env["work"],
+        {"principle-a/SKILL.md": "PRINCIPLE A\n", "poteto-mode/playbooks/feature.md": "FEATURE\n"},
+    )
+    proc = run_raw(env, pinned_script(env["tmp"], sha))
+    assert proc.returncode == 0, proc.stderr
+    assert not (boot_dir(env, sha) / "boot.md").exists()
+    assert not (boot_dir(env, sha) / "boot.sha256").exists()
+
+
+def test_offline_cold_start_fetches_the_bundle_at_most_four_times(env):
+    sha = publish_tree(env["work"], PIN_BUNDLE)
+    extra, counter = fail_fetches_shim(env, first=99)
+    proc = run_raw(env, pinned_script(env["tmp"], sha), extra)
+    assert proc.returncode == 0, proc.stderr
+    assert int(counter.read_text()) <= 4, counter.read_text()
+
+
 def test_failed_temp_copy_leaves_no_temp_files(env):
     # cp fails on a boot temp after mktemp made it: no temp may be left in the pin dir.
     sha = publish_tree(env["work"], PIN_BUNDLE)

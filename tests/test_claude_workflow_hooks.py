@@ -1283,6 +1283,30 @@ def test_gate_shell_line_exits_2_with_the_message_on_bad_input(tmp_path, stdin):
     assert "playbook gate failed; set PLAYBOOK_GATE=off" in proc.stderr
 
 
+def _no_python_env(tmp_path):
+    """Coreutils and bash only: no python3 and no timeout, as on a container without them."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("bash", "cat", "grep"):
+        os.symlink(shutil.which(name), bin_dir / name)
+    return playbook_env(tmp_path, PATH=str(bin_dir))
+
+
+def test_read_only_tool_is_allowed_when_python_and_timeout_are_missing(tmp_path):
+    read = {"tool_name": "Read", "tool_input": {"file_path": "x"}, "session_id": SESSION}
+    proc = run_shell(command_for("PreToolUse", ".*"), _no_python_env(tmp_path),
+                     stdin=json.dumps(read).encode())
+    assert proc.returncode == 0, proc.stderr
+    assert "playbook gate failed" not in proc.stderr
+
+
+def test_acting_tool_is_denied_when_python_and_timeout_are_missing(tmp_path):
+    proc = run_shell(command_for("PreToolUse", ".*"), _no_python_env(tmp_path),
+                     stdin=json.dumps(bash_event()).encode())
+    assert proc.returncode == 2
+    assert "playbook gate failed; set PLAYBOOK_GATE=off" in proc.stderr
+
+
 def test_gate_shell_line_exits_2_when_the_gate_hangs(tmp_path):
     fake = tmp_path / "fakebin"
     fake.mkdir()
