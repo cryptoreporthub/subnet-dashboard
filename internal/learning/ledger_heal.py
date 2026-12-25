@@ -433,8 +433,10 @@ def archive_predictions_epoch(
         })
         pending = [row for row in fresh["predictions"] if row.get("status", "pending") in (None, "pending")]
         pending = pending if preserve_pending else []
+        # A late judge open checks the ledger for this row, so a retraction outlives the reset.
+        retracted = [row for row in fresh["resolved"] if row.get("status") == "retracted"]
         empty = {
-            "predictions": pending, "resolved": [], "epoch_history": history + [dict(selected)],
+            "predictions": pending, "resolved": retracted, "epoch_history": history + [dict(selected)],
             "stats": {"correct": 0, "wrong": 0, "pending": len(pending), "total": len(pending), "accuracy": 0.0},
         }
         return empty, ["epoch"], []
