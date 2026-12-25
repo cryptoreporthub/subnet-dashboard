@@ -25,6 +25,11 @@ bundle_branch="pstack-skills-bundle"
 # Pinned bundle commit. Skills are instructions, so a new bundle only lands by
 # bumping this pin in a reviewed PR, never by moving the branch.
 bundle_sha="53f1161a6a549a5319d655943296ce875c12efda"
+# Per-pin boot bundle for the workflow gate (build_boot).
+# ponytail: old pin directories are never pruned.
+boot_root="$HOME/.claude/skills/.pstack-gate-boot"
+boot_max_bytes=81920
+boot_max_lines=1500
 # The Ditto CLI and all its dependencies are pinned by .claude/hooks/ditto's
 # package-lock.json, which npm ci checks by integrity hash. To upgrade, change
 # the version in its package.json and regenerate the lockfile in a reviewed PR.
@@ -112,15 +117,29 @@ discard() {
   mv -T "$stage_dir/old/$1" "$stage_dir/trash/$1" && rm -rf "${stage_dir:?}/trash/$1"
 }
 
-install_pstack_skills() {
-  local commit="$bundle_sha" tmp name dest dir ref="refs/remotes/origin/$bundle_branch"
-  # Runs every session, so a copy left in the stage never waits for a new pin.
-  recover_set_aside || return 0
-  if ! git -C "$repo" cat-file -e "$commit^{commit}" 2>/dev/null; then
+# True once the pinned commit is in the local clone. If not, fetch the bundle
+# branch; a failed fetch waits a second and retries once, since two cold starts
+# can collide on the ref lock.
+ensure_bundle_commit() {
+  local ref="refs/remotes/origin/$bundle_branch"
+  if git -C "$repo" cat-file -e "$bundle_sha^{commit}" 2>/dev/null; then
+    return 0
+  fi
+  # One attempt and one retry per run; later calls only look again.
+  if [ -z "${bundle_fetch_tried:-}" ]; then
+    bundle_fetch_tried=1
     git -C "$repo" -c gc.autoDetach=false fetch --quiet origin "+refs/heads/$bundle_branch:$ref" 9>&- ||
+      { sleep 1; git -C "$repo" -c gc.autoDetach=false fetch --quiet origin "+refs/heads/$bundle_branch:$ref" 9>&-; } ||
       log "could not fetch $bundle_branch"
   fi
-  if ! git -C "$repo" cat-file -e "$commit^{commit}" 2>/dev/null; then
+  git -C "$repo" cat-file -e "$bundle_sha^{commit}" 2>/dev/null
+}
+
+install_pstack_skills() {
+  local commit="$bundle_sha" tmp name dest dir
+  # Runs every session, so a copy left in the stage never waits for a new pin.
+  recover_set_aside || return 0
+  if ! ensure_bundle_commit; then
     log "pinned bundle ${commit:0:7} not found; pstack skills not installed"
     return 0
   fi
@@ -297,10 +316,69 @@ install_ditto_cli() {
   fi
 }
 
+# Per-pin boot bundle (boot.md, playbooks/*.md, boot.sha256 last). Outputs stage
+# beside each target and rename only after every check passes, so parallel or
+# unlocked runs never leave a partial bundle.
+build_boot() {
+  local commit="$bundle_sha" dir="$boot_root/$bundle_sha"
+  ensure_bundle_commit || { log "boot bundle: pinned bundle ${commit:0:7} not found"; return 0; }
+  (
+    tmp="$(mktemp -d)" || { log "boot bundle: could not prepare $dir"; exit 0; }
+    tmps=() sel=() skills=() plays=() moves=() bad=0
+    trap 'rm -f ${tmps[@]+"${tmps[@]}"}; rm -rf "$tmp"' EXIT
+    mkdir -p "$dir/playbooks" || { log "boot bundle: could not prepare $dir"; exit 0; }
+    git -C "$repo" ls-tree -r -z "$commit" -- pstack-skills > "$tmp/ls" || {
+      log "boot bundle: could not list pinned bundle ${commit:0:7}; not built"; exit 0
+    }
+    # Only regular files count; any symlink or other entry fails the build.
+    while IFS= read -r -d '' rec; do
+      meta="${rec%%$'\t'*}" path="${rec#*$'\t'}" mode="${meta%% *}"
+      case "$path" in pstack-skills/poteto-mode/* | pstack-skills/principle-*/*) ;; *) continue ;; esac
+      case "$mode" in 100644 | 100755) sel+=("$path") ;; *) bad=1 ;; esac
+    done < "$tmp/ls"
+    [ "$bad" = 0 ] || { log "boot bundle: ${commit:0:7} has a symlink or non-file source; not built"; exit 0; }
+    if [ "${#sel[@]}" -gt 0 ] && ! { mkdir "$tmp/src" && git -C "$repo" archive "$commit" -- "${sel[@]}" | tar -x -C "$tmp/src"; }; then
+      log "boot bundle: could not read pinned bundle ${commit:0:7}; not built"; exit 0
+    fi
+    while IFS= read -r p; do
+      case "$p" in
+        pstack-skills/poteto-mode/SKILL.md | pstack-skills/principle-*/SKILL.md) skills+=("$p") ;;
+        pstack-skills/poteto-mode/playbooks/*.md) plays+=("$p") ;;
+      esac
+    done < <(printf '%s\n' "${sel[@]}" | LC_ALL=C sort)
+    [[ " ${skills[*]} " == *" pstack-skills/poteto-mode/SKILL.md "* ]] || {
+      log "boot bundle: ${commit:0:7} has no poteto-mode skill; not built"; exit 0
+    }
+    : > "$tmp/boot.md"
+    for p in "${skills[@]}"; do cat "$tmp/src/$p" >> "$tmp/boot.md" || bad=1; done
+    if [ "$bad" = 1 ] || [ "$(wc -c < "$tmp/boot.md")" -gt "$boot_max_bytes" ] || [ "$(wc -l < "$tmp/boot.md")" -gt "$boot_max_lines" ]; then
+      log "boot bundle: ${commit:0:7} is over 80 KB or 1,500 lines, or unreadable; not built"; exit 0
+    fi
+    # Rename order: playbooks, then boot.md, then boot.sha256 (hashed from temp).
+    for p in "${plays[@]}" boot.md; do
+      src="$tmp/src/$p" dest="$dir/playbooks/${p##*/}"
+      [ "$p" = boot.md ] && src="$tmp/boot.md" dest="$dir/boot.md"
+      t="$(mktemp "$(dirname "$dest")/.tmp.XXXXXX")" && tmps+=("$t") && cp "$src" "$t" && moves+=("$t" "$dest") || { bad=1; break; }
+    done
+    if [ "$bad" = 0 ]; then
+      p="$(sha256sum "${moves[-2]}" | cut -d' ' -f1)"
+      if [[ "$p" =~ ^[0-9a-f]{64}$ ]] && t="$(mktemp "$dir/.tmp.XXXXXX")"; then
+        tmps+=("$t"); printf '%s' "$p" > "$t" && moves+=("$t" "$dir/boot.sha256") || bad=1
+      else bad=1; fi
+    fi
+    [ "$bad" = 0 ] || { log "boot bundle: could not stage ${commit:0:7}; not built"; exit 0; }
+    for ((i = 0; i < ${#moves[@]}; i += 2)); do
+      mv -f "${moves[i]}" "${moves[i+1]}" || { log "boot bundle: could not place ${moves[i+1]}"; break; }
+    done
+  )
+}
+
 # Two sessions sharing one HOME must not install at the same time: both installs
 # replace directories in place. The lock is held until this script exits.
 # Without the lock nothing shared is touched (fail closed): no flock, or a lock
-# file that can't be opened, skips both installs.
+# file that can't be opened, skips both installs. The boot bundle is built once,
+# after the install (and its fetch), or on its own when there is no lock, since
+# it writes only its own pin dir (build_boot).
 # ponytail: ceiling: a session that waits past 120s skips both installs for
 # that run; the next session does them.
 setup_lock="$HOME/.local/share/session-setup.lock"
@@ -316,14 +394,19 @@ else
 fi
 if [ "$locked" = 1 ]; then
   install_pstack_skills
+  build_boot 9>&-
   install_ditto_cli
+else
+  build_boot
 fi
 # Put the locked heyditto ahead of any other copy for this session's commands.
 if [ -n "${CLAUDE_ENV_FILE:-}" ]; then
   echo 'export PATH="$HOME/.local/bin:$PATH"' >> "$CLAUDE_ENV_FILE"
 fi
 
-if [ -f "$skills_dir/poteto-mode/SKILL.md" ]; then
+if [ -f "$boot_root/$bundle_sha/boot.md" ] && [ -f "$boot_root/$bundle_sha/boot.sha256" ]; then
+  echo "Poteto mode is on for this session. Before your first action, read $boot_root/$bundle_sha/boot.md in full, then the playbook for your task in $boot_root/$bundle_sha/playbooks/ in full, and follow them."
+elif [ -f "$skills_dir/poteto-mode/SKILL.md" ]; then
   echo "Poteto mode is on for this session. Before your first action, read $skills_dir/poteto-mode/SKILL.md in full and follow it."
 else
   echo "Poteto mode is on, but the pstack skills did not install. Tell the user, then load them from the $bundle_branch branch before starting work."
