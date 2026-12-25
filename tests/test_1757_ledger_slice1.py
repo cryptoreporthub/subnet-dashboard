@@ -16,7 +16,7 @@ from internal.council.deduplication import mark_duplicates_in_resolved
 from internal.council_ledger.outbox import drain_outbox_events, reset_outbox_drain_state_for_tests
 from internal.council_ledger.store import CouncilLedgerWriter
 from internal.judges import portfolios
-from internal.learning import predictions_store
+from internal.learning import mindmap_aggregator, predictions_store, routes
 from internal.learning.ledger_heal import archive_predictions_epoch, heal_daily_pick_ledger
 from internal.learning.prediction_loop import reconcile_judge_positions
 from tests.council_ledger_test_isolation import isolate_ledger_data_paths
@@ -309,3 +309,37 @@ def test_stale_merge_does_not_restore_retired_row(env):
     assert result.outcome is predictions_store.PersistOutcome.REFUSED
     (row,) = _rows(env)
     assert (row["shadow_reason"], row["outcome"]) == ("retracted", "retracted")
+
+
+def _graded_then_retracted(count: int) -> list:
+    graded = _council_row(id="p-g", netuid=8, status="resolved", outcome="hit", correct=True, actual_pct=3.0)
+    retracted = [
+        _council_row(id=f"p-x{i}", netuid=100 + i, status="retracted", outcome="retracted", shadow_reason="retracted")
+        for i in range(count)
+    ]
+    return [graded, *retracted]
+
+
+def test_recent_resolutions_skip_retracted_rows(env, monkeypatch):
+    monkeypatch.setitem(routes._learning_snapshot_cache, "data", None)
+    _write(env["predictions"], {"predictions": [], "resolved": _graded_then_retracted(10), "stats": {}})
+
+    recent = routes._compute_learning_metrics()["recent_resolutions"]
+
+    assert [r["actual_pct"] for r in recent] == [3.0]
+
+
+def test_mindmap_trail_and_status_skip_retracted_rows(env):
+    _write(env["predictions"], {"predictions": [], "resolved": _graded_then_retracted(30), "stats": {}})
+    trail = mindmap_aggregator.collect_trail_events(limit=1000)
+    ids = [e["evidence"]["prediction_id"] for e in trail if e.get("event_type") == "prediction_resolved"
+           and str(e["evidence"].get("prediction_id", "")).startswith("p-")]
+    assert ids == ["p-g"]
+
+    statuses = []
+    for rows in (_graded_then_retracted(1)[1:], _graded_then_retracted(1)):
+        _write(env["predictions"], {"predictions": [], "resolved": rows, "stats": {}})
+        mindmap_aggregator.reset_mindmap_state_cache()
+        statuses.append(mindmap_aggregator.build_mindmap_state()["runtime_status"]["council_trail"])
+    mindmap_aggregator.reset_mindmap_state_cache()
+    assert statuses == ["blocked", "evidence_building"]
