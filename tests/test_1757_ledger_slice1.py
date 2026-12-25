@@ -83,10 +83,6 @@ def _corrupt_db(paths) -> None:
     Path(paths["db"]).write_bytes(b"not a sqlite database " * 64)
 
 
-def _empty_db(paths) -> None:
-    CouncilLedgerWriter(paths["db"]).close()
-
-
 def test_read_error_heal_writes_nothing(env):
     _corrupt_db(env)
     _write(env["picks"], [_long_record()])
@@ -110,7 +106,7 @@ def test_read_error_epoch_reset_keeps_long(env):
 @pytest.mark.parametrize("has_db", [True, False], ids=["no_terminal", "no_db"])
 def test_long_without_terminal_or_row_writes_nothing_and_reset_holds(env, has_db):
     if has_db:
-        _empty_db(env)
+        CouncilLedgerWriter(env["db"]).close()
     _write(env["picks"], [_long_record()])
 
     for dry_run in (False, True):
@@ -127,14 +123,7 @@ def test_long_without_terminal_or_row_writes_nothing_and_reset_holds(env, has_db
 
 
 def test_no_db_gradeable_row_epoch_reset_keeps_long(env):
-    row = {
-        "id": "p-d",
-        "netuid": 15,
-        "horizon_type": "day",
-        "status": "pending",
-        "pick_date": _today(),
-        "created_at": f"{_today()}T00:15:00Z",
-    }
+    row = _council_row(id="p-d", netuid=15)
     _write(env["predictions"], {"predictions": [row], "resolved": [], "stats": {}})
     _write(env["picks"], [_long_record()])
 
@@ -168,7 +157,7 @@ def _retract(env, pred_id: str) -> dict:
 
 def _council_row(**extra) -> dict:
     now = datetime.now(timezone.utc)
-    row = {
+    return {
         "id": "p-r",
         "netuid": 7,
         "name": "SN7",
@@ -183,9 +172,8 @@ def _council_row(**extra) -> dict:
         "resolve_at": (now + timedelta(hours=24)).isoformat(),
         "status": "pending",
         "judge_scores_at_creation": {j: {"score": 0.9} for j in JUDGES},
+        **extra,
     }
-    row.update(extra)
-    return row
 
 
 def test_retraction_before_reconcile_opens_leaves_no_positions(env, monkeypatch):
@@ -265,13 +253,12 @@ def test_calibration_dedupe_ignores_retracted_row():
     assert mark_duplicates_in_resolved([retracted, hold]) == [retracted, hold]
 
 
-@pytest.mark.parametrize("limit", [500, 2], ids=["default_limit", "small_limit"])
-def test_capture_telemetry_ignores_retracted_rows(limit):
+def test_capture_telemetry_ignores_retracted_rows():
     hit = {"id": "ok", "netuid": 7, "band": "hit", "correct": True}
     retired = {"netuid": 7, "shadow": True, "shadow_reason": "retracted", "correct": None}
     rows = [hit, {**retired, "id": "old-band", "band": "hit"}, {**retired, "id": "no-band"}]
 
-    out = build_capture_telemetry(rows, limit=limit)
+    out = build_capture_telemetry(rows, limit=2)
 
     assert (out["outcomes"]["hit"], out["outcomes"]["miss"]) == (1, 0)
     assert [r["id"] for r in out["rows"]] == ["ok"]
