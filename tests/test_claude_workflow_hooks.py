@@ -870,7 +870,7 @@ def test_workflow_tool_is_denied_and_matched():
 REPO = SCRIPT.parents[2]
 SETTINGS = REPO / ".claude" / "settings.json"
 PLAYBOOK_LINE_START = '[ "${CLAUDE_CODE_REMOTE:-}" != true ]'
-ACTING = ["Bash", "Edit", "Write", "Agent", "WebFetch", "ScheduleWakeup", "mcp__github__create_issue"]
+ACTING = ["Bash", "Edit", "Write", "Agent", "WebSearch", "ScheduleWakeup", "mcp__github__create_issue"]
 COMMIT = "c" * 40
 SESSION = "sess-1"
 PLAYBOOK = b"# playbook\nstep one\nstep two\n"
@@ -1173,9 +1173,23 @@ def test_gate_shell_line_allows_read_only_tools_without_running_python(tmp_path,
     assert proc.returncode == 0 and proc.stdout == "" and proc.stderr == "" and not ran.exists()
 
 
+def test_shell_and_python_allowlists_name_the_same_tools():
+    assert sorted(re.findall(r"""\*'"(\w+)"'""", command_for("PreToolUse", ".*"))) == ALLOWED
+
+
+# Literal names: ALLOWED comes from the code, so it can't show that a tool is missing.
+@pytest.mark.parametrize("tool", ["WebFetch", "SubagentHandback"])
+def test_a_helper_that_cannot_read_the_bundle_can_still_fetch_and_report(tmp_path, tool):
+    make_bundle(tmp_path, checkout_pin())
+    event = tool_event(tool, agent="helper-1")
+    proc = run_gate_line(playbook_env(tmp_path), stdin=json.dumps(event).encode())
+    assert proc.returncode == 0 and proc.stdout == ""
+    assert gate(tmp_path, event) is None
+
+
 NOT_ALLOWED = [
     "Bash", "Edit", "Write", "NotebookEdit", "Agent", "Task", "Workflow", "SendMessage",
-    "WebFetch", "WebSearch", "NotebookRead", "ScheduleWakeup", "mcp__github__create_issue",
+    "WebSearch", "NotebookRead", "ScheduleWakeup", "mcp__github__create_issue",
     "ReadX", "XRead", "read", "",
 ]
 TRICKY = {

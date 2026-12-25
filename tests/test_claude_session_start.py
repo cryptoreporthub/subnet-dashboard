@@ -988,8 +988,9 @@ def test_parallel_builds_each_leave_their_pin_whole(env, pins):
     [
         ("archive-fails", 'git() { case " $* " in *" archive "*) return 1 ;; esac; command git "$@"; }\n'),
         ("cp-fails", 'cp() { case "${@: -1}" in */.pstack-gate-boot/*/.tmp.*) return 1 ;; esac; command cp "$@"; }\n'),
+        ("one-cp-fails", 'cp() { case "$1" in */playbooks/feature.md) return 1 ;; esac; command cp "$@"; }\n'),
     ],
-    ids=["archive", "cp"],
+    ids=["archive", "cp", "one_cp"],
 )
 def test_failed_stage_leaves_no_boot_files(env, name, body):
     sha = publish_tree(env["work"], PIN_BUNDLE)
