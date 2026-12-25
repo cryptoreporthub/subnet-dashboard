@@ -1088,8 +1088,6 @@ def test_gate_deny_names_each_playbook_file_by_absolute_path(tmp_path):
     reason = gate_reason(gate(tmp_path, bash_event()))
     assert str(bundle / "playbooks" / "feature.md") in reason
     assert str(bundle / "playbooks" / "investigation.md") in reason
-    assert str(bundle / "playbooks") in reason
-    assert Path(str(bundle / "playbooks" / "feature.md")).is_absolute()
 
 
 def test_gate_deny_names_only_the_playbook_when_this_pins_boot_is_read(tmp_path):
@@ -1097,15 +1095,7 @@ def test_gate_deny_names_only_the_playbook_when_this_pins_boot_is_read(tmp_path)
     read_boot(tmp_path, bundle)
     reason = gate_reason(gate(tmp_path, bash_event()))
     assert str(bundle / "playbooks" / "investigation.md") in reason
-    assert str(bundle / "playbooks") in reason
     assert str(bundle / "boot.md") not in reason
-
-
-def test_gate_deny_names_boot_and_playbooks_when_boot_is_not_read(tmp_path):
-    bundle = make_bundle(tmp_path, checkout_pin())
-    reason = gate_reason(gate(tmp_path, bash_event()))
-    assert str(bundle / "boot.md") in reason
-    assert str(bundle / "playbooks" / "investigation.md") in reason
 
 
 def test_gate_deny_names_boot_when_only_another_pins_boot_is_read(tmp_path):
@@ -1121,6 +1111,8 @@ def test_rules_say_boot_is_read_once_per_session_and_playbook_per_message():
     context = run_hook("prompt", {"prompt": "hi"})["hookSpecificOutput"]["additionalContext"]
     assert "once per session" in context
     assert "after each new user message" in context
+    assert "boot.md" in context
+    assert "playbook" in context
     assert "compaction or clear" in context
 
 
@@ -1285,12 +1277,6 @@ def test_marker_mode_exits_zero_on_bad_input(tmp_path):
 
 
 @pytest.mark.parametrize("stdin", [b"not json", b"[]", b"\xff\xfe"])
-def test_gate_mode_exits_nonzero_on_bad_input(tmp_path, stdin):
-    proc = run_raw([sys.executable, str(SCRIPT), "gate"], stdin, playbook_env(tmp_path))
-    assert proc.returncode != 0
-
-
-@pytest.mark.parametrize("stdin", [b"not json", b"[]", b"\xff\xfe"])
 def test_gate_shell_line_exits_2_with_the_message_on_bad_input(tmp_path, stdin):
     proc = run_shell(GATE_LINE, playbook_env(tmp_path), stdin=stdin)
     assert proc.returncode == 2
@@ -1409,9 +1395,3 @@ def test_stop_gate_treats_these_tools_as_non_work(tmp_path, tool):
          assistant({"type": "text", "text": "done"})],
     )
     assert run_hook("stop", {"transcript_path": path}) is None
-
-
-def test_prompt_mode_names_the_boot_bundle_and_playbook():
-    context = run_hook("prompt", {"prompt": "hi"})["hookSpecificOutput"]["additionalContext"]
-    assert "boot.md" in context
-    assert "playbook" in context

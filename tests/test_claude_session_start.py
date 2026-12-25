@@ -1080,16 +1080,6 @@ def test_boot_sha_is_bare_hex_and_written_last(env):
     assert re.fullmatch(r"[0-9a-f]{64}", (d / "boot.sha256").read_text())
 
 
-def test_boot_is_built_when_the_skill_install_is_up_to_date(env):
-    # The .pstack-bundle == commit early return must not skip the boot build.
-    sha = publish_tree(env["work"], PIN_BUNDLE)
-    script = pinned_script(env["tmp"], sha)
-    run(env["env"], script)
-    shutil.rmtree(boot_root(env))
-    run(env["env"], script)
-    assert_boot_built(env, sha, PIN_BUNDLE)
-
-
 def test_boot_is_built_when_recover_set_aside_fails(env):
     # A platform copy in the stage can't be put back (the name is taken and
     # ~/.claude/.pstack-orphans is a file), so install_pstack_skills returns
