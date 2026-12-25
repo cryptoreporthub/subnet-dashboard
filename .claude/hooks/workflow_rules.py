@@ -512,11 +512,9 @@ def on_stop(event: dict) -> None:
     )
 
 
-# The workflow bundle: session-start builds one folder per pinned commit under
-# BOOT_ROOT, holding boot.md, boot.sha256 (bare hex of boot.md) and playbooks/*.md.
-# Markers live under MARKER_DIR: boot-<session>-<agent>-<commit> and
-# playbook-<session>-<agent>-<commit>, with <session> and <agent> hashed, and
-# <agent> the literal "main" for the session's own calls.
+# Bundle layout under ~/.claude/skills/.pstack-gate-boot/<40-hex>/: boot.md,
+# boot.sha256 (bare hex), playbooks/*.md. Markers under ~/.claude/pstack-gate/
+# are <kind>-<session>-<agent>-<commit> (<agent> is literal "main" for main).
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 
 
@@ -529,15 +527,11 @@ def _marker_dir() -> Path:
 
 
 def _session_key(event: dict) -> str | None:
-    """The hashed session_id, or None when it is missing, not text or blank."""
     session = event.get("session_id")
-    if not isinstance(session, str) or not session.strip():
-        return None
-    return _digest(session)
+    return _digest(session) if isinstance(session, str) and session.strip() else None
 
 
 def _agent_key(event: dict) -> str:
-    """The hashed agent_id of a subagent's call, or "main" for the session's own."""
     agent = event.get("agent_id")
     return _digest(agent) if isinstance(agent, str) and agent.strip() else "main"
 
@@ -547,7 +541,6 @@ def _marker_path(kind: str, session: str, agent: str, commit: str) -> Path:
 
 
 def _bundle_file(file_path: str) -> tuple[str, str, Path] | None:
-    """(kind, commit, resolved path) for a boot.md or playbook in a pin's bundle, else None."""
     if not file_path:
         return None
     root = _boot_root().resolve()
@@ -555,17 +548,17 @@ def _bundle_file(file_path: str) -> tuple[str, str, Path] | None:
     if not path.is_relative_to(root):
         return None
     parts = path.relative_to(root).parts
-    if len(parts) == 2 and parts[1] == "boot.md" and COMMIT_RE.fullmatch(parts[0]):
+    if not parts or not COMMIT_RE.fullmatch(parts[0]):
+        return None
+    if len(parts) == 2 and parts[1] == "boot.md":
         return "boot", parts[0], path
     # path is resolved, so these parts put it inside that pin's playbooks folder.
-    if (len(parts) >= 3 and parts[1] == "playbooks" and COMMIT_RE.fullmatch(parts[0])
-            and path.suffix == ".md"):
+    if len(parts) >= 3 and parts[1] == "playbooks" and path.suffix == ".md":
         return "playbook", parts[0], path
     return None
 
 
 def _full_read_problem(response: object) -> str | None:
-    """None when the read returned the whole file, else why it does not count."""
     body = response.get("file") if isinstance(response, dict) else None
     if not isinstance(body, dict):
         return "the read returned no file"
@@ -578,13 +571,10 @@ def _full_read_problem(response: object) -> str | None:
         return f"the read starts at line {start}"
     if total <= 0:
         return "the file is empty"
-    if shown != total:
-        return f"the read shows {shown} of {total} lines"
-    return None
+    return f"the read shows {shown} of {total} lines" if shown != total else None
 
 
 def _boot_problem(bundle: Path) -> str | None:
-    """None when boot.md matches the bundle's boot.sha256."""
     try:
         expected = (bundle / "boot.sha256").read_text(encoding="utf-8").strip()
         actual = hashlib.sha256((bundle / "boot.md").read_bytes()).hexdigest()
@@ -620,12 +610,9 @@ def on_marker(event: dict) -> None:
 
 
 def _checkout_pin() -> str | None:
-    """The bundle_sha that session-start.sh pins in this checkout, or None."""
     project = os.environ.get("CLAUDE_PROJECT_DIR") or "."
     try:
-        text = (Path(project) / ".claude" / "hooks" / "session-start.sh").read_text(
-            encoding="utf-8"
-        )
+        text = (Path(project) / ".claude" / "hooks" / "session-start.sh").read_text(encoding="utf-8")
     except OSError:
         return None
     match = re.search(r'^bundle_sha="([0-9a-f]{40})"$', text, re.M)
@@ -637,7 +624,6 @@ def _built(bundle: Path) -> bool:
 
 
 def _bundle_to_read() -> Path | None:
-    """This checkout's bundle if built, else the newest built one, else None."""
     root = _boot_root()
     pin = _checkout_pin()
     if pin and _built(root / pin):
@@ -657,36 +643,24 @@ def _gate_deny(no_session: bool, session: str | None = None, agent: str = "main"
     )
     bundle = _bundle_to_read()
     if bundle is None:
-        return lead + (
-            "No workflow bundle is built here. Start a new session, which builds it, or "
+        return (
+            f"{lead}No workflow bundle is built here. Start a new session, which builds it, or "
             "set PLAYBOOK_GATE=off in the environment variables and start a new session."
         )
     try:
         names = sorted(p.name for p in (bundle / "playbooks").glob("*.md") if p.is_file())
     except OSError:
         names = []
-    choices = ", ".join(str(bundle / "playbooks" / name) for name in names) or str(
-        bundle / "playbooks"
-    )
-    # boot.md is read once per session, so a boot marker for this same pin
-    # means only the playbook is still owed. A pin's marker never counts for another pin.
-    boot_read = (
-        session is not None and _marker_path("boot", session, agent, bundle.name).exists()
-    )
-    if boot_read:
-        todo, them = "Read one playbook", "it"
-    else:
-        boot = bundle / "boot.md"
-        todo = f"Read these files now, before you retry: {boot} in full, then one playbook"
-        them = "them"
-    return lead + (
-        f"{todo} for your task in full, one of: {choices}. If this same call is "
-        f"denied again after you read {them}, stop retrying and tell the user."
+    choices = ", ".join(str(bundle / "playbooks" / name) for name in names) or str(bundle / "playbooks")
+    boot_read = session is not None and _marker_path("boot", session, agent, bundle.name).exists()
+    todo = "Read one playbook" if boot_read else f"Read these files now, before you retry: {bundle / 'boot.md'} in full, then one playbook"
+    return (
+        f"{lead}{todo} for your task in full, one of: {choices}. If this same call is "
+        f"denied again after you read {'it' if boot_read else 'them'}, stop retrying and tell the user."
     )
 
 
 def gate_verdict(event: dict) -> str | None:
-    """A deny reason, or None when the tool call may run."""
     tool = event.get("tool_name")
     if isinstance(tool, str) and tool in GATE_ALLOWED_TOOLS:
         return None
@@ -701,8 +675,7 @@ def gate_verdict(event: dict) -> str | None:
 
 
 def on_gate(event: dict) -> None:
-    reason = gate_verdict(event)
-    if reason is not None:
+    if (reason := gate_verdict(event)) is not None:
         _deny(reason)
 
 
