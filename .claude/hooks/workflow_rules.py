@@ -557,10 +557,10 @@ def _bundle_file(file_path: str) -> tuple[str, str, Path] | None:
     parts = path.relative_to(root).parts
     if len(parts) == 2 and parts[1] == "boot.md" and COMMIT_RE.fullmatch(parts[0]):
         return "boot", parts[0], path
-    if len(parts) >= 3 and parts[1] == "playbooks" and COMMIT_RE.fullmatch(parts[0]):
-        playbooks = (root / parts[0] / "playbooks").resolve()
-        if path.suffix == ".md" and path.is_relative_to(playbooks):
-            return "playbook", parts[0], path
+    # path is resolved, so these parts put it inside that pin's playbooks folder.
+    if (len(parts) >= 3 and parts[1] == "playbooks" and COMMIT_RE.fullmatch(parts[0])
+            and path.suffix == ".md"):
+        return "playbook", parts[0], path
     return None
 
 
@@ -674,14 +674,14 @@ def _gate_deny(no_session: bool, session: str | None = None, agent: str = "main"
         session is not None and _marker_path("boot", session, agent, bundle.name).exists()
     )
     if boot_read:
-        return lead + (
-            f"Read one playbook for your task in full, one of: {choices}. If this same "
-            "call is denied again after you read it, stop retrying and tell the user."
-        )
+        todo, them = "Read one playbook", "it"
+    else:
+        boot = bundle / "boot.md"
+        todo = f"Read these files now, before you retry: {boot} in full, then one playbook"
+        them = "them"
     return lead + (
-        f"Read these files now, before you retry: {bundle / 'boot.md'} in full, then one "
-        f"playbook for your task in full, one of: {choices}. If this same call is "
-        "denied again after you read them, stop retrying and tell the user."
+        f"{todo} for your task in full, one of: {choices}. If this same call is "
+        f"denied again after you read {them}, stop retrying and tell the user."
     )
 
 
