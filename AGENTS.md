@@ -120,6 +120,7 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   - Helpers resumed by SendMessage keep their playbook marker; older-pin marker pairs still allow after checkout; resume does not reset markers; pre-gate branches have no gate mode and allow everything.
   - A helper polling ReadNotifications resets main's playbook marker; one helper's compaction clears every agent's markers; shared HOME only causes extra re-reads.
   - A syntax error in `workflow_rules.py` blocks acting tools until `PLAYBOOK_GATE=off`. The shell line allows a listed read-only tool by the first `tool_name` in the payload before Python runs.
+  - `WebFetch` and `SubagentHandback` skip the bundle read for every agent, so the main session can also fetch a page before it reads the bundle. A helper may have no `Read` tool to unlock the gate with.
 
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was
