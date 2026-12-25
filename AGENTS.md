@@ -112,34 +112,14 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   review of its final head before the merge go-ahead.
 
 ### Playbook gate
-- In cloud sessions, `.claude/hooks/workflow_rules.py` denies acting tools until the
-  agent has read the poteto-mode skill, all 24 principle skills and one playbook in
-  full. It catches a model that forgot its instructions; it is not a security boundary.
-- `.claude/hooks/session-start.sh` builds that bundle for the pinned skills in
-  `~/.claude/skills/.pstack-gate-boot/<commit>/` (`boot.md`, `playbooks/*.md`,
-  `boot.sha256` written last). A new session fixes a missing or damaged bundle.
-- To escape, set `PLAYBOOK_GATE=off` (exact lowercase value) in the environment
-  variables. It takes effect in a new session.
+- In cloud sessions, `.claude/hooks/workflow_rules.py` denies acting tools until the agent reads `poteto-mode`, all 24 principles (`boot.md`) and one playbook in full. It catches forgotten instructions; it is not a security boundary.
+- `.claude/hooks/session-start.sh` builds `~/.claude/skills/.pstack-gate-boot/<commit>/{boot.md,playbooks/*.md,boot.sha256}` (`boot.sha256` written last). A new session fixes a missing or damaged bundle.
+- Escape: set `PLAYBOOK_GATE=off` (exact lowercase) in the environment variables and start a new session.
 - Accepted limits:
-  - A read and an acting tool, or a reset and a read, in one assistant message can run
-    in either order.
-  - A message that reaches a running turn without UserPromptSubmit or ReadNotifications
-    is not seen as a new task.
-  - Subagent compaction fired the compact event in one forced run. Natural compaction
-    is untested.
-  - A helper resumed by SendMessage keeps its playbook marker, so its new task does not
-    force a new playbook read.
-  - A marker pair from an older pin still allows after checking out a newer one.
-  - Resume does not reset markers.
-  - Checking out a branch from before the gate runs a `workflow_rules.py` with no gate
-    mode, which allows everything.
-  - A helper that polls ReadNotifications resets main's playbook marker and keeps its
-    own.
-  - One helper's compaction makes every agent read again. Sessions sharing a HOME only
-    cause extra re-reads.
-  - A syntax error in `workflow_rules.py` blocks acting tools until `PLAYBOOK_GATE=off`.
-  - The shell line allows a listed read-only tool by the first `tool_name` in the
-    payload, before Python runs.
+  - Same-message read+action or reset+read can run in either order; messages without UserPromptSubmit/ReadNotifications are not seen as new tasks; natural compaction is untested (forced subagent compact fired once).
+  - Helpers resumed by SendMessage keep their playbook marker; older-pin marker pairs still allow after checkout; resume does not reset markers; pre-gate branches have no gate mode and allow everything.
+  - A helper polling ReadNotifications resets main's playbook marker; one helper's compaction clears every agent's markers; shared HOME only causes extra re-reads.
+  - A syntax error in `workflow_rules.py` blocks acting tools until `PLAYBOOK_GATE=off`. The shell line allows a listed read-only tool by the first `tool_name` in the payload before Python runs.
 
 ### Deploy (Fly.io)
 - `.github/workflows/fly.yml` deploys only via `workflow_dispatch` (push-to-main was
