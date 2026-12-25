@@ -125,9 +125,17 @@ ensure_bundle_commit() {
   if git -C "$repo" cat-file -e "$bundle_sha^{commit}" 2>/dev/null; then
     return 0
   fi
-  git -C "$repo" -c gc.autoDetach=false fetch --quiet origin "+refs/heads/$bundle_branch:$ref" 9>&- ||
-    { sleep 1; git -C "$repo" -c gc.autoDetach=false fetch --quiet origin "+refs/heads/$bundle_branch:$ref" 9>&-; } ||
-    log "could not fetch $bundle_branch"
+  # The first call in a run makes two attempts. Later calls make one, so an offline
+  # start fetches at most four times: two here, one in the install, one in the retry.
+  if [ -n "${bundle_fetch_tried:-}" ]; then
+    git -C "$repo" -c gc.autoDetach=false fetch --quiet origin "+refs/heads/$bundle_branch:$ref" 9>&- ||
+      log "could not fetch $bundle_branch"
+  else
+    bundle_fetch_tried=1
+    git -C "$repo" -c gc.autoDetach=false fetch --quiet origin "+refs/heads/$bundle_branch:$ref" 9>&- ||
+      { sleep 1; git -C "$repo" -c gc.autoDetach=false fetch --quiet origin "+refs/heads/$bundle_branch:$ref" 9>&-; } ||
+      log "could not fetch $bundle_branch"
+  fi
   git -C "$repo" cat-file -e "$bundle_sha^{commit}" 2>/dev/null
 }
 
@@ -327,6 +335,7 @@ build_boot() {
   fi
   tmp="$(mktemp -d)" && mkdir -p "$dir/playbooks" || {
     log "boot bundle: could not prepare $dir"
+    rm -rf "${tmp:-}"
     return 0
   }
   if ! git -C "$repo" ls-tree -r -z "$commit" -- pstack-skills > "$tmp/ls"; then
@@ -362,11 +371,14 @@ build_boot() {
       pstack-skills/poteto-mode/playbooks/*.md) plays+=("$p") ;;
     esac
   done
-  if [ "${#skills[@]}" -eq 0 ]; then
-    log "boot bundle: ${commit:0:7} has no poteto-mode skill; not built"
-    rm -rf "$tmp"
-    return 0
-  fi
+  case " ${skills[*]} " in
+    *" pstack-skills/poteto-mode/SKILL.md "*) ;;
+    *)
+      log "boot bundle: ${commit:0:7} has no poteto-mode skill; not built"
+      rm -rf "$tmp"
+      return 0
+      ;;
+  esac
   : > "$tmp/boot.md"
   for p in "${skills[@]}"; do
     cat "$tmp/src/$p" >> "$tmp/boot.md" || bad=1
@@ -432,7 +444,7 @@ else
 fi
 if [ "$locked" = 1 ]; then
   install_pstack_skills
-  [ -f "$boot_root/$bundle_sha/boot.sha256" ] || build_boot 9>&-
+  [ -f "$boot_root/$bundle_sha/boot.md" ] && [ -f "$boot_root/$bundle_sha/boot.sha256" ] || build_boot 9>&-
   install_ditto_cli
 fi
 # Put the locked heyditto ahead of any other copy for this session's commands.

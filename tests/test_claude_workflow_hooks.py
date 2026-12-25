@@ -870,13 +870,16 @@ def test_workflow_tool_is_denied_and_matched():
 REPO = SCRIPT.parents[2]
 SETTINGS = REPO / ".claude" / "settings.json"
 PLAYBOOK_LINE_START = '[ "${CLAUDE_CODE_REMOTE:-}" != true ]'
-GATE_LINE = (
-    '[ "${CLAUDE_CODE_REMOTE:-}" != true ] || [ "${GITHUB_ACTIONS:-}" = true ] || '
-    '[ "${PLAYBOOK_GATE:-}" = off ] && exit 0; '
-    'timeout -k 2 10 python3 "${CLAUDE_PROJECT_DIR:-.}"/.claude/hooks/workflow_rules.py gate || '
-    '{ echo "playbook gate failed; set PLAYBOOK_GATE=off in the environment variables and '
-    'start a new session" >&2; exit 2; }'
-)
+def _gate_line():
+    """The real PreToolUse gate line from settings.json, so the shell tests run what ships."""
+    for group in json.loads(SETTINGS.read_text())["hooks"]["PreToolUse"]:
+        for hook in group.get("hooks", []):
+            if group.get("matcher") == ".*" and hook.get("command", "").startswith(PLAYBOOK_LINE_START):
+                return hook["command"]
+    raise AssertionError("settings.json has no playbook gate line")
+
+
+GATE_LINE = _gate_line()
 RESET_PLAYBOOK = 'rm -f "$HOME"/.claude/pstack-gate/playbook-*-main-*'
 RESET_ALL = 'rm -f "$HOME"/.claude/pstack-gate/*'
 ALLOWED = [
@@ -1135,7 +1138,7 @@ def test_gate_deny_names_the_newest_bundle_when_the_checkout_pin_is_not_built(tm
 def _offset_boot(home, bundle):
     event = read_event(bundle / "boot.md")
     file = event["tool_response"]["file"]
-    file["startLine"], file["numLines"], file["totalLines"] = 5, 3, 7
+    file["startLine"], file["numLines"], file["totalLines"] = 5, 7, 7  # only the start line is wrong
     event["tool_input"].update(offset=5, limit=3)
     return event
 
@@ -1143,8 +1146,20 @@ def _offset_boot(home, bundle):
 def _token_capped_playbook(home, bundle):
     event = read_event(bundle / "playbooks" / "investigation.md")
     file = event["tool_response"]["file"]
-    file["truncatedByTokenCap"] = True
-    file["numLines"] = file["totalLines"] - 1
+    file["truncatedByTokenCap"] = True  # only the token cap is wrong
+    return event
+
+
+def _partial_playbook(home, bundle):
+    event = read_event(bundle / "playbooks" / "investigation.md")
+    file = event["tool_response"]["file"]
+    file["numLines"] = file["totalLines"] - 1  # only the shown count is wrong
+    return event
+
+
+def _non_int_boot(home, bundle):
+    event = read_event(bundle / "boot.md")
+    event["tool_response"]["file"]["numLines"] = "7"  # only the type is wrong
     return event
 
 
@@ -1197,6 +1212,8 @@ def _errored_boot(home, bundle):
 UNCOUNTED_READS = {
     "offset": _offset_boot,
     "token_cap": _token_capped_playbook,
+    "partial": _partial_playbook,
+    "non_int": _non_int_boot,
     "empty": _empty_playbook,
     "hash_mismatch": _hash_mismatch_boot,
     "outside": _outside_bundle,
@@ -1215,7 +1232,9 @@ def test_reads_that_do_not_count_write_no_marker(tmp_path, case):
     assert denied(gate(tmp_path, bash_event()))
 
 
-@pytest.mark.parametrize("case", ["offset", "token_cap", "empty", "hash_mismatch", "error"])
+@pytest.mark.parametrize(
+    "case", ["offset", "token_cap", "partial", "non_int", "empty", "hash_mismatch", "error"]
+)
 def test_uncounted_boot_or_playbook_read_says_why_on_one_stderr_line(tmp_path, case):
     bundle = make_bundle(tmp_path, COMMIT)
     proc = record_read(tmp_path, UNCOUNTED_READS[case](tmp_path, bundle))
@@ -1401,7 +1420,6 @@ def test_playbook_gate_off_turns_off_only_the_playbook_modes(tmp_path):
 
 
 def test_settings_wire_the_gate_marker_and_reset_lines():
-    assert command_for("PreToolUse", ".*") == GATE_LINE
     assert command_for("PostToolUse", "Read").endswith(
         "/.claude/hooks/workflow_rules.py marker || true"
     )
