@@ -131,13 +131,18 @@ class _Parser:
         raise ValueError(f"unexpected token {(kind, val)!r}")
 
 
-def evaluate(expr, ctx):
-    """Evaluate the subset this workflow uses: && || ! == != contains startsWith endsWith fromJSON,
-    quoted strings and dotted lookups. Indexing and ternaries are not supported."""
+def evaluate_value(expr, ctx):
+    """Like evaluate, but returns the value (GitHub's 'cond && a || b' picks a string)."""
     p = _Parser(_tokenize(expr), ctx)
     result = p.or_()
     assert p.i == len(p.t), "trailing tokens in expression"
-    return _truthy(result)
+    return result
+
+
+def evaluate(expr, ctx):
+    """Evaluate the subset this workflow uses: && || ! == != contains startsWith endsWith fromJSON,
+    quoted strings and dotted lookups. Indexing and ternaries are not supported."""
+    return _truthy(evaluate_value(expr, ctx))
 
 
 def _payload(login, body, association="NONE", app=None):
@@ -239,12 +244,183 @@ def test_checkout_is_pinned_and_does_not_persist_the_workflow_token():
     assert step["with"]["persist-credentials"] is False
 
 
+_GIT_TOOLS = {
+    "Bash(git diff:*)",
+    "Bash(git log:*)",
+    "Bash(git show:*)",
+    "Bash(git blame:*)",
+    "Bash(git status:*)",
+}
+_PYTEST_TOOLS = {
+    "Bash(timeout 600 python -m pytest:*)",
+    "Bash(timeout 600 pytest:*)",
+}
+_REPO = "cryptoreporthub/subnet-dashboard"
+
+
+def _origin_step():
+    return _step(name="Check whether the PR comes from this repository")
+
+
+def _run_origin(event, *, review_head=None, issue_is_pr=False, gh=None, tmp_path):
+    """Run the origin step's real shell script with a fake gh. gh is the head repo it prints,
+    or None to make the lookup fail. Returns (same_repo output, combined stdout and stderr)."""
+    import os
+    import subprocess
+
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "gh"
+    fake.write_text("#!/bin/sh\nexit 1\n" if gh is None else f"#!/bin/sh\necho '{gh}'\n")
+    fake.chmod(0o755)
+    out = tmp_path / "output"
+    out.write_text("")
+    env = {
+        "PATH": f"{bindir}:{os.environ['PATH']}",
+        "GH_TOKEN": "SECRET-TOKEN-VALUE",
+        "EVENT_NAME": event,
+        "REPO": _REPO,
+        "REVIEW_COMMENT_HEAD_REPO": review_head or "",
+        "ISSUE_IS_PR": "true" if issue_is_pr else "false",
+        "ISSUE_NUMBER": "7",
+        "GITHUB_OUTPUT": str(out),
+    }
+    proc = subprocess.run(["bash", "-e", "-c", _origin_step()["run"]], env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    assert "SECRET-TOKEN-VALUE" not in proc.stdout + proc.stderr + out.read_text()
+    values = dict(line.split("=", 1) for line in out.read_text().splitlines())
+    return values["same_repo"], proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize(
+    "case, expected",
+    [
+        (dict(event="issue_comment", issue_is_pr=True, gh=_REPO), "true"),
+        (dict(event="issue_comment", issue_is_pr=True, gh="someone/fork"), "false"),
+        (dict(event="issue_comment", issue_is_pr=True, gh=None), "false"),  # lookup failure fails closed
+        (dict(event="issue_comment", issue_is_pr=True, gh="null"), "false"),  # deleted fork
+        (dict(event="issue_comment", issue_is_pr=True, gh=""), "false"),
+        (dict(event="issue_comment", issue_is_pr=False, gh=_REPO), "false"),  # plain issue
+        (dict(event="pull_request_review_comment", review_head=_REPO), "true"),
+        (dict(event="pull_request_review_comment", review_head="someone/fork"), "false"),
+        (dict(event="pull_request_review_comment", review_head=""), "false"),
+    ],
+)
+def test_origin_step_decides_same_repo_and_fails_closed(case, expected, tmp_path):
+    assert _run_origin(tmp_path=tmp_path, **case)[0] == expected
+
+
+def _resolved_allowed_tools(same_repo):
+    import shlex
+
+    raw = _step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"]
+
+    def sub(m):
+        return evaluate_value(m.group(1), {"steps": {"origin": {"outputs": {"same_repo": same_repo}}}})
+
+    args = shlex.split(re.sub(r"\$\{\{(.*?)\}\}", sub, raw))
+    assert args.count("--allowedTools") == 1, "expected exactly one --allowedTools"
+    value = args[args.index("--allowedTools") + 1]
+    for flag in ("--allowed-tools", "--allowedtools", "--dangerously-skip-permissions", "--permission-mode"):
+        assert flag not in args, f"{flag} must not be set"
+    allowed = value.split(",")
+    assert len(allowed) == len(set(allowed)), f"duplicate entries: {allowed}"
+    return set(allowed)
+
+
+def test_same_repo_runs_get_exactly_git_and_time_limited_pytest():
+    assert _resolved_allowed_tools("true") == _GIT_TOOLS | _PYTEST_TOOLS
+
+
+@pytest.mark.parametrize("same_repo", ["false", "", None])
+def test_fork_and_unknown_runs_get_only_read_only_git(same_repo):
+    # Pytest on fork code would load the fork's conftest.py, so it is not allowed there.
+    assert _resolved_allowed_tools(same_repo) == _GIT_TOOLS
+
+
+# Options on the allowed git commands that write a file, run a command, or read
+# outside the repository (Gemini and Replit reviews of PR 1727, Dec 15).
+_REQUIRED_DENY = {
+    "Read(//proc/**)",
+    "Grep(//proc/**)",
+    "Glob(//proc/**)",
+    "Bash(git diff*--output*)",
+    "Bash(git log*--output*)",
+    "Bash(git show*--output*)",
+    "Bash(git diff*--ext-diff*)",
+    "Bash(git log*--ext-diff*)",
+    "Bash(git show*--ext-diff*)",
+    "Bash(git diff*--textconv*)",
+    "Bash(git log*--textconv*)",
+    "Bash(git show*--textconv*)",
+    "Bash(git diff*-O*)",
+    "Bash(git log*-O*)",
+    "Bash(git show*-O*)",
+    "Bash(git diff*--no-index*)",
+    "Bash(git diff* /**)",
+    "Bash(git diff* ..*)",
+    "Bash(git blame*--con*)",
+    "Bash(git blame*--ignore-revs-*)",
+    "Bash(git log*--show-signature*)",
+    "Bash(git show*--show-signature*)",
+}
+
+
+def _claude_args(same_repo):
+    import shlex
+
+    raw = _step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"]
+
+    def sub(m):
+        return evaluate_value(m.group(1), {"steps": {"origin": {"outputs": {"same_repo": same_repo}}}})
+
+    return shlex.split(re.sub(r"\$\{\{(.*?)\}\}", sub, raw))
+
+
+@pytest.mark.parametrize("same_repo", ["true", "false", "", None])
+def test_git_grep_is_not_allowed_for_any_run(same_repo):
+    # git grep -O runs a pager command, so it is not read-only.
+    allowed = _resolved_allowed_tools(same_repo)
+    assert not any("git grep" in entry for entry in allowed), allowed
+    assert "git grep" not in " ".join(_claude_args(same_repo))
+
+
+def test_dangerous_git_options_and_proc_reads_are_disallowed():
+    args = _claude_args("true")
+    assert args.count("--disallowedTools") == 1, "expected exactly one --disallowedTools"
+    deny = args[args.index("--disallowedTools") + 1].split(",")
+    missing = _REQUIRED_DENY - set(deny)
+    assert not missing, f"missing deny entries: {sorted(missing)}"
+    # Lines starting with # inside the folded claude_args scalar are not comments;
+    # they become CLI arguments.
+    assert "#" not in args, "claude_args contains a # token"
+    assert _claude_args("false")[args.index("--disallowedTools") + 1] == args[args.index("--disallowedTools") + 1]
+
+
+def test_install_steps_run_only_for_same_repo_prs_and_after_the_origin_check():
+    steps = _human()["steps"]
+    origin = steps.index(_origin_step())
+    installs = [_step(uses_prefix="actions/setup-python"), _step(name="Install dependencies")]
+    for step in installs:
+        assert steps.index(step) > origin
+        for same_repo, runs in (("true", True), ("false", False), ("", False), (None, False)):
+            ctx = {"steps": {"origin": {"outputs": {"same_repo": same_repo}}}}
+            assert evaluate(step["if"], ctx) is runs
+    assert origin < steps.index(_step(uses_prefix="anthropics/claude-code-action"))
+
+
+def test_origin_token_is_scoped_to_that_step():
+    # Only the origin step gets the job token in its environment.
+    assert "GH_TOKEN" in _origin_step()["env"]
+    for step in _human()["steps"]:
+        if step.get("id") != "origin":
+            assert "GH_TOKEN" not in step.get("env", {})
+    assert "GH_TOKEN" not in _human().get("env", {})
+
+
 def test_human_job_opts_into_subprocess_env_scrub():
-    # claude_args sets only the model and the setting-source and MCP flags, so Claude can run Bash. The scrub without
-    # the sandbox deps would stall those calls, as it did on the review job.
+    # The scrub without the sandbox deps would stall Bash calls, as it did on the review job.
     assert _human()["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
-    args = _step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"]
-    assert "--allowedTools" not in args
 
 
 def test_sandbox_dependencies_are_installed_before_claude():
