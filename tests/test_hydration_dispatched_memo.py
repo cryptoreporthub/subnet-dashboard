@@ -275,6 +275,23 @@ def test_undispatched_hydrate_restores_cached_at_and_candles(tmp_path, monkeypat
     assert len(pf.fetch_ohlcv(netuid, cache_path=str(cache), pairs_path=pairs)) == 35
 
 
+def test_restore_cache_cached_at_only_when_still_busted(tmp_path):
+    """Concurrent refresher may advance cached_at; do not clobber with the snapshot."""
+    netuid = "24"
+    cache = tmp_path / "price_cache.json"
+    old_ts = time.time() - 100.0
+    fresh_ts = time.time()
+    _write_cache(cache, {netuid: {"cached_at": fresh_ts, "candles": _hourly_candles(5)}})
+    pr._restore_cache_cached_at(netuid, str(cache), old_ts)
+    row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
+    assert row["cached_at"] == fresh_ts
+
+    _write_cache(cache, {netuid: {"cached_at": 0.0, "candles": _hourly_candles(5)}})
+    pr._restore_cache_cached_at(netuid, str(cache), old_ts)
+    row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
+    assert row["cached_at"] == old_ts
+
+
 def test_fetch_live_off_empty_cache_writes_no_row(tmp_path, monkeypatch):
     """Gemini F1b: USE_LIVE_PRICES off must not create a bogus unavailable row."""
     cache = tmp_path / "price_cache.json"

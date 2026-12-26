@@ -589,6 +589,16 @@ def _row_cached_at_snapshot(cache_path: str, netuid: Any) -> Optional[float]:
         return None
 
 
+def _cache_row_still_busted(block: Dict[str, Any]) -> bool:
+    raw = block.get("cached_at")
+    if raw is None:
+        return False
+    try:
+        return float(raw) == 0.0
+    except (TypeError, ValueError):
+        return False
+
+
 def _restore_cache_cached_at(netuid: Any, cache_path: str, cached_at: float) -> None:
     from internal.indicators.price_fetcher import update_price_cache
 
@@ -597,6 +607,8 @@ def _restore_cache_cached_at(netuid: Any, cache_path: str, cached_at: float) -> 
     def mutate(data: Dict[str, Any]) -> bool:
         block = data.get(key)
         if not isinstance(block, dict):
+            return False
+        if not _cache_row_still_busted(block):
             return False
         block["cached_at"] = cached_at
         return True
