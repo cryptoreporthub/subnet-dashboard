@@ -144,19 +144,11 @@ def update_price_cache(
             )
             return
         else:
-            data = checked.blob if isinstance(checked.blob, dict) else {}
+            data = checked.blob or {}
         if mutate(data):
-            safe_write_json(
-                cache_path, data, indent=None, separators=(",", ":")
-            )
+            safe_write_json(cache_path, data, indent=None, separators=(",", ":"))
         elif quarantined:
             safe_write_json(cache_path, {}, indent=None, separators=(",", ":"))
-
-
-def _save_json(path: str, data: Dict[str, Any]) -> None:
-    from internal.file_utils import safe_write_json
-
-    safe_write_json(path, data, indent=None, separators=(",", ":"))
 
 def _load_price_pairs(path: str = PRICE_PAIRS_PATH) -> Dict[str, Any]:
     return _load_json(path)
@@ -395,16 +387,13 @@ def fetch_ohlcv(
         from internal.store.soul_map_io import read_blob_checked
 
         checked = read_blob_checked(cache_path)
-        cache_root = checked.blob if isinstance(checked.blob, dict) else {}
-        cached = cache_root.get(cache_key)
-        if not isinstance(cached, dict):
-            cached = None
-        elif cached.get("source") == "synthetic" and not allow_synthetic:
-            cached = None
-        # Legacy GeckoTerminal entries (no unit tag) hold USD closes; refetch in TAO.
-        elif not gecko_cache_entry_usable(cached):
-            cached = None
-        elif (now - cached.get("cached_at", 0)) < _entry_ttl_seconds(cached):
+        cached = (checked.blob or {}).get(cache_key)
+        if (
+            isinstance(cached, dict)
+            and not (cached.get("source") == "synthetic" and not allow_synthetic)
+            and gecko_cache_entry_usable(cached)
+            and (now - cached.get("cached_at", 0)) < _entry_ttl_seconds(cached)
+        ):
             return cached.get("candles", [])
 
     candles: List[Dict[str, Any]] = []

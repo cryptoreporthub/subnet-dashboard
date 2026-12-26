@@ -252,21 +252,13 @@ def _is_real_row(row: Dict[str, Any]) -> bool:
     """A row a scheduler hold must not replace."""
     if row.get("scheduler_hold"):
         return False
-    if row.get("pick"):
+    if row.get("pick") or row.get("hold_kind") == "model":
         return True
-    hold_kind = row.get("hold_kind")
-    if hold_kind == "model":
-        return True
-    if hold_kind == "data":
-        return False
-    if row.get("epoch_reset_note"):
-        return True
-    if row.get("decision") == "model_hold":
-        return True
-    reason = str(row.get("reason") or "")
-    if reason.startswith("Epoch reset"):
-        return True
-    return False
+    return row.get("hold_kind") != "data" and bool(
+        row.get("epoch_reset_note")
+        or row.get("decision") == "model_hold"
+        or str(row.get("reason") or "").startswith("Epoch reset")
+    )
 
 
 _LEDGER_PASSTHROUGH = object()

@@ -184,13 +184,12 @@ def price_data_freshness(price_cache_path: str = PRICE_CACHE_PATH) -> Dict[str, 
         meta = source_freshness(price_cache_path, THRESHOLDS["price_cache"], newest)
         meta["is_stale"] = True
         return meta
-    if checked.kind == "loaded" and isinstance(checked.blob, dict):
-        for item in checked.blob.values():
-            if not isinstance(item, dict):
-                continue
-            fetched = item.get("fetched_at")
-            if fetched and (newest is None or fetched > newest):
-                newest = fetched
+    for item in (checked.blob or {}).values():
+        if not isinstance(item, dict):
+            continue
+        fetched = item.get("fetched_at")
+        if fetched and (newest is None or fetched > newest):
+            newest = fetched
     return source_freshness(price_cache_path, THRESHOLDS["price_cache"], newest)
 
 def overall_freshness(

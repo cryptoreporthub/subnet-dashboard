@@ -32,6 +32,13 @@ def test_concurrent_fetches_keep_both_subnet_keys(tmp_path, monkeypatch):
     cache_path = tmp_path / "price_cache.json"
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     pairs_path = _tmc_only_pairs(tmp_path, "1", "2")
+    from internal.file_utils import safe_write_json as real_safe_write_json
+
+    def slow_safe(path, data, **kwargs):
+        time.sleep(0.05)
+        return real_safe_write_json(path, data, **kwargs)
+
+    monkeypatch.setattr("internal.file_utils.safe_write_json", slow_safe)
     pairs = json.loads(Path(pairs_path).read_text())
     for netuid in ("1", "2"):
         assert pf._price_sources_for_subnet(netuid, pairs)[0]["source"] == "taomarketcap"
@@ -184,8 +191,6 @@ def test_lock_timeout_returns_fetched_candles(tmp_path, monkeypatch):
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda netuid, days=7: [{"close": 4.0}])
     forbidden = _forbid_network_fallback(monkeypatch)
 
-    from contextlib import contextmanager
-
     def boom(*_a, **_k):
         raise TimeoutError("locked")
 
@@ -206,14 +211,14 @@ def test_normalize_waits_for_price_cache_lock(tmp_path):
     release = threading.Event()
 
     def hold():
-        from internal.file_utils import file_lock
+        from internal.file_utils import file_lock, safe_write_json
 
         with file_lock(str(cache_path)):
             started.set()
             assert release.wait(timeout=5)
             latest = pf._load_json(str(cache_path))
             latest["2"] = {"candles": [2]}
-            pf._save_json(str(cache_path), latest)
+            safe_write_json(str(cache_path), latest, indent=None, separators=(",", ":"))
 
     holder = threading.Thread(target=hold)
     holder.start()

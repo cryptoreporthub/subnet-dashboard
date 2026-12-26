@@ -9,7 +9,6 @@ import logging
 import os
 import threading
 import time
-from pathlib import Path
 
 import internal.freshness as freshness
 import internal.indicators.price_fetcher as pf
@@ -19,25 +18,19 @@ from internal.council import state_vector as sv
 from internal.council.price_reference import _bust_cache_ttl, normalize_price_cache_keys
 from internal.indicators.routes import api_indicators_convergence
 from internal.judges.subnet_judges import score_subnet
-
-
-def _tmc_pairs(tmp_path, netuid: str) -> str:
-    path = tmp_path / "price_pairs.json"
-    path.write_text(json.dumps({netuid: {"taomarketcap_netuid": netuid}}))
-    return str(path)
+from tests.test_price_fetcher_concurrency import _forbid_network_fallback, _tmc_only_pairs
 
 
 def _stub_tmc(monkeypatch, close: float = 3.14):
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: [{"close": close}])
-    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError()))
-    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError()))
+    _forbid_network_fallback(monkeypatch)
 
 
 def test_fetch_ohlcv_quarantines_corrupt_cache_and_rewrites(tmp_path, monkeypatch):
     cache = tmp_path / "price_cache.json"
     cache.write_bytes(b"not-json{{")
-    pairs = _tmc_pairs(tmp_path, "5")
+    pairs = _tmc_only_pairs(tmp_path, "5")
     _stub_tmc(monkeypatch)
 
     candles = pf.fetch_ohlcv("5", cache_path=str(cache), pairs_path=pairs, use_cache=True)
@@ -61,14 +54,11 @@ def test_update_price_cache_noop_mutate_after_quarantine_leaves_empty_file(tmp_p
 
 
 def test_fetch_ohlcv_survives_bad_lock_and_replace_errors(tmp_path, monkeypatch):
-    real_update = pf.update_price_cache
-    cache = tmp_path / "price_cache.json"
-    pairs = _tmc_pairs(tmp_path, "8")
+    pairs = _tmc_only_pairs(tmp_path, "8")
     _stub_tmc(monkeypatch)
 
     dir_cache = tmp_path / "cache_dir"
     dir_cache.mkdir()
-    monkeypatch.setattr(pf, "update_price_cache", lambda *a, **k: (_ for _ in ()).throw(TimeoutError()))
     t0 = time.monotonic()
     candles = pf.fetch_ohlcv("8", cache_path=str(dir_cache), pairs_path=pairs, use_cache=True)
     assert time.monotonic() - t0 < 1.0
@@ -78,7 +68,6 @@ def test_fetch_ohlcv_survives_bad_lock_and_replace_errors(tmp_path, monkeypatch)
         raise OSError(errno.EBADF, "Bad file descriptor")
 
     monkeypatch.setattr("fcntl.flock", bad_flock)
-    monkeypatch.setattr(pf, "update_price_cache", real_update)
     t0 = time.monotonic()
     candles = pf.fetch_ohlcv("8", cache_path=str(tmp_path / "pc2.json"), pairs_path=pairs, use_cache=True)
     assert time.monotonic() - t0 < 1.0
@@ -99,43 +88,6 @@ def test_fetch_ohlcv_survives_bad_lock_and_replace_errors(tmp_path, monkeypatch)
     assert normalize_price_cache_keys(str(corrupt_me)) == 0
 
 
-def test_concurrent_cache_writes_preserve_both_keys(tmp_path, monkeypatch):
-    from internal.file_utils import safe_write_json as real_safe_write_json
-
-    cache_path = tmp_path / "price_cache.json"
-    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
-    pairs_path = _tmc_pairs(tmp_path, "1")
-    started = threading.Barrier(2)
-
-    def slow_safe(path, data, **kwargs):
-        time.sleep(0.05)
-        return real_safe_write_json(path, data, **kwargs)
-
-    monkeypatch.setattr("internal.file_utils.safe_write_json", slow_safe)
-
-    def fake_candles(netuid, days=7):
-        started.wait(timeout=5)
-        return [{"close": float(netuid)}]
-
-    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", fake_candles)
-    errors = []
-
-    def work(netuid):
-        try:
-            pf.fetch_ohlcv(netuid, cache_path=str(cache_path), pairs_path=pairs_path, use_cache=True)
-        except Exception as exc:
-            errors.append(exc)
-
-    threads = [threading.Thread(target=work, args=(n,)) for n in ("1", "2")]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(timeout=10)
-    assert errors == []
-    body = json.loads(cache_path.read_text(encoding="utf-8"))
-    assert "1" in body and "2" in body
-
-
 def test_price_cache_memo_tracks_path_not_stale_bytes(tmp_path, monkeypatch):
     cache_a = tmp_path / "a" / "price_cache.json"
     cache_b = tmp_path / "b" / "price_cache.json"
@@ -151,8 +103,6 @@ def test_price_cache_memo_tracks_path_not_stale_bytes(tmp_path, monkeypatch):
     assert sv._load_price_cache()["7"]["candles"]
 
     cache_a.write_text(json.dumps(good))
-    os.utime(cache_a, (cache_a.stat().st_mtime, cache_a.stat().st_mtime))
-    cache_a.write_text(json.dumps(good))
     assert sv._load_price_cache()["7"]["candles"]
 
     cache_b.write_text("{broken")
@@ -160,8 +110,7 @@ def test_price_cache_memo_tracks_path_not_stale_bytes(tmp_path, monkeypatch):
     got = sv._load_price_cache()
     assert "7" not in got
 
-    if cache_a.exists():
-        cache_a.unlink()
+    cache_a.unlink()
     sv._price_cache_memo = None
     monkeypatch.setattr(sv, "_PRICE_CACHE_PATH", str(cache_a))
     assert sv._load_price_cache() == {}
@@ -200,13 +149,11 @@ def test_indicators_convergence_route_timeout_and_orphan_worker(monkeypatch):
 
     worker_busy = threading.Event()
     release = threading.Event()
-    calls = {"n": 0}
     timeout_s = 0.15
 
     monkeypatch.setattr("server._get_subnets_hydrate", lambda: ([], None))
 
     def slow_build(_subnets):
-        calls["n"] += 1
         worker_busy.set()
         release.wait(timeout=5)
         return {
@@ -239,16 +186,12 @@ def test_indicators_convergence_route_timeout_and_orphan_worker(monkeypatch):
         assert elapsed >= timeout_s * 0.4
         assert isinstance(again, JSONResponse)
         release.set()
-        try:
-            await asyncio.wait_for(orphan, timeout=2.0)
-        finally:
-            release.set()
+        await asyncio.wait_for(orphan, timeout=2.0)
 
     asyncio.run(runner())
-    assert calls["n"] >= 1
 
 
-def test_blockmachine_price_delta_does_not_change_pulse_score(monkeypatch):
+def test_blockmachine_price_delta_does_not_change_pulse_score():
     subnet = {
         "netuid": 12,
         "name": "Memo",

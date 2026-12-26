@@ -208,11 +208,9 @@ def score_subnet(
         echo_degraded = True
         echo_error = str(exc)
 
-    pulse_subnet = dict(flat)
-
     try:
         pulse_result = PULSE.evaluate(
-            prediction, signal_impact=signal_impact, subnet=pulse_subnet
+            prediction, signal_impact=signal_impact, subnet=flat
         )
         pulse_score = pulse_result.get("score")
         pulse_confidence = pulse_result.get("confidence", 0.0)

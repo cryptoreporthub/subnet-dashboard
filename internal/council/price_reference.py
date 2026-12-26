@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import tempfile
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -162,8 +161,6 @@ def normalize_price_cache_keys(cache_path: str = PRICE_CACHE_PATH) -> int:
 
 
 def _renormalize_price_cache_dict(disk: Dict[str, Any]) -> Tuple[int, Dict[str, Any]]:
-    if not isinstance(disk, dict):
-        return 0, {}
     renamed = 0
     normalised: Dict[str, Any] = {}
     for raw_key, block in disk.items():
@@ -577,9 +574,7 @@ def _bust_cache_ttl(netuid: Any, cache_path: str) -> None:
         block = data.get(key)
         if not isinstance(block, dict):
             return False
-        block = dict(block)
         block["cached_at"] = 0.0
-        data[key] = block
         return True
 
     try:

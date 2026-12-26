@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, List
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
@@ -28,9 +27,7 @@ async def api_indicators_convergence():
         import server
 
         def _build():
-            from server import _get_subnets_hydrate
-
-            subnets, _ = _get_subnets_hydrate()
+            subnets, _ = server._get_subnets_hydrate()
             return build_indicators_convergence(subnets)
 
         return await server._to_thread_timeout(
