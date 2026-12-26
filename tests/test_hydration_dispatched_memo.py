@@ -192,6 +192,53 @@ def test_dispatched_failed_fetch_stays_throttled(tmp_path, monkeypatch):
     assert len(fetch_calls) == 1
 
 
+@pytest.mark.parametrize(
+    "path,memo_attr,netuid",
+    [
+        ("live", "_hydrate_memo", "21"),
+        ("hist", "_hydrate_hist_memo", "22"),
+    ],
+)
+def test_hydrate_exception_keeps_memo_and_budget(
+    tmp_path, monkeypatch, path, memo_attr, netuid
+):
+    """Raised hydrate must stay throttled and keep the resolver budget spent (main behavior)."""
+    getattr(pr, memo_attr).clear()
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, netuid)
+    _write_cache(
+        cache,
+        {
+            netuid: {
+                "source": "taomarketcap_derived",
+                "cached_at": time.time() - 9999,
+                "fetched_at": pf._now_iso(),
+                "candles": _hourly_candles(35),
+            }
+        },
+    )
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
+    monkeypatch.setattr(pf, "_fetch_ohlcv_and_maybe_write", _boom)
+    monkeypatch.setattr(pr, "_bust_cache_ttl", lambda *_a, **_k: None)
+
+    with pr.resolver_hydration_budget(1):
+        if path == "live":
+            ok = pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
+        else:
+            resolve_at = datetime.now(timezone.utc) - timedelta(hours=30)
+            ok = pr.hydrate_candles_for_netuid_historical(
+                netuid, resolve_at, cache_path=str(cache)
+            )
+        assert ok is False
+        assert getattr(pr, memo_attr).get(netuid) is not None
+        assert pr._resolver_hydration_budget.get() == 0
+
+
 def test_undispatched_all_source_cooldown_preserves_last_error(tmp_path, monkeypatch):
     """Gemini F1a: do not rewrite unavailable row when no provider was dispatched."""
     cache = tmp_path / "price_cache.json"
