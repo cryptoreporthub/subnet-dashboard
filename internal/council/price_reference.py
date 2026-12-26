@@ -573,6 +573,40 @@ def _rollback_hydrate_memo(memo: Dict[str, float], key: str, prior: Optional[flo
         memo[key] = prior
 
 
+def _row_cached_at_snapshot(cache_path: str, netuid: Any) -> Optional[float]:
+    from internal.store.soul_map_io import read_blob_checked
+
+    checked = read_blob_checked(cache_path)
+    row = (checked.blob or {}).get(str(netuid))
+    if not isinstance(row, dict):
+        return None
+    raw = row.get("cached_at")
+    if raw is None:
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _restore_cache_cached_at(netuid: Any, cache_path: str, cached_at: float) -> None:
+    from internal.indicators.price_fetcher import update_price_cache
+
+    key = str(netuid)
+
+    def mutate(data: Dict[str, Any]) -> bool:
+        block = data.get(key)
+        if not isinstance(block, dict):
+            return False
+        block["cached_at"] = cached_at
+        return True
+
+    try:
+        update_price_cache(cache_path, mutate)
+    except (TimeoutError, OSError) as exc:
+        logger.warning("_restore_cache_cached_at skipped for %s: %s", key, exc)
+
+
 def _bust_cache_ttl(netuid: Any, cache_path: str) -> None:
     """Set cached_at=0 for a netuid block so the next fetch_ohlcv bypasses the TTL.
 
@@ -673,6 +707,7 @@ def _run_hydrate(
         return False
     prior_memo = memo.get(key)
     memo[key] = now
+    prior_cached_at = _row_cached_at_snapshot(cache_path, netuid)
     try:
         _bust_cache_ttl(netuid, cache_path)
 
@@ -688,6 +723,8 @@ def _run_hydrate(
         if not outcome.dispatched:
             _rollback_hydrate_memo(memo, key, prior_memo)
             _restore_resolver_hydration_budget()
+            if prior_cached_at is not None:
+                _restore_cache_cached_at(netuid, cache_path, prior_cached_at)
             return False
         return True
     except Exception:

@@ -239,6 +239,42 @@ def test_undispatched_all_source_cooldown_preserves_last_error(tmp_path, monkeyp
     assert row["last_error"] == "429 rate limited"
 
 
+def test_undispatched_hydrate_restores_cached_at_and_candles(tmp_path, monkeypatch):
+    """Gemini bust TTL: undispatched hydrate must not leave cached_at=0 on disk."""
+    netuid = "23"
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, netuid)
+    cached_at = time.time() - 10.0
+    future = time.time() + 3600
+    _write_cache(
+        cache,
+        {
+            netuid: {
+                "source": "taomarketcap_derived",
+                "cached_at": cached_at,
+                "fetched_at": pf._now_iso(),
+                "candles": _hourly_candles(35),
+                "retry_after": 0.0,
+                "source_retry_after": {
+                    "taomarketcap": future,
+                    "blockmachine": future,
+                },
+            }
+        },
+    )
+    pr._hydrate_memo.clear()
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
+    from tests.test_1765_pr1_price_cache import _deny_tmc_rpc
+
+    _deny_tmc_rpc(monkeypatch)
+    assert len(pf.fetch_ohlcv(netuid, cache_path=str(cache), pairs_path=pairs)) == 35
+    assert pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache)) is False
+    row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
+    assert row["cached_at"] == cached_at
+    assert len(pf.fetch_ohlcv(netuid, cache_path=str(cache), pairs_path=pairs)) == 35
+
+
 def test_fetch_live_off_empty_cache_writes_no_row(tmp_path, monkeypatch):
     """Gemini F1b: USE_LIVE_PRICES off must not create a bogus unavailable row."""
     cache = tmp_path / "price_cache.json"
