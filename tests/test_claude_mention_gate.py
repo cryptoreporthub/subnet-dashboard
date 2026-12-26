@@ -267,15 +267,21 @@ def test_pinned_pstack_checkout_is_sparse_and_does_not_persist_credentials():
     assert with_["persist-credentials"] is False
 
 
-def test_pinned_code_review_checkout_is_sparse_and_does_not_persist_credentials():
-    step = _step(name="Checkout pinned code-review plugin")
+def test_pinned_plugins_marketplace_checkout_is_full_repo_and_does_not_persist_credentials():
+    step = _step(name="Checkout pinned plugins marketplace")
     assert step["uses"] == CHECKOUT_PIN
     with_ = step["with"]
     assert with_["repository"] == "anthropics/claude-plugins-official"
     assert with_["ref"] == CODE_REVIEW_PLUGIN_SHA
-    assert with_["sparse-checkout"] == "plugins/code-review"
-    assert with_["path"] == ".code-review-src"
+    assert with_["path"] == ".plugins-marketplace-src"
     assert with_["persist-credentials"] is False
+    assert "sparse-checkout" not in with_
+
+
+def test_staged_plugins_marketplace_lives_under_runner_temp():
+    stage = _step(name="Stage pinned plugins marketplace")
+    assert "plugins-official-marketplace" in stage["run"]
+    assert "rm -rf .plugins-marketplace-src" in stage["run"]
 
 
 def test_human_job_opts_into_subprocess_env_scrub():
@@ -301,18 +307,20 @@ def test_human_job_uses_only_user_setting_sources():
     import shlex
     action = _step(uses_prefix="anthropics/claude-code-action")
     with_block = action["with"]
-    assert "plugins" not in with_block
-    assert "plugin_marketplaces" not in with_block
+    # claude-code-action@4411a9e9 overwrites duplicate --plugin-dir; pstack uses
+    # --plugin-dir and code-review via pinned local marketplace path.
+    assert with_block["plugins"] == "code-review@claude-plugins-official"
+    assert (
+        with_block["plugin_marketplaces"]
+        == "${{ runner.temp }}/plugins-official-marketplace"
+    )
     args = shlex.split(with_block["claude_args"])
     assert "--setting-sources" in args
     assert args[args.index("--setting-sources") + 1] == "user"
     assert "--model" in args and args[args.index("--model") + 1] == "sonnet"
     assert "--strict-mcp-config" in args
-    plugin_dirs = [args[i + 1] for i, a in enumerate(args) if a == "--plugin-dir"]
-    assert plugin_dirs == [
-        "${{ runner.temp }}/pstack-plugin",
-        "${{ runner.temp }}/code-review-plugin",
-    ]
+    assert args.count("--plugin-dir") == 1
+    assert args[args.index("--plugin-dir") + 1] == "${{ runner.temp }}/pstack-plugin"
 
 
 def test_human_job_uses_only_the_actions_own_mcp_servers():
