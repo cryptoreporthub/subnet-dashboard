@@ -72,7 +72,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: 53f1161a6a549a5319d655943296ce875c12efda
-          path: ${{ runner.temp }}/pstack-src
+          path: .pstack-src
           sparse-checkout: pstack-skills
           persist-credentials: false
       - name: Assemble pstack plugin
@@ -80,7 +80,8 @@ jobs:
           plugin="${{ runner.temp }}/pstack-plugin"
           mkdir -p "$plugin/.claude-plugin" "$plugin/skills"
           printf '%s\n' '{"name":"pstack","version":"1.0.0","description":"Pinned pstack review and engineering skills"}' > "$plugin/.claude-plugin/plugin.json"
-          cp -a "${{ runner.temp }}/pstack-src/pstack-skills/." "$plugin/skills/"
+          cp -a .pstack-src/pstack-skills/. "$plugin/skills/"
+          rm -rf .pstack-src
       - name: Verify pstack plugin
         run: test -f "${{ runner.temp }}/pstack-plugin/skills/poteto-mode/SKILL.md"
       - name: Run Claude
