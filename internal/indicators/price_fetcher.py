@@ -207,6 +207,15 @@ def _apply_price_cache_update(
         data[cache_key] = preserved
         return True
     if _incoming_cache_older_than_existing(existing, entry):
+        incoming_src = _source_retry_after_dict(entry)
+        if incoming_src and isinstance(existing, dict):
+            kept = dict(existing)
+            kept["source_retry_after"] = _merge_source_retry_after_dicts(
+                _source_retry_after_dict(existing),
+                incoming_src,
+            )
+            data[cache_key] = kept
+            return True
         return False
     entry = dict(entry)
     merged_src = _merge_source_retry_after_dicts(

@@ -563,6 +563,100 @@ def test_refresher_retry_after_uses_response_time_not_cycle_start(tmp_path, monk
     assert row["retry_after"] == 1095.0
 
 
+def test_stale_merge_preserves_incoming_source_retry_after(tmp_path):
+    cache = tmp_path / "price_cache.json"
+    newer = time.time()
+    older = newer - 120.0
+    gecko_cooldown = time.time() + 3600.0
+    cache.write_text(
+        json.dumps(
+            {
+                "2": {
+                    "source": "geckoterminal",
+                    "unit": "tao",
+                    "cached_at": newer,
+                    "fetched_at": pf._now_iso(),
+                    "candles": _hourly_candles(35, start=datetime(2026, 7, 1, tzinfo=timezone.utc)),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    stale_entry = {
+        "source": "taomarketcap_derived",
+        "cached_at": older,
+        "fetched_at": "2026-01-01T00:00:00+00:00",
+        "candles": _hourly_candles(35),
+        "source_retry_after": {"geckoterminal": gecko_cooldown},
+    }
+
+    def _merge(data):
+        return pf._apply_price_cache_update(
+            data,
+            "2",
+            stale_entry,
+            candles=stale_entry["candles"],
+            source="taomarketcap_derived",
+            error=None,
+            now=older,
+        )
+
+    pf.update_price_cache(str(cache), _merge)
+    row = json.loads(cache.read_text(encoding="utf-8"))["2"]
+    assert row["cached_at"] == newer
+    assert row["source"] == "geckoterminal"
+    assert row["source_retry_after"]["geckoterminal"] == gecko_cooldown
+
+
+def test_concurrent_stale_fallback_merges_gecko_cooldown(tmp_path, monkeypatch):
+    import requests
+
+    cache = tmp_path / "price_cache.json"
+    pairs = _gecko_tmc_pairs(tmp_path, "22")
+    cache.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    gate = threading.Barrier(2)
+
+    def gecko_stub(*_a, **_k):
+        gate.wait(timeout=5)
+        if threading.current_thread().name == "slow":
+            resp = requests.Response()
+            resp.status_code = 429
+            resp.headers["Retry-After"] = "3600"
+            raise requests.HTTPError("429", response=resp)
+        return _hourly_candles(35)
+
+    def tmc_stub(*_a, **_k):
+        if threading.current_thread().name == "slow":
+            time.sleep(0.2)
+            return _hourly_candles(35)
+        raise AssertionError("fast path should not call TMC")
+
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", gecko_stub)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", tmc_stub)
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: [])
+    errors: list[BaseException] = []
+
+    def run(name: str):
+        try:
+            pf.fetch_ohlcv("22", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=run, args=("slow",), name="slow"),
+        threading.Thread(target=run, args=("fast",), name="fast"),
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert errors == []
+    row = json.loads(cache.read_text(encoding="utf-8"))["22"]
+    assert row["source"] == "geckoterminal"
+    assert row["source_retry_after"]["geckoterminal"] > time.time() + 3500
+
+
 def test_merge_skips_stale_refresher_overwrite(tmp_path):
     cache = tmp_path / "price_cache.json"
     older = time.time() - 100
