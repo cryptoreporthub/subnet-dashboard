@@ -47,16 +47,37 @@ def _refresh_netuid_entry(
     cache_path: str,
     pairs_path: str,
     pair_map: Dict[str, Any],
+    existing: Optional[Dict[str, Any]] = None,
+    now: Optional[float] = None,
 ) -> Optional["OhlcvFetchOutcome"]:
     from internal.indicators.price_fetcher import (
         OhlcvFetchOutcome,
+        USE_LIVE_PRICES,
+        _cache_entry_age_seconds,
+        _entry_ttl_seconds,
         _fetch_ohlcv_work,
         _price_sources_for_subnet,
+        _source_cooldown_active,
+        _source_retry_after_dict,
+        gecko_cache_entry_usable,
     )
 
+    tick = now if now is not None else time.time()
     sources = _price_sources_for_subnet(netuid, pair_map)
-    if sources and sources[0].get("source") == "geckoterminal":
-        time.sleep(PRICE_CACHE_GECO_PACE_SECONDS)
+    if isinstance(existing, dict):
+        age = _cache_entry_age_seconds(existing, tick)
+        if (
+            gecko_cache_entry_usable(existing)
+            and age is not None
+            and age < _entry_ttl_seconds(existing)
+        ):
+            return None
+    if USE_LIVE_PRICES and sources and sources[0].get("source") == "geckoterminal":
+        cooldowns = (
+            _source_retry_after_dict(existing) if isinstance(existing, dict) else {}
+        )
+        if not _source_cooldown_active(cooldowns, "geckoterminal", tick):
+            time.sleep(PRICE_CACHE_GECO_PACE_SECONDS)
 
     outcome = _fetch_ohlcv_work(
         netuid,
@@ -102,12 +123,12 @@ def run_refresh_cycle(
         pair_map = _load_price_pairs(pairs)
         updated = 0
         skipped_retry = 0
-        now = time.time()
 
         for offset in range(0, len(ids), chunk_size):
             chunk = ids[offset : offset + chunk_size]
             outcomes: List[OhlcvFetchOutcome] = []
             for netuid in chunk:
+                now = time.time()
                 checked = read_blob_checked(cache)
                 existing = (checked.blob or {}).get(str(netuid))
                 if _retry_after_blocks(existing, now):
@@ -118,11 +139,13 @@ def run_refresh_cycle(
                     cache_path=cache,
                     pairs_path=pairs,
                     pair_map=pair_map,
+                    existing=existing if isinstance(existing, dict) else None,
+                    now=now,
                 )
                 if outcome is None:
                     continue
                 outcomes.append(outcome)
-                if outcome.entry is not None:
+                if outcome.candles and outcome.source != "unavailable":
                     updated += 1
 
             if not outcomes:

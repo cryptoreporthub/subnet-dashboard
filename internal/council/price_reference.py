@@ -559,6 +559,16 @@ def _consume_resolver_hydration_budget() -> bool:
     return True
 
 
+def _row_retry_after_blocks_hydration(cache_path: str, netuid: Any, now: float) -> bool:
+    """True when row-level retry_after forbids dispatching a live hydration fetch."""
+    from internal.indicators.price_fetcher import _retry_after_blocks
+    from internal.store.soul_map_io import read_blob_checked
+
+    checked = read_blob_checked(cache_path)
+    row = (checked.blob or {}).get(str(netuid))
+    return _retry_after_blocks(row, now)
+
+
 def _bust_cache_ttl(netuid: Any, cache_path: str) -> None:
     """Set cached_at=0 for a netuid block so the next fetch_ohlcv bypasses the TTL.
 
@@ -643,11 +653,12 @@ def hydrate_candles_for_netuid_historical(
         )
         return None
 
+    if _row_retry_after_blocks_hydration(cache_path, netuid, now_ts):
+        return False
     if now_ts - _hydrate_hist_memo.get(key, 0.0) < _hydrate_min_interval:
         return False
     if not _consume_resolver_hydration_budget():
         return False
-    _hydrate_hist_memo[key] = now_ts
     try:
         _bust_cache_ttl(netuid, cache_path)
 
@@ -659,6 +670,7 @@ def hydrate_candles_for_netuid_historical(
             allow_synthetic=False,
             cache_path=cache_path,
         )
+        _hydrate_hist_memo[key] = time.time()
         return True
     except Exception:
         return False
@@ -669,11 +681,12 @@ def _hydrate_once(netuid: Any, cache_path: str) -> bool:
     """Force a fresh OHLCV fetch for a netuid at most once per interval."""
     key = str(netuid)
     now = time.time()
+    if _row_retry_after_blocks_hydration(cache_path, netuid, now):
+        return False
     if now - _hydrate_memo.get(key, 0.0) < _hydrate_min_interval:
         return False
     if not _consume_resolver_hydration_budget():
         return False
-    _hydrate_memo[key] = now
     try:
         _bust_cache_ttl(netuid, cache_path)
 
@@ -684,6 +697,7 @@ def _hydrate_once(netuid: Any, cache_path: str) -> bool:
             allow_synthetic=False,
             cache_path=cache_path,
         )
+        _hydrate_memo[key] = time.time()
         return True
     except Exception:
         return False

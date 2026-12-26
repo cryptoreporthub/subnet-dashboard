@@ -546,6 +546,136 @@ def test_gecko_429_does_not_row_block_other_sources(tmp_path, monkeypatch):
     assert row["retry_after"] <= before + pf.FAILURE_BACKOFF_CAP_SECONDS + 5
 
 
+def test_hydrate_false_when_row_retry_after_blocks(tmp_path, monkeypatch):
+    from internal.council import price_reference as pr
+
+    pr._hydrate_memo.clear()
+    pr._hydrate_hist_memo.clear()
+    cache = tmp_path / "price_cache.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "5": {
+                    "source": "taomarketcap_derived",
+                    "cached_at": time.time() - 9999,
+                    "fetched_at": pf._now_iso(),
+                    "candles": _hourly_candles(35),
+                    "retry_after": time.time() + 3600,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    fetch_calls: list[str] = []
+
+    def no_fetch(*_a, **_k):
+        fetch_calls.append("fetch")
+        return []
+
+    monkeypatch.setattr(pf, "fetch_ohlcv", no_fetch)
+    assert pr.hydrate_candles_for_netuid(5, cache_path=str(cache)) is False
+    assert fetch_calls == []
+    assert pr._hydrate_memo.get("5") is None
+
+
+def test_hydrate_hist_false_when_row_retry_after_blocks(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    from internal.council import price_reference as pr
+
+    pr._hydrate_memo.clear()
+    pr._hydrate_hist_memo.clear()
+    cache = tmp_path / "price_cache.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "6": {
+                    "source": "taomarketcap_derived",
+                    "cached_at": time.time() - 9999,
+                    "candles": _hourly_candles(35),
+                    "retry_after": time.time() + 3600,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pf, "fetch_ohlcv", lambda *_a, **_k: pytest.fail("no fetch"))
+    resolve_at = datetime.now(timezone.utc) - timedelta(hours=30)
+    assert (
+        pr.hydrate_candles_for_netuid_historical(6, resolve_at, cache_path=str(cache))
+        is False
+    )
+    assert pr._hydrate_hist_memo.get("6") is None
+
+
+def test_refresher_skips_gecko_sleep_when_ttl_fresh(tmp_path, monkeypatch):
+    from internal.indicators import price_cache_refresher as pcr
+
+    cache_path = tmp_path / "price_cache.json"
+    pairs_path = tmp_path / "price_pairs.json"
+    pairs_path.write_text(
+        json.dumps(
+            {
+                "7": {
+                    "geckoterminal": {
+                        "network": "bittensor",
+                        "pool": "0-1",
+                        "base_is_alpha": True,
+                        "price_token": "base",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cache_path.write_text(
+        json.dumps(
+            {
+                "7": {
+                    "source": "geckoterminal",
+                    "unit": "tao",
+                    "cached_at": time.time(),
+                    "fetched_at": pf._now_iso(),
+                    "candles": _hourly_candles(35),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    sleep_calls: list[float] = []
+    monkeypatch.setattr(pcr.time, "sleep", lambda s: sleep_calls.append(s))
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(
+        pf,
+        "_fetch_geckoterminal_ohlcv",
+        lambda *_a, **_k: pytest.fail("gecko"),
+    )
+    pcr.run_refresh_cycle(
+        cache_path=str(cache_path),
+        pairs_path=str(pairs_path),
+        netuids=["7"],
+        batch_size=1,
+    )
+    assert sleep_calls == []
+
+
+def test_refresher_updated_counts_only_real_candles(tmp_path, monkeypatch):
+    from internal.indicators import price_cache_refresher as pcr
+
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "9")
+    cache_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    _stub_all_sources_fail(monkeypatch)
+    stats = pcr.run_refresh_cycle(
+        cache_path=str(cache_path),
+        pairs_path=pairs,
+        netuids=["9"],
+        batch_size=1,
+    )
+    assert stats["updated"] == 0
+
+
 def test_refresher_continues_after_lock_timeout(tmp_path, monkeypatch):
     from internal.indicators import price_cache_refresher as pcr
 
