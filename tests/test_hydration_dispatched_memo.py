@@ -200,6 +200,37 @@ def test_hydrate_exception_keeps_memo_and_budget(
         assert pr._resolver_hydration_budget.get() == 0
 
 
+def test_hydrate_exception_restores_cached_at_after_bust(tmp_path, monkeypatch):
+    """Raised fetch after TTL bust must not leave cached_at=0 (memo throttle unchanged)."""
+    netuid = "27"
+    pr._hydrate_memo.clear()
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, netuid)
+    cached_at = time.time() - 10.0
+    _write_cache(
+        cache,
+        {
+            netuid: {
+                "source": "taomarketcap_derived",
+                "cached_at": cached_at,
+                "fetched_at": pf._now_iso(),
+                "candles": _hourly_candles(35),
+            }
+        },
+    )
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("provider exploded")
+
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
+    monkeypatch.setattr(pf, "_fetch_ohlcv_and_maybe_write", _boom)
+    assert pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache)) is False
+    row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
+    assert row["cached_at"] == cached_at
+    assert pr._hydrate_memo.get(netuid) is not None
+
+
 def test_undispatched_all_source_cooldown_preserves_last_error(tmp_path, monkeypatch):
     """Gemini F1a: do not rewrite unavailable row when no provider was dispatched."""
     cache = tmp_path / "price_cache.json"

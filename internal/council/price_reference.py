@@ -715,6 +715,7 @@ def _run_hydrate(
         return False
     prior_memo = memo.get(key)
     memo[key] = now
+    displaced_cached_at: Optional[float] = None
     try:
         displaced_cached_at = _bust_cache_ttl(netuid, cache_path)
 
@@ -735,6 +736,8 @@ def _run_hydrate(
             return False
         return True
     except Exception:
+        if displaced_cached_at is not None:
+            _restore_cache_cached_at(netuid, cache_path, displaced_cached_at)
         return False
 
 
