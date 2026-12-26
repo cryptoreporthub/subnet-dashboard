@@ -7,8 +7,9 @@ name: Claude mention
 # token that can push (the action sets it up so Claude can push fixes). The
 # env scrub below only hides secrets from Bash children; it does not remove
 # that token. Protection also depends on who may trigger the job and on SHA-pinned
-# plugin code loaded in the job: pstack @ 53f1161a and anthropics/claude-plugins-official
-# marketplace @ c9308d8f staged under runner.temp (not an unpinned remote fetch).
+# plugin code loaded in the job: pstack @ 53f1161a and code-review @ c9308d8f (sparse
+# plugins/code-review) via a minimal local marketplace named pinned-code-review (Claude
+# Code reserves the name claude-plugins-official for anthropics GitHub sources only).
 # The GitHub App reacts to the mention, but this workflow does the
 # work. Requires the repo secret CLAUDE_CODE_OAUTH_TOKEN.
 
@@ -86,25 +87,32 @@ jobs:
           rm -rf .pstack-src
       - name: Verify pstack plugin
         run: test -f "${{ runner.temp }}/pstack-plugin/skills/poteto-mode/SKILL.md"
-      - name: Checkout pinned plugins marketplace
+      - name: Checkout pinned code-review plugin
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: anthropics/claude-plugins-official
           ref: c9308d8f85c0dd11919e9c9620743e5246980241
-          path: .plugins-marketplace-src
+          path: .code-review-src
+          sparse-checkout: plugins/code-review
           persist-credentials: false
-      - name: Stage pinned plugins marketplace
+      - name: Assemble pinned code-review marketplace
         run: |
-          cp -a .plugins-marketplace-src "${{ runner.temp }}/plugins-official-marketplace"
-          rm -rf .plugins-marketplace-src
+          dest="${{ runner.temp }}/pinned-code-review-marketplace"
+          rm -rf "$dest"
+          mkdir -p "$dest/.claude-plugin" "$dest/plugins/code-review"
+          cp -a .code-review-src/plugins/code-review/. "$dest/plugins/code-review/"
+          printf '%s\n' '{"$schema":"https://anthropic.com/claude-code/marketplace.schema.json","name":"pinned-code-review","owner":{"name":"subnet-dashboard-ci"},"plugins":[{"name":"code-review","version":"1.0.1","source":"./plugins/code-review"}]}' > "$dest/.claude-plugin/marketplace.json"
+          rm -rf .code-review-src
+      - name: Verify code-review plugin
+        run: test -f "${{ runner.temp }}/pinned-code-review-marketplace/plugins/code-review/.claude-plugin/plugin.json"
       - name: Run Claude
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1.0.290
         with:
           # Uses Joshua's Claude subscription (no per-token API billing).
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # Pinned local marketplace (checkout above); not an unpinned .git URL fetch.
-          plugin_marketplaces: "${{ runner.temp }}/plugins-official-marketplace"
-          plugins: "code-review@claude-plugins-official"
+          # Minimal local marketplace (non-reserved name); plugins/code-review @ c9308d8f above.
+          plugin_marketplaces: "${{ runner.temp }}/pinned-code-review-marketplace"
+          plugins: "code-review@pinned-code-review"
           # Joshua chose a stronger model for @claude mentions; the automatic review stays on the cheaper one.
           # --setting-sources user ignores .claude settings and hooks a PR adds.
           # One --plugin-dir only: claude-code-action drops earlier duplicates.
