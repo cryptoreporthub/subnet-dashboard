@@ -107,8 +107,21 @@ def _compute_retry_after(
     retry_after_header: Optional[float] = None,
 ) -> float:
     if retry_after_header is not None:
-        return now + min(FAILURE_BACKOFF_CAP_SECONDS, max(0.0, retry_after_header))
+        return now + max(0.0, retry_after_header)
     return now + min(FAILURE_BACKOFF_CAP_SECONDS, CACHE_TTL_SECONDS)
+
+
+def _incoming_cache_older_than_existing(existing: Any, entry: Dict[str, Any]) -> bool:
+    if not isinstance(existing, dict):
+        return False
+    try:
+        ex_ca = existing.get("cached_at")
+        in_ca = entry.get("cached_at")
+        if ex_ca is not None and in_ca is not None:
+            return float(ex_ca) > float(in_ca)
+    except (TypeError, ValueError):
+        return False
+    return False
 
 
 def _retry_after_blocks(entry: Any, now: float) -> bool:
@@ -148,6 +161,13 @@ def _apply_price_cache_update(
         )
         data[cache_key] = preserved
         return True
+    if _incoming_cache_older_than_existing(existing, entry):
+        return False
+    if not candles and source == "unavailable":
+        entry = dict(entry)
+        entry["retry_after"] = _compute_retry_after(
+            now, retry_after_header=retry_after_header
+        )
     data[cache_key] = entry
     return True
 
@@ -495,6 +515,26 @@ def _fetch_ohlcv_work(
                     error=None,
                     retry_after_header=None,
                     ttl_cache_hit=True,
+                )
+            if _retry_after_blocks(cached, now):
+                if _price_cache_entry_usable_for_preserve(cached):
+                    return OhlcvFetchOutcome(
+                        candles=cached.get("candles", []),
+                        cache_key=cache_key,
+                        entry=None,
+                        source=str(cached.get("source") or "cached"),
+                        error=None,
+                        retry_after_header=None,
+                        ttl_cache_hit=False,
+                    )
+                return OhlcvFetchOutcome(
+                    candles=[],
+                    cache_key=cache_key,
+                    entry=None,
+                    source="unavailable",
+                    error=None,
+                    retry_after_header=None,
+                    ttl_cache_hit=False,
                 )
 
     candles: List[Dict[str, Any]] = []

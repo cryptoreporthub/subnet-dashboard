@@ -405,6 +405,105 @@ def test_refresher_does_not_bump_timestamps_on_ttl_cache_hit(tmp_path, monkeypat
     assert row["fetched_at"] == fetched_at
 
 
+def test_fetch_ohlcv_honors_retry_after_without_live_fetch(tmp_path, monkeypatch):
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "15")
+    cache.write_text(
+        json.dumps(
+            {
+                "15": {
+                    "source": "taomarketcap_derived",
+                    "cached_at": time.time() - 9999,
+                    "fetched_at": "2026-01-01T00:00:00+00:00",
+                    "candles": _hourly_candles(35),
+                    "retry_after": time.time() + 3600,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    calls: list[str] = []
+
+    def boom(*_a, **_k):
+        calls.append("tmc")
+        raise RuntimeError("should not be called")
+
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", boom)
+    _forbid_network_fallback(monkeypatch)
+    candles = pf.fetch_ohlcv("15", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    assert len(candles) == 35
+    assert calls == []
+    row = json.loads(cache.read_text(encoding="utf-8"))["15"]
+    assert row["retry_after"] > time.time() + 3500
+
+
+def test_fetch_ohlcv_429_on_empty_cache_persists_retry_after(tmp_path, monkeypatch):
+    import requests
+
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "16")
+    cache.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+
+    def raise_429(*_a, **_k):
+        resp = requests.Response()
+        resp.status_code = 429
+        resp.headers["Retry-After"] = "600"
+        raise requests.HTTPError("429", response=resp)
+
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", raise_429)
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", raise_429)
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", raise_429)
+    before = time.time()
+    pf.fetch_ohlcv("16", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    row = json.loads(cache.read_text(encoding="utf-8"))["16"]
+    assert row["source"] == "unavailable"
+    assert row["candles"] == []
+    assert row["retry_after"] >= before + 590
+
+
+def test_merge_skips_stale_refresher_overwrite(tmp_path):
+    cache = tmp_path / "price_cache.json"
+    older = time.time() - 100
+    newer = time.time()
+    cache.write_text(
+        json.dumps(
+            {
+                "2": {
+                    "source": "taomarketcap_derived",
+                    "cached_at": newer,
+                    "fetched_at": pf._now_iso(),
+                    "candles": _hourly_candles(35, start=datetime(2026, 7, 1, tzinfo=timezone.utc)),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    stale_entry = {
+        "source": "taomarketcap_derived",
+        "cached_at": older,
+        "fetched_at": "2026-01-01T00:00:00+00:00",
+        "candles": _hourly_candles(35),
+    }
+
+    def _merge(data):
+        return pf._apply_price_cache_update(
+            data,
+            "2",
+            stale_entry,
+            candles=stale_entry["candles"],
+            source="taomarketcap_derived",
+            error=None,
+            now=older,
+        )
+
+    pf.update_price_cache(str(cache), _merge)
+    row = json.loads(cache.read_text(encoding="utf-8"))["2"]
+    assert row["cached_at"] == newer
+    assert row["candles"][0]["timestamp"].startswith("2026-07-01")
+
+
 def test_price_cache_refresher_batches_netuids_in_one_locked_write(tmp_path, monkeypatch):
     from internal.indicators import price_cache_refresher as pcr
 

@@ -6,7 +6,10 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from internal.indicators.price_fetcher import OhlcvFetchOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -44,19 +47,13 @@ def _refresh_netuid_entry(
     cache_path: str,
     pairs_path: str,
     pair_map: Dict[str, Any],
-) -> Optional[Any]:
+    existing: Optional[Dict[str, Any]] = None,
+) -> Optional["OhlcvFetchOutcome"]:
     from internal.indicators.price_fetcher import (
+        OhlcvFetchOutcome,
         _fetch_ohlcv_work,
         _price_sources_for_subnet,
-        _retry_after_blocks,
     )
-    from internal.store.soul_map_io import read_blob_checked
-
-    now = time.time()
-    checked = read_blob_checked(cache_path)
-    existing = (checked.blob or {}).get(str(netuid))
-    if _retry_after_blocks(existing, now):
-        return None
 
     sources = _price_sources_for_subnet(netuid, pair_map)
     if sources and sources[0].get("source") == "geckoterminal":
@@ -94,6 +91,7 @@ def run_refresh_cycle(
             PRICE_PAIRS_PATH,
             OhlcvFetchOutcome,
             _apply_price_cache_update,
+            _retry_after_blocks,
             update_price_cache,
         )
         from internal.store.soul_map_io import read_blob_checked
@@ -113,8 +111,6 @@ def run_refresh_cycle(
             for netuid in chunk:
                 checked = read_blob_checked(cache)
                 existing = (checked.blob or {}).get(str(netuid))
-                from internal.indicators.price_fetcher import _retry_after_blocks
-
                 if _retry_after_blocks(existing, now):
                     skipped_retry += 1
                     continue
@@ -123,11 +119,12 @@ def run_refresh_cycle(
                     cache_path=cache,
                     pairs_path=pairs,
                     pair_map=pair_map,
+                    existing=existing if isinstance(existing, dict) else None,
                 )
                 if outcome is None:
                     continue
                 outcomes.append(outcome)
-                if outcome.candles:
+                if outcome.entry is not None:
                     updated += 1
 
             if not outcomes:
