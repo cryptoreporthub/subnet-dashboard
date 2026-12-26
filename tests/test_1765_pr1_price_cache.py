@@ -480,6 +480,7 @@ def test_shorter_refresh_preserves_older_candle_history(tmp_path):
         source="taomarketcap_derived",
         error=None,
         now=now,
+        merge_candles=True,
     )
     assert row["candles"][0]["timestamp"] == long_candles[0]["timestamp"]
     assert len(row["candles"]) == len(long_candles) + len(short_candles)

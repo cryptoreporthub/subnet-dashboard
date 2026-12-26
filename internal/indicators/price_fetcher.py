@@ -212,6 +212,7 @@ def _apply_price_cache_update(
     source: str,
     error: Optional[str],
     now: float,
+    merge_candles: bool = False,
 ) -> bool:
     existing = data.get(cache_key)
     merged_src = _merge_source_retry_after(existing, entry)
@@ -229,7 +230,7 @@ def _apply_price_cache_update(
         row = dict(entry)
         if is_unavailable:
             row["retry_after"] = _compute_retry_after(now)
-        elif candles and isinstance(existing, dict):
+        elif merge_candles and candles and isinstance(existing, dict):
             existing_candles = existing.get("candles")
             if isinstance(existing_candles, list) and existing_candles:
                 row["candles"] = _merge_ohlcv_candles(existing_candles, candles)

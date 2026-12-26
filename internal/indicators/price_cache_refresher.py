@@ -160,6 +160,7 @@ def run_refresh_cycle(
                         source=outcome.source,
                         error=outcome.error,
                         now=outcome.response_at or time.time(),
+                        merge_candles=True,
                     ):
                         changed = True
                 return changed
