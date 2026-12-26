@@ -153,7 +153,23 @@ def _incoming_cache_older_than_existing(existing: Any, entry: Dict[str, Any]) ->
     return False
 
 
-def _source_retry_after_dict(entry: Any) -> Dict[str, float]:
+def _deadline_in_future(raw: Any, now: float) -> bool:
+    if raw is None:
+        return False
+    try:
+        deadline = float(raw)
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(deadline) and deadline > now
+
+
+def _retry_after_blocks(entry: Any, now: float) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    return _deadline_in_future(entry.get("retry_after"), now)
+
+
+def _source_retry_after_from_entry(entry: Any) -> Dict[str, float]:
     if not isinstance(entry, dict):
         return {}
     raw = entry.get("source_retry_after")
@@ -162,49 +178,20 @@ def _source_retry_after_dict(entry: Any) -> Dict[str, float]:
     out: Dict[str, float] = {}
     for key, value in raw.items():
         try:
-            out[str(key)] = float(value)
+            deadline = float(value)
         except (TypeError, ValueError):
             continue
+        if math.isfinite(deadline):
+            out[str(key)] = deadline
     return out
 
 
-def _merge_source_retry_after_dicts(*parts: Dict[str, float]) -> Dict[str, float]:
+def _merge_source_retry_after(*entries: Any) -> Dict[str, float]:
     merged: Dict[str, float] = {}
-    for part in parts:
-        for key, value in part.items():
-            try:
-                deadline = float(value)
-            except (TypeError, ValueError):
-                continue
-            if not math.isfinite(deadline):
-                continue
+    for entry in entries:
+        for key, deadline in _source_retry_after_from_entry(entry).items():
             merged[key] = max(merged.get(key, 0.0), deadline)
     return merged
-
-
-def _source_cooldown_active(
-    cooldowns: Dict[str, float], source: str, now: float
-) -> bool:
-    raw = cooldowns.get(source)
-    if raw is None:
-        return False
-    try:
-        return float(raw) > now
-    except (TypeError, ValueError):
-        return False
-
-
-def _retry_after_blocks(entry: Any, now: float) -> bool:
-    if not isinstance(entry, dict):
-        return False
-    raw = entry.get("retry_after")
-    if raw is None:
-        return False
-    try:
-        deadline = float(raw)
-    except (TypeError, ValueError):
-        return False
-    return math.isfinite(deadline) and deadline > now
 
 
 def _apply_price_cache_update(
@@ -219,42 +206,29 @@ def _apply_price_cache_update(
     retry_after_header: Optional[float] = None,
 ) -> bool:
     existing = data.get(cache_key)
+    merged_src = _merge_source_retry_after(existing, entry)
+    is_unavailable = not candles and source == "unavailable"
     if _incoming_cache_older_than_existing(existing, entry):
-        incoming_src = _source_retry_after_dict(entry)
+        incoming_src = _source_retry_after_from_entry(entry)
         if incoming_src and isinstance(existing, dict):
             kept = dict(existing)
-            kept["source_retry_after"] = _merge_source_retry_after_dicts(
-                _source_retry_after_dict(existing),
-                incoming_src,
-            )
+            kept["source_retry_after"] = merged_src
             data[cache_key] = kept
             return True
         return False
-    if (
-        not candles
-        and source == "unavailable"
-        and _price_cache_entry_usable_for_preserve(existing)
-    ):
+    if is_unavailable and _price_cache_entry_usable_for_preserve(existing):
         preserved = dict(existing)
         preserved["last_attempt_at"] = _now_iso()
         preserved["last_error"] = error
         preserved["retry_after"] = _row_retry_after_deadline(now)
-        merged_src = _merge_source_retry_after_dicts(
-            _source_retry_after_dict(existing),
-            _source_retry_after_dict(entry),
-        )
         if merged_src:
             preserved["source_retry_after"] = merged_src
         data[cache_key] = preserved
         return True
     entry = dict(entry)
-    merged_src = _merge_source_retry_after_dicts(
-        _source_retry_after_dict(existing),
-        _source_retry_after_dict(entry),
-    )
     if merged_src:
         entry["source_retry_after"] = merged_src
-    if not candles and source == "unavailable":
+    if is_unavailable:
         entry["retry_after"] = _row_retry_after_deadline(now)
     data[cache_key] = entry
     return True
@@ -268,7 +242,6 @@ class OhlcvFetchOutcome:
     source: str
     error: Optional[str]
     retry_after_header: Optional[float]
-    ttl_cache_hit: bool = False
     response_at: float = 0.0
 
 
@@ -604,27 +577,24 @@ def _fetch_ohlcv_work(
                     source=str(cached.get("source") or "cached"),
                     error=None,
                     retry_after_header=None,
-                    ttl_cache_hit=True,
                 )
             if _retry_after_blocks(cached, now):
-                if _price_cache_entry_usable_for_preserve(cached):
-                    return OhlcvFetchOutcome(
-                        candles=cached.get("candles", []),
-                        cache_key=cache_key,
-                        entry=None,
-                        source=str(cached.get("source") or "cached"),
-                        error=None,
-                        retry_after_header=None,
-                        ttl_cache_hit=False,
-                    )
+                candles_out = (
+                    cached.get("candles", [])
+                    if _price_cache_entry_usable_for_preserve(cached)
+                    else []
+                )
                 return OhlcvFetchOutcome(
-                    candles=[],
+                    candles=candles_out,
                     cache_key=cache_key,
                     entry=None,
-                    source="unavailable",
+                    source=(
+                        str(cached.get("source") or "cached")
+                        if candles_out
+                        else "unavailable"
+                    ),
                     error=None,
                     retry_after_header=None,
-                    ttl_cache_hit=False,
                 )
 
     candles: List[Dict[str, Any]] = []
@@ -632,13 +602,15 @@ def _fetch_ohlcv_work(
     error: Optional[str] = None
     retry_after_header: Optional[float] = None
     gecko_cfg_used: Dict[str, Any] = {}
-    source_retry_after = _source_retry_after_dict(cached) if isinstance(cached, dict) else {}
+    source_retry_after = (
+        _source_retry_after_from_entry(cached) if isinstance(cached, dict) else {}
+    )
     response_at = now
 
     if USE_LIVE_PRICES:
         for src in sources:
             src_name = str(src["source"])
-            if _source_cooldown_active(source_retry_after, src_name, time.time()):
+            if _deadline_in_future(source_retry_after.get(src_name), time.time()):
                 continue
             try:
                 if src_name == "geckoterminal":
@@ -706,7 +678,6 @@ def _fetch_ohlcv_work(
         source=source,
         error=error,
         retry_after_header=retry_after_header,
-        ttl_cache_hit=False,
         response_at=response_at,
     )
 

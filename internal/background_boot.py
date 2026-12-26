@@ -500,12 +500,7 @@ def _start_price_cache_refresher() -> None:
     def _run() -> None:
         from internal.indicators.price_cache_refresher import start_price_cache_refresher
 
-        immediate = os.environ.get("PRICE_CACHE_REFRESH_BOOT_IMMEDIATE", "off").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        )
+        immediate = os.environ.get("PRICE_CACHE_REFRESH_BOOT_IMMEDIATE", "off").strip().lower() in {"1", "true", "yes", "on"}
         result = start_price_cache_refresher(immediate=immediate)
         _log_scheduler_start("price_cache_refresher", result)
 

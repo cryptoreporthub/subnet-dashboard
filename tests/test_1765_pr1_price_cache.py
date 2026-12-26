@@ -14,6 +14,37 @@ from internal.indicators.price_fetcher import _fetch_geckoterminal_ohlcv
 from tests.test_price_fetcher_concurrency import _forbid_network_fallback, _tmc_only_pairs
 
 
+def _write_cache(path, data: dict) -> None:
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _write_gt_pairs(path, netuid: str = "7") -> str:
+    payload = {
+        str(netuid): {
+            "geckoterminal": {
+                "network": "bittensor",
+                "pool": "0-1",
+                "base_is_alpha": True,
+                "price_token": "base",
+            }
+        }
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return str(path)
+
+
+def _raise_429(retry_after: str = "120"):
+    import requests
+
+    def _fn(*_a, **_k):
+        resp = requests.Response()
+        resp.status_code = 429
+        resp.headers["Retry-After"] = retry_after
+        raise requests.HTTPError("429", response=resp)
+
+    return _fn
+
+
 def _hourly_candles(n: int, *, start: datetime | None = None) -> list[dict]:
     base = start or datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
     out: list[dict] = []
@@ -186,25 +217,62 @@ def test_fetch_geckoterminal_ohlcv_sorts_newest_first_payload_ascending(monkeypa
     assert candles[-1]["close"] == 2.0
 
 
-def test_price_cache_refresher_rejects_overlapping_cycles():
+def test_price_cache_refresher_rejects_overlapping_cycles(tmp_path, monkeypatch):
     from internal.indicators import price_cache_refresher as pcr
+    from internal.store import soul_map_io
 
-    started = threading.Event()
-    results: list[bool] = []
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "1")
+    _write_cache(
+        cache_path,
+        {
+            "1": {
+                "source": "taomarketcap_derived",
+                "cached_at": time.time() - 9999,
+                "fetched_at": pf._now_iso(),
+                "candles": _hourly_candles(35),
+            }
+        },
+    )
+    gate = threading.Event()
+    in_read = threading.Event()
+    real_read = soul_map_io.read_blob_checked
 
-    def slow_cycle():
-        started.set()
-        time.sleep(0.4)
+    def slow_read(path):
+        in_read.set()
+        assert gate.wait(timeout=5)
+        return real_read(path)
 
-    t1 = threading.Thread(target=lambda: results.append(pcr.run_refresh_cycle(fetcher=slow_cycle)))
-    t2 = threading.Thread(target=lambda: results.append(pcr.run_refresh_cycle(fetcher=slow_cycle)))
+    monkeypatch.setattr(soul_map_io, "read_blob_checked", slow_read)
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(
+        pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: _hourly_candles(35)
+    )
+    _forbid_network_fallback(monkeypatch)
+
+    results: list[dict] = []
+
+    def run():
+        results.append(
+            pcr.run_refresh_cycle(
+                cache_path=str(cache_path),
+                pairs_path=pairs,
+                netuids=["1"],
+                batch_size=1,
+            )
+        )
+
+    t1 = threading.Thread(target=run)
+    t2 = threading.Thread(target=run)
     t1.start()
-    assert started.wait(timeout=5)
+    assert in_read.wait(timeout=5)
     t2.start()
+    time.sleep(0.05)
+    gate.set()
     t1.join(timeout=10)
     t2.join(timeout=10)
-    assert False in results, "second cycle must be skipped while first runs"
-    assert True in results
+    assert any(r.get("skipped") for r in results)
+    assert any(r.get("ok") for r in results)
 
 
 def test_refresher_writes_geckoterminal_with_unit_tao(tmp_path, monkeypatch):
@@ -546,39 +614,16 @@ def test_gecko_429_does_not_row_block_other_sources(tmp_path, monkeypatch):
     assert row["retry_after"] <= before + pf.FAILURE_BACKOFF_CAP_SECONDS + 5
 
 
-def test_hydrate_false_when_row_retry_after_blocks(tmp_path, monkeypatch):
-    from internal.council import price_reference as pr
-
-    pr._hydrate_memo.clear()
-    pr._hydrate_hist_memo.clear()
-    cache = tmp_path / "price_cache.json"
-    cache.write_text(
-        json.dumps(
-            {
-                "5": {
-                    "source": "taomarketcap_derived",
-                    "cached_at": time.time() - 9999,
-                    "fetched_at": pf._now_iso(),
-                    "candles": _hourly_candles(35),
-                    "retry_after": time.time() + 3600,
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    fetch_calls: list[str] = []
-
-    def no_fetch(*_a, **_k):
-        fetch_calls.append("fetch")
-        return []
-
-    monkeypatch.setattr(pf, "fetch_ohlcv", no_fetch)
-    assert pr.hydrate_candles_for_netuid(5, cache_path=str(cache)) is False
-    assert fetch_calls == []
-    assert pr._hydrate_memo.get("5") is None
-
-
-def test_hydrate_hist_false_when_row_retry_after_blocks(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "hydrate_fn,memo_attr,netuid",
+    [
+        ("live", "_hydrate_memo", 5),
+        ("hist", "_hydrate_hist_memo", 6),
+    ],
+)
+def test_hydrate_false_when_row_retry_after_blocks(
+    tmp_path, monkeypatch, hydrate_fn, memo_attr, netuid
+):
     from datetime import datetime, timezone
 
     from internal.council import price_reference as pr
@@ -586,26 +631,32 @@ def test_hydrate_hist_false_when_row_retry_after_blocks(tmp_path, monkeypatch):
     pr._hydrate_memo.clear()
     pr._hydrate_hist_memo.clear()
     cache = tmp_path / "price_cache.json"
-    cache.write_text(
-        json.dumps(
-            {
-                "6": {
-                    "source": "taomarketcap_derived",
-                    "cached_at": time.time() - 9999,
-                    "candles": _hourly_candles(35),
-                    "retry_after": time.time() + 3600,
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(pf, "fetch_ohlcv", lambda *_a, **_k: pytest.fail("no fetch"))
-    resolve_at = datetime.now(timezone.utc) - timedelta(hours=30)
-    assert (
-        pr.hydrate_candles_for_netuid_historical(6, resolve_at, cache_path=str(cache))
-        is False
-    )
-    assert pr._hydrate_hist_memo.get("6") is None
+    row = {
+        "source": "taomarketcap_derived",
+        "cached_at": time.time() - 9999,
+        "candles": _hourly_candles(35),
+        "retry_after": time.time() + 3600,
+    }
+    if hydrate_fn == "live":
+        row["fetched_at"] = pf._now_iso()
+    _write_cache(cache, {str(netuid): row})
+    fetch_calls: list[str] = []
+
+    def no_fetch(*_a, **_k):
+        fetch_calls.append("fetch")
+        return []
+
+    monkeypatch.setattr(pf, "fetch_ohlcv", no_fetch)
+    if hydrate_fn == "live":
+        ok = pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
+    else:
+        resolve_at = datetime.now(timezone.utc) - timedelta(hours=30)
+        ok = pr.hydrate_candles_for_netuid_historical(
+            netuid, resolve_at, cache_path=str(cache)
+        )
+    assert ok is False
+    assert fetch_calls == []
+    assert getattr(pr, memo_attr).get(str(netuid)) is None
 
 
 def test_refresher_skips_gecko_sleep_when_ttl_fresh(tmp_path, monkeypatch):
@@ -613,34 +664,18 @@ def test_refresher_skips_gecko_sleep_when_ttl_fresh(tmp_path, monkeypatch):
 
     cache_path = tmp_path / "price_cache.json"
     pairs_path = tmp_path / "price_pairs.json"
-    pairs_path.write_text(
-        json.dumps(
-            {
-                "7": {
-                    "geckoterminal": {
-                        "network": "bittensor",
-                        "pool": "0-1",
-                        "base_is_alpha": True,
-                        "price_token": "base",
-                    }
-                }
+    _write_gt_pairs(pairs_path)
+    _write_cache(
+        cache_path,
+        {
+            "7": {
+                "source": "geckoterminal",
+                "unit": "tao",
+                "cached_at": time.time(),
+                "fetched_at": pf._now_iso(),
+                "candles": _hourly_candles(35),
             }
-        ),
-        encoding="utf-8",
-    )
-    cache_path.write_text(
-        json.dumps(
-            {
-                "7": {
-                    "source": "geckoterminal",
-                    "unit": "tao",
-                    "cached_at": time.time(),
-                    "fetched_at": pf._now_iso(),
-                    "candles": _hourly_candles(35),
-                }
-            }
-        ),
-        encoding="utf-8",
+        },
     )
     sleep_calls: list[float] = []
     monkeypatch.setattr(pcr.time, "sleep", lambda s: sleep_calls.append(s))

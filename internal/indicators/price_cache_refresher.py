@@ -6,7 +6,7 @@ import logging
 import os
 import threading
 import time
-from typing import Any, Callable, Dict, List, Optional, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from internal.indicators.price_fetcher import OhlcvFetchOutcome
@@ -25,13 +25,9 @@ PRICE_CACHE_REFRESH_BATCH_SIZE = int(os.environ.get("PRICE_CACHE_REFRESH_BATCH_S
 PRICE_CACHE_GECO_PACE_SECONDS = float(os.environ.get("PRICE_CACHE_GECO_PACE_SECONDS", "2.0"))
 
 
-def _load_price_pairs(pairs_path: str) -> Dict[str, Any]:
-    from internal.indicators.price_fetcher import _load_price_pairs as _load
-
-    return _load(pairs_path)
-
-
 def _netuids_from_pairs(pairs_path: str) -> List[str]:
+    from internal.indicators.price_fetcher import _load_price_pairs
+
     pairs = _load_price_pairs(pairs_path)
     keys: List[str] = []
     for key in pairs:
@@ -54,11 +50,11 @@ def _refresh_netuid_entry(
         OhlcvFetchOutcome,
         USE_LIVE_PRICES,
         _cache_entry_age_seconds,
+        _deadline_in_future,
         _entry_ttl_seconds,
         _fetch_ohlcv_work,
         _price_sources_for_subnet,
-        _source_cooldown_active,
-        _source_retry_after_dict,
+        _source_retry_after_from_entry,
         gecko_cache_entry_usable,
     )
 
@@ -73,10 +69,8 @@ def _refresh_netuid_entry(
         ):
             return None
     if USE_LIVE_PRICES and sources and sources[0].get("source") == "geckoterminal":
-        cooldowns = (
-            _source_retry_after_dict(existing) if isinstance(existing, dict) else {}
-        )
-        if not _source_cooldown_active(cooldowns, "geckoterminal", tick):
+        cooldowns = _source_retry_after_from_entry(existing)
+        if not _deadline_in_future(cooldowns.get("geckoterminal"), tick):
             time.sleep(PRICE_CACHE_GECO_PACE_SECONDS)
 
     outcome = _fetch_ohlcv_work(
@@ -85,7 +79,7 @@ def _refresh_netuid_entry(
         pairs_path=pairs_path,
         use_cache=True,
     )
-    if outcome.ttl_cache_hit or outcome.entry is None:
+    if outcome.entry is None:
         return None
     return outcome
 
@@ -96,21 +90,18 @@ def run_refresh_cycle(
     pairs_path: Optional[str] = None,
     netuids: Optional[List[str]] = None,
     batch_size: Optional[int] = None,
-    fetcher: Optional[Callable[[], None]] = None,
-) -> bool | Dict[str, Any]:
-    """Run one refresh cycle. Returns bool when ``fetcher`` is set, else stats dict."""
+) -> Dict[str, Any]:
+    """Run one refresh cycle; returns stats (``skipped`` when a cycle is already running)."""
     if not _cycle_lock.acquire(blocking=False):
-        return False if fetcher else {"ok": False, "skipped": True, "updated": 0}
-    try:
-        if fetcher is not None:
-            fetcher()
-            return True
+        return {"ok": False, "skipped": True, "updated": 0}
 
+    try:
         from internal.indicators.price_fetcher import (
             PRICE_CACHE_PATH,
             PRICE_PAIRS_PATH,
             OhlcvFetchOutcome,
             _apply_price_cache_update,
+            _load_price_pairs,
             _retry_after_blocks,
             update_price_cache,
         )
@@ -206,9 +197,9 @@ def start_price_cache_refresher(*, immediate: bool = False) -> Dict[str, Any]:
 
     def _tick() -> None:
         stats = run_refresh_cycle()
-        if isinstance(stats, dict) and stats.get("skipped"):
+        if stats.get("skipped"):
             logger.info("price cache refresh skipped: cycle in flight")
-        elif isinstance(stats, dict):
+        else:
             logger.info("price cache refresh updated %s netuids", stats.get("updated", 0))
 
     schedule_interval_seconds(
