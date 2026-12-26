@@ -38,33 +38,39 @@ def _netuids_from_pairs(pairs_path: str) -> List[str]:
     return sorted(keys, key=lambda item: int(item))
 
 
-def _fetch_ohlcv_for_refresher(
+def _refresh_netuid_entry(
     netuid: str,
     *,
     cache_path: str,
     pairs_path: str,
-) -> List[Dict[str, Any]]:
-    from internal.indicators.price_fetcher import fetch_ohlcv
+    pair_map: Dict[str, Any],
+) -> Optional[Any]:
+    from internal.indicators.price_fetcher import (
+        _fetch_ohlcv_work,
+        _price_sources_for_subnet,
+        _retry_after_blocks,
+    )
+    from internal.store.soul_map_io import read_blob_checked
 
-    return fetch_ohlcv(
+    now = time.time()
+    checked = read_blob_checked(cache_path)
+    existing = (checked.blob or {}).get(str(netuid))
+    if _retry_after_blocks(existing, now):
+        return None
+
+    sources = _price_sources_for_subnet(netuid, pair_map)
+    if sources and sources[0].get("source") == "geckoterminal":
+        time.sleep(PRICE_CACHE_GECO_PACE_SECONDS)
+
+    outcome = _fetch_ohlcv_work(
         netuid,
         cache_path=cache_path,
         pairs_path=pairs_path,
         use_cache=True,
-        write_cache=False,
     )
-
-
-def _build_cache_entry(candles: List[Dict[str, Any]], source: str) -> Dict[str, Any]:
-    from internal.indicators.price_fetcher import _now_iso
-
-    now = time.time()
-    return {
-        "source": source,
-        "cached_at": now,
-        "fetched_at": _now_iso(),
-        "candles": candles,
-    }
+    if outcome.ttl_cache_hit or outcome.entry is None:
+        return None
+    return outcome
 
 
 def run_refresh_cycle(
@@ -86,9 +92,11 @@ def run_refresh_cycle(
         from internal.indicators.price_fetcher import (
             PRICE_CACHE_PATH,
             PRICE_PAIRS_PATH,
-            _price_sources_for_subnet,
+            OhlcvFetchOutcome,
+            _apply_price_cache_update,
             update_price_cache,
         )
+        from internal.store.soul_map_io import read_blob_checked
 
         cache = cache_path or PRICE_CACHE_PATH
         pairs = pairs_path or PRICE_PAIRS_PATH
@@ -96,46 +104,65 @@ def run_refresh_cycle(
         chunk_size = batch_size or PRICE_CACHE_REFRESH_BATCH_SIZE
         pair_map = _load_price_pairs(pairs)
         updated = 0
+        skipped_retry = 0
+        now = time.time()
 
         for offset in range(0, len(ids), chunk_size):
             chunk = ids[offset : offset + chunk_size]
-            batch_entries: Dict[str, Dict[str, Any]] = {}
+            outcomes: List[OhlcvFetchOutcome] = []
             for netuid in chunk:
-                sources = _price_sources_for_subnet(netuid, pair_map)
-                if sources and sources[0].get("source") == "geckoterminal":
-                    time.sleep(PRICE_CACHE_GECO_PACE_SECONDS)
-                candles = _fetch_ohlcv_for_refresher(
-                    netuid, cache_path=cache, pairs_path=pairs
-                )
-                if not candles:
-                    continue
-                source = "refresher"
-                for src in sources:
-                    if src.get("source") in (
-                        "geckoterminal",
-                        "taomarketcap",
-                        "blockmachine",
-                    ):
-                        source = src["source"]
-                        if source == "taomarketcap":
-                            source = "taomarketcap_derived"
-                        elif source == "blockmachine":
-                            source = "blockmachine_derived"
-                        break
-                batch_entries[str(netuid)] = _build_cache_entry(candles, source)
-                updated += 1
+                checked = read_blob_checked(cache)
+                existing = (checked.blob or {}).get(str(netuid))
+                from internal.indicators.price_fetcher import _retry_after_blocks
 
-            if not batch_entries:
+                if _retry_after_blocks(existing, now):
+                    skipped_retry += 1
+                    continue
+                outcome = _refresh_netuid_entry(
+                    netuid,
+                    cache_path=cache,
+                    pairs_path=pairs,
+                    pair_map=pair_map,
+                )
+                if outcome is None:
+                    continue
+                outcomes.append(outcome)
+                if outcome.candles:
+                    updated += 1
+
+            if not outcomes:
                 continue
 
-            def _merge(data: Dict[str, Any], entries: Dict[str, Dict[str, Any]] = batch_entries) -> bool:
-                for key, entry in entries.items():
-                    data[key] = entry
-                return True
+            def _merge(
+                data: Dict[str, Any],
+                batch: List[OhlcvFetchOutcome] = outcomes,
+                tick: float = now,
+            ) -> bool:
+                changed = False
+                for outcome in batch:
+                    if outcome.entry is None:
+                        continue
+                    if _apply_price_cache_update(
+                        data,
+                        outcome.cache_key,
+                        outcome.entry,
+                        candles=outcome.candles,
+                        source=outcome.source,
+                        error=outcome.error,
+                        now=tick,
+                        retry_after_header=outcome.retry_after_header,
+                    ):
+                        changed = True
+                return changed
 
             update_price_cache(cache, _merge)
 
-        return {"ok": True, "skipped": False, "updated": updated}
+        return {
+            "ok": True,
+            "skipped": False,
+            "updated": updated,
+            "skipped_retry": skipped_retry,
+        }
     finally:
         _cycle_lock.release()
 

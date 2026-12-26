@@ -16,6 +16,7 @@ import logging
 import os
 import time
 from datetime import datetime, timezone, timedelta
+from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
 import requests
@@ -89,6 +90,77 @@ def _cache_entry_age_seconds(entry: Dict[str, Any], now: float) -> Optional[floa
     except (TypeError, ValueError):
         return None
     return now - cached_at
+
+
+def _parse_retry_after_header(value: Any) -> Optional[float]:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _compute_retry_after(
+    now: float,
+    *,
+    retry_after_header: Optional[float] = None,
+) -> float:
+    if retry_after_header is not None:
+        return now + min(FAILURE_BACKOFF_CAP_SECONDS, max(0.0, retry_after_header))
+    return now + min(FAILURE_BACKOFF_CAP_SECONDS, CACHE_TTL_SECONDS)
+
+
+def _retry_after_blocks(entry: Any, now: float) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    raw = entry.get("retry_after")
+    if raw is None:
+        return False
+    try:
+        return float(raw) > now
+    except (TypeError, ValueError):
+        return False
+
+
+def _apply_price_cache_update(
+    data: Dict[str, Any],
+    cache_key: str,
+    entry: Dict[str, Any],
+    *,
+    candles: List[Dict[str, Any]],
+    source: str,
+    error: Optional[str],
+    now: float,
+    retry_after_header: Optional[float] = None,
+) -> bool:
+    existing = data.get(cache_key)
+    if (
+        not candles
+        and source == "unavailable"
+        and _price_cache_entry_usable_for_preserve(existing)
+    ):
+        preserved = dict(existing)
+        preserved["last_attempt_at"] = _now_iso()
+        preserved["last_error"] = error
+        preserved["retry_after"] = _compute_retry_after(
+            now, retry_after_header=retry_after_header
+        )
+        data[cache_key] = preserved
+        return True
+    data[cache_key] = entry
+    return True
+
+
+@dataclass
+class OhlcvFetchOutcome:
+    candles: List[Dict[str, Any]]
+    cache_key: str
+    entry: Optional[Dict[str, Any]]
+    source: str
+    error: Optional[str]
+    retry_after_header: Optional[float]
+    ttl_cache_hit: bool = False
 
 
 def _price_cache_entry_usable_for_preserve(existing: Any) -> bool:
@@ -388,7 +460,7 @@ def _synthetic_candles(source_key: str, days: int = DEFAULT_DAYS) -> List[Dict[s
         price = c
     return candles
 
-def fetch_ohlcv(
+def _fetch_ohlcv_work(
     subnet_id: str,
     days: int = DEFAULT_DAYS,
     use_cache: bool = True,
@@ -396,20 +468,13 @@ def fetch_ohlcv(
     pairs_path: str = PRICE_PAIRS_PATH,
     *,
     allow_synthetic: bool = False,
-    write_cache: bool = True,
-) -> List[Dict[str, Any]]:
-    """
-    Fetch OHLCV candles for a subnet token.
-
-    When INDICATOR_USE_LIVE_PRICES=true, tries GeckoTerminal for mapped pools
-    first, then TaoMarketCap, then Blockmachine RPC alpha price. Returns [] when
-    no live source succeeds unless allow_synthetic=True.
-    """
+) -> OhlcvFetchOutcome:
+    """Fetch OHLCV and build the cache entry that a write would apply (if any)."""
     pairs = _load_price_pairs(pairs_path)
     sources = _price_sources_for_subnet(subnet_id, pairs, include_synthetic=allow_synthetic)
     cache_key = str(subnet_id)
-
     now = time.time()
+
     if use_cache:
         from internal.store.soul_map_io import read_blob_checked
 
@@ -419,15 +484,23 @@ def fetch_ohlcv(
             cached.get("source") == "synthetic" and not allow_synthetic
         ):
             age = _cache_entry_age_seconds(cached, now)
-            if gecko_cache_entry_usable(cached):
-                if age is not None and age < _entry_ttl_seconds(cached):
-                    return cached.get("candles", [])
-                if age is None and cached.get("candles"):
-                    return cached.get("candles", [])
+            if gecko_cache_entry_usable(cached) and age is not None and age < _entry_ttl_seconds(
+                cached
+            ):
+                return OhlcvFetchOutcome(
+                    candles=cached.get("candles", []),
+                    cache_key=cache_key,
+                    entry=None,
+                    source=str(cached.get("source") or "cached"),
+                    error=None,
+                    retry_after_header=None,
+                    ttl_cache_hit=True,
+                )
 
     candles: List[Dict[str, Any]] = []
     source = "unknown"
     error: Optional[str] = None
+    retry_after_header: Optional[float] = None
     gecko_cfg_used: Dict[str, Any] = {}
 
     if USE_LIVE_PRICES:
@@ -451,9 +524,14 @@ def fetch_ohlcv(
                     candles = _fetch_rpc_subnet_candles(src["netuid"], days=days)
                     source = "blockmachine_derived"
                     break
+            except requests.HTTPError as exc:
+                error = str(exc)
+                if exc.response is not None and exc.response.status_code == 429:
+                    retry_after_header = _parse_retry_after_header(
+                        exc.response.headers.get("Retry-After")
+                    )
             except Exception as exc:
                 error = str(exc)
-                # Continue to the next source in the tier.
 
     if not candles and allow_synthetic:
         synthetic_key = f"subnet-{subnet_id}"
@@ -462,8 +540,9 @@ def fetch_ohlcv(
     elif not candles:
         source = "unavailable"
 
-    if use_cache and write_cache:
-        entry: Dict[str, Any] = {
+    entry: Optional[Dict[str, Any]] = None
+    if use_cache and (candles or source == "unavailable"):
+        entry = {
             "source": source,
             "cached_at": now,
             "fetched_at": _now_iso(),
@@ -475,31 +554,64 @@ def fetch_ohlcv(
         ):
             entry["unit"] = "tao"
 
+    return OhlcvFetchOutcome(
+        candles=candles,
+        cache_key=cache_key,
+        entry=entry,
+        source=source,
+        error=error,
+        retry_after_header=retry_after_header,
+        ttl_cache_hit=False,
+    )
+
+
+def fetch_ohlcv(
+    subnet_id: str,
+    days: int = DEFAULT_DAYS,
+    use_cache: bool = True,
+    cache_path: str = PRICE_CACHE_PATH,
+    pairs_path: str = PRICE_PAIRS_PATH,
+    *,
+    allow_synthetic: bool = False,
+    write_cache: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    Fetch OHLCV candles for a subnet token.
+
+    When INDICATOR_USE_LIVE_PRICES=true, tries GeckoTerminal for mapped pools
+    first, then TaoMarketCap, then Blockmachine RPC alpha price. Returns [] when
+    no live source succeeds unless allow_synthetic=True.
+    """
+    outcome = _fetch_ohlcv_work(
+        subnet_id,
+        days=days,
+        use_cache=use_cache,
+        cache_path=cache_path,
+        pairs_path=pairs_path,
+        allow_synthetic=allow_synthetic,
+    )
+    if use_cache and write_cache and outcome.entry is not None:
+        now = time.time()
+
         def _merge(data: Dict[str, Any]) -> bool:
-            existing = data.get(cache_key)
-            if (
-                not candles
-                and source == "unavailable"
-                and _price_cache_entry_usable_for_preserve(existing)
-            ):
-                preserved = dict(existing)
-                preserved["last_attempt_at"] = _now_iso()
-                preserved["last_error"] = error
-                preserved["retry_after"] = now + min(
-                    FAILURE_BACKOFF_CAP_SECONDS, CACHE_TTL_SECONDS
-                )
-                data[cache_key] = preserved
-                return True
-            data[cache_key] = entry
-            return True
+            return _apply_price_cache_update(
+                data,
+                outcome.cache_key,
+                outcome.entry,
+                candles=outcome.candles,
+                source=outcome.source,
+                error=outcome.error,
+                now=now,
+                retry_after_header=outcome.retry_after_header,
+            )
 
         try:
             update_price_cache(cache_path, _merge)
         except (TimeoutError, OSError) as exc:
             logger.warning(
                 "price cache write skipped for %s: %s; returning fetched candles",
-                cache_key,
+                outcome.cache_key,
                 exc,
             )
 
-    return candles
+    return outcome.candles

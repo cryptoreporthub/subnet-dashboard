@@ -123,26 +123,37 @@ def test_fetch_ohlcv_does_not_preserve_untaged_legacy_gecko_on_failure(tmp_path,
     assert row["candles"] == []
 
 
-def test_fetch_ohlcv_cache_hit_tolerates_cached_at_none(tmp_path, monkeypatch):
+def test_fetch_ohlcv_cached_at_none_treated_as_expired_not_infinite_serve(tmp_path, monkeypatch):
     cache = tmp_path / "price_cache.json"
     pairs = _tmc_only_pairs(tmp_path, "3")
+    old_cached_at = None
     cache.write_text(
         json.dumps(
             {
                 "3": {
                     "source": "taomarketcap",
-                    "cached_at": None,
-                    "fetched_at": pf._now_iso(),
+                    "cached_at": old_cached_at,
+                    "fetched_at": "2026-01-01T00:00:00+00:00",
                     "candles": _hourly_candles(35),
                 }
             }
         ),
         encoding="utf-8",
     )
-    forbidden = _forbid_network_fallback(monkeypatch)
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    calls: list[str] = []
+
+    def fake_tmc(netuid, days=7):
+        calls.append(str(netuid))
+        return _hourly_candles(35, start=datetime(2026, 6, 1, tzinfo=timezone.utc))
+
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", fake_tmc)
+    _forbid_network_fallback(monkeypatch)
     candles = pf.fetch_ohlcv("3", cache_path=str(cache), pairs_path=pairs, use_cache=True)
-    assert len(candles) == 35
-    assert forbidden == []
+    assert calls == ["3"]
+    assert candles[0]["timestamp"].startswith("2026-06-01")
+    row = json.loads(cache.read_text(encoding="utf-8"))["3"]
+    assert row["cached_at"] is not None
 
 
 def test_fetch_geckoterminal_ohlcv_sorts_newest_first_payload_ascending(monkeypatch):
@@ -196,6 +207,204 @@ def test_price_cache_refresher_rejects_overlapping_cycles():
     assert True in results
 
 
+def test_refresher_writes_geckoterminal_with_unit_tao(tmp_path, monkeypatch):
+    from internal.indicators import price_cache_refresher as pcr
+
+    cache_path = tmp_path / "price_cache.json"
+    pairs_path = tmp_path / "price_pairs.json"
+    gt_cfg = {
+        "network": "bittensor",
+        "pool": "0-64",
+        "base_is_alpha": True,
+        "price_token": "base",
+    }
+    pairs_path.write_text(
+        json.dumps({"5": {"geckoterminal": gt_cfg}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+
+    def fake_gecko(network, pool, days=7, **_k):
+        return _hourly_candles(35)
+
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", fake_gecko)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("tmc")))
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("rpc")))
+    pcr.run_refresh_cycle(
+        cache_path=str(cache_path),
+        pairs_path=str(pairs_path),
+        netuids=["5"],
+        batch_size=1,
+    )
+    row = json.loads(cache_path.read_text(encoding="utf-8"))["5"]
+    assert row["source"] == "geckoterminal"
+    assert row["unit"] == "tao"
+    assert pf.gecko_cache_entry_usable(row)
+    assert len(row["candles"]) >= 30
+
+
+def test_refresher_skips_netuid_while_retry_after_in_future(tmp_path, monkeypatch):
+    from internal.indicators import price_cache_refresher as pcr
+
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "7")
+    cache_path.write_text(
+        json.dumps(
+            {
+                "7": {
+                    "source": "taomarketcap",
+                    "cached_at": time.time() - 9999,
+                    "fetched_at": pf._now_iso(),
+                    "candles": _hourly_candles(35),
+                    "retry_after": time.time() + 3600,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls: list[str] = []
+
+    def track_fetch(netuid, **_k):
+        calls.append(netuid)
+        return _hourly_candles(35)
+
+    monkeypatch.setattr(pcr, "_refresh_netuid_entry", track_fetch)
+    stats = pcr.run_refresh_cycle(
+        cache_path=str(cache_path),
+        pairs_path=pairs,
+        netuids=["7"],
+        batch_size=1,
+    )
+    assert calls == []
+    assert stats["skipped_retry"] >= 1
+
+
+def test_refresher_records_last_error_on_fetch_failure(tmp_path, monkeypatch):
+    from internal.indicators import price_cache_refresher as pcr
+
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "12")
+    fetched_at = "2026-02-01T00:00:00+00:00"
+    cached_at = 1_700_100_000.0
+    cache_path.write_text(
+        json.dumps(
+            {
+                "12": {
+                    "source": "taomarketcap",
+                    "cached_at": cached_at,
+                    "fetched_at": fetched_at,
+                    "candles": _hourly_candles(35),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    _stub_all_sources_fail(monkeypatch)
+    pcr.run_refresh_cycle(
+        cache_path=str(cache_path),
+        pairs_path=pairs,
+        netuids=["12"],
+        batch_size=1,
+    )
+    row = json.loads(cache_path.read_text(encoding="utf-8"))["12"]
+    assert row["source"] == "taomarketcap"
+    assert row["cached_at"] == cached_at
+    assert row.get("last_error")
+    assert row.get("retry_after", 0) > time.time()
+
+
+def test_refresher_gecko_429_sets_retry_after_from_header(tmp_path, monkeypatch):
+    from internal.indicators import price_cache_refresher as pcr
+    import requests
+
+    cache_path = tmp_path / "price_cache.json"
+    pairs_path = tmp_path / "price_pairs.json"
+    pairs_path.write_text(
+        json.dumps(
+            {
+                "8": {
+                    "geckoterminal": {
+                        "network": "bittensor",
+                        "pool": "0-1",
+                        "base_is_alpha": True,
+                        "price_token": "base",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cache_path.write_text(
+        json.dumps(
+            {
+                "8": {
+                    "source": "geckoterminal",
+                    "unit": "tao",
+                    "cached_at": time.time() - 9999,
+                    "fetched_at": pf._now_iso(),
+                    "candles": _hourly_candles(35),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+
+    def raise_429(*_a, **_k):
+        resp = requests.Response()
+        resp.status_code = 429
+        resp.headers["Retry-After"] = "120"
+        raise requests.HTTPError("429", response=resp)
+
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", raise_429)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("tmc")))
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("rpc")))
+    before = time.time()
+    pcr.run_refresh_cycle(
+        cache_path=str(cache_path),
+        pairs_path=str(pairs_path),
+        netuids=["8"],
+        batch_size=1,
+    )
+    row = json.loads(cache_path.read_text(encoding="utf-8"))["8"]
+    assert row.get("last_error")
+    assert row["retry_after"] >= before + 115
+
+
+def test_refresher_does_not_bump_timestamps_on_ttl_cache_hit(tmp_path, monkeypatch):
+    from internal.indicators import price_cache_refresher as pcr
+
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "4")
+    cached_at = time.time()
+    fetched_at = "2026-03-01T08:00:00+00:00"
+    cache_path.write_text(
+        json.dumps(
+            {
+                "4": {
+                    "source": "taomarketcap_derived",
+                    "cached_at": cached_at,
+                    "fetched_at": fetched_at,
+                    "candles": _hourly_candles(35),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("no live")))
+
+    pcr.run_refresh_cycle(
+        cache_path=str(cache_path),
+        pairs_path=pairs,
+        netuids=["4"],
+        batch_size=1,
+    )
+    row = json.loads(cache_path.read_text(encoding="utf-8"))["4"]
+    assert row["cached_at"] == cached_at
+    assert row["fetched_at"] == fetched_at
+
+
 def test_price_cache_refresher_batches_netuids_in_one_locked_write(tmp_path, monkeypatch):
     from internal.indicators import price_cache_refresher as pcr
 
@@ -215,10 +424,24 @@ def test_price_cache_refresher_batches_netuids_in_one_locked_write(tmp_path, mon
 
     monkeypatch.setattr(pf, "update_price_cache", counting_update)
 
-    def fake_fetch(netuid, **_k):
-        return _hourly_candles(35)
+    def fake_entry(netuid, **_k):
+        now = time.time()
+        entry = {
+            "source": "taomarketcap_derived",
+            "cached_at": now,
+            "fetched_at": pf._now_iso(),
+            "candles": _hourly_candles(35),
+        }
+        return pf.OhlcvFetchOutcome(
+            candles=entry["candles"],
+            cache_key=str(netuid),
+            entry=entry,
+            source="taomarketcap_derived",
+            error=None,
+            retry_after_header=None,
+        )
 
-    monkeypatch.setattr(pcr, "_fetch_ohlcv_for_refresher", fake_fetch)
+    monkeypatch.setattr(pcr, "_refresh_netuid_entry", fake_entry)
 
     stats = pcr.run_refresh_cycle(
         cache_path=str(cache_path),
