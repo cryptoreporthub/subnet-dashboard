@@ -108,9 +108,23 @@ def test_concurrent_hydration_single_in_flight_fetch(tmp_path, monkeypatch, memo
         entered.set()
         assert release.wait(timeout=3.0)
 
+    def blocking_outcome(subnet_id, **_kwargs):
+        fetch_calls.append(str(subnet_id))
+        entered.set()
+        assert release.wait(timeout=3.0)
+        return pf.OhlcvFetchOutcome(
+            candles=[],
+            cache_key=str(subnet_id),
+            entry=None,
+            source="unavailable",
+            error=None,
+            retry_after_header=None,
+            dispatched=True,
+        )
+
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
-    monkeypatch.setattr(pf, "fetch_ohlcv", blocking_fetch)
+    monkeypatch.setattr(pf, "_fetch_ohlcv_and_maybe_write", blocking_outcome)
 
     def live():
         pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))

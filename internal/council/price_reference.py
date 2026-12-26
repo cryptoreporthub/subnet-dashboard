@@ -559,6 +559,20 @@ def _consume_resolver_hydration_budget() -> bool:
     return True
 
 
+def _restore_resolver_hydration_budget() -> None:
+    remaining = _resolver_hydration_budget.get()
+    if remaining is None:
+        return
+    _resolver_hydration_budget.set(remaining + 1)
+
+
+def _rollback_hydrate_memo(memo: Dict[str, float], key: str, prior: Optional[float]) -> None:
+    if prior is None:
+        memo.pop(key, None)
+    else:
+        memo[key] = prior
+
+
 def _bust_cache_ttl(netuid: Any, cache_path: str) -> None:
     """Set cached_at=0 for a netuid block so the next fetch_ohlcv bypasses the TTL.
 
@@ -643,30 +657,28 @@ def hydrate_candles_for_netuid_historical(
         )
         return None
 
-    from internal.indicators.price_fetcher import (
-        _hydration_blocked_by_retry_or_all_source_cooldowns,
-    )
-
-    if _hydration_blocked_by_retry_or_all_source_cooldowns(
-        cache_path, netuid, now=now_ts
-    ):
-        return False
     if now_ts - _hydrate_hist_memo.get(key, 0.0) < _hydrate_min_interval:
         return False
     if not _consume_resolver_hydration_budget():
         return False
+    prior_memo = _hydrate_hist_memo.get(key)
+    _hydrate_hist_memo[key] = now_ts
     try:
         _bust_cache_ttl(netuid, cache_path)
 
-        from internal.indicators.price_fetcher import fetch_ohlcv
-        fetch_ohlcv(
+        from internal.indicators.price_fetcher import _fetch_ohlcv_and_maybe_write
+
+        outcome = _fetch_ohlcv_and_maybe_write(
             str(netuid),
             days=days_needed,
             use_cache=True,
             allow_synthetic=False,
             cache_path=cache_path,
         )
-        _hydrate_hist_memo[key] = time.time()
+        if not outcome.dispatched:
+            _rollback_hydrate_memo(_hydrate_hist_memo, key, prior_memo)
+            _restore_resolver_hydration_budget()
+            return False
         return True
     except Exception:
         return False
@@ -677,27 +689,27 @@ def _hydrate_once(netuid: Any, cache_path: str) -> bool:
     """Force a fresh OHLCV fetch for a netuid at most once per interval."""
     key = str(netuid)
     now = time.time()
-    from internal.indicators.price_fetcher import (
-        _hydration_blocked_by_retry_or_all_source_cooldowns,
-    )
-
-    if _hydration_blocked_by_retry_or_all_source_cooldowns(cache_path, netuid, now=now):
-        return False
     if now - _hydrate_memo.get(key, 0.0) < _hydrate_min_interval:
         return False
     if not _consume_resolver_hydration_budget():
         return False
+    prior_memo = _hydrate_memo.get(key)
+    _hydrate_memo[key] = now
     try:
         _bust_cache_ttl(netuid, cache_path)
 
-        from internal.indicators.price_fetcher import fetch_ohlcv
-        fetch_ohlcv(
+        from internal.indicators.price_fetcher import _fetch_ohlcv_and_maybe_write
+
+        outcome = _fetch_ohlcv_and_maybe_write(
             str(netuid),
             use_cache=True,
             allow_synthetic=False,
             cache_path=cache_path,
         )
-        _hydrate_memo[key] = time.time()
+        if not outcome.dispatched:
+            _rollback_hydrate_memo(_hydrate_memo, key, prior_memo)
+            _restore_resolver_hydration_budget()
+            return False
         return True
     except Exception:
         return False

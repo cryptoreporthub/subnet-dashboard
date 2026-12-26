@@ -99,6 +99,7 @@ def run_refresh_cycle(
         from internal.indicators.price_fetcher import (
             PRICE_CACHE_PATH,
             PRICE_PAIRS_PATH,
+            USE_LIVE_PRICES,
             OhlcvFetchOutcome,
             _apply_price_cache_update,
             _load_price_pairs,
@@ -106,6 +107,14 @@ def run_refresh_cycle(
             update_price_cache,
         )
         from internal.store.soul_map_io import read_blob_checked
+
+        if not USE_LIVE_PRICES:
+            return {
+                "ok": True,
+                "skipped": False,
+                "updated": 0,
+                "skipped_retry": 0,
+            }
 
         cache = cache_path or PRICE_CACHE_PATH
         pairs = pairs_path or PRICE_PAIRS_PATH

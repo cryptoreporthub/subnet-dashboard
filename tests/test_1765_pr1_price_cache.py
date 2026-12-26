@@ -387,7 +387,9 @@ def test_hydrate_false_when_row_retry_after_blocks(
         fetch_calls.append("fetch")
         return []
 
-    monkeypatch.setattr(pf, "fetch_ohlcv", no_fetch)
+    monkeypatch.setattr(pf, "_fetch_ohlcv_and_maybe_write", lambda *_a, **_k: pf.OhlcvFetchOutcome(
+        candles=[], cache_key=str(netuid), entry=None, source="unavailable", error=None, retry_after_header=None, dispatched=False
+    ))
     if hydrate_fn == "live":
         ok = pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
     else:
@@ -435,15 +437,9 @@ def test_hydrate_false_when_all_sources_cooling(
             }
         },
     )
-    fetch_calls: list[str] = []
-
-    def no_fetch(*_a, **_k):
-        fetch_calls.append("fetch")
-        return []
-
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
-    monkeypatch.setattr(pf, "fetch_ohlcv", no_fetch)
+    _deny_tmc_rpc(monkeypatch)
     if hydrate_fn == "live":
         ok = pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
     else:
@@ -452,7 +448,6 @@ def test_hydrate_false_when_all_sources_cooling(
             netuid, resolve_at, cache_path=str(cache)
         )
     assert ok is False
-    assert fetch_calls == []
     assert getattr(pr, memo_attr).get(str(netuid)) is None
 
 
@@ -481,13 +476,21 @@ def test_hydrate_true_when_one_source_not_cooling(tmp_path, monkeypatch):
     )
     fetch_calls: list[str] = []
 
-    def fake_fetch(netuid, **kw):
+    def fake_fetch(netuid, **_kw):
         fetch_calls.append(str(netuid))
-        return _hourly_candles(35)
+        return pf.OhlcvFetchOutcome(
+            candles=_hourly_candles(35),
+            cache_key=str(netuid),
+            entry=None,
+            source="taomarketcap_derived",
+            error=None,
+            retry_after_header=None,
+            dispatched=True,
+        )
 
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs_path)
-    monkeypatch.setattr(pf, "fetch_ohlcv", fake_fetch)
+    monkeypatch.setattr(pf, "_fetch_ohlcv_and_maybe_write", fake_fetch)
     assert pr.hydrate_candles_for_netuid(5, cache_path=str(cache)) is True
     assert fetch_calls == ["5"]
     assert pr._hydrate_memo.get("5") is not None

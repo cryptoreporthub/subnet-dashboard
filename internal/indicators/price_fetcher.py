@@ -169,35 +169,6 @@ def _retry_after_blocks(entry: Any, now: float) -> bool:
     return _deadline_in_future(entry.get("retry_after"), now)
 
 
-def _hydration_blocked_by_retry_or_all_source_cooldowns(
-    cache_path: str,
-    netuid: Any,
-    *,
-    pairs_path: Optional[str] = None,
-    now: Optional[float] = None,
-) -> bool:
-    """True when hydration must not dispatch fetch or consume memo/budget."""
-    from internal.store.soul_map_io import read_blob_checked
-
-    tick = now if now is not None else time.time()
-    checked = read_blob_checked(cache_path)
-    row = (checked.blob or {}).get(str(netuid))
-    if _retry_after_blocks(row, tick):
-        return True
-    if not USE_LIVE_PRICES:
-        return False
-    pairs = _load_price_pairs(pairs_path or PRICE_PAIRS_PATH)
-    sources = _price_sources_for_subnet(str(netuid), pairs)
-    live_sources = [s for s in sources if str(s.get("source")) != "synthetic"]
-    if not live_sources:
-        return False
-    cooldowns = _source_retry_after_from_entry(row)
-    for src in live_sources:
-        if not _deadline_in_future(cooldowns.get(str(src["source"])), tick):
-            return False
-    return True
-
-
 def _source_retry_after_from_entry(entry: Any) -> Dict[str, float]:
     if not isinstance(entry, dict):
         return {}
@@ -272,6 +243,7 @@ class OhlcvFetchOutcome:
     error: Optional[str]
     retry_after_header: Optional[float]
     response_at: float = 0.0
+    dispatched: bool = False
 
 
 def _price_cache_entry_usable_for_preserve(existing: Any) -> bool:
@@ -575,13 +547,14 @@ def _fetch_ohlcv_work(
     subnet_id: str,
     days: int = DEFAULT_DAYS,
     use_cache: bool = True,
-    cache_path: str = PRICE_CACHE_PATH,
-    pairs_path: str = PRICE_PAIRS_PATH,
+    cache_path: Optional[str] = None,
+    pairs_path: Optional[str] = None,
     *,
     allow_synthetic: bool = False,
 ) -> OhlcvFetchOutcome:
     """Fetch OHLCV and build the cache entry that a write would apply (if any)."""
-    pairs = _load_price_pairs(pairs_path)
+    cache_path = cache_path or PRICE_CACHE_PATH
+    pairs = _load_price_pairs(pairs_path or PRICE_PAIRS_PATH)
     sources = _price_sources_for_subnet(subnet_id, pairs, include_synthetic=allow_synthetic)
     cache_key = str(subnet_id)
     now = time.time()
@@ -635,12 +608,14 @@ def _fetch_ohlcv_work(
         _source_retry_after_from_entry(cached) if isinstance(cached, dict) else {}
     )
     response_at = now
+    dispatched = False
 
     if USE_LIVE_PRICES:
         for src in sources:
             src_name = str(src["source"])
             if _deadline_in_future(source_retry_after.get(src_name), time.time()):
                 continue
+            dispatched = True
             try:
                 if src_name == "geckoterminal":
                     gecko_cfg_used = src.get("gecko_cfg") or {}
@@ -708,26 +683,21 @@ def _fetch_ohlcv_work(
         error=error,
         retry_after_header=retry_after_header,
         response_at=response_at,
+        dispatched=dispatched,
     )
 
 
-def fetch_ohlcv(
+def _fetch_ohlcv_and_maybe_write(
     subnet_id: str,
     days: int = DEFAULT_DAYS,
     use_cache: bool = True,
-    cache_path: str = PRICE_CACHE_PATH,
-    pairs_path: str = PRICE_PAIRS_PATH,
+    cache_path: Optional[str] = None,
+    pairs_path: Optional[str] = None,
     *,
     allow_synthetic: bool = False,
     write_cache: bool = True,
-) -> List[Dict[str, Any]]:
-    """
-    Fetch OHLCV candles for a subnet token.
-
-    When INDICATOR_USE_LIVE_PRICES=true, tries GeckoTerminal for mapped pools
-    first, then TaoMarketCap, then Blockmachine RPC alpha price. Returns [] when
-    no live source succeeds unless allow_synthetic=True.
-    """
+) -> OhlcvFetchOutcome:
+    cache_path = cache_path or PRICE_CACHE_PATH
     outcome = _fetch_ohlcv_work(
         subnet_id,
         days=days,
@@ -737,6 +707,7 @@ def fetch_ohlcv(
         allow_synthetic=allow_synthetic,
     )
     if use_cache and write_cache and outcome.entry is not None:
+
         def _merge(data: Dict[str, Any]) -> bool:
             return _apply_price_cache_update(
                 data,
@@ -757,5 +728,33 @@ def fetch_ohlcv(
                 outcome.cache_key,
                 exc,
             )
+    return outcome
 
+
+def fetch_ohlcv(
+    subnet_id: str,
+    days: int = DEFAULT_DAYS,
+    use_cache: bool = True,
+    cache_path: Optional[str] = None,
+    pairs_path: Optional[str] = None,
+    *,
+    allow_synthetic: bool = False,
+    write_cache: bool = True,
+) -> List[Dict[str, Any]]:
+    """
+    Fetch OHLCV candles for a subnet token.
+
+    When INDICATOR_USE_LIVE_PRICES=true, tries GeckoTerminal for mapped pools
+    first, then TaoMarketCap, then Blockmachine RPC alpha price. Returns [] when
+    no live source succeeds unless allow_synthetic=True.
+    """
+    outcome = _fetch_ohlcv_and_maybe_write(
+        subnet_id,
+        days=days,
+        use_cache=use_cache,
+        cache_path=cache_path,
+        pairs_path=pairs_path,
+        allow_synthetic=allow_synthetic,
+        write_cache=write_cache,
+    )
     return outcome.candles

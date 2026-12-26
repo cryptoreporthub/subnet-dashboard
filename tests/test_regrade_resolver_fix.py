@@ -402,11 +402,13 @@ def test_hydrate_historical_does_not_cap_within_limit(monkeypatch, tmp_path):
     def _fake_fetch(netuid, days=7, **_kw):
         fetch_calls.append((netuid, days))
 
+    def _fake_fetch_and_write(netuid, days=7, **_kw):
+        fetch_calls.append((netuid, days))
+        return types.SimpleNamespace(dispatched=True)
+
+    fake_mod._fetch_ohlcv_and_maybe_write = _fake_fetch_and_write  # type: ignore[attr-defined]
     fake_mod.fetch_ohlcv = _fake_fetch  # type: ignore[attr-defined]
     fake_mod._retry_after_blocks = lambda _entry, _now: False  # type: ignore[attr-defined]
-    fake_mod._hydration_blocked_by_retry_or_all_source_cooldowns = (  # type: ignore[attr-defined]
-        lambda *_a, **_k: False
-    )
     monkeypatch.setitem(sys.modules, "internal.indicators.price_fetcher", fake_mod)
 
     now = datetime.now(timezone.utc)
