@@ -132,6 +132,23 @@ def _compute_retry_after(
     return now + min(FAILURE_BACKOFF_CAP_SECONDS, CACHE_TTL_SECONDS)
 
 
+def _merge_ohlcv_candles(
+    existing: List[Dict[str, Any]],
+    incoming: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Union by timestamp; incoming wins overlapping hours (shorter refresh keeps older tail)."""
+    by_ts: Dict[str, Dict[str, Any]] = {}
+    for candle in existing:
+        ts = candle.get("timestamp")
+        if ts is not None:
+            by_ts[str(ts)] = candle
+    for candle in incoming:
+        ts = candle.get("timestamp")
+        if ts is not None:
+            by_ts[str(ts)] = candle
+    return sorted(by_ts.values(), key=lambda row: row["timestamp"])
+
+
 def _incoming_cache_older_than_existing(existing: Any, entry: Dict[str, Any]) -> bool:
     if not isinstance(existing, dict):
         return False
@@ -212,6 +229,10 @@ def _apply_price_cache_update(
         row = dict(entry)
         if is_unavailable:
             row["retry_after"] = _compute_retry_after(now)
+        elif candles and isinstance(existing, dict):
+            existing_candles = existing.get("candles")
+            if isinstance(existing_candles, list) and existing_candles:
+                row["candles"] = _merge_ohlcv_candles(existing_candles, candles)
     if merged_src:
         row["source_retry_after"] = merged_src
     data[cache_key] = row

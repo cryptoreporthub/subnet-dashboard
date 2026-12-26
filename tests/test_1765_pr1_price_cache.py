@@ -445,3 +445,41 @@ def test_merge_skips_stale_refresher_overwrite(tmp_path):
     stale = {"source": "taomarketcap_derived", "cached_at": older, "fetched_at": "2026-01-01T00:00:00+00:00", "candles": _hourly_candles(35)}
     row = _merge_update(cache, "2", stale, candles=stale["candles"], source="taomarketcap_derived", error=None, now=older)
     assert row["cached_at"] == newer and row["candles"][0]["timestamp"].startswith("2026-07-01")
+
+
+def test_shorter_refresh_preserves_older_candle_history(tmp_path):
+    """Worker 7-day refresh must not drop historical hydration window (Replit BLOCK)."""
+    cache = tmp_path / "price_cache.json"
+    long_start = datetime(2025, 1, 1, tzinfo=timezone.utc)
+    short_start = datetime(2026, 6, 1, tzinfo=timezone.utc)
+    long_candles = _hourly_candles(720, start=long_start)
+    short_candles = _hourly_candles(168, start=short_start)
+    now = time.time()
+    _write_cache(
+        cache,
+        {
+            "5": {
+                "source": "taomarketcap_derived",
+                "cached_at": now - 3600,
+                "fetched_at": pf._now_iso(),
+                "candles": long_candles,
+            }
+        },
+    )
+    entry = {
+        "source": "taomarketcap_derived",
+        "cached_at": now,
+        "fetched_at": pf._now_iso(),
+        "candles": short_candles,
+    }
+    row = _merge_update(
+        cache,
+        "5",
+        entry,
+        candles=short_candles,
+        source="taomarketcap_derived",
+        error=None,
+        now=now,
+    )
+    assert row["candles"][0]["timestamp"] == long_candles[0]["timestamp"]
+    assert len(row["candles"]) == len(long_candles) + len(short_candles)
