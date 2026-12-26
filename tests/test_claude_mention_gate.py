@@ -283,6 +283,10 @@ def test_human_job_uses_only_user_setting_sources():
     assert "--plugin-dir" in args
     assert args[args.index("--plugin-dir") + 1].endswith("/pstack-plugin")
     assert action["with"]["plugins"] == "code-review@claude-plugins-official"
+    assert (
+        action["with"]["plugin_marketplaces"]
+        == "https://github.com/anthropics/claude-plugins-official.git"
+    )
 
 
 def test_human_job_uses_only_the_actions_own_mcp_servers():
