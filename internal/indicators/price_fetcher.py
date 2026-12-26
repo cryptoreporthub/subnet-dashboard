@@ -123,6 +123,7 @@ def update_price_cache(
 
     with file_lock(cache_path, timeout_seconds=lock_timeout):
         checked = read_blob_checked(cache_path)
+        quarantined = False
         if checked.kind == "missing":
             data: Dict[str, Any] = {}
         elif checked.kind == "unreadable":
@@ -134,6 +135,7 @@ def update_price_cache(
                 corrupt_path,
             )
             data = {}
+            quarantined = True
         elif checked.kind == "transient":
             logger.warning(
                 "price cache transient read error for %s: %s",
@@ -147,6 +149,8 @@ def update_price_cache(
             safe_write_json(
                 cache_path, data, indent=None, separators=(",", ":")
             )
+        elif quarantined:
+            safe_write_json(cache_path, {}, indent=None, separators=(",", ":"))
 
 
 def _save_json(path: str, data: Dict[str, Any]) -> None:

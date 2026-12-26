@@ -51,6 +51,15 @@ def test_fetch_ohlcv_quarantines_corrupt_cache_and_rewrites(tmp_path, monkeypatc
     _bust_cache_ttl("5", str(cache))
 
 
+def test_update_price_cache_noop_mutate_after_quarantine_leaves_empty_file(tmp_path):
+    cache = tmp_path / "price_cache.json"
+    cache.write_bytes(b"not-json{{")
+    pf.update_price_cache(str(cache), lambda _d: False)
+    assert cache.is_file()
+    assert json.loads(cache.read_text(encoding="utf-8")) == {}
+    assert (tmp_path / "price_cache.json.corrupt").exists()
+
+
 def test_fetch_ohlcv_survives_bad_lock_and_replace_errors(tmp_path, monkeypatch):
     real_update = pf.update_price_cache
     cache = tmp_path / "price_cache.json"
@@ -148,7 +157,6 @@ def test_price_cache_memo_tracks_path_not_stale_bytes(tmp_path, monkeypatch):
 
     cache_b.write_text("{broken")
     monkeypatch.setattr(sv, "_PRICE_CACHE_PATH", str(cache_b))
-    sv._price_cache_memo = None
     got = sv._load_price_cache()
     assert "7" not in got
 
@@ -257,12 +265,15 @@ def test_blockmachine_price_delta_does_not_change_pulse_score(monkeypatch):
 def test_scheduler_hold_respects_real_model_and_epoch_hold_rows(tmp_path, monkeypatch):
     path = tmp_path / "daily_picks.json"
     today = dpe._today_str()
+    stamp = f"{today}T20:00:00.000000Z"
+    monkeypatch.setattr(dpe, "_now_stamp", lambda: stamp)
 
     def _row(action, **extra):
         row = {
             "status": "ok",
             "date": today,
-            "timestamp_utc": f"{today}T12:00:00Z",
+            "timestamp_utc": stamp,
+            "build_started_at": stamp,
             "action": action,
             "pick": None,
             "scheduler_hold": action == "HOLD" and extra.get("scheduler_hold"),
@@ -271,8 +282,12 @@ def test_scheduler_hold_respects_real_model_and_epoch_hold_rows(tmp_path, monkey
         return row
 
     model_hold = _row("HOLD", reason="low confidence", hold_kind="model")
-    epoch_hold = _row("HOLD", reason="Epoch reset — ledger backfill failed; no gradeable row")
-    data_hold = _row("HOLD", reason="feed", hold_kind="data", scheduler_hold=True)
+    epoch_hold = _row(
+        "HOLD",
+        reason="custom epoch downgrade",
+        epoch_reset_note=True,
+    )
+    data_hold = _row("HOLD", reason="feed", hold_kind="data")
     path.write_text(json.dumps([model_hold]), encoding="utf-8")
     monkeypatch.setattr(dpe, "DAILY_PICKS_PATH", str(path))
     monkeypatch.setattr(
@@ -284,11 +299,13 @@ def test_scheduler_hold_respects_real_model_and_epoch_hold_rows(tmp_path, monkey
 
     path.write_text(json.dumps([epoch_hold]), encoding="utf-8")
     out = dpe.write_scheduler_hold("tick failed")
-    assert out["reason"].startswith("Epoch reset")
+    assert out.get("epoch_reset_note") is True
+    assert out["reason"] == "custom epoch downgrade"
 
     path.write_text(json.dumps([data_hold]), encoding="utf-8")
     out = dpe.write_scheduler_hold("tick failed")
     assert out.get("scheduler_hold") is True
+    assert out.get("reason") == "tick failed"
 
 
 def test_scheduler_state_writes_under_lock_without_tmp_leaks(tmp_path, monkeypatch, caplog):
@@ -314,8 +331,8 @@ def test_scheduler_state_writes_under_lock_without_tmp_leaks(tmp_path, monkeypat
     )
     holder_thread.start()
     assert holder_ready.wait(timeout=2)
-    version["v"] = 99
     writer_thread.start()
+    version["v"] = 99
     time.sleep(0.05)
     release_holder.set()
     holder_thread.join(timeout=3)
