@@ -616,6 +616,13 @@ def test_concurrent_stale_fallback_merges_gecko_cooldown(tmp_path, monkeypatch):
     cache.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     gate = threading.Barrier(2)
+    fast_written = threading.Event()
+    real_update = pf.update_price_cache
+
+    def update_after_fast(path, mutate, **kwargs):
+        real_update(path, mutate, **kwargs)
+        if threading.current_thread().name == "fast":
+            fast_written.set()
 
     def gecko_stub(*_a, **_k):
         gate.wait(timeout=5)
@@ -628,10 +635,11 @@ def test_concurrent_stale_fallback_merges_gecko_cooldown(tmp_path, monkeypatch):
 
     def tmc_stub(*_a, **_k):
         if threading.current_thread().name == "slow":
-            time.sleep(0.2)
+            assert fast_written.wait(timeout=5), "fast gecko write must land first"
             return _hourly_candles(35)
         raise AssertionError("fast path should not call TMC")
 
+    monkeypatch.setattr(pf, "update_price_cache", update_after_fast)
     monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", gecko_stub)
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", tmc_stub)
     monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: [])
