@@ -214,7 +214,8 @@ def test_refresher_gecko_429_sets_retry_after_from_header(tmp_path, monkeypatch)
     _pcr_run(cache_path, str(pairs_path), ["8"])
     row = _read_row(cache_path, "8")
     assert row.get("last_error")
-    assert before + pf.FAILURE_BACKOFF_CAP_SECONDS - 5 <= row["retry_after"] <= before + pf.FAILURE_BACKOFF_CAP_SECONDS + 5
+    gt_deadline = row["source_retry_after"]["geckoterminal"]
+    assert before + 115 <= gt_deadline <= before + 125
 
 def test_refresher_does_not_bump_timestamps_on_ttl_cache_hit(tmp_path, monkeypatch):
     cache_path = tmp_path / "price_cache.json"
@@ -436,7 +437,7 @@ def test_refresher_retry_after_uses_response_time_not_cycle_start(tmp_path, monk
     monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("rpc down")))
     _pcr_run(cache_path, pairs, ["21"])
     row = _read_row(cache_path, "21")
-    assert row["retry_after"] == 1035.0 + min(pf.FAILURE_BACKOFF_CAP_SECONDS, pf.CACHE_TTL_SECONDS)
+    assert row["source_retry_after"]["taomarketcap"] == 1035.0 + 60.0
 
 def test_merge_skips_stale_refresher_overwrite(tmp_path):
     older, newer = time.time() - 100, time.time()
@@ -447,19 +448,19 @@ def test_merge_skips_stale_refresher_overwrite(tmp_path):
     assert row["cached_at"] == newer and row["candles"][0]["timestamp"].startswith("2026-07-01")
 
 
-def test_shorter_refresh_preserves_older_candle_history(tmp_path):
-    """Worker 7-day refresh must not drop historical hydration window (Replit BLOCK)."""
+def test_gecko_merge_preserves_older_candle_history_under_cap(tmp_path):
     cache = tmp_path / "price_cache.json"
     long_start = datetime(2025, 1, 1, tzinfo=timezone.utc)
     short_start = datetime(2026, 6, 1, tzinfo=timezone.utc)
-    long_candles = _hourly_candles(720, start=long_start)
+    long_candles = _hourly_candles(400, start=long_start)
     short_candles = _hourly_candles(168, start=short_start)
     now = time.time()
     _write_cache(
         cache,
         {
             "5": {
-                "source": "taomarketcap_derived",
+                "source": "geckoterminal",
+                "unit": "tao",
                 "cached_at": now - 3600,
                 "fetched_at": pf._now_iso(),
                 "candles": long_candles,
@@ -467,7 +468,8 @@ def test_shorter_refresh_preserves_older_candle_history(tmp_path):
         },
     )
     entry = {
-        "source": "taomarketcap_derived",
+        "source": "geckoterminal",
+        "unit": "tao",
         "cached_at": now,
         "fetched_at": pf._now_iso(),
         "candles": short_candles,
@@ -477,13 +479,121 @@ def test_shorter_refresh_preserves_older_candle_history(tmp_path):
         "5",
         entry,
         candles=short_candles,
-        source="taomarketcap_derived",
+        source="geckoterminal",
         error=None,
         now=now,
         merge_candles=True,
     )
     assert row["candles"][0]["timestamp"] == long_candles[0]["timestamp"]
     assert len(row["candles"]) == len(long_candles) + len(short_candles)
+
+
+def test_gecko_merge_caps_at_calibration_hist_max(tmp_path):
+    cache = tmp_path / "price_cache.json"
+    cap = pf.OHLCV_MERGE_MAX_CANDLES
+    long_candles = _hourly_candles(cap + 50, start=datetime(2024, 1, 1, tzinfo=timezone.utc))
+    short_candles = _hourly_candles(24, start=datetime(2026, 8, 1, tzinfo=timezone.utc))
+    now = time.time()
+    _write_cache(
+        cache,
+        {
+            "6": {
+                "source": "geckoterminal",
+                "unit": "tao",
+                "cached_at": now - 100,
+                "candles": long_candles,
+            }
+        },
+    )
+    entry = {
+        "source": "geckoterminal",
+        "unit": "tao",
+        "cached_at": now,
+        "candles": short_candles,
+    }
+    row = _merge_update(
+        cache,
+        "6",
+        entry,
+        candles=short_candles,
+        source="geckoterminal",
+        error=None,
+        now=now,
+        merge_candles=True,
+    )
+    assert len(row["candles"]) == cap
+
+
+def test_refresher_derived_long_row_requests_extended_days(tmp_path, monkeypatch):
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "31")
+    long_candles = _hourly_candles(720, start=datetime(2025, 1, 1, tzinfo=timezone.utc))
+    _write_cache(
+        cache_path,
+        {
+            "31": {
+                "source": "taomarketcap_derived",
+                "cached_at": time.time() - 9999,
+                "fetched_at": pf._now_iso(),
+                "candles": long_candles,
+            }
+        },
+    )
+    days_seen: list[int] = []
+
+    def record_days(netuid, days=7, **_kw):
+        days_seen.append(days)
+        return _hourly_candles(min(days * 24, 720))
+
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", record_days)
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("rpc")))
+    _pcr_run(cache_path, pairs, ["31"])
+    assert days_seen == [pf.CALIBRATION_HIST_MAX_DAYS]
+
+
+def test_refresher_gecko_merge_via_run_refresh_cycle(tmp_path, monkeypatch):
+    cache_path = tmp_path / "price_cache.json"
+    pairs_path = tmp_path / "price_pairs.json"
+    _write_pairs(pairs_path, "7")
+    old = _hourly_candles(50, start=datetime(2025, 5, 1, tzinfo=timezone.utc))
+    fresh = _hourly_candles(10, start=datetime(2026, 9, 1, tzinfo=timezone.utc))
+    _write_cache(
+        cache_path,
+        {
+            "7": {
+                "source": "geckoterminal",
+                "unit": "tao",
+                "cached_at": time.time() - 9999,
+                "fetched_at": pf._now_iso(),
+                "candles": old,
+            }
+        },
+    )
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", lambda *_a, **_k: fresh)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("tmc")))
+    _pcr_run(cache_path, str(pairs_path), ["7"])
+    row = _read_row(cache_path, "7")
+    assert len(row["candles"]) == len(old) + len(fresh)
+    assert row["candles"][0]["timestamp"] == old[0]["timestamp"]
+
+
+def test_tmc_429_skips_blockmachine_derived(tmp_path, monkeypatch):
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "32")
+    _write_cache(cache, {})
+    rpc_calls: list[str] = []
+
+    def rpc(*_a, **_k):
+        rpc_calls.append("rpc")
+        return _hourly_candles(5)
+
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", _raise_429("3600"))
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", rpc)
+    pf.fetch_ohlcv("32", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    assert rpc_calls == []
 
 
 @pytest.mark.parametrize(
@@ -513,6 +623,17 @@ def test_shorter_refresh_preserves_older_candle_history(tmp_path):
         ),
         (
             {
+                "source": "taomarketcap_derived",
+                "cached_at": 1.0,
+                "candles": _hourly_candles(5),
+            },
+            "taomarketcap_derived",
+            _hourly_candles(3),
+            {},
+            "2026-01-01T04:00:00+00:00",
+        ),
+        (
+            {
                 "source": "geckoterminal",
                 "cached_at": 1.0,
                 "candles": [{"timestamp": "2026-10-14T00:00:00+00:00", "open": 80.0, "high": 80.0, "low": 80.0, "close": 80.0, "volume": 1.0}],
@@ -523,7 +644,7 @@ def test_shorter_refresh_preserves_older_candle_history(tmp_path):
             "2026-10-14T00:00:00+00:00",
         ),
     ],
-    ids=["synthetic", "other_source", "gecko_untagged_usd"],
+    ids=["synthetic", "other_source", "tmc_no_merge", "gecko_untagged_usd"],
 )
 def test_merge_candles_skips_incompatible_existing_rows(
     tmp_path, existing_row, incoming_source, incoming_candles, entry_extra, forbidden_ts

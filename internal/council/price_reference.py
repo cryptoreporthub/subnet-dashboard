@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from internal.indicators.price_fetcher import gecko_cache_entry_usable
+from internal.indicators.price_fetcher import CALIBRATION_HIST_MAX_DAYS, gecko_cache_entry_usable
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,7 @@ def normalize_price_cache_keys(cache_path: str = PRICE_CACHE_PATH) -> int:
     older code or external tools.
 
     The read and replace share ``update_price_cache`` with ``fetch_ohlcv`` and
-    ``_bust_cache_ttl``. A startup rename must not replace the file out from
+    ``ignore_ttl`` hydrate fetch. A startup rename must not replace the file out from
     under a sibling netuid write.
     """
     from internal.indicators.price_fetcher import update_price_cache
@@ -535,14 +535,6 @@ def resolver_hydration_budget(max_attempts: int):
 # default 7-day lookback to reach the horizon candle.
 _HIST_HYDRATION_THRESHOLD_HOURS = 24.0
 
-# Hard cap on how many days of OHLCV history we will request for a single
-# historical hydration attempt.  Predictions older than this limit are retired
-# with a distinct reason rather than triggering an unboundedly large API fetch
-# that could time out or block the regrade loop.
-# Configurable via CALIBRATION_HIST_MAX_DAYS env var; default 30 days.
-CALIBRATION_HIST_MAX_DAYS = int(os.environ.get("CALIBRATION_HIST_MAX_DAYS", "30"))
-
-
 def _hydrate_on_miss_enabled() -> bool:
     return os.environ.get("CALIBRATION_HYDRATE_ON_MISS", "").strip().lower() in (
         "1", "true", "yes", "on",
@@ -571,72 +563,6 @@ def _rollback_hydrate_memo(memo: Dict[str, float], key: str, prior: Optional[flo
         memo.pop(key, None)
     else:
         memo[key] = prior
-
-
-def _cache_row_still_busted(block: Dict[str, Any]) -> bool:
-    raw = block.get("cached_at")
-    if raw is None:
-        return False
-    try:
-        return float(raw) == 0.0
-    except (TypeError, ValueError):
-        return False
-
-
-def _restore_cache_cached_at(netuid: Any, cache_path: str, cached_at: float) -> None:
-    from internal.indicators.price_fetcher import update_price_cache
-
-    key = str(netuid)
-
-    def mutate(data: Dict[str, Any]) -> bool:
-        block = data.get(key)
-        if not isinstance(block, dict):
-            return False
-        if not _cache_row_still_busted(block):
-            return False
-        block["cached_at"] = cached_at
-        return True
-
-    try:
-        update_price_cache(cache_path, mutate)
-    except (TimeoutError, OSError) as exc:
-        logger.warning("_restore_cache_cached_at skipped for %s: %s", key, exc)
-
-
-def _bust_cache_ttl(netuid: Any, cache_path: str) -> Optional[float]:
-    """Set cached_at=0 for a netuid block so the next fetch_ohlcv bypasses the TTL.
-
-    Mirrors pump_lead_recover.hydrate_candles_for_resolve: fetch_ohlcv with
-    use_cache=True would serve the stale-but-window-missing entry straight back
-    within CACHE_TTL, making the hydration a silent no-op.
-
-    Returns the ``cached_at`` value displaced under the cache lock (for restore
-    on undispatched fetch), or ``None`` if no row was busted or the lock failed.
-    """
-    from internal.indicators.price_fetcher import update_price_cache
-
-    key = str(netuid)
-    displaced: list[Optional[float]] = [None]
-
-    def mutate(data: Dict[str, Any]) -> bool:
-        block = data.get(key)
-        if not isinstance(block, dict):
-            return False
-        raw = block.get("cached_at")
-        if raw is not None:
-            try:
-                displaced[0] = float(raw)
-            except (TypeError, ValueError):
-                displaced[0] = None
-        block["cached_at"] = 0.0
-        return True
-
-    try:
-        update_price_cache(cache_path, mutate)
-    except (TimeoutError, OSError) as exc:
-        logger.warning("_bust_cache_ttl skipped for %s: %s", key, exc)
-        return None
-    return displaced[0]
 
 
 def hydrate_candles_for_netuid(netuid: Any, cache_path: str = PRICE_CACHE_PATH) -> bool:
@@ -715,10 +641,7 @@ def _run_hydrate(
         return False
     prior_memo = memo.get(key)
     memo[key] = now
-    displaced_cached_at: Optional[float] = None
     try:
-        displaced_cached_at = _bust_cache_ttl(netuid, cache_path)
-
         from internal.indicators.price_fetcher import _fetch_ohlcv_and_maybe_write
 
         outcome = _fetch_ohlcv_and_maybe_write(
@@ -726,18 +649,15 @@ def _run_hydrate(
             use_cache=True,
             allow_synthetic=False,
             cache_path=cache_path,
+            ignore_ttl=True,
             **({} if days is None else {"days": days}),
         )
         if not outcome.dispatched:
             _rollback_hydrate_memo(memo, key, prior_memo)
             _restore_resolver_hydration_budget()
-            if displaced_cached_at is not None:
-                _restore_cache_cached_at(netuid, cache_path, displaced_cached_at)
             return False
         return True
     except Exception:
-        if displaced_cached_at is not None:
-            _restore_cache_cached_at(netuid, cache_path, displaced_cached_at)
         return False
 
 

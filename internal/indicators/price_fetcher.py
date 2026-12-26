@@ -43,6 +43,8 @@ PRICE_CACHE_PATH = os.environ.get(
 TAO_MARKET_CAP_API = "https://api.taomarketcap.com"
 GECKO_TERMINAL_API = "https://api.geckoterminal.com/api/v2"
 DEFAULT_DAYS = int(os.environ.get("PRICE_LOOKBACK_DAYS", "7"))
+CALIBRATION_HIST_MAX_DAYS = int(os.environ.get("CALIBRATION_HIST_MAX_DAYS", "30"))
+OHLCV_MERGE_MAX_CANDLES = CALIBRATION_HIST_MAX_DAYS * 24
 CACHE_TTL_SECONDS = int(os.environ.get("PRICE_CACHE_TTL_SECONDS", "300"))
 # Empty fetches are a short negative cache. A 300s hold turns a blip into a
 # five-minute hole for that subnet.
@@ -132,21 +134,43 @@ def _compute_retry_after(
     return now + min(FAILURE_BACKOFF_CAP_SECONDS, CACHE_TTL_SECONDS)
 
 
+def _ohlcv_timestamp_key(ts: Any) -> Optional[str]:
+    if ts is None:
+        return None
+    text = str(ts).strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    return text
+
+
 def _merge_ohlcv_candles(
     existing: List[Dict[str, Any]],
     incoming: List[Dict[str, Any]],
+    *,
+    max_candles: int = OHLCV_MERGE_MAX_CANDLES,
 ) -> List[Dict[str, Any]]:
-    """Union by timestamp; incoming wins overlapping hours (shorter refresh keeps older tail)."""
+    """Union by timestamp; incoming wins overlaps; keep only the newest ``max_candles``."""
     by_ts: Dict[str, Dict[str, Any]] = {}
     for candle in existing:
-        ts = candle.get("timestamp")
-        if ts is not None:
-            by_ts[str(ts)] = candle
+        key = _ohlcv_timestamp_key(candle.get("timestamp"))
+        if key is not None:
+            by_ts[key] = candle
     for candle in incoming:
-        ts = candle.get("timestamp")
-        if ts is not None:
-            by_ts[str(ts)] = candle
-    return sorted(by_ts.values(), key=lambda row: row["timestamp"])
+        key = _ohlcv_timestamp_key(candle.get("timestamp"))
+        if key is not None:
+            by_ts[key] = candle
+    merged = sorted(by_ts.values(), key=lambda row: row.get("timestamp") or "")
+    if max_candles > 0 and len(merged) > max_candles:
+        merged = merged[-max_candles:]
+    return merged
+
+
+def _tmc_candles_cache_fresh(now: Optional[float] = None) -> bool:
+    tick = time.time() if now is None else now
+    cached = _tmc_candles_cache["data"]
+    if cached is None:
+        return False
+    return (tick - float(_tmc_candles_cache["cached_at"])) < TMC_CACHE_TTL_SECONDS
 
 
 def _incoming_cache_older_than_existing(existing: Any, entry: Dict[str, Any]) -> bool:
@@ -233,10 +257,10 @@ def _apply_price_cache_update(
         elif (
             merge_candles
             and candles
+            and source == "geckoterminal"
             and _price_cache_entry_usable_for_preserve(existing)
             and isinstance(existing, dict)
             and existing.get("source") == source
-            and existing.get("unit") == row.get("unit")
         ):
             existing_candles = existing.get("candles")
             if isinstance(existing_candles, list) and existing_candles:
@@ -563,6 +587,7 @@ def _fetch_ohlcv_work(
     pairs_path: Optional[str] = None,
     *,
     allow_synthetic: bool = False,
+    ignore_ttl: bool = False,
 ) -> OhlcvFetchOutcome:
     """Fetch OHLCV and build the cache entry that a write would apply (if any)."""
     cache_path = cache_path or PRICE_CACHE_PATH
@@ -581,8 +606,11 @@ def _fetch_ohlcv_work(
             cached.get("source") == "synthetic" and not allow_synthetic
         ):
             age = _cache_entry_age_seconds(cached, now)
-            if gecko_cache_entry_usable(cached) and age is not None and age < _entry_ttl_seconds(
-                cached
+            if (
+                not ignore_ttl
+                and gecko_cache_entry_usable(cached)
+                and age is not None
+                and age < _entry_ttl_seconds(cached)
             ):
                 return OhlcvFetchOutcome(
                     candles=cached.get("candles", []),
@@ -620,6 +648,10 @@ def _fetch_ohlcv_work(
         for src in sources:
             src_name = str(src["source"])
             if _deadline_in_future(source_retry_after.get(src_name), time.time()):
+                continue
+            if src_name == "blockmachine" and _deadline_in_future(
+                source_retry_after.get("taomarketcap"), time.time()
+            ) and not _tmc_candles_cache_fresh(time.time()):
                 continue
             dispatched = True
             try:
@@ -700,6 +732,7 @@ def _fetch_ohlcv_and_maybe_write(
     pairs_path: Optional[str] = None,
     *,
     allow_synthetic: bool = False,
+    ignore_ttl: bool = False,
 ) -> OhlcvFetchOutcome:
     cache_path = cache_path or PRICE_CACHE_PATH
     outcome = _fetch_ohlcv_work(
@@ -709,6 +742,7 @@ def _fetch_ohlcv_and_maybe_write(
         cache_path=cache_path,
         pairs_path=pairs_path,
         allow_synthetic=allow_synthetic,
+        ignore_ttl=ignore_ttl,
     )
     if use_cache and outcome.entry is not None:
 

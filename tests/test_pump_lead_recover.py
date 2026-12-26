@@ -6,12 +6,14 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import internal.indicators.price_fetcher as pf
 from internal.learning.pump_lead_recover import (
     grade_pump_lead_at_resolve_candle,
     hydrate_candles_for_resolve,
     recover_overdue_pump_leads,
     sample_quality_ok,
 )
+from tests.test_price_fetcher_concurrency import _hourly_candles
 
 
 def _iso(dt: datetime) -> str:
@@ -171,7 +173,7 @@ def test_hydrate_skips_when_window_ready(tmp_path, monkeypatch):
     assert calls["n"] == 0
 
 
-def test_hydrate_busts_ttl_under_shared_lock(tmp_path, monkeypatch):
+def test_hydrate_ignore_ttl_preserves_cached_at_under_lock(tmp_path, monkeypatch):
     resolve_at = datetime(2026, 7, 23, 1, 0, tzinfo=timezone.utc)
     cache_path = tmp_path / "price_cache.json"
     cache_path.write_text(
@@ -189,13 +191,34 @@ def test_hydrate_busts_ttl_under_shared_lock(tmp_path, monkeypatch):
         saved = json.loads(cache_path.read_text(encoding="utf-8"))
         seen["cached_at"] = saved[str(subnet_id)]["cached_at"]
         seen["kept_sibling"] = "9" in saved
-        return []
+        return pf.OhlcvFetchOutcome(
+            candles=_hourly_candles(48),
+            cache_key=str(subnet_id),
+            source="taomarketcap_derived",
+            dispatched=True,
+        )
 
-    monkeypatch.setattr("internal.indicators.price_fetcher.fetch_ohlcv", fake_fetch)
+    monkeypatch.setattr(
+        "internal.indicators.price_fetcher._fetch_ohlcv_and_maybe_write",
+        fake_fetch,
+    )
     out = hydrate_candles_for_resolve(54, resolve_at, cache_path=str(cache_path))
     assert out["hydrated"] is True
-    assert seen["cached_at"] == 0.0
+    assert seen["cached_at"] == 1e12
     assert seen["kept_sibling"] is True
+
+
+def test_hydrate_live_prices_off_not_hydrated(tmp_path, monkeypatch):
+    resolve_at = datetime(2026, 7, 23, 1, 0, tzinfo=timezone.utc)
+    cache_path = tmp_path / "price_cache.json"
+    cache_path.write_text(
+        json.dumps({"54": {"candles": [], "cached_at": 1e12, "source": "test"}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", False)
+    out = hydrate_candles_for_resolve(54, resolve_at, cache_path=str(cache_path))
+    assert out["hydrated"] is False
+    assert out["reason"] == "fetch_skipped"
 
 
 def test_hydrate_then_recover_grades(tmp_path, monkeypatch):
@@ -219,10 +242,16 @@ def test_hydrate_then_recover_grades(tmp_path, monkeypatch):
             }
         }
         cache_path.write_text(json.dumps(data), encoding="utf-8")
-        return candles
+        return pf.OhlcvFetchOutcome(
+            candles=candles,
+            cache_key=str(subnet_id),
+            source="test",
+            dispatched=True,
+        )
 
     monkeypatch.setattr(
-        "internal.indicators.price_fetcher.fetch_ohlcv", fake_fetch
+        "internal.indicators.price_fetcher._fetch_ohlcv_and_maybe_write",
+        fake_fetch,
     )
     monkeypatch.setattr(
         "internal.learning.pump_lead_recover.PRICE_CACHE_PATH", str(cache_path)

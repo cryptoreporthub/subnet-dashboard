@@ -179,13 +179,13 @@ def test_unavailable_cache_hits_inside_30_seconds(tmp_path, monkeypatch):
     assert forbidden == []
 
 
-def test_bust_and_fetch_keep_both_keys(tmp_path, monkeypatch):
+def test_concurrent_fetch_keep_both_keys(tmp_path, monkeypatch):
     cache_path = tmp_path / "price_cache.json"
     cache_path.write_text(
         json.dumps(
             {
                 "1": {"source": "taomarketcap", "cached_at": time.time(), "candles": [{"close": 1.0}]},
-                "9": {"source": "taomarketcap", "cached_at": time.time(), "candles": [{"close": 9.0}]},
+                "9": {"source": "taomarketcap", "cached_at": 0.0, "candles": [{"close": 9.0}]},
             }
         )
     )
@@ -200,24 +200,21 @@ def test_bust_and_fetch_keep_both_keys(tmp_path, monkeypatch):
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", fake_candles)
     forbidden = _forbid_network_fallback(monkeypatch)
 
-    from internal.council.price_reference import _bust_cache_ttl
-
     errors = []
 
-    def bust():
+    def fetch_one(netuid):
         try:
             started.wait(timeout=5)
-            _bust_cache_ttl(1, str(cache_path))
+            pf.fetch_ohlcv(
+                netuid,
+                cache_path=str(cache_path),
+                pairs_path=pairs_path,
+                use_cache=True,
+            )
         except Exception as exc:  # pragma: no cover
             errors.append(exc)
 
-    def fetch():
-        try:
-            pf.fetch_ohlcv("2", cache_path=str(cache_path), pairs_path=pairs_path, use_cache=True)
-        except Exception as exc:  # pragma: no cover
-            errors.append(exc)
-
-    threads = [threading.Thread(target=bust), threading.Thread(target=fetch)]
+    threads = [threading.Thread(target=fetch_one, args=("2",)), threading.Thread(target=fetch_one, args=("9",))]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -226,7 +223,7 @@ def test_bust_and_fetch_keep_both_keys(tmp_path, monkeypatch):
     assert errors == []
     saved = json.loads(cache_path.read_text())
     assert "2" in saved and "9" in saved
-    assert saved["1"]["cached_at"] == 0.0
+    assert saved["1"]["candles"][0]["close"] == 1.0
     assert forbidden == []
 
 
@@ -337,6 +334,7 @@ def test_refresher_continues_after_lock_timeout(tmp_path, monkeypatch):
     _forbid_network_fallback(monkeypatch)
     stats = pcr.run_refresh_cycle(cache_path=str(cache_path), pairs_path=pairs, netuids=["20", "21"], batch_size=1)
     assert stats["updated"] >= 1 and len(lock_calls) == 2
+    assert "21" in json.loads(cache_path.read_text(encoding="utf-8"))
 
 
 def test_gecko_429_cooldown_persists_when_tmc_fallback_succeeds(tmp_path, monkeypatch):

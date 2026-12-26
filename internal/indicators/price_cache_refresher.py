@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -44,6 +45,8 @@ def _refresh_netuid_entry(
     now: Optional[float] = None,
 ) -> Optional["OhlcvFetchOutcome"]:
     from internal.indicators.price_fetcher import (
+        CALIBRATION_HIST_MAX_DAYS,
+        DEFAULT_DAYS,
         _cache_entry_age_seconds,
         _deadline_in_future,
         _entry_ttl_seconds,
@@ -68,8 +71,19 @@ def _refresh_netuid_entry(
         if not _deadline_in_future(cooldowns.get("geckoterminal"), tick):
             time.sleep(PRICE_CACHE_GECO_PACE_SECONDS)
 
+    fetch_days = DEFAULT_DAYS
+    if isinstance(existing, dict):
+        src = str(existing.get("source") or "")
+        if src.endswith("_derived"):
+            candles = existing.get("candles")
+            if isinstance(candles, list) and candles:
+                fetch_days = min(
+                    max(DEFAULT_DAYS, math.ceil(len(candles) / 24)),
+                    CALIBRATION_HIST_MAX_DAYS,
+                )
     outcome = _fetch_ohlcv_work(
         netuid,
+        days=fetch_days,
         cache_path=cache_path,
         pairs_path=pairs_path,
         use_cache=True,

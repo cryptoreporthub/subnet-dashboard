@@ -185,7 +185,6 @@ def test_hydrate_exception_keeps_memo_and_budget(
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
     monkeypatch.setattr(pf, "_fetch_ohlcv_and_maybe_write", _boom)
-    monkeypatch.setattr(pr, "_bust_cache_ttl", lambda *_a, **_k: None)
 
     with pr.resolver_hydration_budget(1):
         if path == "live":
@@ -200,13 +199,13 @@ def test_hydrate_exception_keeps_memo_and_budget(
         assert pr._resolver_hydration_budget.get() == 0
 
 
-def test_hydrate_exception_restores_cached_at_after_bust(tmp_path, monkeypatch):
-    """Raised fetch after TTL bust must not leave cached_at=0 (memo throttle unchanged)."""
+def test_dispatched_unavailable_hydrate_preserves_cached_at(tmp_path, monkeypatch):
+    """Dispatched failure must not zero cached_at (B1: no TTL bust)."""
     netuid = "27"
     pr._hydrate_memo.clear()
     cache = tmp_path / "price_cache.json"
     pairs = _tmc_only_pairs(tmp_path, netuid)
-    cached_at = time.time() - 10.0
+    cached_at = 1_700_000_000.0
     _write_cache(
         cache,
         {
@@ -218,17 +217,38 @@ def test_hydrate_exception_restores_cached_at_after_bust(tmp_path, monkeypatch):
             }
         },
     )
+    from tests.test_1765_pr1_price_cache import _stub_all_sources_fail
 
-    def _boom(*_args, **_kwargs):
-        raise RuntimeError("provider exploded")
-
-    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    _stub_all_sources_fail(monkeypatch)
     monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
-    monkeypatch.setattr(pf, "_fetch_ohlcv_and_maybe_write", _boom)
-    assert pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache)) is False
+    assert pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache)) is True
     row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
     assert row["cached_at"] == cached_at
-    assert pr._hydrate_memo.get(netuid) is not None
+    assert len(row["candles"]) == 35
+
+
+def test_undispatched_hydrate_restores_resolver_budget(tmp_path, monkeypatch):
+    netuid = "28"
+    pr._hydrate_memo.clear()
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, netuid)
+    _seed_stale_row(cache, netuid)
+    future = time.time() + 3600
+
+    def _merge(data: dict) -> bool:
+        row = data.setdefault(netuid, {})
+        row["source_retry_after"] = {"taomarketcap": future, "blockmachine": future}
+        return True
+
+    pf.update_price_cache(str(cache), _merge)
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
+    from tests.test_1765_pr1_price_cache import _deny_tmc_rpc
+
+    _deny_tmc_rpc(monkeypatch)
+    with pr.resolver_hydration_budget(1):
+        assert pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache)) is False
+        assert pr._resolver_hydration_budget.get() == 1
 
 
 def test_undispatched_all_source_cooldown_preserves_last_error(tmp_path, monkeypatch):
@@ -270,8 +290,8 @@ def test_undispatched_all_source_cooldown_preserves_last_error(tmp_path, monkeyp
     assert row["last_error"] == "429 rate limited"
 
 
-def test_undispatched_hydrate_restores_cached_at_and_candles(tmp_path, monkeypatch):
-    """Gemini bust TTL: undispatched hydrate must not leave cached_at=0 on disk."""
+def test_undispatched_hydrate_preserves_cached_at_and_candles(tmp_path, monkeypatch):
+    """Undispatched hydrate must not corrupt TTL cache rows."""
     netuid = "23"
     cache = tmp_path / "price_cache.json"
     pairs = _tmc_only_pairs(tmp_path, netuid)
@@ -304,38 +324,6 @@ def test_undispatched_hydrate_restores_cached_at_and_candles(tmp_path, monkeypat
     row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
     assert row["cached_at"] == cached_at
     assert len(pf.fetch_ohlcv(netuid, cache_path=str(cache), pairs_path=pairs)) == 35
-
-
-def test_bust_cache_ttl_captures_displaced_cached_at_under_lock(tmp_path):
-    """Restore after undispatched hydrate must use on-disk timestamp at bust time."""
-    netuid = "26"
-    cache = tmp_path / "price_cache.json"
-    on_disk = time.time() - 3.0
-    _write_cache(cache, {netuid: {"cached_at": on_disk, "candles": _hourly_candles(3)}})
-    displaced = pr._bust_cache_ttl(netuid, str(cache))
-    assert displaced == on_disk
-    row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
-    assert row["cached_at"] == 0.0
-    pr._restore_cache_cached_at(netuid, str(cache), displaced)
-    row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
-    assert row["cached_at"] == on_disk
-
-
-def test_restore_cache_cached_at_only_when_still_busted(tmp_path):
-    """Concurrent refresher may advance cached_at; do not clobber with the snapshot."""
-    netuid = "24"
-    cache = tmp_path / "price_cache.json"
-    old_ts = time.time() - 100.0
-    fresh_ts = time.time()
-    _write_cache(cache, {netuid: {"cached_at": fresh_ts, "candles": _hourly_candles(5)}})
-    pr._restore_cache_cached_at(netuid, str(cache), old_ts)
-    row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
-    assert row["cached_at"] == fresh_ts
-
-    _write_cache(cache, {netuid: {"cached_at": 0.0, "candles": _hourly_candles(5)}})
-    pr._restore_cache_cached_at(netuid, str(cache), old_ts)
-    row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
-    assert row["cached_at"] == old_ts
 
 
 def test_fetch_live_off_empty_cache_writes_no_row(tmp_path, monkeypatch):
