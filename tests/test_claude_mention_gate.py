@@ -12,6 +12,9 @@ import pytest
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "claude-mention.yml"
+# Same pin as .claude/hooks/session-start.sh bundle_sha
+PSTACK_BUNDLE_SHA = "53f1161a6a549a5319d655943296ce875c12efda"
+CHECKOUT_PIN = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
 
 _TOKEN = re.compile(
     r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>&&|\|\||==|!=|[()!,])|(?P<name>[A-Za-z_][A-Za-z0-9_.]*))"
@@ -231,12 +234,23 @@ def test_human_job_times_out_after_45_minutes():
 
 
 def test_checkout_is_pinned_and_does_not_persist_the_workflow_token():
-    # Same pin as the review job. The action replaces checkout credentials with its
-    # own token before Claude runs, so git push still works without a persisted
-    # checkout token sitting in .git/config.
-    step = _step(uses_prefix="actions/checkout")
-    assert step["uses"] == "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+    # Repo checkout is the first step (a second sparse checkout loads pstack-skills).
+    # The action replaces checkout credentials with its own token before Claude runs,
+    # so git push still works without a persisted checkout token in .git/config.
+    step = _human()["steps"][0]
+    assert step["uses"] == CHECKOUT_PIN
     assert step["with"]["persist-credentials"] is False
+    assert "path" not in step.get("with", {})
+
+
+def test_pinned_pstack_checkout_is_sparse_and_does_not_persist_credentials():
+    step = _step(name="Checkout pinned pstack skills")
+    assert step["uses"] == CHECKOUT_PIN
+    with_ = step["with"]
+    assert with_["ref"] == PSTACK_BUNDLE_SHA
+    assert with_["sparse-checkout"] == "pstack-skills"
+    assert with_["path"] == ".pstack-src"
+    assert with_["persist-credentials"] is False
 
 
 def test_human_job_opts_into_subprocess_env_scrub():
@@ -260,11 +274,15 @@ def test_sandbox_dependencies_are_installed_before_claude():
 
 def test_human_job_uses_only_user_setting_sources():
     import shlex
-    args = shlex.split(_step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"])
+    action = _step(uses_prefix="anthropics/claude-code-action")
+    args = shlex.split(action["with"]["claude_args"])
     assert "--setting-sources" in args
     assert args[args.index("--setting-sources") + 1] == "user"
-    # The only other arg is the model, as Joshua chose.
     assert "--model" in args and args[args.index("--model") + 1] == "sonnet"
+    assert "--strict-mcp-config" in args
+    assert "--plugin-dir" in args
+    assert args[args.index("--plugin-dir") + 1].endswith("/pstack-plugin")
+    assert action["with"]["plugins"] == "code-review@claude-plugins-official"
 
 
 def test_human_job_uses_only_the_actions_own_mcp_servers():
@@ -272,7 +290,7 @@ def test_human_job_uses_only_the_actions_own_mcp_servers():
     # --mcp-config; --strict-mcp-config keeps those and drops any other MCP source.
     import shlex
     args = shlex.split(_step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"])
-    assert "--strict-mcp-config" in args
+    assert args.count("--strict-mcp-config") == 1
 
 
 def test_header_says_the_job_holds_the_login_and_a_push_token():
