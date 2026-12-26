@@ -615,9 +615,15 @@ def test_concurrent_stale_fallback_merges_gecko_cooldown(tmp_path, monkeypatch):
     pairs = _gecko_tmc_pairs(tmp_path, "22")
     cache.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
-    gate = threading.Barrier(2)
+    # Slow thread must stamp an older cached_at than fast so stale-merge keeps gecko candles.
+    thread_clock = {"slow": 1_000.0, "fast": 1_010.0}
     fast_written = threading.Event()
     real_update = pf.update_price_cache
+
+    real_time = time.time
+
+    def fake_time():
+        return thread_clock.get(threading.current_thread().name, real_time())
 
     def update_after_fast(path, mutate, **kwargs):
         real_update(path, mutate, **kwargs)
@@ -625,7 +631,6 @@ def test_concurrent_stale_fallback_merges_gecko_cooldown(tmp_path, monkeypatch):
             fast_written.set()
 
     def gecko_stub(*_a, **_k):
-        gate.wait(timeout=5)
         if threading.current_thread().name == "slow":
             resp = requests.Response()
             resp.status_code = 429
@@ -639,13 +644,14 @@ def test_concurrent_stale_fallback_merges_gecko_cooldown(tmp_path, monkeypatch):
             return _hourly_candles(35)
         raise AssertionError("fast path should not call TMC")
 
+    monkeypatch.setattr(time, "time", fake_time)
     monkeypatch.setattr(pf, "update_price_cache", update_after_fast)
     monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", gecko_stub)
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", tmc_stub)
     monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: [])
     errors: list[BaseException] = []
 
-    def run(name: str):
+    def run(_name: str):
         try:
             pf.fetch_ohlcv("22", cache_path=str(cache), pairs_path=pairs, use_cache=True)
         except BaseException as exc:
@@ -662,7 +668,8 @@ def test_concurrent_stale_fallback_merges_gecko_cooldown(tmp_path, monkeypatch):
     assert errors == []
     row = json.loads(cache.read_text(encoding="utf-8"))["22"]
     assert row["source"] == "geckoterminal"
-    assert row["source_retry_after"]["geckoterminal"] > time.time() + 3500
+    assert row["cached_at"] == thread_clock["fast"]
+    assert row["source_retry_after"]["geckoterminal"] == thread_clock["slow"] + 3600.0
 
 
 def test_merge_skips_stale_refresher_overwrite(tmp_path):
