@@ -12,6 +12,21 @@ import pytest
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "claude-mention.yml"
+SESSION_START = (
+    Path(__file__).resolve().parent.parent / ".claude" / "hooks" / "session-start.sh"
+)
+PSTACK_BUNDLE_SHA = "53f1161a6a549a5319d655943296ce875c12efda"
+CODE_REVIEW_PLUGIN_SHA = "c9308d8f85c0dd11919e9c9620743e5246980241"
+PINNED_CODE_REVIEW_MARKETPLACE = "pinned-code-review"
+PINNED_MARKETPLACE_TEMP = "${{ runner.temp }}/pinned-code-review-marketplace"
+CHECKOUT_PIN = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+_BUNDLE_SHA_RE = re.compile(r'^bundle_sha="([0-9a-f]{40})"$', re.MULTILINE)
+
+
+def _session_start_bundle_sha():
+    m = _BUNDLE_SHA_RE.search(SESSION_START.read_text())
+    assert m, "session-start.sh must declare bundle_sha"
+    return m.group(1)
 
 _TOKEN = re.compile(
     r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>&&|\|\||==|!=|[()!,])|(?P<name>[A-Za-z_][A-Za-z0-9_.]*))"
@@ -231,17 +246,75 @@ def test_human_job_times_out_after_45_minutes():
 
 
 def test_checkout_is_pinned_and_does_not_persist_the_workflow_token():
-    # Same pin as the review job. The action replaces checkout credentials with its
-    # own token before Claude runs, so git push still works without a persisted
-    # checkout token sitting in .git/config.
-    step = _step(uses_prefix="actions/checkout")
-    assert step["uses"] == "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+    # Repo checkout is the first step (a second sparse checkout loads pstack-skills).
+    # The action replaces checkout credentials with its own token before Claude runs,
+    # so git push still works without a persisted checkout token in .git/config.
+    step = _human()["steps"][0]
+    assert step["uses"] == CHECKOUT_PIN
     assert step["with"]["persist-credentials"] is False
+    assert "path" not in step.get("with", {})
+
+
+def test_pstack_bundle_sha_matches_session_start_hook():
+    assert PSTACK_BUNDLE_SHA == _session_start_bundle_sha()
+
+
+def test_pinned_pstack_checkout_is_sparse_and_does_not_persist_credentials():
+    step = _step(name="Checkout pinned pstack skills")
+    assert step["uses"] == CHECKOUT_PIN
+    with_ = step["with"]
+    assert with_["ref"] == PSTACK_BUNDLE_SHA
+    assert with_["sparse-checkout"] == "pstack-skills"
+    assert with_["path"] == ".pstack-src"
+    assert with_["persist-credentials"] is False
+
+
+def test_pinned_code_review_checkout_is_sparse_and_does_not_persist_credentials():
+    step = _step(name="Checkout pinned code-review plugin")
+    assert step["uses"] == CHECKOUT_PIN
+    with_ = step["with"]
+    assert with_["repository"] == "anthropics/claude-plugins-official"
+    assert with_["ref"] == CODE_REVIEW_PLUGIN_SHA
+    assert with_["path"] == ".code-review-src"
+    assert with_["sparse-checkout"] == "plugins/code-review"
+    assert with_["persist-credentials"] is False
+
+
+def test_assembled_marketplace_uses_non_reserved_name_under_runner_temp():
+    assemble = _step(name="Assemble pinned code-review marketplace")
+    run = assemble["run"]
+    assert PINNED_MARKETPLACE_TEMP in run
+    assert f'"name":"{PINNED_CODE_REVIEW_MARKETPLACE}"' in run.replace(" ", "")
+    assert "rm -rf" in run and ".code-review-src" in run
+    assert "claude-plugins-official" not in run
+
+
+def test_code_review_plugin_is_verified_before_claude():
+    steps = _human()["steps"]
+    verify = _step(name="Verify code-review plugin")
+    action = _step(uses_prefix="anthropics/claude-code-action")
+    assert steps.index(verify) < steps.index(action)
+    assert PINNED_MARKETPLACE_TEMP in verify["run"]
+    assert "plugin.json" in verify["run"]
+
+
+def test_plugin_prep_steps_run_before_claude():
+    steps = _human()["steps"]
+    action = _step(uses_prefix="anthropics/claude-code-action")
+    for name in (
+        "Checkout pinned pstack skills",
+        "Assemble pstack plugin",
+        "Verify pstack plugin",
+        "Checkout pinned code-review plugin",
+        "Assemble pinned code-review marketplace",
+        "Verify code-review plugin",
+    ):
+        assert steps.index(_step(name=name)) < steps.index(action)
 
 
 def test_human_job_opts_into_subprocess_env_scrub():
-    # claude_args sets only the model and the setting-source and MCP flags, so Claude can run Bash. The scrub without
-    # the sandbox deps would stall those calls, as it did on the review job.
+    # claude_args sets model, setting-sources, MCP strict, and one --plugin-dir for pstack.
+    # The scrub without sandbox deps would stall Bash, as it did on the review job.
     assert _human()["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
     args = _step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"]
     assert "--allowedTools" not in args
@@ -260,11 +333,19 @@ def test_sandbox_dependencies_are_installed_before_claude():
 
 def test_human_job_uses_only_user_setting_sources():
     import shlex
-    args = shlex.split(_step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"])
+    action = _step(uses_prefix="anthropics/claude-code-action")
+    with_block = action["with"]
+    # claude-code-action@4411a9e9 overwrites duplicate --plugin-dir; pstack uses
+    # --plugin-dir and code-review via pinned local marketplace path.
+    assert with_block["plugins"] == f"code-review@{PINNED_CODE_REVIEW_MARKETPLACE}"
+    assert with_block["plugin_marketplaces"] == PINNED_MARKETPLACE_TEMP
+    args = shlex.split(with_block["claude_args"])
     assert "--setting-sources" in args
     assert args[args.index("--setting-sources") + 1] == "user"
-    # The only other arg is the model, as Joshua chose.
     assert "--model" in args and args[args.index("--model") + 1] == "sonnet"
+    assert "--strict-mcp-config" in args
+    assert args.count("--plugin-dir") == 1
+    assert args[args.index("--plugin-dir") + 1] == "${{ runner.temp }}/pstack-plugin"
 
 
 def test_human_job_uses_only_the_actions_own_mcp_servers():
@@ -272,7 +353,7 @@ def test_human_job_uses_only_the_actions_own_mcp_servers():
     # --mcp-config; --strict-mcp-config keeps those and drops any other MCP source.
     import shlex
     args = shlex.split(_step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"])
-    assert "--strict-mcp-config" in args
+    assert args.count("--strict-mcp-config") == 1
 
 
 def test_header_says_the_job_holds_the_login_and_a_push_token():
