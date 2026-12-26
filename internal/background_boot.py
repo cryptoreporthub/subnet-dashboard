@@ -494,6 +494,30 @@ def _maybe_start_gainers_alert() -> None:
     defer_boot("gainers-alert", _run, delay=max(BOOT_DEFER_SECONDS + 30, 105))
 
 
+def _start_price_cache_refresher() -> None:
+    """Issue #1765 PR1 — paced OHLCV cache sweeps on the inline worker only."""
+
+    def _run() -> None:
+        from internal.indicators.price_cache_refresher import start_price_cache_refresher
+
+        immediate = os.environ.get("PRICE_CACHE_REFRESH_BOOT_IMMEDIATE", "off").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
+        result = start_price_cache_refresher(immediate=immediate)
+        _log_scheduler_start("price_cache_refresher", result)
+
+    from internal.indicators.price_cache_refresher import PRICE_CACHE_REFRESH_BOOT_DEFER_SECONDS
+
+    defer_boot(
+        "price-cache-refresher",
+        _run,
+        delay=max(BOOT_DEFER_SECONDS + 60, PRICE_CACHE_REFRESH_BOOT_DEFER_SECONDS),
+    )
+
+
 def _start_score_snapshot_scheduler() -> None:
     """Phase 2 — full-universe scores off the hot path (essential / worker)."""
 
@@ -734,6 +758,7 @@ def start_background_workers(*, heavy: Optional[bool] = None) -> None:
         _start_score_snapshot_scheduler()
 
     if is_worker_mode():
+        _start_price_cache_refresher()
         try:
             from internal.chain_price.config import forward_record_enabled
 

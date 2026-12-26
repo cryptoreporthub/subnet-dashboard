@@ -44,6 +44,7 @@ CACHE_TTL_SECONDS = int(os.environ.get("PRICE_CACHE_TTL_SECONDS", "300"))
 # Empty fetches are a short negative cache. A 300s hold turns a blip into a
 # five-minute hole for that subnet.
 UNAVAILABLE_CACHE_TTL_SECONDS = 30
+FAILURE_BACKOFF_CAP_SECONDS = int(os.environ.get("PRICE_CACHE_FAILURE_BACKOFF_SECONDS", "300"))
 TMC_CACHE_TTL_SECONDS = int(os.environ.get("TMC_CACHE_TTL_SECONDS", "60"))
 # Use live prices by default. TaoMarketCap is the primary source, GeckoTerminal
 # is the fallback. Synthetic candles are opt-in only (tests / explicit flag).
@@ -76,6 +77,30 @@ def _entry_ttl_seconds(entry: Dict[str, Any]) -> int:
     if entry.get("source") == "unavailable":
         return UNAVAILABLE_CACHE_TTL_SECONDS
     return CACHE_TTL_SECONDS
+
+
+def _cache_entry_age_seconds(entry: Dict[str, Any], now: float) -> Optional[float]:
+    """Seconds since cached_at; None when cached_at is missing or not numeric."""
+    raw = entry.get("cached_at", 0)
+    if raw is None:
+        return None
+    try:
+        cached_at = float(raw)
+    except (TypeError, ValueError):
+        return None
+    return now - cached_at
+
+
+def _price_cache_entry_usable_for_preserve(existing: Any) -> bool:
+    if not isinstance(existing, dict):
+        return False
+    source = existing.get("source")
+    if source in ("synthetic", "unavailable", None):
+        return False
+    if not gecko_cache_entry_usable(existing):
+        return False
+    candles = existing.get("candles")
+    return isinstance(candles, list) and bool(candles)
 
 
 def gecko_cache_entry_usable(entry: Any) -> bool:
@@ -333,6 +358,7 @@ def _fetch_geckoterminal_ohlcv(
                 "volume": float(v),
             }
         )
+    candles.sort(key=lambda row: row["timestamp"])
     return candles
 
 def _synthetic_candles(source_key: str, days: int = DEFAULT_DAYS) -> List[Dict[str, Any]]:
@@ -370,6 +396,7 @@ def fetch_ohlcv(
     pairs_path: str = PRICE_PAIRS_PATH,
     *,
     allow_synthetic: bool = False,
+    write_cache: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Fetch OHLCV candles for a subnet token.
@@ -388,13 +415,15 @@ def fetch_ohlcv(
 
         checked = read_blob_checked(cache_path)
         cached = (checked.blob or {}).get(cache_key)
-        if (
-            isinstance(cached, dict)
-            and not (cached.get("source") == "synthetic" and not allow_synthetic)
-            and gecko_cache_entry_usable(cached)
-            and (now - cached.get("cached_at", 0)) < _entry_ttl_seconds(cached)
+        if isinstance(cached, dict) and not (
+            cached.get("source") == "synthetic" and not allow_synthetic
         ):
-            return cached.get("candles", [])
+            age = _cache_entry_age_seconds(cached, now)
+            if gecko_cache_entry_usable(cached):
+                if age is not None and age < _entry_ttl_seconds(cached):
+                    return cached.get("candles", [])
+                if age is None and cached.get("candles"):
+                    return cached.get("candles", [])
 
     candles: List[Dict[str, Any]] = []
     source = "unknown"
@@ -433,7 +462,7 @@ def fetch_ohlcv(
     elif not candles:
         source = "unavailable"
 
-    if use_cache:
+    if use_cache and write_cache:
         entry: Dict[str, Any] = {
             "source": source,
             "cached_at": now,
@@ -445,7 +474,22 @@ def fetch_ohlcv(
             gecko_cfg_used
         ):
             entry["unit"] = "tao"
+
         def _merge(data: Dict[str, Any]) -> bool:
+            existing = data.get(cache_key)
+            if (
+                not candles
+                and source == "unavailable"
+                and _price_cache_entry_usable_for_preserve(existing)
+            ):
+                preserved = dict(existing)
+                preserved["last_attempt_at"] = _now_iso()
+                preserved["last_error"] = error
+                preserved["retry_after"] = now + min(
+                    FAILURE_BACKOFF_CAP_SECONDS, CACHE_TTL_SECONDS
+                )
+                data[cache_key] = preserved
+                return True
             data[cache_key] = entry
             return True
 

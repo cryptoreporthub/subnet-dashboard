@@ -94,6 +94,7 @@ jobs:
             tests/test_indicators_routes.py \
             tests/test_1732_storage_hotfixes.py \
             tests/test_lazy_ohlcv_fill.py \
+            tests/test_1765_pr1_price_cache.py \
             tests/test_price_fetcher_concurrency.py \
             tests/test_patchd_mutation_log.py \
             tests/test_judges.py \

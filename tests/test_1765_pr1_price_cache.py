@@ -178,14 +178,12 @@ def test_fetch_geckoterminal_ohlcv_sorts_newest_first_payload_ascending(monkeypa
 def test_price_cache_refresher_rejects_overlapping_cycles():
     from internal.indicators import price_cache_refresher as pcr
 
-    barrier = threading.Barrier(2, timeout=5)
     started = threading.Event()
     results: list[bool] = []
 
     def slow_cycle():
         started.set()
-        barrier.wait()
-        time.sleep(0.2)
+        time.sleep(0.4)
 
     t1 = threading.Thread(target=lambda: results.append(pcr.run_refresh_cycle(fetcher=slow_cycle)))
     t2 = threading.Thread(target=lambda: results.append(pcr.run_refresh_cycle(fetcher=slow_cycle)))
