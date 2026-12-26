@@ -188,32 +188,56 @@ def test_price_data_freshness_marks_embedded_stale_and_bad_roots(tmp_path):
 
 def test_indicators_convergence_route_timeout_and_orphan_worker(monkeypatch):
     import server
+    from fastapi.responses import JSONResponse
 
+    worker_busy = threading.Event()
+    release = threading.Event()
     calls = {"n": 0}
+    timeout_s = 0.15
 
-    def slow_build():
+    monkeypatch.setattr("server._get_subnets_hydrate", lambda: ([], None))
+
+    def slow_build(_subnets):
         calls["n"] += 1
-        time.sleep(2.0)
-        return {"subnets": []}
+        worker_busy.set()
+        release.wait(timeout=5)
+        return {
+            "subnets": [],
+            "data_available": False,
+            "source": "none",
+            "reason": "stub",
+        }
 
     monkeypatch.setattr(
-        "internal.indicators.convergence.build_indicators_convergence",
-        lambda _s: slow_build(),
+        "internal.indicators.routes.build_indicators_convergence",
+        slow_build,
     )
-    monkeypatch.setattr(server, "PICK_HANDLER_TIMEOUT", 0.05)
+    monkeypatch.setattr(server, "PICK_HANDLER_TIMEOUT", timeout_s)
 
-    async def run_parallel():
-        return await asyncio.gather(
-            api_indicators_convergence(),
-            api_indicators_convergence(),
-        )
+    async def runner():
+        orphan = asyncio.create_task(api_indicators_convergence())
+        for _ in range(100):
+            if worker_busy.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert worker_busy.is_set(), "orphan build never occupied the worker"
+        behind = await api_indicators_convergence()
+        assert isinstance(behind, JSONResponse)
+        payload = json.loads(behind.body.decode())
+        assert payload.get("error") == "indicators_convergence_unavailable"
+        t0 = time.monotonic()
+        again = await api_indicators_convergence()
+        elapsed = time.monotonic() - t0
+        assert elapsed >= timeout_s * 0.4
+        assert isinstance(again, JSONResponse)
+        release.set()
+        try:
+            await asyncio.wait_for(orphan, timeout=2.0)
+        finally:
+            release.set()
 
-    results = asyncio.run(run_parallel())
-    assert any(getattr(r, "status_code", None) == 200 or isinstance(r, dict) for r in results)
-    t0 = time.monotonic()
-    third = asyncio.run(api_indicators_convergence())
-    assert time.monotonic() - t0 > 0.04
-    assert hasattr(third, "status_code") or isinstance(third, dict)
+    asyncio.run(runner())
+    assert calls["n"] >= 1
 
 
 def test_blockmachine_price_delta_does_not_change_pulse_score(monkeypatch):
