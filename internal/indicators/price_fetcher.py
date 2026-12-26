@@ -13,10 +13,12 @@ Tiered strategy:
 
 import json
 import logging
+import math
 import os
 import time
-from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, List, Optional
 
 import requests
@@ -46,6 +48,7 @@ CACHE_TTL_SECONDS = int(os.environ.get("PRICE_CACHE_TTL_SECONDS", "300"))
 # five-minute hole for that subnet.
 UNAVAILABLE_CACHE_TTL_SECONDS = 30
 FAILURE_BACKOFF_CAP_SECONDS = int(os.environ.get("PRICE_CACHE_FAILURE_BACKOFF_SECONDS", "300"))
+RETRY_AFTER_MAX_SECONDS = 3600.0
 TMC_CACHE_TTL_SECONDS = int(os.environ.get("TMC_CACHE_TTL_SECONDS", "60"))
 # Use live prices by default. TaoMarketCap is the primary source, GeckoTerminal
 # is the fallback. Synthetic candles are opt-in only (tests / explicit flag).
@@ -93,12 +96,33 @@ def _cache_entry_age_seconds(entry: Dict[str, Any], now: float) -> Optional[floa
 
 
 def _parse_retry_after_header(value: Any) -> Optional[float]:
+    """Parse Retry-After to seconds; capped and finite (no inf / HTTP-date fallback to None)."""
     if value is None:
         return None
-    try:
-        return float(value)
-    except (TypeError, ValueError):
+    raw = str(value).strip()
+    if not raw:
         return None
+    seconds: Optional[float] = None
+    if raw.isdigit():
+        seconds = float(raw)
+    else:
+        try:
+            candidate = float(raw)
+            if math.isfinite(candidate):
+                seconds = candidate
+        except (TypeError, ValueError):
+            seconds = None
+        if seconds is None:
+            try:
+                when = parsedate_to_datetime(raw)
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            seconds = max(0.0, when.timestamp() - time.time())
+    if seconds is None or not math.isfinite(seconds):
+        return None
+    return min(max(0.0, seconds), RETRY_AFTER_MAX_SECONDS)
 
 
 def _compute_retry_after(
@@ -106,9 +130,14 @@ def _compute_retry_after(
     *,
     retry_after_header: Optional[float] = None,
 ) -> float:
-    if retry_after_header is not None:
-        return now + max(0.0, retry_after_header)
+    if retry_after_header is not None and math.isfinite(retry_after_header):
+        return now + min(max(0.0, retry_after_header), RETRY_AFTER_MAX_SECONDS)
     return now + min(FAILURE_BACKOFF_CAP_SECONDS, CACHE_TTL_SECONDS)
+
+
+def _row_retry_after_deadline(now: float) -> float:
+    """Row-level backoff only; per-source 429 windows live in source_retry_after."""
+    return _compute_retry_after(now, retry_after_header=None)
 
 
 def _incoming_cache_older_than_existing(existing: Any, entry: Dict[str, Any]) -> bool:
@@ -147,6 +176,8 @@ def _merge_source_retry_after_dicts(*parts: Dict[str, float]) -> Dict[str, float
                 deadline = float(value)
             except (TypeError, ValueError):
                 continue
+            if not math.isfinite(deadline):
+                continue
             merged[key] = max(merged.get(key, 0.0), deadline)
     return merged
 
@@ -170,9 +201,10 @@ def _retry_after_blocks(entry: Any, now: float) -> bool:
     if raw is None:
         return False
     try:
-        return float(raw) > now
+        deadline = float(raw)
     except (TypeError, ValueError):
         return False
+    return math.isfinite(deadline) and deadline > now
 
 
 def _apply_price_cache_update(
@@ -187,25 +219,6 @@ def _apply_price_cache_update(
     retry_after_header: Optional[float] = None,
 ) -> bool:
     existing = data.get(cache_key)
-    if (
-        not candles
-        and source == "unavailable"
-        and _price_cache_entry_usable_for_preserve(existing)
-    ):
-        preserved = dict(existing)
-        preserved["last_attempt_at"] = _now_iso()
-        preserved["last_error"] = error
-        preserved["retry_after"] = _compute_retry_after(
-            now, retry_after_header=retry_after_header
-        )
-        merged_src = _merge_source_retry_after_dicts(
-            _source_retry_after_dict(existing),
-            _source_retry_after_dict(entry),
-        )
-        if merged_src:
-            preserved["source_retry_after"] = merged_src
-        data[cache_key] = preserved
-        return True
     if _incoming_cache_older_than_existing(existing, entry):
         incoming_src = _source_retry_after_dict(entry)
         if incoming_src and isinstance(existing, dict):
@@ -217,6 +230,23 @@ def _apply_price_cache_update(
             data[cache_key] = kept
             return True
         return False
+    if (
+        not candles
+        and source == "unavailable"
+        and _price_cache_entry_usable_for_preserve(existing)
+    ):
+        preserved = dict(existing)
+        preserved["last_attempt_at"] = _now_iso()
+        preserved["last_error"] = error
+        preserved["retry_after"] = _row_retry_after_deadline(now)
+        merged_src = _merge_source_retry_after_dicts(
+            _source_retry_after_dict(existing),
+            _source_retry_after_dict(entry),
+        )
+        if merged_src:
+            preserved["source_retry_after"] = merged_src
+        data[cache_key] = preserved
+        return True
     entry = dict(entry)
     merged_src = _merge_source_retry_after_dicts(
         _source_retry_after_dict(existing),
@@ -225,9 +255,7 @@ def _apply_price_cache_update(
     if merged_src:
         entry["source_retry_after"] = merged_src
     if not candles and source == "unavailable":
-        entry["retry_after"] = _compute_retry_after(
-            now, retry_after_header=retry_after_header
-        )
+        entry["retry_after"] = _row_retry_after_deadline(now)
     data[cache_key] = entry
     return True
 

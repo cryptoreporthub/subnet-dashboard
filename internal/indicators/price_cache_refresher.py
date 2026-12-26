@@ -149,7 +149,14 @@ def run_refresh_cycle(
                         changed = True
                 return changed
 
-            update_price_cache(cache, _merge)
+            try:
+                update_price_cache(cache, _merge)
+            except (TimeoutError, OSError) as exc:
+                logger.warning(
+                    "price cache refresh batch write skipped for %s: %s",
+                    cache,
+                    exc,
+                )
 
         return {
             "ok": True,

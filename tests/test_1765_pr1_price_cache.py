@@ -368,7 +368,8 @@ def test_refresher_gecko_429_sets_retry_after_from_header(tmp_path, monkeypatch)
     )
     row = json.loads(cache_path.read_text(encoding="utf-8"))["8"]
     assert row.get("last_error")
-    assert row["retry_after"] >= before + 115
+    assert row["retry_after"] <= before + pf.FAILURE_BACKOFF_CAP_SECONDS + 5
+    assert row["retry_after"] >= before + pf.FAILURE_BACKOFF_CAP_SECONDS - 5
 
 
 def test_refresher_does_not_bump_timestamps_on_ttl_cache_hit(tmp_path, monkeypatch):
@@ -460,7 +461,121 @@ def test_fetch_ohlcv_429_on_empty_cache_persists_retry_after(tmp_path, monkeypat
     row = json.loads(cache.read_text(encoding="utf-8"))["16"]
     assert row["source"] == "unavailable"
     assert row["candles"] == []
-    assert row["retry_after"] >= before + 590
+    assert row["retry_after"] <= before + pf.FAILURE_BACKOFF_CAP_SECONDS + 5
+    assert row["source_retry_after"]["taomarketcap"] >= before + 590
+
+
+def test_parse_retry_after_rejects_inf_and_caps_seconds():
+    assert pf._parse_retry_after_header("inf") is None
+    assert pf._parse_retry_after_header("8640000") == pf.RETRY_AFTER_MAX_SECONDS
+
+
+def test_stale_unavailable_preserve_does_not_clobber_newer_row(tmp_path):
+    cache = tmp_path / "price_cache.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "3": {
+                    "source": "geckoterminal",
+                    "unit": "tao",
+                    "cached_at": 1010.0,
+                    "fetched_at": pf._now_iso(),
+                    "candles": _hourly_candles(35),
+                    "last_error": "healthy",
+                    "retry_after": 0.0,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    stale_entry = {
+        "source": "unavailable",
+        "cached_at": 1000.0,
+        "fetched_at": "2026-01-01T00:00:00+00:00",
+        "candles": [],
+        "source_retry_after": {"geckoterminal": 5000.0},
+    }
+
+    def _merge(data):
+        return pf._apply_price_cache_update(
+            data,
+            "3",
+            stale_entry,
+            candles=[],
+            source="unavailable",
+            error="old timeout",
+            now=1015.0,
+            retry_after_header=3600.0,
+        )
+
+    pf.update_price_cache(str(cache), _merge)
+    row = json.loads(cache.read_text(encoding="utf-8"))["3"]
+    assert row["cached_at"] == 1010.0
+    assert row["last_error"] == "healthy"
+    assert row["source_retry_after"]["geckoterminal"] == 5000.0
+
+
+def test_gecko_429_does_not_row_block_other_sources(tmp_path, monkeypatch):
+    import requests
+
+    cache = tmp_path / "price_cache.json"
+    pairs = _gecko_tmc_pairs(tmp_path, "23")
+    cache.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    tmc_calls: list[str] = []
+
+    def gecko_429(*_a, **_k):
+        resp = requests.Response()
+        resp.status_code = 429
+        resp.headers["Retry-After"] = "3600"
+        raise requests.HTTPError("429", response=resp)
+
+    def tmc_fail(*_a, **_k):
+        tmc_calls.append("tmc")
+        raise RuntimeError("tmc down")
+
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", gecko_429)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", tmc_fail)
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: [])
+    before = time.time()
+    pf.fetch_ohlcv("23", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    assert tmc_calls == ["tmc"]
+    row = json.loads(cache.read_text(encoding="utf-8"))["23"]
+    assert row["source"] == "unavailable"
+    assert row["source_retry_after"]["geckoterminal"] >= before + 3590
+    assert row["retry_after"] <= before + pf.FAILURE_BACKOFF_CAP_SECONDS + 5
+
+
+def test_refresher_continues_after_lock_timeout(tmp_path, monkeypatch):
+    from internal.indicators import price_cache_refresher as pcr
+
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "20", "21")
+    lock_calls: list[int] = []
+    real_update = pf.update_price_cache
+
+    def flaky_update(path, mutate, **kwargs):
+        lock_calls.append(1)
+        if len(lock_calls) == 1:
+            raise TimeoutError("busy")
+        return real_update(path, mutate, **kwargs)
+
+    monkeypatch.setattr(pf, "update_price_cache", flaky_update)
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(
+        pf,
+        "_fetch_tmc_subnet_candles",
+        lambda *_a, **_k: _hourly_candles(35),
+    )
+    _forbid_network_fallback(monkeypatch)
+    stats = pcr.run_refresh_cycle(
+        cache_path=str(cache_path),
+        pairs_path=pairs,
+        netuids=["20", "21"],
+        batch_size=1,
+    )
+    assert stats["updated"] >= 1
+    assert len(lock_calls) == 2
 
 
 def _gecko_tmc_pairs(tmp_path, netuid: str = "20") -> str:
@@ -560,7 +675,9 @@ def test_refresher_retry_after_uses_response_time_not_cycle_start(tmp_path, monk
         batch_size=1,
     )
     row = json.loads(cache_path.read_text(encoding="utf-8"))["21"]
-    assert row["retry_after"] == 1095.0
+    assert row["retry_after"] == 1035.0 + min(
+        pf.FAILURE_BACKOFF_CAP_SECONDS, pf.CACHE_TTL_SECONDS
+    )
 
 
 def test_stale_merge_preserves_incoming_source_retry_after(tmp_path):
