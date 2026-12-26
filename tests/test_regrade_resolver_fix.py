@@ -403,6 +403,7 @@ def test_hydrate_historical_does_not_cap_within_limit(monkeypatch, tmp_path):
         fetch_calls.append((netuid, days))
 
     fake_mod.fetch_ohlcv = _fake_fetch  # type: ignore[attr-defined]
+    fake_mod._retry_after_blocks = lambda _entry, _now: False  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "internal.indicators.price_fetcher", fake_mod)
 
     now = datetime.now(timezone.utc)
