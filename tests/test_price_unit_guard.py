@@ -149,13 +149,14 @@ def test_state_vector_hydration_rejects_unusable_gecko_after_lazy_fill(monkeypat
 
     bad_candles = [
         {
-            "timestamp": "2026-10-01T12:00:00+00:00",
-            "open": 80.0,
-            "high": 80.0,
-            "low": 80.0,
-            "close": 80.0,
+            "timestamp": f"2026-10-{i:02d}T12:00:00+00:00",
+            "open": 80.0 + i,
+            "high": 80.0 + i,
+            "low": 80.0 + i,
+            "close": 80.0 + i,
             "volume": 1.0,
         }
+        for i in range(1, 32)
     ]
     legacy = {"source": "geckoterminal", "candles": bad_candles}
 
@@ -165,6 +166,7 @@ def test_state_vector_hydration_rejects_unusable_gecko_after_lazy_fill(monkeypat
     )
     hist = state_vector._get_price_history(1, {}, allow_hydration=True)
     assert hist["closes"] == []
+    assert hist.get("source") == "unavailable"
 
 
 def test_state_vector_rejects_untagged_geckoterminal_cache(monkeypatch):

@@ -11,15 +11,12 @@ Tiered strategy:
 3. Synthetic optional fallback (deterministic, tests only when allow_synthetic=True).
 """
 
-import fcntl
 import json
 import logging
 import os
-import tempfile
 import time
-from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
@@ -114,45 +111,44 @@ def gecko_ohlcv_guarantees_alpha_in_tao(gt: Dict[str, Any]) -> bool:
     return False
 
 
-@contextmanager
-def _locked_price_cache(cache_path: str, timeout_seconds: float = 5.0) -> Iterator[None]:
-    """Cross-process lock for the price-cache read-merge-replace only.
+def update_price_cache(
+    cache_path: str,
+    mutate: Callable[[Dict[str, Any]], bool],
+    *,
+    lock_timeout: float = 5.0,
+) -> None:
+    """Locked read-modify-write for the price cache file."""
+    from internal.file_utils import file_lock, safe_write_json
+    from internal.store.soul_map_io import read_blob_checked
 
-    Callers must finish the network fetch before entering. The critical
-    section reloads the file so a sibling writer is not overwritten.
-    """
-    lock_path = cache_path + ".lock"
-    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
-    with open(lock_path, "a+", encoding="utf-8") as lock_file:
-        deadline = time.monotonic() + timeout_seconds
-        acquired = False
-        while time.monotonic() < deadline:
-            try:
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                acquired = True
-                break
-            except (BlockingIOError, OSError):
-                time.sleep(0.01)
-        if not acquired:
-            raise TimeoutError(
-                f"Timed out after {timeout_seconds}s waiting for {lock_path}"
+    with file_lock(cache_path, timeout_seconds=lock_timeout):
+        checked = read_blob_checked(cache_path)
+        quarantined = False
+        if checked.kind == "missing":
+            data: Dict[str, Any] = {}
+        elif checked.kind == "unreadable":
+            corrupt_path = cache_path + ".corrupt"
+            os.replace(cache_path, corrupt_path)
+            logger.warning(
+                "price cache unreadable; quarantined %s as %s",
+                cache_path,
+                corrupt_path,
             )
-        try:
-            yield
-        finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-
-
-def _save_json(path: str, data: Dict[str, Any]) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(path) or ".", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(data, f, indent=2)
-        os.replace(temp_path, path)
-    finally:
-        if os.path.exists(temp_path):
-            os.unlink(temp_path)
+            data = {}
+            quarantined = True
+        elif checked.kind == "transient":
+            logger.warning(
+                "price cache transient read error for %s: %s",
+                cache_path,
+                checked.error,
+            )
+            return
+        else:
+            data = checked.blob or {}
+        if mutate(data):
+            safe_write_json(cache_path, data, indent=None, separators=(",", ":"))
+        elif quarantined:
+            safe_write_json(cache_path, {}, indent=None, separators=(",", ":"))
 
 def _load_price_pairs(path: str = PRICE_PAIRS_PATH) -> Dict[str, Any]:
     return _load_json(path)
@@ -388,13 +384,16 @@ def fetch_ohlcv(
 
     now = time.time()
     if use_cache:
-        cached = _load_json(cache_path).get(cache_key)
-        if cached and cached.get("source") == "synthetic" and not allow_synthetic:
-            cached = None
-        # Legacy GeckoTerminal entries (no unit tag) hold USD closes; refetch in TAO.
-        if cached and not gecko_cache_entry_usable(cached):
-            cached = None
-        if cached and (now - cached.get("cached_at", 0)) < _entry_ttl_seconds(cached):
+        from internal.store.soul_map_io import read_blob_checked
+
+        checked = read_blob_checked(cache_path)
+        cached = (checked.blob or {}).get(cache_key)
+        if (
+            isinstance(cached, dict)
+            and not (cached.get("source") == "synthetic" and not allow_synthetic)
+            and gecko_cache_entry_usable(cached)
+            and (now - cached.get("cached_at", 0)) < _entry_ttl_seconds(cached)
+        ):
             return cached.get("candles", [])
 
     candles: List[Dict[str, Any]] = []
@@ -446,16 +445,17 @@ def fetch_ohlcv(
             gecko_cfg_used
         ):
             entry["unit"] = "tao"
+        def _merge(data: Dict[str, Any]) -> bool:
+            data[cache_key] = entry
+            return True
+
         try:
-            with _locked_price_cache(cache_path):
-                latest = _load_json(cache_path)
-                latest[cache_key] = entry
-                _save_json(cache_path, latest)
-        except TimeoutError:
-            # Candles are already in hand. A stuck lock must not discard them.
+            update_price_cache(cache_path, _merge)
+        except (TimeoutError, OSError) as exc:
             logger.warning(
-                "price cache lock timeout for %s; returning fetched candles unsaved",
+                "price cache write skipped for %s: %s; returning fetched candles",
                 cache_key,
+                exc,
             )
 
     return candles

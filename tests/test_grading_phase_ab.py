@@ -419,9 +419,7 @@ def test_score_all_subnets_bulk_failure_not_half(monkeypatch):
         "score_subnet",
         lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("bulk")),
     )
-    rows = subnet_judges.score_all_subnets(
-        [{"netuid": 9, "name": "Z"}], use_chain=False
-    )
+    rows = subnet_judges.score_all_subnets([{"netuid": 9, "name": "Z"}])
     assert rows[0]["oracle"]["score"] is None
     assert rows[0]["consensus"]["score"] is None
     dumped = json.dumps(rows)

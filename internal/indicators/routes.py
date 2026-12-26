@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Dict, List
+from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
@@ -15,15 +15,33 @@ logger = logging.getLogger(__name__)
 
 indicators_router = APIRouter(tags=["indicators"])
 
+_INDICATORS_CONVERGENCE_EXECUTOR = ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="indicators-convergence"
+)
+
 
 @indicators_router.get("/api/indicators-convergence")
 async def api_indicators_convergence():
     """Return multi-indicator oversold/overbought convergence for top subnets."""
     try:
-        from server import _get_subnets_hydrate
+        import server
 
-        subnets, _ = await asyncio.to_thread(_get_subnets_hydrate)
-        return build_indicators_convergence(subnets)
+        def _build():
+            subnets, _ = server._get_subnets_hydrate()
+            return build_indicators_convergence(subnets)
+
+        return await server._to_thread_timeout(
+            _build,
+            server.PICK_HANDLER_TIMEOUT,
+            label="indicators-convergence",
+            executor=_INDICATORS_CONVERGENCE_EXECUTOR,
+        )
+    except asyncio.TimeoutError as exc:
+        logger.error("indicators convergence timed out: %s", exc)
+        return JSONResponse(
+            content=indicators_convergence_error_payload(exc),
+            headers={"Cache-Control": "no-store"},
+        )
     except Exception as exc:
         logger.error("Error fetching indicators convergence: %s", exc)
         return JSONResponse(

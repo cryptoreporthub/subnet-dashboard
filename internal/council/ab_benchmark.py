@@ -130,7 +130,7 @@ def _judge_rankings(
 ) -> List[Dict[str, Any]]:
     from internal.judges.subnet_judges import score_all_subnets
 
-    scored = score_all_subnets(subnets, market_context=market_context, use_chain=False)
+    scored = score_all_subnets(subnets, market_context=market_context)
     rows: List[Dict[str, Any]] = []
     for row in scored:
         consensus = row.get("consensus") or {}

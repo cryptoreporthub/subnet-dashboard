@@ -153,18 +153,6 @@ def test_api_judges_fresh_cache_returns_without_scoring(monkeypatch):
     assert called["score"] == 0
 
 
-def test_score_all_judges_request_path_use_chain_false(monkeypatch):
-    seen = {}
-
-    def _score(subnets, market_context=None, use_chain=True):
-        seen["use_chain"] = use_chain
-        return [{"netuid": 1, "consensus": {"score": 0.5}}]
-
-    monkeypatch.setattr("internal.judges.subnet_judges.score_all_subnets", _score)
-    council_routes._score_all_judges([{"netuid": 1, "emission": 1.0}])
-    assert seen.get("use_chain") is False
-
-
 def test_api_learning_health_timeout_returns_degraded(monkeypatch):
     import asyncio
 

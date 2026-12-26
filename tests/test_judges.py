@@ -53,20 +53,6 @@ def test_score_subnet_echo_degrade():
     assert result["echo"]["degraded"] is True
 
 
-class BrokenChainClient:
-    """Simulate a chain client whose health check raises."""
-
-    def is_healthy(self):
-        raise RuntimeError("boom")
-
-
-def test_score_subnet_pulse_degrade():
-    """A failing chain client marks Pulse as degraded."""
-    subnet = {"netuid": 4, "name": "BadChain", "price_change_24h": 2.0, "volume": 1000}
-    result = score_subnet(4, subnet, chain_client=BrokenChainClient())
-    assert result["pulse"]["degraded"] is True
-
-
 def test_consensus_agreement(monkeypatch):
     """Identical judge scores yield high agreement; divergent scores are contested."""
     monkeypatch.setattr(

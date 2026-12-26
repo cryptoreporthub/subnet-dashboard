@@ -164,32 +164,29 @@ def _write_scheduler_state(
         operation="start", path=path, writer_function=writer, trigger=trigger
     )
     try:
-        payload = get_pick_scheduler_state()
-        if extra:
-            payload = {**payload, **extra}
-        payload["written_at"] = _now_iso()
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        tmp = path + ".tmp"
-        import json
+        from internal.file_utils import file_lock, safe_write_json
 
-        log_mutation(
-            operation="temp-write",
-            path=path,
-            writer_function=writer,
-            trigger=trigger,
-        )
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, indent=2)
-        log_mutation(
-            operation="rename", path=path, writer_function=writer, trigger=trigger
-        )
-        os.replace(tmp, path)
-        log_mutation(
-            operation="completed",
-            path=path,
-            writer_function=writer,
-            trigger=trigger,
-        )
+        with file_lock(path):
+            payload = get_pick_scheduler_state()
+            if extra:
+                payload = {**payload, **extra}
+            payload["written_at"] = _now_iso()
+            log_mutation(
+                operation="temp-write",
+                path=path,
+                writer_function=writer,
+                trigger=trigger,
+            )
+            safe_write_json(path, payload, indent=2)
+            log_mutation(
+                operation="rename", path=path, writer_function=writer, trigger=trigger
+            )
+            log_mutation(
+                operation="completed",
+                path=path,
+                writer_function=writer,
+                trigger=trigger,
+            )
     except Exception as exc:
         log_mutation(
             operation="failed", path=path, writer_function=writer, trigger=trigger

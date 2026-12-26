@@ -82,7 +82,7 @@ def _judge_long_rows(
         if isinstance(judges, list) and judges:
             scored = judges
         else:
-            scored = score_all_subnets(list(subnets), use_chain=False)
+            scored = score_all_subnets(list(subnets))
     except Exception:
         return []
 

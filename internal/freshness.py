@@ -176,18 +176,20 @@ def signal_timeline_freshness(signal_timeline_path: str = SIGNAL_TIMELINE_PATH) 
 
 def price_data_freshness(price_cache_path: str = PRICE_CACHE_PATH) -> Dict[str, Any]:
     """Freshness for the technical indicator price cache."""
+    from internal.store.soul_map_io import read_blob_checked
+
     newest: Optional[str] = None
-    if os.path.exists(price_cache_path):
-        try:
-            with open(price_cache_path, "r") as f:
-                data = json.load(f)
-            # Use the most recent fetched_at timestamp across cached subnets.
-            for item in data.values():
-                fetched = item.get("fetched_at")
-                if fetched and (newest is None or fetched > newest):
-                    newest = fetched
-        except Exception:
-            pass
+    checked = read_blob_checked(price_cache_path)
+    if checked.kind in ("unreadable", "transient"):
+        meta = source_freshness(price_cache_path, THRESHOLDS["price_cache"], newest)
+        meta["is_stale"] = True
+        return meta
+    for item in (checked.blob or {}).values():
+        if not isinstance(item, dict):
+            continue
+        fetched = item.get("fetched_at")
+        if fetched and (newest is None or fetched > newest):
+            newest = fetched
     return source_freshness(price_cache_path, THRESHOLDS["price_cache"], newest)
 
 def overall_freshness(

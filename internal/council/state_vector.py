@@ -54,23 +54,43 @@ SIGNAL_TYPES = _load_signal_types()
 # ---------------------------------------------------------------------------
 # Price history helper
 # ---------------------------------------------------------------------------
-_price_cache_memo: Dict[str, Any] = {"mtime": None, "data": {}}
+_PriceMemoKey = tuple[str, int, int, int]
+_price_cache_memo: Optional[tuple[_PriceMemoKey, Dict[str, Any]]] = None
 
 
 def _load_price_cache() -> Dict[str, Any]:
+    global _price_cache_memo
+    from internal.store.soul_map_io import read_blob_checked
+
+    path = _PRICE_CACHE_PATH
     try:
-        mtime = _os.path.getmtime(_PRICE_CACHE_PATH)
+        st = _os.stat(path)
+        key: Optional[_PriceMemoKey] = (path, st.st_ino, st.st_mtime_ns, st.st_size)
     except OSError:
+        key = None
+    if key is None:
+        _price_cache_memo = None
         return {}
-    if _price_cache_memo["mtime"] == mtime:
-        return _price_cache_memo["data"]
-    try:
-        with open(_PRICE_CACHE_PATH, "r") as f:
-            data = _json.load(f)
-    except Exception:
-        data = {}
-    _price_cache_memo["mtime"] = mtime
-    _price_cache_memo["data"] = data
+    if _price_cache_memo is not None and _price_cache_memo[0] == key:
+        return _price_cache_memo[1]
+    checked = read_blob_checked(_PRICE_CACHE_PATH)
+    if checked.kind == "missing":
+        _price_cache_memo = None
+        return {}
+    if checked.kind == "unreadable":
+        prev = (
+            _price_cache_memo[1]
+            if _price_cache_memo is not None and _price_cache_memo[0][0] == _PRICE_CACHE_PATH
+            else {}
+        )
+        _price_cache_memo = (key, prev)
+        return prev
+    if checked.kind == "transient":
+        if _price_cache_memo is not None and _price_cache_memo[0][0] == _PRICE_CACHE_PATH:
+            return _price_cache_memo[1]
+        return {}
+    data = checked.blob if isinstance(checked.blob, dict) else {}
+    _price_cache_memo = (key, data)
     return data
 
 
@@ -118,8 +138,12 @@ def _lazy_fill_price_candles(netuid: Any) -> List[Dict[str, Any]]:
     try:
         from internal.indicators.price_fetcher import fetch_ohlcv
 
-        candles = fetch_ohlcv(str(netuid), use_cache=True, allow_synthetic=False)
-        _price_cache_memo["mtime"] = None
+        candles = fetch_ohlcv(
+            str(netuid),
+            use_cache=True,
+            allow_synthetic=False,
+            cache_path=_PRICE_CACHE_PATH,
+        )
         return candles if isinstance(candles, list) else []
     except Exception:
         return []
@@ -167,7 +191,13 @@ def _get_price_history(
         raw = cache.get(str(netuid_key)) or (
             cache.get(netuid_key) if isinstance(netuid_key, int) else None
         )
-        if not isinstance(raw, dict) or not gecko_cache_entry_usable(raw):
+        if raw is None:
+            return _history_from_candles(candles, "lazy_fill")
+        if not isinstance(raw, dict):
+            return _history_from_candles(candles, "lazy_fill")
+        if raw.get("source") == "synthetic":
+            return _empty_price_history()
+        if not gecko_cache_entry_usable(raw):
             return _empty_price_history()
         source = raw.get("source", "lazy_fill")
         return _history_from_candles(raw.get("candles") or candles, source)
