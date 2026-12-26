@@ -1,0 +1,220 @@
+"""Serial background refresh for data/price_cache.json (inline worker, issue #1765 PR1)."""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+import time
+from typing import Any, Dict, List, Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from internal.indicators.price_fetcher import OhlcvFetchOutcome
+
+logger = logging.getLogger(__name__)
+
+_cycle_lock = threading.Lock()
+_started = False
+_start_lock = threading.Lock()
+
+PRICE_CACHE_REFRESH_MINUTES = int(os.environ.get("PRICE_CACHE_REFRESH_MINUTES", "30"))
+PRICE_CACHE_REFRESH_BOOT_DEFER_SECONDS = int(
+    os.environ.get("PRICE_CACHE_REFRESH_BOOT_DEFER_SECONDS", "180")
+)
+PRICE_CACHE_REFRESH_BATCH_SIZE = int(os.environ.get("PRICE_CACHE_REFRESH_BATCH_SIZE", "8"))
+PRICE_CACHE_GECO_PACE_SECONDS = float(os.environ.get("PRICE_CACHE_GECO_PACE_SECONDS", "2.0"))
+
+
+def _netuids_from_pairs(pairs_path: str) -> List[str]:
+    from internal.indicators.price_fetcher import _load_price_pairs
+
+    pairs = _load_price_pairs(pairs_path)
+    keys: List[str] = []
+    for key in pairs:
+        text = str(key)
+        if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
+            keys.append(text)
+    return sorted(keys, key=lambda item: int(item))
+
+
+def _refresh_netuid_entry(
+    netuid: str,
+    *,
+    cache_path: str,
+    pairs_path: str,
+    pair_map: Dict[str, Any],
+    existing: Optional[Dict[str, Any]] = None,
+    now: Optional[float] = None,
+) -> Optional["OhlcvFetchOutcome"]:
+    from internal.indicators.price_fetcher import (
+        OhlcvFetchOutcome,
+        USE_LIVE_PRICES,
+        _cache_entry_age_seconds,
+        _deadline_in_future,
+        _entry_ttl_seconds,
+        _fetch_ohlcv_work,
+        _price_sources_for_subnet,
+        _source_retry_after_from_entry,
+        gecko_cache_entry_usable,
+    )
+
+    tick = now if now is not None else time.time()
+    sources = _price_sources_for_subnet(netuid, pair_map)
+    if isinstance(existing, dict):
+        age = _cache_entry_age_seconds(existing, tick)
+        if (
+            gecko_cache_entry_usable(existing)
+            and age is not None
+            and age < _entry_ttl_seconds(existing)
+        ):
+            return None
+    if USE_LIVE_PRICES and sources and sources[0].get("source") == "geckoterminal":
+        cooldowns = _source_retry_after_from_entry(existing)
+        if not _deadline_in_future(cooldowns.get("geckoterminal"), tick):
+            time.sleep(PRICE_CACHE_GECO_PACE_SECONDS)
+
+    outcome = _fetch_ohlcv_work(
+        netuid,
+        cache_path=cache_path,
+        pairs_path=pairs_path,
+        use_cache=True,
+    )
+    if outcome.entry is None:
+        return None
+    return outcome
+
+
+def run_refresh_cycle(
+    *,
+    cache_path: Optional[str] = None,
+    pairs_path: Optional[str] = None,
+    netuids: Optional[List[str]] = None,
+    batch_size: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Run one refresh cycle; returns stats (``skipped`` when a cycle is already running)."""
+    if not _cycle_lock.acquire(blocking=False):
+        return {"ok": False, "skipped": True, "updated": 0}
+
+    try:
+        from internal.indicators.price_fetcher import (
+            PRICE_CACHE_PATH,
+            PRICE_PAIRS_PATH,
+            USE_LIVE_PRICES,
+            OhlcvFetchOutcome,
+            _apply_price_cache_update,
+            _load_price_pairs,
+            _retry_after_blocks,
+            update_price_cache,
+        )
+        from internal.store.soul_map_io import read_blob_checked
+
+        if not USE_LIVE_PRICES:
+            return {
+                "ok": True,
+                "skipped": False,
+                "updated": 0,
+                "skipped_retry": 0,
+            }
+
+        cache = cache_path or PRICE_CACHE_PATH
+        pairs = pairs_path or PRICE_PAIRS_PATH
+        ids = list(netuids) if netuids is not None else _netuids_from_pairs(pairs)
+        chunk_size = batch_size or PRICE_CACHE_REFRESH_BATCH_SIZE
+        pair_map = _load_price_pairs(pairs)
+        updated = 0
+        skipped_retry = 0
+
+        for offset in range(0, len(ids), chunk_size):
+            chunk = ids[offset : offset + chunk_size]
+            outcomes: List[OhlcvFetchOutcome] = []
+            for netuid in chunk:
+                now = time.time()
+                checked = read_blob_checked(cache)
+                existing = (checked.blob or {}).get(str(netuid))
+                if _retry_after_blocks(existing, now):
+                    skipped_retry += 1
+                    continue
+                outcome = _refresh_netuid_entry(
+                    netuid,
+                    cache_path=cache,
+                    pairs_path=pairs,
+                    pair_map=pair_map,
+                    existing=existing if isinstance(existing, dict) else None,
+                    now=now,
+                )
+                if outcome is None:
+                    continue
+                outcomes.append(outcome)
+                if outcome.candles and outcome.source != "unavailable":
+                    updated += 1
+
+            if not outcomes:
+                continue
+
+            def _merge(
+                data: Dict[str, Any],
+                batch: List[OhlcvFetchOutcome] = outcomes,
+            ) -> bool:
+                changed = False
+                for outcome in batch:
+                    if outcome.entry is None:
+                        continue
+                    if _apply_price_cache_update(
+                        data,
+                        outcome.cache_key,
+                        outcome.entry,
+                        candles=outcome.candles,
+                        source=outcome.source,
+                        error=outcome.error,
+                        now=outcome.response_at or time.time(),
+                        retry_after_header=outcome.retry_after_header,
+                    ):
+                        changed = True
+                return changed
+
+            try:
+                update_price_cache(cache, _merge)
+            except (TimeoutError, OSError) as exc:
+                logger.warning(
+                    "price cache refresh batch write skipped for %s: %s",
+                    cache,
+                    exc,
+                )
+
+        return {
+            "ok": True,
+            "skipped": False,
+            "updated": updated,
+            "skipped_retry": skipped_retry,
+        }
+    finally:
+        _cycle_lock.release()
+
+
+def start_price_cache_refresher(*, immediate: bool = False) -> Dict[str, Any]:
+    """Register the interval job on the shared background scheduler."""
+    global _started
+    with _start_lock:
+        if _started:
+            return {"started": False, "reason": "already running"}
+        _started = True
+
+    from internal.job_scheduler import schedule_interval_seconds
+
+    delay = 0 if immediate else max(15, PRICE_CACHE_REFRESH_BOOT_DEFER_SECONDS)
+    interval = max(60, PRICE_CACHE_REFRESH_MINUTES * 60)
+
+    def _tick() -> None:
+        stats = run_refresh_cycle()
+        if stats.get("skipped"):
+            logger.info("price cache refresh skipped: cycle in flight")
+        else:
+            logger.info("price cache refresh updated %s netuids", stats.get("updated", 0))
+
+    schedule_interval_seconds(
+        "price-cache-refresher",
+        _tick,
+        interval,
+        start_delay_seconds=delay,
+    )
+    return {"started": True, "interval_seconds": interval, "start_delay_seconds": delay}

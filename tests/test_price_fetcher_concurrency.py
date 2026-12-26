@@ -1,11 +1,57 @@
 """Price-cache lost-update and negative-cache TTL."""
 
 import json
+import os
 import threading
 import time
 from pathlib import Path
 
+import requests
+
 import internal.indicators.price_fetcher as pf
+from internal.indicators import price_cache_refresher as pcr
+from internal.store import soul_map_io
+def _hourly_candles(n: int):
+    from datetime import datetime, timedelta, timezone
+
+    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    return [
+        {"timestamp": (base + timedelta(hours=i)).isoformat(), "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0 + i * 0.01, "volume": 100.0}
+        for i in range(n)
+    ]
+
+
+def _write_cache(path, data: dict) -> None:
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _read_row(path, key: str) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))[str(key)]
+
+
+def _raise_429(retry_after: str = "120"):
+    def _fn(*_a, **_k):
+        resp = requests.Response()
+        resp.status_code = 429
+        resp.headers["Retry-After"] = retry_after
+        raise requests.HTTPError("429", response=resp)
+
+    return _fn
+
+
+def _gecko_tmc_pairs(tmp_path, netuid: str = "20") -> str:
+    p = tmp_path / "price_pairs.json"
+    p.write_text(
+        json.dumps(
+            {
+                str(netuid): {
+                    "geckoterminal": {"network": "bittensor", "pool": "0-1", "base_is_alpha": True, "price_token": "base"},
+                    "taomarketcap_netuid": str(netuid),
+                }
+            }
+        )
+    )
+    return str(p)
 
 
 def _forbid_network_fallback(monkeypatch):
@@ -247,3 +293,151 @@ def test_normalize_waits_for_price_cache_lock(tmp_path):
     assert "1" in saved
     assert "2" in saved
     assert "01" not in saved
+
+
+def test_price_cache_refresher_rejects_overlapping_cycles(tmp_path, monkeypatch):
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "1")
+    _write_cache(cache_path, {"1": {"source": "taomarketcap_derived", "cached_at": time.time() - 9999, "fetched_at": pf._now_iso(), "candles": _hourly_candles(35)}})
+    gate, in_read = threading.Event(), threading.Event()
+    real_read = soul_map_io.read_blob_checked
+    def slow_read(path):
+        in_read.set()
+        assert gate.wait(timeout=5)
+        return real_read(path)
+
+    monkeypatch.setattr(soul_map_io, "read_blob_checked", slow_read)
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: _hourly_candles(35))
+    _forbid_network_fallback(monkeypatch)
+    results: list[dict] = []
+    run = lambda: results.append(pcr.run_refresh_cycle(cache_path=str(cache_path), pairs_path=pairs, netuids=["1"], batch_size=1))
+    t1, t2 = threading.Thread(target=run), threading.Thread(target=run)
+    t1.start()
+    assert in_read.wait(timeout=5)
+    t2.start()
+    time.sleep(0.05)
+    gate.set()
+    t1.join(timeout=10)
+    t2.join(timeout=10)
+    assert any(r.get("skipped") for r in results) and any(r.get("ok") for r in results)
+
+
+def test_refresher_continues_after_lock_timeout(tmp_path, monkeypatch):
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "20", "21")
+    lock_calls: list[int] = []
+    real_update = pf.update_price_cache
+    def flaky_update(path, mutate, **kw):
+        lock_calls.append(1)
+        if len(lock_calls) == 1:
+            raise TimeoutError("busy")
+        return real_update(path, mutate, **kw)
+
+    monkeypatch.setattr(pf, "update_price_cache", flaky_update)
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: _hourly_candles(35))
+    _forbid_network_fallback(monkeypatch)
+    stats = pcr.run_refresh_cycle(cache_path=str(cache_path), pairs_path=pairs, netuids=["20", "21"], batch_size=1)
+    assert stats["updated"] >= 1 and len(lock_calls) == 2
+
+
+def test_gecko_429_cooldown_persists_when_tmc_fallback_succeeds(tmp_path, monkeypatch):
+    cache = tmp_path / "price_cache.json"
+    pairs = _gecko_tmc_pairs(tmp_path, "20")
+    _write_cache(cache, {})
+    gecko_calls, tmc_calls = [], []
+    def gecko_429(*_a, **_k):
+        gecko_calls.append("gecko")
+        return _raise_429("3600")(*_a, **_k)
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", gecko_429)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: (tmc_calls.append("tmc") or _hourly_candles(35)))
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: [])
+    before = time.time()
+    pf.fetch_ohlcv("20", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    row = _read_row(cache, "20")
+    assert gecko_calls == ["gecko"] and tmc_calls == ["tmc"] and row["source"] == "taomarketcap_derived"
+    assert row["source_retry_after"]["geckoterminal"] >= before + 3590
+    gecko_calls.clear()
+    tmc_calls.clear()
+    row["cached_at"] = time.time() - 9999
+    _write_cache(cache, {"20": row})
+    pf.fetch_ohlcv("20", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    assert gecko_calls == [] and tmc_calls == ["tmc"]
+
+
+def test_concurrent_stale_fallback_merges_gecko_cooldown(tmp_path, monkeypatch):
+    cache = tmp_path / "price_cache.json"
+    pairs = _gecko_tmc_pairs(tmp_path, "22")
+    _write_cache(cache, {})
+    cache_path = os.path.abspath(str(cache))
+    thread_clock = {"slow": 1_000.0, "fast": 1_010.0}
+    fast_written = threading.Event()
+    initial_cache_read = threading.Barrier(2)
+    cache_read_pass = {"slow": 0, "fast": 0}
+    real_update, real_read_blob, real_time = pf.update_price_cache, soul_map_io.read_blob_checked, time.time
+
+    def synced_read_blob(path: str):
+        checked = real_read_blob(path)
+        if os.path.abspath(path) == cache_path and (n := threading.current_thread().name) in cache_read_pass:
+            cache_read_pass[n] += 1
+            if cache_read_pass[n] == 1:
+                initial_cache_read.wait(timeout=5)
+        return checked
+
+    monkeypatch.setattr(time, "time", lambda: thread_clock.get(threading.current_thread().name, real_time()))
+    monkeypatch.setattr(soul_map_io, "read_blob_checked", synced_read_blob)
+    def update_after_fast(path, mutate, **kw):
+        real_update(path, mutate, **kw)
+        if threading.current_thread().name == "fast":
+            fast_written.set()
+
+    def gecko_stub(*_a, **_k):
+        if threading.current_thread().name == "slow":
+            return _raise_429("3600")(*_a, **_k)
+        return _hourly_candles(35)
+
+    def tmc_stub(*_a, **_k):
+        if threading.current_thread().name == "slow":
+            assert fast_written.wait(timeout=5)
+            return _hourly_candles(35)
+        raise AssertionError("fast path should not call TMC")
+
+    monkeypatch.setattr(pf, "update_price_cache", update_after_fast)
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", gecko_stub)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", tmc_stub)
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: [])
+    errors: list[BaseException] = []
+    def run(_name: str):
+        try:
+            pf.fetch_ohlcv("22", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+        except BaseException as exc:
+            errors.append(exc)
+    threads = [threading.Thread(target=run, args=(n,), name=n) for n in ("slow", "fast")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    row = _read_row(cache, "22")
+    assert errors == [] and row["source"] == "geckoterminal" and row["cached_at"] == thread_clock["fast"]
+    assert (row.get("source_retry_after") or {}).get("geckoterminal") == thread_clock["slow"] + 3600.0
+
+
+def test_price_cache_refresher_batches_netuids_in_one_locked_write(tmp_path, monkeypatch):
+    cache_path = tmp_path / "price_cache.json"
+    pairs_path = tmp_path / "price_pairs.json"
+    pairs_path.write_text(json.dumps({str(n): {"taomarketcap_netuid": str(n)} for n in (1, 2, 3)}))
+    lock_calls: list[int] = []
+    real_update = pf.update_price_cache
+    monkeypatch.setattr(pf, "update_price_cache", lambda path, mutate, **kw: (lock_calls.append(1), real_update(path, mutate, **kw))[1])
+
+    def fake_entry(netuid, **_k):
+        now = time.time()
+        entry = {"source": "taomarketcap_derived", "cached_at": now, "fetched_at": pf._now_iso(), "candles": _hourly_candles(35)}
+        return pf.OhlcvFetchOutcome(candles=entry["candles"], cache_key=str(netuid), entry=entry, source="taomarketcap_derived", error=None, retry_after_header=None, response_at=now)
+
+    monkeypatch.setattr(pcr, "_refresh_netuid_entry", fake_entry)
+    stats = pcr.run_refresh_cycle(cache_path=str(cache_path), pairs_path=str(pairs_path), netuids=["1", "2", "3"], batch_size=3)
+    assert stats["updated"] >= 3 and len(lock_calls) == 1
