@@ -12,9 +12,19 @@ import pytest
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parent.parent / ".github" / "workflows" / "claude-mention.yml"
-# Same pin as .claude/hooks/session-start.sh bundle_sha
+SESSION_START = (
+    Path(__file__).resolve().parent.parent / ".claude" / "hooks" / "session-start.sh"
+)
 PSTACK_BUNDLE_SHA = "53f1161a6a549a5319d655943296ce875c12efda"
+CODE_REVIEW_PLUGIN_SHA = "c9308d8f85c0dd11919e9c9620743e5246980241"
 CHECKOUT_PIN = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+_BUNDLE_SHA_RE = re.compile(r'^bundle_sha="([0-9a-f]{40})"$', re.MULTILINE)
+
+
+def _session_start_bundle_sha():
+    m = _BUNDLE_SHA_RE.search(SESSION_START.read_text())
+    assert m, "session-start.sh must declare bundle_sha"
+    return m.group(1)
 
 _TOKEN = re.compile(
     r"\s*(?:(?P<str>'(?:[^']|'')*')|(?P<op>&&|\|\||==|!=|[()!,])|(?P<name>[A-Za-z_][A-Za-z0-9_.]*))"
@@ -243,6 +253,10 @@ def test_checkout_is_pinned_and_does_not_persist_the_workflow_token():
     assert "path" not in step.get("with", {})
 
 
+def test_pstack_bundle_sha_matches_session_start_hook():
+    assert PSTACK_BUNDLE_SHA == _session_start_bundle_sha()
+
+
 def test_pinned_pstack_checkout_is_sparse_and_does_not_persist_credentials():
     step = _step(name="Checkout pinned pstack skills")
     assert step["uses"] == CHECKOUT_PIN
@@ -250,6 +264,17 @@ def test_pinned_pstack_checkout_is_sparse_and_does_not_persist_credentials():
     assert with_["ref"] == PSTACK_BUNDLE_SHA
     assert with_["sparse-checkout"] == "pstack-skills"
     assert with_["path"] == ".pstack-src"
+    assert with_["persist-credentials"] is False
+
+
+def test_pinned_code_review_checkout_is_sparse_and_does_not_persist_credentials():
+    step = _step(name="Checkout pinned code-review plugin")
+    assert step["uses"] == CHECKOUT_PIN
+    with_ = step["with"]
+    assert with_["repository"] == "anthropics/claude-plugins-official"
+    assert with_["ref"] == CODE_REVIEW_PLUGIN_SHA
+    assert with_["sparse-checkout"] == "plugins/code-review"
+    assert with_["path"] == ".code-review-src"
     assert with_["persist-credentials"] is False
 
 
@@ -275,18 +300,19 @@ def test_sandbox_dependencies_are_installed_before_claude():
 def test_human_job_uses_only_user_setting_sources():
     import shlex
     action = _step(uses_prefix="anthropics/claude-code-action")
-    args = shlex.split(action["with"]["claude_args"])
+    with_block = action["with"]
+    assert "plugins" not in with_block
+    assert "plugin_marketplaces" not in with_block
+    args = shlex.split(with_block["claude_args"])
     assert "--setting-sources" in args
     assert args[args.index("--setting-sources") + 1] == "user"
     assert "--model" in args and args[args.index("--model") + 1] == "sonnet"
     assert "--strict-mcp-config" in args
-    assert "--plugin-dir" in args
-    assert args[args.index("--plugin-dir") + 1].endswith("/pstack-plugin")
-    assert action["with"]["plugins"] == "code-review@claude-plugins-official"
-    assert (
-        action["with"]["plugin_marketplaces"]
-        == "https://github.com/anthropics/claude-plugins-official.git"
-    )
+    plugin_dirs = [args[i + 1] for i, a in enumerate(args) if a == "--plugin-dir"]
+    assert plugin_dirs == [
+        "${{ runner.temp }}/pstack-plugin",
+        "${{ runner.temp }}/code-review-plugin",
+    ]
 
 
 def test_human_job_uses_only_the_actions_own_mcp_servers():
