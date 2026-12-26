@@ -167,33 +167,17 @@ def test_hydrate_exception_keeps_memo_and_budget(
     getattr(pr, memo_attr).clear()
     cache = tmp_path / "price_cache.json"
     pairs = _tmc_only_pairs(tmp_path, netuid)
-    _write_cache(
-        cache,
-        {
-            netuid: {
-                "source": "taomarketcap_derived",
-                "cached_at": time.time() - 9999,
-                "fetched_at": pf._now_iso(),
-                "candles": _hourly_candles(35),
-            }
-        },
-    )
-
-    def _boom(*_args, **_kwargs):
-        raise RuntimeError("provider exploded")
-
+    _seed_stale_row(cache, netuid)
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
-    monkeypatch.setattr(pf, "_fetch_ohlcv_and_maybe_write", _boom)
+    monkeypatch.setattr(
+        pf,
+        "_fetch_ohlcv_and_maybe_write",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("provider exploded")),
+    )
 
     with pr.resolver_hydration_budget(1):
-        if path == "live":
-            ok = pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
-        else:
-            resolve_at = datetime.now(timezone.utc) - timedelta(hours=30)
-            ok = pr.hydrate_candles_for_netuid_historical(
-                netuid, resolve_at, cache_path=str(cache)
-            )
+        ok = _hydrate(path, netuid, cache)
         assert ok is False
         assert getattr(pr, memo_attr).get(netuid) is not None
         assert pr._resolver_hydration_budget.get() == 0
@@ -208,14 +192,7 @@ def test_dispatched_unavailable_hydrate_preserves_cached_at(tmp_path, monkeypatc
     cached_at = 1_700_000_000.0
     _write_cache(
         cache,
-        {
-            netuid: {
-                "source": "taomarketcap_derived",
-                "cached_at": cached_at,
-                "fetched_at": pf._now_iso(),
-                "candles": _hourly_candles(35),
-            }
-        },
+        {netuid: {"source": "taomarketcap_derived", "cached_at": cached_at, "fetched_at": pf._now_iso(), "candles": _hourly_candles(35)}},
     )
     from tests.test_1765_pr1_price_cache import _stub_all_sources_fail
 
@@ -233,14 +210,7 @@ def test_undispatched_hydrate_restores_resolver_budget(tmp_path, monkeypatch):
     cache = tmp_path / "price_cache.json"
     pairs = _tmc_only_pairs(tmp_path, netuid)
     _seed_stale_row(cache, netuid)
-    future = time.time() + 3600
-
-    def _merge(data: dict) -> bool:
-        row = data.setdefault(netuid, {})
-        row["source_retry_after"] = {"taomarketcap": future, "blockmachine": future}
-        return True
-
-    pf.update_price_cache(str(cache), _merge)
+    _inject_all_source_cooldown(str(cache), netuid)
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
     from tests.test_1765_pr1_price_cache import _deny_tmc_rpc

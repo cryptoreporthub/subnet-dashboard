@@ -558,13 +558,6 @@ def _restore_resolver_hydration_budget() -> None:
     _resolver_hydration_budget.set(remaining + 1)
 
 
-def _rollback_hydrate_memo(memo: Dict[str, float], key: str, prior: Optional[float]) -> None:
-    if prior is None:
-        memo.pop(key, None)
-    else:
-        memo[key] = prior
-
-
 def hydrate_candles_for_netuid(netuid: Any, cache_path: str = PRICE_CACHE_PATH) -> bool:
     """Public: force a fresh OHLCV fetch for *netuid* (rate-limited per interval).
 
@@ -653,7 +646,10 @@ def _run_hydrate(
             **({} if days is None else {"days": days}),
         )
         if not outcome.dispatched:
-            _rollback_hydrate_memo(memo, key, prior_memo)
+            if prior_memo is None:
+                memo.pop(key, None)
+            else:
+                memo[key] = prior_memo
             _restore_resolver_hydration_budget()
             return False
         return True
