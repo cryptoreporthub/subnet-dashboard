@@ -68,13 +68,29 @@ jobs:
           fi
           bwrap --unshare-all --ro-bind / / true
           command -v socat
+      - name: Checkout pinned pstack skills
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: 53f1161a6a549a5319d655943296ce875c12efda
+          path: ${{ runner.temp }}/pstack-src
+          sparse-checkout: pstack-skills
+          persist-credentials: false
+      - name: Assemble pstack plugin
+        run: |
+          plugin="${{ runner.temp }}/pstack-plugin"
+          mkdir -p "$plugin/.claude-plugin" "$plugin/skills"
+          printf '%s\n' '{"name":"pstack","version":"1.0.0","description":"Pinned pstack review and engineering skills"}' > "$plugin/.claude-plugin/plugin.json"
+          cp -a "${{ runner.temp }}/pstack-src/pstack-skills/." "$plugin/skills/"
+      - name: Verify pstack plugin
+        run: test -f "${{ runner.temp }}/pstack-plugin/skills/poteto-mode/SKILL.md"
       - name: Run Claude
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1.0.290
         with:
           # Uses Joshua's Claude subscription (no per-token API billing).
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          plugins: "code-review@claude-plugins-official"
           # Joshua chose a stronger model for @claude mentions; the automatic review stays on the cheaper one.
           # --setting-sources user ignores .claude settings and hooks a PR adds.
           # The action still writes its own settings to ~/.claude/settings.json (the
           # user source), and allowed/disallowed tools are passed as SDK options.
-          claude_args: "--model sonnet --setting-sources user --strict-mcp-config"
+          claude_args: '--model sonnet --setting-sources user --strict-mcp-config --plugin-dir "${{ runner.temp }}/pstack-plugin"'
