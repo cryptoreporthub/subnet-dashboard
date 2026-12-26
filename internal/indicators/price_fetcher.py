@@ -124,6 +124,45 @@ def _incoming_cache_older_than_existing(existing: Any, entry: Dict[str, Any]) ->
     return False
 
 
+def _source_retry_after_dict(entry: Any) -> Dict[str, float]:
+    if not isinstance(entry, dict):
+        return {}
+    raw = entry.get("source_retry_after")
+    if not isinstance(raw, dict):
+        return {}
+    out: Dict[str, float] = {}
+    for key, value in raw.items():
+        try:
+            out[str(key)] = float(value)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _merge_source_retry_after_dicts(*parts: Dict[str, float]) -> Dict[str, float]:
+    merged: Dict[str, float] = {}
+    for part in parts:
+        for key, value in part.items():
+            try:
+                deadline = float(value)
+            except (TypeError, ValueError):
+                continue
+            merged[key] = max(merged.get(key, 0.0), deadline)
+    return merged
+
+
+def _source_cooldown_active(
+    cooldowns: Dict[str, float], source: str, now: float
+) -> bool:
+    raw = cooldowns.get(source)
+    if raw is None:
+        return False
+    try:
+        return float(raw) > now
+    except (TypeError, ValueError):
+        return False
+
+
 def _retry_after_blocks(entry: Any, now: float) -> bool:
     if not isinstance(entry, dict):
         return False
@@ -159,12 +198,24 @@ def _apply_price_cache_update(
         preserved["retry_after"] = _compute_retry_after(
             now, retry_after_header=retry_after_header
         )
+        merged_src = _merge_source_retry_after_dicts(
+            _source_retry_after_dict(existing),
+            _source_retry_after_dict(entry),
+        )
+        if merged_src:
+            preserved["source_retry_after"] = merged_src
         data[cache_key] = preserved
         return True
     if _incoming_cache_older_than_existing(existing, entry):
         return False
+    entry = dict(entry)
+    merged_src = _merge_source_retry_after_dicts(
+        _source_retry_after_dict(existing),
+        _source_retry_after_dict(entry),
+    )
+    if merged_src:
+        entry["source_retry_after"] = merged_src
     if not candles and source == "unavailable":
-        entry = dict(entry)
         entry["retry_after"] = _compute_retry_after(
             now, retry_after_header=retry_after_header
         )
@@ -181,6 +232,7 @@ class OhlcvFetchOutcome:
     error: Optional[str]
     retry_after_header: Optional[float]
     ttl_cache_hit: bool = False
+    response_at: float = 0.0
 
 
 def _price_cache_entry_usable_for_preserve(existing: Any) -> bool:
@@ -494,6 +546,7 @@ def _fetch_ohlcv_work(
     sources = _price_sources_for_subnet(subnet_id, pairs, include_synthetic=allow_synthetic)
     cache_key = str(subnet_id)
     now = time.time()
+    cached: Any = None
 
     if use_cache:
         from internal.store.soul_map_io import read_blob_checked
@@ -542,11 +595,16 @@ def _fetch_ohlcv_work(
     error: Optional[str] = None
     retry_after_header: Optional[float] = None
     gecko_cfg_used: Dict[str, Any] = {}
+    source_retry_after = _source_retry_after_dict(cached) if isinstance(cached, dict) else {}
+    response_at = now
 
     if USE_LIVE_PRICES:
         for src in sources:
+            src_name = str(src["source"])
+            if _source_cooldown_active(source_retry_after, src_name, time.time()):
+                continue
             try:
-                if src["source"] == "geckoterminal":
+                if src_name == "geckoterminal":
                     gecko_cfg_used = src.get("gecko_cfg") or {}
                     candles = _fetch_geckoterminal_ohlcv(
                         src["network"],
@@ -555,22 +613,30 @@ def _fetch_ohlcv_work(
                         gecko_cfg=gecko_cfg_used,
                     )
                     source = "geckoterminal"
+                    response_at = time.time()
                     break
-                if src["source"] == "taomarketcap":
+                if src_name == "taomarketcap":
                     candles = _fetch_tmc_subnet_candles(src["netuid"], days=days)
                     source = "taomarketcap_derived"
+                    response_at = time.time()
                     break
-                if src["source"] == "blockmachine":
+                if src_name == "blockmachine":
                     candles = _fetch_rpc_subnet_candles(src["netuid"], days=days)
                     source = "blockmachine_derived"
+                    response_at = time.time()
                     break
             except requests.HTTPError as exc:
+                response_at = time.time()
                 error = str(exc)
                 if exc.response is not None and exc.response.status_code == 429:
                     retry_after_header = _parse_retry_after_header(
                         exc.response.headers.get("Retry-After")
                     )
+                    source_retry_after[src_name] = _compute_retry_after(
+                        response_at, retry_after_header=retry_after_header
+                    )
             except Exception as exc:
+                response_at = time.time()
                 error = str(exc)
 
     if not candles and allow_synthetic:
@@ -593,6 +659,8 @@ def _fetch_ohlcv_work(
             gecko_cfg_used
         ):
             entry["unit"] = "tao"
+        if source_retry_after:
+            entry["source_retry_after"] = source_retry_after
 
     return OhlcvFetchOutcome(
         candles=candles,
@@ -602,6 +670,7 @@ def _fetch_ohlcv_work(
         error=error,
         retry_after_header=retry_after_header,
         ttl_cache_hit=False,
+        response_at=response_at,
     )
 
 
@@ -631,8 +700,6 @@ def fetch_ohlcv(
         allow_synthetic=allow_synthetic,
     )
     if use_cache and write_cache and outcome.entry is not None:
-        now = time.time()
-
         def _merge(data: Dict[str, Any]) -> bool:
             return _apply_price_cache_update(
                 data,
@@ -641,7 +708,7 @@ def fetch_ohlcv(
                 candles=outcome.candles,
                 source=outcome.source,
                 error=outcome.error,
-                now=now,
+                now=outcome.response_at or time.time(),
                 retry_after_header=outcome.retry_after_header,
             )
 

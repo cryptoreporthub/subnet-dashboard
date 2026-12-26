@@ -47,7 +47,6 @@ def _refresh_netuid_entry(
     cache_path: str,
     pairs_path: str,
     pair_map: Dict[str, Any],
-    existing: Optional[Dict[str, Any]] = None,
 ) -> Optional["OhlcvFetchOutcome"]:
     from internal.indicators.price_fetcher import (
         OhlcvFetchOutcome,
@@ -119,7 +118,6 @@ def run_refresh_cycle(
                     cache_path=cache,
                     pairs_path=pairs,
                     pair_map=pair_map,
-                    existing=existing if isinstance(existing, dict) else None,
                 )
                 if outcome is None:
                     continue
@@ -133,7 +131,6 @@ def run_refresh_cycle(
             def _merge(
                 data: Dict[str, Any],
                 batch: List[OhlcvFetchOutcome] = outcomes,
-                tick: float = now,
             ) -> bool:
                 changed = False
                 for outcome in batch:
@@ -146,7 +143,7 @@ def run_refresh_cycle(
                         candles=outcome.candles,
                         source=outcome.source,
                         error=outcome.error,
-                        now=tick,
+                        now=outcome.response_at or time.time(),
                         retry_after_header=outcome.retry_after_header,
                     ):
                         changed = True

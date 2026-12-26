@@ -463,6 +463,106 @@ def test_fetch_ohlcv_429_on_empty_cache_persists_retry_after(tmp_path, monkeypat
     assert row["retry_after"] >= before + 590
 
 
+def _gecko_tmc_pairs(tmp_path, netuid: str = "20") -> str:
+    pairs_path = tmp_path / "price_pairs.json"
+    pairs_path.write_text(
+        json.dumps(
+            {
+                str(netuid): {
+                    "geckoterminal": {
+                        "network": "bittensor",
+                        "pool": "0-1",
+                        "base_is_alpha": True,
+                        "price_token": "base",
+                    },
+                    "taomarketcap_netuid": str(netuid),
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    return str(pairs_path)
+
+
+def test_gecko_429_cooldown_persists_when_tmc_fallback_succeeds(tmp_path, monkeypatch):
+    import requests
+
+    cache = tmp_path / "price_cache.json"
+    pairs = _gecko_tmc_pairs(tmp_path, "20")
+    cache.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    gecko_calls: list[str] = []
+    tmc_calls: list[str] = []
+
+    def gecko_429(*_a, **_k):
+        gecko_calls.append("gecko")
+        resp = requests.Response()
+        resp.status_code = 429
+        resp.headers["Retry-After"] = "3600"
+        raise requests.HTTPError("429", response=resp)
+
+    def tmc_ok(*_a, **_k):
+        tmc_calls.append("tmc")
+        return _hourly_candles(35)
+
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", gecko_429)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", tmc_ok)
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: [])
+    before = time.time()
+    pf.fetch_ohlcv("20", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    assert gecko_calls == ["gecko"]
+    assert tmc_calls == ["tmc"]
+    row = json.loads(cache.read_text(encoding="utf-8"))["20"]
+    assert row["source"] == "taomarketcap_derived"
+    assert row["source_retry_after"]["geckoterminal"] >= before + 3590
+
+    gecko_calls.clear()
+    tmc_calls.clear()
+    row["cached_at"] = time.time() - 9999
+    cache.write_text(json.dumps({"20": row}), encoding="utf-8")
+    pf.fetch_ohlcv("20", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    assert gecko_calls == []
+    assert tmc_calls == ["tmc"]
+
+
+def test_refresher_retry_after_uses_response_time_not_cycle_start(tmp_path, monkeypatch):
+    from internal.indicators import price_cache_refresher as pcr
+    import requests
+
+    clock = [1000.0]
+
+    def fake_time():
+        return clock[0]
+
+    monkeypatch.setattr(time, "time", fake_time)
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "21")
+    cache_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+
+    def raise_429(*_a, **_k):
+        clock[0] += 35.0
+        resp = requests.Response()
+        resp.status_code = 429
+        resp.headers["Retry-After"] = "60"
+        raise requests.HTTPError("429", response=resp)
+
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", raise_429)
+    monkeypatch.setattr(
+        pf,
+        "_fetch_rpc_subnet_candles",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("rpc down")),
+    )
+    pcr.run_refresh_cycle(
+        cache_path=str(cache_path),
+        pairs_path=pairs,
+        netuids=["21"],
+        batch_size=1,
+    )
+    row = json.loads(cache_path.read_text(encoding="utf-8"))["21"]
+    assert row["retry_after"] == 1095.0
+
+
 def test_merge_skips_stale_refresher_overwrite(tmp_path):
     cache = tmp_path / "price_cache.json"
     older = time.time() - 100
@@ -538,6 +638,7 @@ def test_price_cache_refresher_batches_netuids_in_one_locked_write(tmp_path, mon
             source="taomarketcap_derived",
             error=None,
             retry_after_header=None,
+            response_at=now,
         )
 
     monkeypatch.setattr(pcr, "_refresh_netuid_entry", fake_entry)
