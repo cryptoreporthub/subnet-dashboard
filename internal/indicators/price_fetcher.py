@@ -103,23 +103,20 @@ def _parse_retry_after_header(value: Any) -> Optional[float]:
     if not raw:
         return None
     seconds: Optional[float] = None
-    if raw.isdigit():
-        seconds = float(raw)
-    else:
+    try:
+        candidate = float(raw)
+        if math.isfinite(candidate):
+            seconds = candidate
+    except (TypeError, ValueError):
+        seconds = None
+    if seconds is None:
         try:
-            candidate = float(raw)
-            if math.isfinite(candidate):
-                seconds = candidate
-        except (TypeError, ValueError):
-            seconds = None
-        if seconds is None:
-            try:
-                when = parsedate_to_datetime(raw)
-            except (TypeError, ValueError, OverflowError):
-                return None
-            if when.tzinfo is None:
-                when = when.replace(tzinfo=timezone.utc)
-            seconds = max(0.0, when.timestamp() - time.time())
+            when = parsedate_to_datetime(raw)
+        except (TypeError, ValueError, OverflowError):
+            return None
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        seconds = max(0.0, when.timestamp() - time.time())
     if seconds is None or not math.isfinite(seconds):
         return None
     return min(max(0.0, seconds), RETRY_AFTER_MAX_SECONDS)
@@ -133,11 +130,6 @@ def _compute_retry_after(
     if retry_after_header is not None and math.isfinite(retry_after_header):
         return now + min(max(0.0, retry_after_header), RETRY_AFTER_MAX_SECONDS)
     return now + min(FAILURE_BACKOFF_CAP_SECONDS, CACHE_TTL_SECONDS)
-
-
-def _row_retry_after_deadline(now: float) -> float:
-    """Row-level backoff only; per-source 429 windows live in source_retry_after."""
-    return _compute_retry_after(now, retry_after_header=None)
 
 
 def _incoming_cache_older_than_existing(existing: Any, entry: Dict[str, Any]) -> bool:
@@ -203,34 +195,26 @@ def _apply_price_cache_update(
     source: str,
     error: Optional[str],
     now: float,
-    retry_after_header: Optional[float] = None,
 ) -> bool:
     existing = data.get(cache_key)
     merged_src = _merge_source_retry_after(existing, entry)
     is_unavailable = not candles and source == "unavailable"
     if _incoming_cache_older_than_existing(existing, entry):
-        incoming_src = _source_retry_after_from_entry(entry)
-        if incoming_src and isinstance(existing, dict):
-            kept = dict(existing)
-            kept["source_retry_after"] = merged_src
-            data[cache_key] = kept
-            return True
-        return False
-    if is_unavailable and _price_cache_entry_usable_for_preserve(existing):
-        preserved = dict(existing)
-        preserved["last_attempt_at"] = _now_iso()
-        preserved["last_error"] = error
-        preserved["retry_after"] = _row_retry_after_deadline(now)
-        if merged_src:
-            preserved["source_retry_after"] = merged_src
-        data[cache_key] = preserved
-        return True
-    entry = dict(entry)
+        if not _source_retry_after_from_entry(entry):
+            return False
+        row = dict(existing)
+    elif is_unavailable and _price_cache_entry_usable_for_preserve(existing):
+        row = dict(existing)
+        row["last_attempt_at"] = _now_iso()
+        row["last_error"] = error
+        row["retry_after"] = _compute_retry_after(now)
+    else:
+        row = dict(entry)
+        if is_unavailable:
+            row["retry_after"] = _compute_retry_after(now)
     if merged_src:
-        entry["source_retry_after"] = merged_src
-    if is_unavailable:
-        entry["retry_after"] = _row_retry_after_deadline(now)
-    data[cache_key] = entry
+        row["source_retry_after"] = merged_src
+    data[cache_key] = row
     return True
 
 
@@ -238,10 +222,9 @@ def _apply_price_cache_update(
 class OhlcvFetchOutcome:
     candles: List[Dict[str, Any]]
     cache_key: str
-    entry: Optional[Dict[str, Any]]
     source: str
-    error: Optional[str]
-    retry_after_header: Optional[float]
+    entry: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
     response_at: float = 0.0
     dispatched: bool = False
 
@@ -575,10 +558,7 @@ def _fetch_ohlcv_work(
                 return OhlcvFetchOutcome(
                     candles=cached.get("candles", []),
                     cache_key=cache_key,
-                    entry=None,
                     source=str(cached.get("source") or "cached"),
-                    error=None,
-                    retry_after_header=None,
                 )
             if _retry_after_blocks(cached, now):
                 candles_out = (
@@ -589,14 +569,11 @@ def _fetch_ohlcv_work(
                 return OhlcvFetchOutcome(
                     candles=candles_out,
                     cache_key=cache_key,
-                    entry=None,
                     source=(
                         str(cached.get("source") or "cached")
                         if candles_out
                         else "unavailable"
                     ),
-                    error=None,
-                    retry_after_header=None,
                 )
 
     candles: List[Dict[str, Any]] = []
@@ -681,7 +658,6 @@ def _fetch_ohlcv_work(
         entry=entry,
         source=source,
         error=error,
-        retry_after_header=retry_after_header,
         response_at=response_at,
         dispatched=dispatched,
     )
@@ -695,7 +671,6 @@ def _fetch_ohlcv_and_maybe_write(
     pairs_path: Optional[str] = None,
     *,
     allow_synthetic: bool = False,
-    write_cache: bool = True,
 ) -> OhlcvFetchOutcome:
     cache_path = cache_path or PRICE_CACHE_PATH
     outcome = _fetch_ohlcv_work(
@@ -706,7 +681,7 @@ def _fetch_ohlcv_and_maybe_write(
         pairs_path=pairs_path,
         allow_synthetic=allow_synthetic,
     )
-    if use_cache and write_cache and outcome.entry is not None:
+    if use_cache and outcome.entry is not None:
 
         def _merge(data: Dict[str, Any]) -> bool:
             return _apply_price_cache_update(
@@ -717,7 +692,6 @@ def _fetch_ohlcv_and_maybe_write(
                 source=outcome.source,
                 error=outcome.error,
                 now=outcome.response_at or time.time(),
-                retry_after_header=outcome.retry_after_header,
             )
 
         try:
@@ -739,7 +713,6 @@ def fetch_ohlcv(
     pairs_path: Optional[str] = None,
     *,
     allow_synthetic: bool = False,
-    write_cache: bool = True,
 ) -> List[Dict[str, Any]]:
     """
     Fetch OHLCV candles for a subnet token.
@@ -755,6 +728,5 @@ def fetch_ohlcv(
         cache_path=cache_path,
         pairs_path=pairs_path,
         allow_synthetic=allow_synthetic,
-        write_cache=write_cache,
     )
     return outcome.candles

@@ -12,11 +12,10 @@ import pytest
 import internal.indicators.price_fetcher as pf
 from internal.council import price_reference as pr
 from internal.indicators import price_cache_refresher as pcr
-from tests.test_1765_pr1_price_cache import _hourly_candles, _write_cache
-from tests.test_price_fetcher_concurrency import _tmc_only_pairs
+from tests.test_price_fetcher_concurrency import _hourly_candles, _tmc_only_pairs, _write_cache
 
 
-def _inject_all_source_cooldown(cache_path: str, netuid: str, pairs_path: str) -> None:
+def _inject_all_source_cooldown(cache_path: str, netuid: str) -> None:
     future = time.time() + 3600
 
     def _merge(data: dict) -> bool:
@@ -33,80 +32,74 @@ def _inject_all_source_cooldown(cache_path: str, netuid: str, pairs_path: str) -
     pf.update_price_cache(cache_path, _merge)
 
 
+def _seed_stale_row(cache, netuid: str) -> None:
+    _write_cache(
+        cache,
+        {
+            netuid: {
+                "source": "taomarketcap_derived",
+                "cached_at": time.time() - 9999,
+                "fetched_at": pf._now_iso(),
+                "candles": _hourly_candles(35),
+            }
+        },
+    )
+
+
+def _hydrate(path: str, netuid: str, cache) -> bool:
+    if path == "live":
+        return pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
+    resolve_at = datetime.now(timezone.utc) - timedelta(hours=30)
+    return pr.hydrate_candles_for_netuid_historical(netuid, resolve_at, cache_path=str(cache))
+
+
 @pytest.mark.parametrize(
-    "hydrate_call,memo_attr,netuid",
+    "path,memo_attr,netuid",
     [
         ("live", "_hydrate_memo", "11"),
         ("hist", "_hydrate_hist_memo", "12"),
     ],
 )
 def test_hydrate_false_when_cooldown_written_before_fetch_work(
-    tmp_path, monkeypatch, hydrate_call, memo_attr, netuid
+    tmp_path, monkeypatch, path, memo_attr, netuid
 ):
     """Cooldown appearing after memo lock-in must not leave memo or return True."""
     getattr(pr, memo_attr).clear()
     cache = tmp_path / "price_cache.json"
     pairs = _tmc_only_pairs(tmp_path, netuid)
-    _write_cache(
-        cache,
-        {
-            netuid: {
-                "source": "taomarketcap_derived",
-                "cached_at": time.time() - 9999,
-                "fetched_at": pf._now_iso(),
-                "candles": _hourly_candles(35),
-                "retry_after": 0.0,
-            }
-        },
-    )
+    _seed_stale_row(cache, netuid)
     real_work = pf._fetch_ohlcv_work
 
     def work_with_injected_cooldown(*args, **kwargs):
-        _inject_all_source_cooldown(str(cache), netuid, pairs)
+        _inject_all_source_cooldown(str(cache), netuid)
         return real_work(*args, **kwargs)
 
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
     monkeypatch.setattr(pf, "_fetch_ohlcv_work", work_with_injected_cooldown)
 
-    if hydrate_call == "live":
-        ok = pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
-    else:
-        resolve_at = datetime.now(timezone.utc) - timedelta(hours=30)
-        ok = pr.hydrate_candles_for_netuid_historical(
-            netuid, resolve_at, cache_path=str(cache)
-        )
-
-    assert ok is False
+    assert _hydrate(path, netuid, cache) is False
     assert getattr(pr, memo_attr).get(netuid) is None
 
 
-@pytest.mark.parametrize("memo_attr", ["_hydrate_memo", "_hydrate_hist_memo"])
-def test_concurrent_hydration_single_in_flight_fetch(tmp_path, monkeypatch, memo_attr):
+@pytest.mark.parametrize(
+    "path,memo_attr,netuid",
+    [
+        ("live", "_hydrate_memo", "13"),
+        ("hist", "_hydrate_hist_memo", "14"),
+    ],
+)
+def test_concurrent_hydration_single_in_flight_fetch(
+    tmp_path, monkeypatch, path, memo_attr, netuid
+):
     """While one hydration holds the in-flight memo, a second caller must not fetch."""
     getattr(pr, memo_attr).clear()
-    netuid = "13" if memo_attr == "_hydrate_memo" else "14"
     cache = tmp_path / "price_cache.json"
     pairs = _tmc_only_pairs(tmp_path, netuid)
-    _write_cache(
-        cache,
-        {
-            netuid: {
-                "source": "taomarketcap_derived",
-                "cached_at": time.time() - 9999,
-                "fetched_at": pf._now_iso(),
-                "candles": _hourly_candles(35),
-            }
-        },
-    )
+    _seed_stale_row(cache, netuid)
     entered = threading.Event()
     release = threading.Event()
     fetch_calls: list[str] = []
-
-    def blocking_fetch(subnet_id, **kwargs):
-        fetch_calls.append(str(subnet_id))
-        entered.set()
-        assert release.wait(timeout=3.0)
 
     def blocking_outcome(subnet_id, **_kwargs):
         fetch_calls.append(str(subnet_id))
@@ -115,10 +108,7 @@ def test_concurrent_hydration_single_in_flight_fetch(tmp_path, monkeypatch, memo
         return pf.OhlcvFetchOutcome(
             candles=[],
             cache_key=str(subnet_id),
-            entry=None,
             source="unavailable",
-            error=None,
-            retry_after_header=None,
             dispatched=True,
         )
 
@@ -126,29 +116,10 @@ def test_concurrent_hydration_single_in_flight_fetch(tmp_path, monkeypatch, memo
     monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
     monkeypatch.setattr(pf, "_fetch_ohlcv_and_maybe_write", blocking_outcome)
 
-    def live():
-        pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
-
-    def hist():
-        resolve_at = datetime.now(timezone.utc) - timedelta(hours=30)
-        pr.hydrate_candles_for_netuid_historical(
-            netuid, resolve_at, cache_path=str(cache)
-        )
-
-    runner = live if memo_attr == "_hydrate_memo" else hist
-    worker = threading.Thread(target=runner)
+    worker = threading.Thread(target=_hydrate, args=(path, netuid, cache))
     worker.start()
     assert entered.wait(timeout=3.0)
-    blocked = (
-        pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
-        if memo_attr == "_hydrate_memo"
-        else pr.hydrate_candles_for_netuid_historical(
-            netuid,
-            datetime.now(timezone.utc) - timedelta(hours=30),
-            cache_path=str(cache),
-        )
-    )
-    assert blocked is False
+    assert _hydrate(path, netuid, cache) is False
     assert len(fetch_calls) == 1
     release.set()
     worker.join(timeout=3.0)
@@ -160,17 +131,7 @@ def test_dispatched_failed_fetch_stays_throttled(tmp_path, monkeypatch):
     netuid = "15"
     cache = tmp_path / "price_cache.json"
     pairs = _tmc_only_pairs(tmp_path, netuid)
-    _write_cache(
-        cache,
-        {
-            netuid: {
-                "source": "taomarketcap_derived",
-                "cached_at": time.time() - 9999,
-                "fetched_at": pf._now_iso(),
-                "candles": _hourly_candles(35),
-            }
-        },
-    )
+    _seed_stale_row(cache, netuid)
     fetch_calls: list[str] = []
 
     def empty_tmc(*_a, **_k):
@@ -289,11 +250,7 @@ def test_fetch_live_off_empty_cache_writes_no_row(tmp_path, monkeypatch):
 
 def test_refresher_no_writes_when_live_prices_off(tmp_path, monkeypatch):
     cache = tmp_path / "price_cache.json"
-    pairs = tmp_path / "price_pairs.json"
-    pairs.write_text(
-        json.dumps({"16": {"taomarketcap_netuid": "16"}}),
-        encoding="utf-8",
-    )
+    pairs = _tmc_only_pairs(tmp_path, "16")
     _write_cache(cache, {})
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", False)
 
@@ -303,7 +260,7 @@ def test_refresher_no_writes_when_live_prices_off(tmp_path, monkeypatch):
     monkeypatch.setattr(pf, "_fetch_ohlcv_work", forbid_work)
     stats = pcr.run_refresh_cycle(
         cache_path=str(cache),
-        pairs_path=str(pairs),
+        pairs_path=pairs,
         netuids=["16"],
         batch_size=1,
     )

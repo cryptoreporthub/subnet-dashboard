@@ -25,12 +25,9 @@ PRICE_CACHE_REFRESH_BATCH_SIZE = int(os.environ.get("PRICE_CACHE_REFRESH_BATCH_S
 PRICE_CACHE_GECO_PACE_SECONDS = float(os.environ.get("PRICE_CACHE_GECO_PACE_SECONDS", "2.0"))
 
 
-def _netuids_from_pairs(pairs_path: str) -> List[str]:
-    from internal.indicators.price_fetcher import _load_price_pairs
-
-    pairs = _load_price_pairs(pairs_path)
+def _netuids_from_pairs(pair_map: Dict[str, Any]) -> List[str]:
     keys: List[str] = []
-    for key in pairs:
+    for key in pair_map:
         text = str(key)
         if text.isdigit() or (text.startswith("-") and text[1:].isdigit()):
             keys.append(text)
@@ -47,8 +44,6 @@ def _refresh_netuid_entry(
     now: Optional[float] = None,
 ) -> Optional["OhlcvFetchOutcome"]:
     from internal.indicators.price_fetcher import (
-        OhlcvFetchOutcome,
-        USE_LIVE_PRICES,
         _cache_entry_age_seconds,
         _deadline_in_future,
         _entry_ttl_seconds,
@@ -68,7 +63,7 @@ def _refresh_netuid_entry(
             and age < _entry_ttl_seconds(existing)
         ):
             return None
-    if USE_LIVE_PRICES and sources and sources[0].get("source") == "geckoterminal":
+    if sources and sources[0].get("source") == "geckoterminal":
         cooldowns = _source_retry_after_from_entry(existing)
         if not _deadline_in_future(cooldowns.get("geckoterminal"), tick):
             time.sleep(PRICE_CACHE_GECO_PACE_SECONDS)
@@ -118,9 +113,9 @@ def run_refresh_cycle(
 
         cache = cache_path or PRICE_CACHE_PATH
         pairs = pairs_path or PRICE_PAIRS_PATH
-        ids = list(netuids) if netuids is not None else _netuids_from_pairs(pairs)
-        chunk_size = batch_size or PRICE_CACHE_REFRESH_BATCH_SIZE
         pair_map = _load_price_pairs(pairs)
+        ids = list(netuids) if netuids is not None else _netuids_from_pairs(pair_map)
+        chunk_size = batch_size or PRICE_CACHE_REFRESH_BATCH_SIZE
         updated = 0
         skipped_retry = 0
 
@@ -157,8 +152,6 @@ def run_refresh_cycle(
             ) -> bool:
                 changed = False
                 for outcome in batch:
-                    if outcome.entry is None:
-                        continue
                     if _apply_price_cache_update(
                         data,
                         outcome.cache_key,
@@ -167,7 +160,6 @@ def run_refresh_cycle(
                         source=outcome.source,
                         error=outcome.error,
                         now=outcome.response_at or time.time(),
-                        retry_after_header=outcome.retry_after_header,
                     ):
                         changed = True
                 return changed

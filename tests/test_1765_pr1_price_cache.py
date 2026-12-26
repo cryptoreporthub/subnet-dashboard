@@ -11,12 +11,18 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import internal.indicators.price_fetcher as pf
+from internal.council import price_reference as pr
 from internal.indicators import price_cache_refresher as pcr
 from internal.indicators.price_fetcher import _fetch_geckoterminal_ohlcv
-from tests.test_price_fetcher_concurrency import _forbid_network_fallback, _tmc_only_pairs
-
-def _write_cache(path, data: dict) -> None:
-    path.write_text(json.dumps(data), encoding="utf-8")
+from tests.test_price_fetcher_concurrency import (
+    _forbid_network_fallback,
+    _gecko_tmc_pairs,
+    _hourly_candles,
+    _raise_429,
+    _read_row,
+    _tmc_only_pairs,
+    _write_cache,
+)
 
 def _write_pairs(path, netuid: str = "7", *, minimal: bool = False) -> str:
     gt = {"network": "bittensor", "pool": "0-1"}
@@ -24,10 +30,6 @@ def _write_pairs(path, netuid: str = "7", *, minimal: bool = False) -> str:
         gt.update(base_is_alpha=True, price_token="base")
     path.write_text(json.dumps({str(netuid): {"geckoterminal": gt}}), encoding="utf-8")
     return str(path)
-
-
-def _read_row(path, key: str) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))[str(key)]
 
 
 def _pcr_run(cache_path, pairs: str, netuids, *, batch_size: int = 1):
@@ -45,50 +47,12 @@ def _deny_tmc_rpc(monkeypatch):
     )
 
 
-def _gecko_tmc_pairs(tmp_path, netuid: str = "20") -> str:
-    p = tmp_path / "price_pairs.json"
-    _write_pairs(p, netuid)
-    data = json.loads(p.read_text(encoding="utf-8"))
-    data[str(netuid)]["taomarketcap_netuid"] = str(netuid)
-    p.write_text(json.dumps(data), encoding="utf-8")
-    return str(p)
-
-
 def _merge_update(cache, key: str, stale: dict, **kw) -> dict:
     def _merge(data):
         return pf._apply_price_cache_update(data, key, stale, **kw)
 
     pf.update_price_cache(str(cache), _merge)
     return _read_row(cache, key)
-
-def _raise_429(retry_after: str = "120"):
-    import requests
-
-    def _fn(*_a, **_k):
-        resp = requests.Response()
-        resp.status_code = 429
-        resp.headers["Retry-After"] = retry_after
-        raise requests.HTTPError("429", response=resp)
-
-    return _fn
-
-def _hourly_candles(n: int, *, start: datetime | None = None) -> list[dict]:
-    base = start or datetime(2026, 1, 1, 0, 0, 0, tzinfo=timezone.utc)
-    out: list[dict] = []
-    for i in range(n):
-        ts = (base + timedelta(hours=i)).isoformat()
-        c = 1.0 + i * 0.01
-        out.append(
-            {
-                "timestamp": ts,
-                "open": c,
-                "high": c,
-                "low": c,
-                "close": c,
-                "volume": 100.0,
-            }
-        )
-    return out
 
 def _stub_all_sources_fail(monkeypatch):
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
@@ -184,9 +148,6 @@ def test_refresher_writes_geckoterminal_with_unit_tao(tmp_path, monkeypatch):
     cache_path = tmp_path / "price_cache.json"
     pairs_path = tmp_path / "price_pairs.json"
     _write_pairs(pairs_path, "5")
-    data = json.loads(pairs_path.read_text(encoding="utf-8"))
-    data["5"]["geckoterminal"]["pool"] = "0-64"
-    pairs_path.write_text(json.dumps(data), encoding="utf-8")
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", lambda *_a, **_k: _hourly_candles(35))
     _deny_tmc_rpc(monkeypatch)
@@ -296,7 +257,6 @@ def test_fetch_ohlcv_429_on_empty_cache_persists_retry_after(tmp_path, monkeypat
     _write_cache(cache, {})
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", _raise_429("600"))
-    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", _raise_429("600"))
     monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", _raise_429("600"))
     before = time.time()
     pf.fetch_ohlcv("16", cache_path=str(cache), pairs_path=pairs, use_cache=True)
@@ -309,7 +269,8 @@ def test_parse_retry_after_rejects_inf_and_caps_seconds():
     assert pf._parse_retry_after_header("inf") is None
     assert pf._parse_retry_after_header("8640000") == pf.RETRY_AFTER_MAX_SECONDS
 
-def test_stale_unavailable_preserve_does_not_clobber_newer_row(tmp_path):
+@pytest.mark.parametrize("is_unavailable", [True, False])
+def test_stale_unavailable_preserve_does_not_clobber_newer_row(tmp_path, is_unavailable):
     cache = tmp_path / "price_cache.json"
     _write_cache(
         cache,
@@ -325,19 +286,20 @@ def test_stale_unavailable_preserve_does_not_clobber_newer_row(tmp_path):
             }
         },
     )
+    source = "unavailable" if is_unavailable else "taomarketcap_derived"
+    candles = [] if is_unavailable else _hourly_candles(35)
     stale = {
-        "source": "unavailable",
+        "source": source,
         "cached_at": 1000.0,
         "fetched_at": "2026-01-01T00:00:00+00:00",
-        "candles": [],
+        "candles": candles,
         "source_retry_after": {"geckoterminal": 5000.0},
     }
     row = _merge_update(
-        cache, "3", stale, candles=[], source="unavailable", error="old timeout",
-        now=1015.0, retry_after_header=3600.0,
+        cache, "3", stale, candles=candles, source=source, error="old timeout", now=1015.0
     )
-    assert row["cached_at"] == 1010.0 and row["last_error"] == "healthy"
-    assert row["source_retry_after"]["geckoterminal"] == 5000.0
+    assert row["cached_at"] == 1010.0 and row["source"] == "geckoterminal"
+    assert row["last_error"] == "healthy" and row["source_retry_after"]["geckoterminal"] == 5000.0
 
 def test_gecko_429_does_not_row_block_other_sources(tmp_path, monkeypatch):
     cache = tmp_path / "price_cache.json"
@@ -355,6 +317,7 @@ def test_gecko_429_does_not_row_block_other_sources(tmp_path, monkeypatch):
     assert row["source_retry_after"]["geckoterminal"] >= before + 3590
     assert row["retry_after"] <= before + pf.FAILURE_BACKOFF_CAP_SECONDS + 5
 
+@pytest.mark.parametrize("cooling", ["row_retry_after", "all_sources_cooling"])
 @pytest.mark.parametrize(
     "hydrate_fn,memo_attr,netuid",
     [
@@ -362,65 +325,18 @@ def test_gecko_429_does_not_row_block_other_sources(tmp_path, monkeypatch):
         ("hist", "_hydrate_hist_memo", 6),
     ],
 )
-def test_hydrate_false_when_row_retry_after_blocks(
-    tmp_path, monkeypatch, hydrate_fn, memo_attr, netuid
+def test_hydrate_false_while_cooling_down(
+    tmp_path, monkeypatch, hydrate_fn, memo_attr, netuid, cooling
 ):
-    from datetime import datetime, timezone
-
-    from internal.council import price_reference as pr
-
-    pr._hydrate_memo.clear()
-    pr._hydrate_hist_memo.clear()
-    cache = tmp_path / "price_cache.json"
-    row = {
-        "source": "taomarketcap_derived",
-        "cached_at": time.time() - 9999,
-        "candles": _hourly_candles(35),
-        "retry_after": time.time() + 3600,
-    }
-    if hydrate_fn == "live":
-        row["fetched_at"] = pf._now_iso()
-    _write_cache(cache, {str(netuid): row})
-    fetch_calls: list[str] = []
-
-    def no_fetch(*_a, **_k):
-        fetch_calls.append("fetch")
-        return []
-
-    monkeypatch.setattr(pf, "_fetch_ohlcv_and_maybe_write", lambda *_a, **_k: pf.OhlcvFetchOutcome(
-        candles=[], cache_key=str(netuid), entry=None, source="unavailable", error=None, retry_after_header=None, dispatched=False
-    ))
-    if hydrate_fn == "live":
-        ok = pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
-    else:
-        resolve_at = datetime.now(timezone.utc) - timedelta(hours=30)
-        ok = pr.hydrate_candles_for_netuid_historical(
-            netuid, resolve_at, cache_path=str(cache)
-        )
-    assert ok is False
-    assert fetch_calls == []
-    assert getattr(pr, memo_attr).get(str(netuid)) is None
-
-
-@pytest.mark.parametrize(
-    "hydrate_fn,memo_attr,netuid",
-    [
-        ("live", "_hydrate_memo", 5),
-        ("hist", "_hydrate_hist_memo", 6),
-    ],
-)
-def test_hydrate_false_when_all_sources_cooling(
-    tmp_path, monkeypatch, hydrate_fn, memo_attr, netuid
-):
-    from datetime import datetime, timezone
-
-    from internal.council import price_reference as pr
-
-    pr._hydrate_memo.clear()
-    pr._hydrate_hist_memo.clear()
+    getattr(pr, memo_attr).clear()
     cache = tmp_path / "price_cache.json"
     pairs = _tmc_only_pairs(tmp_path, str(netuid))
-    cooldown = time.time() + 3600
+    until = time.time() + 3600
+    backoff = (
+        {"retry_after": until}
+        if cooling == "row_retry_after"
+        else {"source_retry_after": {"taomarketcap": until, "blockmachine": until}}
+    )
     _write_cache(
         cache,
         {
@@ -429,11 +345,7 @@ def test_hydrate_false_when_all_sources_cooling(
                 "cached_at": time.time() - 9999,
                 "fetched_at": pf._now_iso(),
                 "candles": _hourly_candles(35),
-                "retry_after": 0.0,
-                "source_retry_after": {
-                    "taomarketcap": cooldown,
-                    "blockmachine": cooldown,
-                },
+                **backoff,
             }
         },
     )
@@ -452,8 +364,6 @@ def test_hydrate_false_when_all_sources_cooling(
 
 
 def test_hydrate_true_when_one_source_not_cooling(tmp_path, monkeypatch):
-    from internal.council import price_reference as pr
-
     pr._hydrate_memo.clear()
     cache = tmp_path / "price_cache.json"
     pairs_path = _tmc_only_pairs(tmp_path, "5")
@@ -481,10 +391,7 @@ def test_hydrate_true_when_one_source_not_cooling(tmp_path, monkeypatch):
         return pf.OhlcvFetchOutcome(
             candles=_hourly_candles(35),
             cache_key=str(netuid),
-            entry=None,
             source="taomarketcap_derived",
-            error=None,
-            retry_after_header=None,
             dispatched=True,
         )
 
@@ -530,16 +437,6 @@ def test_refresher_retry_after_uses_response_time_not_cycle_start(tmp_path, monk
     _pcr_run(cache_path, pairs, ["21"])
     row = _read_row(cache_path, "21")
     assert row["retry_after"] == 1035.0 + min(pf.FAILURE_BACKOFF_CAP_SECONDS, pf.CACHE_TTL_SECONDS)
-
-def test_stale_merge_preserves_incoming_source_retry_after(tmp_path):
-    newer, older = time.time(), time.time() - 120.0
-    gecko_cooldown = time.time() + 3600.0
-    cache = tmp_path / "price_cache.json"
-    _write_cache(cache, {"2": {"source": "geckoterminal", "unit": "tao", "cached_at": newer, "fetched_at": pf._now_iso(), "candles": _hourly_candles(35, start=datetime(2026, 7, 1, tzinfo=timezone.utc))}})
-    stale = {"source": "taomarketcap_derived", "cached_at": older, "fetched_at": "2026-01-01T00:00:00+00:00", "candles": _hourly_candles(35), "source_retry_after": {"geckoterminal": gecko_cooldown}}
-    row = _merge_update(cache, "2", stale, candles=stale["candles"], source="taomarketcap_derived", error=None, now=older)
-    assert row["cached_at"] == newer and row["source"] == "geckoterminal"
-    assert row["source_retry_after"]["geckoterminal"] == gecko_cooldown
 
 def test_merge_skips_stale_refresher_overwrite(tmp_path):
     older, newer = time.time() - 100, time.time()

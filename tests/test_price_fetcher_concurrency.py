@@ -4,6 +4,7 @@ import json
 import os
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import requests
@@ -11,10 +12,8 @@ import requests
 import internal.indicators.price_fetcher as pf
 from internal.indicators import price_cache_refresher as pcr
 from internal.store import soul_map_io
-def _hourly_candles(n: int):
-    from datetime import datetime, timedelta, timezone
-
-    base = datetime(2026, 1, 1, tzinfo=timezone.utc)
+def _hourly_candles(n: int, *, start: datetime | None = None):
+    base = start or datetime(2026, 1, 1, tzinfo=timezone.utc)
     return [
         {"timestamp": (base + timedelta(hours=i)).isoformat(), "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0 + i * 0.01, "volume": 100.0}
         for i in range(n)
@@ -312,15 +311,13 @@ def test_price_cache_refresher_rejects_overlapping_cycles(tmp_path, monkeypatch)
     _forbid_network_fallback(monkeypatch)
     results: list[dict] = []
     run = lambda: results.append(pcr.run_refresh_cycle(cache_path=str(cache_path), pairs_path=pairs, netuids=["1"], batch_size=1))
-    t1, t2 = threading.Thread(target=run), threading.Thread(target=run)
+    t1 = threading.Thread(target=run)
     t1.start()
     assert in_read.wait(timeout=5)
-    t2.start()
-    time.sleep(0.05)
+    run()
     gate.set()
     t1.join(timeout=10)
-    t2.join(timeout=10)
-    assert any(r.get("skipped") for r in results) and any(r.get("ok") for r in results)
+    assert [bool(r.get("skipped")) for r in results] == [True, False] and results[1]["ok"]
 
 
 def test_refresher_continues_after_lock_timeout(tmp_path, monkeypatch):
@@ -436,7 +433,7 @@ def test_price_cache_refresher_batches_netuids_in_one_locked_write(tmp_path, mon
     def fake_entry(netuid, **_k):
         now = time.time()
         entry = {"source": "taomarketcap_derived", "cached_at": now, "fetched_at": pf._now_iso(), "candles": _hourly_candles(35)}
-        return pf.OhlcvFetchOutcome(candles=entry["candles"], cache_key=str(netuid), entry=entry, source="taomarketcap_derived", error=None, retry_after_header=None, response_at=now)
+        return pf.OhlcvFetchOutcome(candles=entry["candles"], cache_key=str(netuid), entry=entry, source="taomarketcap_derived", response_at=now)
 
     monkeypatch.setattr(pcr, "_refresh_netuid_entry", fake_entry)
     stats = pcr.run_refresh_cycle(cache_path=str(cache_path), pairs_path=str(pairs_path), netuids=["1", "2", "3"], batch_size=3)
