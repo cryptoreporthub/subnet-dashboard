@@ -484,3 +484,71 @@ def test_shorter_refresh_preserves_older_candle_history(tmp_path):
     )
     assert row["candles"][0]["timestamp"] == long_candles[0]["timestamp"]
     assert len(row["candles"]) == len(long_candles) + len(short_candles)
+
+
+@pytest.mark.parametrize(
+    "existing_row,incoming_source,incoming_candles,entry_extra,forbidden_ts",
+    [
+        (
+            {
+                "source": "synthetic",
+                "cached_at": 1.0,
+                "candles": [{"timestamp": "2020-01-01T00:00:00+00:00", "open": 1.0, "high": 1.0, "low": 1.0, "close": 1.0, "volume": 1.0}],
+            },
+            "taomarketcap_derived",
+            _hourly_candles(5),
+            {},
+            "2020-01-01T00:00:00+00:00",
+        ),
+        (
+            {
+                "source": "taomarketcap_derived",
+                "cached_at": 1.0,
+                "candles": _hourly_candles(3, start=datetime(2025, 1, 1, tzinfo=timezone.utc)),
+            },
+            "geckoterminal",
+            _hourly_candles(4, start=datetime(2026, 7, 1, tzinfo=timezone.utc)),
+            {"unit": "tao"},
+            "2025-01-01T00:00:00+00:00",
+        ),
+        (
+            {
+                "source": "geckoterminal",
+                "cached_at": 1.0,
+                "candles": [{"timestamp": "2026-10-14T00:00:00+00:00", "open": 80.0, "high": 80.0, "low": 80.0, "close": 80.0, "volume": 1.0}],
+            },
+            "geckoterminal",
+            [{"timestamp": "2026-10-15T00:00:00+00:00", "open": 0.27, "high": 0.27, "low": 0.27, "close": 0.27, "volume": 1.0}],
+            {"unit": "tao"},
+            "2026-10-14T00:00:00+00:00",
+        ),
+    ],
+    ids=["synthetic", "other_source", "gecko_untagged_usd"],
+)
+def test_merge_candles_skips_incompatible_existing_rows(
+    tmp_path, existing_row, incoming_source, incoming_candles, entry_extra, forbidden_ts
+):
+    """Refresher merge must not resurrect synthetic, cross-source, or untagged USD tails."""
+    cache = tmp_path / "price_cache.json"
+    netuid = "88"
+    now = time.time()
+    _write_cache(cache, {netuid: existing_row})
+    entry = {
+        "source": incoming_source,
+        "cached_at": now,
+        "fetched_at": pf._now_iso(),
+        "candles": incoming_candles,
+        **entry_extra,
+    }
+    row = _merge_update(
+        cache,
+        netuid,
+        entry,
+        candles=incoming_candles,
+        source=incoming_source,
+        error=None,
+        now=now,
+        merge_candles=True,
+    )
+    assert len(row["candles"]) == len(incoming_candles)
+    assert all(c["timestamp"] != forbidden_ts for c in row["candles"])

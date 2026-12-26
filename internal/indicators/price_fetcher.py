@@ -230,7 +230,14 @@ def _apply_price_cache_update(
         row = dict(entry)
         if is_unavailable:
             row["retry_after"] = _compute_retry_after(now)
-        elif merge_candles and candles and isinstance(existing, dict):
+        elif (
+            merge_candles
+            and candles
+            and _price_cache_entry_usable_for_preserve(existing)
+            and isinstance(existing, dict)
+            and existing.get("source") == source
+            and existing.get("unit") == row.get("unit")
+        ):
             existing_candles = existing.get("candles")
             if isinstance(existing_candles, list) and existing_candles:
                 row["candles"] = _merge_ohlcv_candles(existing_candles, candles)
