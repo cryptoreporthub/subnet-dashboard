@@ -169,6 +169,35 @@ def _retry_after_blocks(entry: Any, now: float) -> bool:
     return _deadline_in_future(entry.get("retry_after"), now)
 
 
+def _hydration_blocked_by_retry_or_all_source_cooldowns(
+    cache_path: str,
+    netuid: Any,
+    *,
+    pairs_path: Optional[str] = None,
+    now: Optional[float] = None,
+) -> bool:
+    """True when hydration must not dispatch fetch or consume memo/budget."""
+    from internal.store.soul_map_io import read_blob_checked
+
+    tick = now if now is not None else time.time()
+    checked = read_blob_checked(cache_path)
+    row = (checked.blob or {}).get(str(netuid))
+    if _retry_after_blocks(row, tick):
+        return True
+    if not USE_LIVE_PRICES:
+        return False
+    pairs = _load_price_pairs(pairs_path or PRICE_PAIRS_PATH)
+    sources = _price_sources_for_subnet(str(netuid), pairs)
+    live_sources = [s for s in sources if str(s.get("source")) != "synthetic"]
+    if not live_sources:
+        return False
+    cooldowns = _source_retry_after_from_entry(row)
+    for src in live_sources:
+        if not _deadline_in_future(cooldowns.get(str(src["source"])), tick):
+            return False
+    return True
+
+
 def _source_retry_after_from_entry(entry: Any) -> Dict[str, float]:
     if not isinstance(entry, dict):
         return {}

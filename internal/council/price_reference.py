@@ -559,16 +559,6 @@ def _consume_resolver_hydration_budget() -> bool:
     return True
 
 
-def _row_retry_after_blocks_hydration(cache_path: str, netuid: Any, now: float) -> bool:
-    """True when row-level retry_after forbids dispatching a live hydration fetch."""
-    from internal.indicators.price_fetcher import _retry_after_blocks
-    from internal.store.soul_map_io import read_blob_checked
-
-    checked = read_blob_checked(cache_path)
-    row = (checked.blob or {}).get(str(netuid))
-    return _retry_after_blocks(row, now)
-
-
 def _bust_cache_ttl(netuid: Any, cache_path: str) -> None:
     """Set cached_at=0 for a netuid block so the next fetch_ohlcv bypasses the TTL.
 
@@ -653,7 +643,13 @@ def hydrate_candles_for_netuid_historical(
         )
         return None
 
-    if _row_retry_after_blocks_hydration(cache_path, netuid, now_ts):
+    from internal.indicators.price_fetcher import (
+        _hydration_blocked_by_retry_or_all_source_cooldowns,
+    )
+
+    if _hydration_blocked_by_retry_or_all_source_cooldowns(
+        cache_path, netuid, now=now_ts
+    ):
         return False
     if now_ts - _hydrate_hist_memo.get(key, 0.0) < _hydrate_min_interval:
         return False
@@ -681,7 +677,11 @@ def _hydrate_once(netuid: Any, cache_path: str) -> bool:
     """Force a fresh OHLCV fetch for a netuid at most once per interval."""
     key = str(netuid)
     now = time.time()
-    if _row_retry_after_blocks_hydration(cache_path, netuid, now):
+    from internal.indicators.price_fetcher import (
+        _hydration_blocked_by_retry_or_all_source_cooldowns,
+    )
+
+    if _hydration_blocked_by_retry_or_all_source_cooldowns(cache_path, netuid, now=now):
         return False
     if now - _hydrate_memo.get(key, 0.0) < _hydrate_min_interval:
         return False

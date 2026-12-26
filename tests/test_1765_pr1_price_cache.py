@@ -399,6 +399,100 @@ def test_hydrate_false_when_row_retry_after_blocks(
     assert fetch_calls == []
     assert getattr(pr, memo_attr).get(str(netuid)) is None
 
+
+@pytest.mark.parametrize(
+    "hydrate_fn,memo_attr,netuid",
+    [
+        ("live", "_hydrate_memo", 5),
+        ("hist", "_hydrate_hist_memo", 6),
+    ],
+)
+def test_hydrate_false_when_all_sources_cooling(
+    tmp_path, monkeypatch, hydrate_fn, memo_attr, netuid
+):
+    from datetime import datetime, timezone
+
+    from internal.council import price_reference as pr
+
+    pr._hydrate_memo.clear()
+    pr._hydrate_hist_memo.clear()
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, str(netuid))
+    cooldown = time.time() + 3600
+    _write_cache(
+        cache,
+        {
+            str(netuid): {
+                "source": "taomarketcap_derived",
+                "cached_at": time.time() - 9999,
+                "fetched_at": pf._now_iso(),
+                "candles": _hourly_candles(35),
+                "retry_after": 0.0,
+                "source_retry_after": {
+                    "taomarketcap": cooldown,
+                    "blockmachine": cooldown,
+                },
+            }
+        },
+    )
+    fetch_calls: list[str] = []
+
+    def no_fetch(*_a, **_k):
+        fetch_calls.append("fetch")
+        return []
+
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
+    monkeypatch.setattr(pf, "fetch_ohlcv", no_fetch)
+    if hydrate_fn == "live":
+        ok = pr.hydrate_candles_for_netuid(netuid, cache_path=str(cache))
+    else:
+        resolve_at = datetime.now(timezone.utc) - timedelta(hours=30)
+        ok = pr.hydrate_candles_for_netuid_historical(
+            netuid, resolve_at, cache_path=str(cache)
+        )
+    assert ok is False
+    assert fetch_calls == []
+    assert getattr(pr, memo_attr).get(str(netuid)) is None
+
+
+def test_hydrate_true_when_one_source_not_cooling(tmp_path, monkeypatch):
+    from internal.council import price_reference as pr
+
+    pr._hydrate_memo.clear()
+    cache = tmp_path / "price_cache.json"
+    pairs_path = _tmc_only_pairs(tmp_path, "5")
+    future = time.time() + 3600
+    _write_cache(
+        cache,
+        {
+            "5": {
+                "source": "taomarketcap_derived",
+                "cached_at": time.time() - 9999,
+                "fetched_at": pf._now_iso(),
+                "candles": _hourly_candles(35),
+                "retry_after": 0.0,
+                "source_retry_after": {
+                    "taomarketcap": future,
+                    "blockmachine": time.time() - 10,
+                },
+            }
+        },
+    )
+    fetch_calls: list[str] = []
+
+    def fake_fetch(netuid, **kw):
+        fetch_calls.append(str(netuid))
+        return _hourly_candles(35)
+
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs_path)
+    monkeypatch.setattr(pf, "fetch_ohlcv", fake_fetch)
+    assert pr.hydrate_candles_for_netuid(5, cache_path=str(cache)) is True
+    assert fetch_calls == ["5"]
+    assert pr._hydrate_memo.get("5") is not None
+
+
 def test_refresher_skips_gecko_sleep_when_ttl_fresh(tmp_path, monkeypatch):
     cache_path, pairs_path = tmp_path / "price_cache.json", tmp_path / "price_pairs.json"
     _write_pairs(pairs_path)
