@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -206,6 +207,45 @@ def test_hydrate_ignore_ttl_preserves_cached_at_under_lock(tmp_path, monkeypatch
     assert out["hydrated"] is True
     assert seen["cached_at"] == 1e12
     assert seen["kept_sibling"] is True
+
+
+def test_pump_hydrate_ignore_ttl_on_ttl_fresh_incomplete_row(tmp_path, monkeypatch):
+    """Mutation M2: pump hydrate must use ignore_ttl=True for TTL-fresh incomplete rows."""
+    resolve_at = datetime(2026, 7, 23, 1, 0, tzinfo=timezone.utc)
+    cache_path = tmp_path / "price_cache.json"
+    pairs_path = tmp_path / "pairs.json"
+    pairs_path.write_text(
+        json.dumps({"54": {"taomarketcap": {"netuid": 54}}}),
+        encoding="utf-8",
+    )
+    cache_path.write_text(
+        json.dumps(
+            {
+                "54": {
+                    "source": "taomarketcap_derived",
+                    "cached_at": time.time(),
+                    "candles": [],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    tmc_calls: list[str] = []
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", str(pairs_path))
+    monkeypatch.setattr(
+        pf,
+        "_fetch_tmc_subnet_candles",
+        lambda uid, **_k: (tmc_calls.append(str(uid)) or _hourly_candles(48)),
+    )
+    monkeypatch.setattr(
+        pf,
+        "_fetch_rpc_subnet_candles",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("rpc")),
+    )
+    out = hydrate_candles_for_resolve(54, resolve_at, cache_path=str(cache_path))
+    assert out["hydrated"] is True
+    assert tmc_calls == ["54"]
 
 
 def test_hydrate_live_prices_off_not_hydrated(tmp_path, monkeypatch):

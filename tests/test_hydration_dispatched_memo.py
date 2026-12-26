@@ -326,6 +326,40 @@ def test_undispatched_hydrate_preserves_cached_at_and_candles(tmp_path, monkeypa
     assert len(pf.fetch_ohlcv(netuid, cache_path=str(cache), pairs_path=pairs)) == 35
 
 
+def test_hydrate_ignore_ttl_dispatches_on_ttl_fresh_usable_row(tmp_path, monkeypatch):
+    """Mutation M1: _run_hydrate must pass ignore_ttl=True so TTL-fresh rows still fetch."""
+    pr._hydrate_memo.clear()
+    cache = tmp_path / "price_cache.json"
+    netuid = "51"
+    pairs = _tmc_only_pairs(tmp_path, netuid)
+    _write_cache(
+        cache,
+        {
+            netuid: {
+                "source": "taomarketcap_derived",
+                "cached_at": time.time(),
+                "fetched_at": pf._now_iso(),
+                "candles": _hourly_candles(35),
+            }
+        },
+    )
+    tmc_calls: list[str] = []
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
+    monkeypatch.setattr(
+        pf,
+        "_fetch_tmc_subnet_candles",
+        lambda uid, **_k: (tmc_calls.append(str(uid)) or _hourly_candles(40)),
+    )
+    monkeypatch.setattr(
+        pf,
+        "_fetch_rpc_subnet_candles",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("rpc")),
+    )
+    assert pr.hydrate_candles_for_netuid(int(netuid), cache_path=str(cache)) is True
+    assert tmc_calls == [netuid]
+
+
 def test_fetch_live_off_empty_cache_writes_no_row(tmp_path, monkeypatch):
     """Gemini F1b: USE_LIVE_PRICES off must not create a bogus unavailable row."""
     cache = tmp_path / "price_cache.json"

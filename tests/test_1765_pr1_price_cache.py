@@ -706,6 +706,46 @@ def test_tmc_429_skips_blockmachine_derived(tmp_path, monkeypatch):
     assert rpc_calls == []
 
 
+def test_merge_candles_false_replaces_gecko_row_without_union(tmp_path):
+    """Mutation M7a: default merge_candles=False must not union older gecko candles."""
+    cache = tmp_path / "price_cache.json"
+    netuid = "77"
+    old = _hourly_candles(8, start=datetime(2025, 6, 1, tzinfo=timezone.utc))
+    fresh = _hourly_candles(4, start=datetime(2026, 8, 1, tzinfo=timezone.utc))
+    _write_cache(
+        cache,
+        {
+            netuid: {
+                "source": "geckoterminal",
+                "unit": "tao",
+                "cached_at": 1.0,
+                "fetched_at": pf._now_iso(),
+                "candles": old,
+            }
+        },
+    )
+    entry = {
+        "source": "geckoterminal",
+        "unit": "tao",
+        "cached_at": 2.0,
+        "fetched_at": pf._now_iso(),
+        "candles": fresh,
+    }
+    row = _merge_update(
+        cache,
+        netuid,
+        entry,
+        candles=fresh,
+        source="geckoterminal",
+        error=None,
+        now=2.0,
+        merge_candles=False,
+    )
+    assert len(row["candles"]) == len(fresh)
+    assert row["candles"][0]["timestamp"] == fresh[0]["timestamp"]
+    assert all(c["timestamp"] != old[0]["timestamp"] for c in row["candles"])
+
+
 @pytest.mark.parametrize(
     "existing_row,incoming_source,incoming_candles,entry_extra,forbidden_ts",
     [
