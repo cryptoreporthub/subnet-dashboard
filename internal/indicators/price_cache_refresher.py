@@ -72,15 +72,13 @@ def _refresh_netuid_entry(
             time.sleep(PRICE_CACHE_GECO_PACE_SECONDS)
 
     fetch_days = DEFAULT_DAYS
-    if isinstance(existing, dict):
-        src = str(existing.get("source") or "")
-        if src.endswith("_derived"):
-            candles = existing.get("candles")
-            if isinstance(candles, list) and candles:
-                fetch_days = min(
-                    max(DEFAULT_DAYS, math.ceil(len(candles) / 24)),
-                    CALIBRATION_HIST_MAX_DAYS,
-                )
+    if isinstance(existing, dict) and str(existing.get("source") or "").endswith("_derived"):
+        candles = existing.get("candles")
+        if isinstance(candles, list) and candles:
+            fetch_days = min(
+                max(DEFAULT_DAYS, math.ceil(len(candles) / 24)),
+                CALIBRATION_HIST_MAX_DAYS,
+            )
     outcome = _fetch_ohlcv_work(
         netuid,
         days=fetch_days,
@@ -88,9 +86,7 @@ def _refresh_netuid_entry(
         pairs_path=pairs_path,
         use_cache=True,
     )
-    if outcome.entry is None:
-        return None
-    return outcome
+    return outcome if outcome.entry is not None else None
 
 
 def run_refresh_cycle(
@@ -138,27 +134,33 @@ def run_refresh_cycle(
             outcomes: List[OhlcvFetchOutcome] = []
             for netuid in chunk:
                 now = time.time()
-                checked = read_blob_checked(cache)
-                existing = (checked.blob or {}).get(str(netuid))
-                if _retry_after_blocks(existing, now):
-                    skipped_retry += 1
+                try:
+                    checked = read_blob_checked(cache)
+                    existing = (checked.blob or {}).get(str(netuid))
+                    if _retry_after_blocks(existing, now):
+                        skipped_retry += 1
+                        continue
+                    outcome = _refresh_netuid_entry(
+                        netuid,
+                        cache_path=cache,
+                        pairs_path=pairs,
+                        pair_map=pair_map,
+                        existing=existing if isinstance(existing, dict) else None,
+                        now=now,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "price cache refresh netuid %s skipped: %s", netuid, exc
+                    )
                     continue
-                outcome = _refresh_netuid_entry(
-                    netuid,
-                    cache_path=cache,
-                    pairs_path=pairs,
-                    pair_map=pair_map,
-                    existing=existing if isinstance(existing, dict) else None,
-                    now=now,
-                )
                 if outcome is None:
                     continue
                 outcomes.append(outcome)
-                if outcome.candles and outcome.source != "unavailable":
-                    updated += 1
 
             if not outcomes:
                 continue
+
+            chunk_updated = [0]
 
             def _merge(
                 data: Dict[str, Any],
@@ -177,10 +179,13 @@ def run_refresh_cycle(
                         merge_candles=True,
                     ):
                         changed = True
+                        if outcome.candles and outcome.source != "unavailable":
+                            chunk_updated[0] += 1
                 return changed
 
             try:
                 update_price_cache(cache, _merge)
+                updated += chunk_updated[0]
             except (TimeoutError, OSError) as exc:
                 logger.warning(
                     "price cache refresh batch write skipped for %s: %s",
@@ -218,10 +223,15 @@ def start_price_cache_refresher(*, immediate: bool = False) -> Dict[str, Any]:
         else:
             logger.info("price cache refresh updated %s netuids", stats.get("updated", 0))
 
-    schedule_interval_seconds(
-        "price-cache-refresher",
-        _tick,
-        interval,
-        start_delay_seconds=delay,
-    )
+    try:
+        schedule_interval_seconds(
+            "price-cache-refresher",
+            _tick,
+            interval,
+            start_delay_seconds=delay,
+        )
+    except Exception:
+        with _start_lock:
+            _started = False
+        raise
     return {"started": True, "interval_seconds": interval, "start_delay_seconds": delay}
