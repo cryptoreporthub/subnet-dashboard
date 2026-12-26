@@ -573,22 +573,6 @@ def _rollback_hydrate_memo(memo: Dict[str, float], key: str, prior: Optional[flo
         memo[key] = prior
 
 
-def _row_cached_at_snapshot(cache_path: str, netuid: Any) -> Optional[float]:
-    from internal.store.soul_map_io import read_blob_checked
-
-    checked = read_blob_checked(cache_path)
-    row = (checked.blob or {}).get(str(netuid))
-    if not isinstance(row, dict):
-        return None
-    raw = row.get("cached_at")
-    if raw is None:
-        return None
-    try:
-        return float(raw)
-    except (TypeError, ValueError):
-        return None
-
-
 def _cache_row_still_busted(block: Dict[str, Any]) -> bool:
     raw = block.get("cached_at")
     if raw is None:
@@ -619,21 +603,31 @@ def _restore_cache_cached_at(netuid: Any, cache_path: str, cached_at: float) -> 
         logger.warning("_restore_cache_cached_at skipped for %s: %s", key, exc)
 
 
-def _bust_cache_ttl(netuid: Any, cache_path: str) -> None:
+def _bust_cache_ttl(netuid: Any, cache_path: str) -> Optional[float]:
     """Set cached_at=0 for a netuid block so the next fetch_ohlcv bypasses the TTL.
 
     Mirrors pump_lead_recover.hydrate_candles_for_resolve: fetch_ohlcv with
     use_cache=True would serve the stale-but-window-missing entry straight back
     within CACHE_TTL, making the hydration a silent no-op.
+
+    Returns the ``cached_at`` value displaced under the cache lock (for restore
+    on undispatched fetch), or ``None`` if no row was busted or the lock failed.
     """
     from internal.indicators.price_fetcher import update_price_cache
 
     key = str(netuid)
+    displaced: list[Optional[float]] = [None]
 
     def mutate(data: Dict[str, Any]) -> bool:
         block = data.get(key)
         if not isinstance(block, dict):
             return False
+        raw = block.get("cached_at")
+        if raw is not None:
+            try:
+                displaced[0] = float(raw)
+            except (TypeError, ValueError):
+                displaced[0] = None
         block["cached_at"] = 0.0
         return True
 
@@ -641,6 +635,8 @@ def _bust_cache_ttl(netuid: Any, cache_path: str) -> None:
         update_price_cache(cache_path, mutate)
     except (TimeoutError, OSError) as exc:
         logger.warning("_bust_cache_ttl skipped for %s: %s", key, exc)
+        return None
+    return displaced[0]
 
 
 def hydrate_candles_for_netuid(netuid: Any, cache_path: str = PRICE_CACHE_PATH) -> bool:
@@ -719,9 +715,8 @@ def _run_hydrate(
         return False
     prior_memo = memo.get(key)
     memo[key] = now
-    prior_cached_at = _row_cached_at_snapshot(cache_path, netuid)
     try:
-        _bust_cache_ttl(netuid, cache_path)
+        displaced_cached_at = _bust_cache_ttl(netuid, cache_path)
 
         from internal.indicators.price_fetcher import _fetch_ohlcv_and_maybe_write
 
@@ -735,8 +730,8 @@ def _run_hydrate(
         if not outcome.dispatched:
             _rollback_hydrate_memo(memo, key, prior_memo)
             _restore_resolver_hydration_budget()
-            if prior_cached_at is not None:
-                _restore_cache_cached_at(netuid, cache_path, prior_cached_at)
+            if displaced_cached_at is not None:
+                _restore_cache_cached_at(netuid, cache_path, displaced_cached_at)
             return False
         return True
     except Exception:

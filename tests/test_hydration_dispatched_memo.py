@@ -275,6 +275,21 @@ def test_undispatched_hydrate_restores_cached_at_and_candles(tmp_path, monkeypat
     assert len(pf.fetch_ohlcv(netuid, cache_path=str(cache), pairs_path=pairs)) == 35
 
 
+def test_bust_cache_ttl_captures_displaced_cached_at_under_lock(tmp_path):
+    """Restore after undispatched hydrate must use on-disk timestamp at bust time."""
+    netuid = "26"
+    cache = tmp_path / "price_cache.json"
+    on_disk = time.time() - 3.0
+    _write_cache(cache, {netuid: {"cached_at": on_disk, "candles": _hourly_candles(3)}})
+    displaced = pr._bust_cache_ttl(netuid, str(cache))
+    assert displaced == on_disk
+    row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
+    assert row["cached_at"] == 0.0
+    pr._restore_cache_cached_at(netuid, str(cache), displaced)
+    row = json.loads(cache.read_text(encoding="utf-8"))[netuid]
+    assert row["cached_at"] == on_disk
+
+
 def test_restore_cache_cached_at_only_when_still_busted(tmp_path):
     """Concurrent refresher may advance cached_at; do not clobber with the snapshot."""
     netuid = "24"
