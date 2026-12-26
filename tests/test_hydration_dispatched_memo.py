@@ -192,6 +192,54 @@ def test_dispatched_failed_fetch_stays_throttled(tmp_path, monkeypatch):
     assert len(fetch_calls) == 1
 
 
+def test_undispatched_all_source_cooldown_preserves_last_error(tmp_path, monkeypatch):
+    """Gemini F1a: do not rewrite unavailable row when no provider was dispatched."""
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "17")
+    past_retry = time.time() - 10
+    future_cd = time.time() + 3600
+    _write_cache(
+        cache,
+        {
+            "17": {
+                "source": "unavailable",
+                "cached_at": time.time() - 9999,
+                "fetched_at": pf._now_iso(),
+                "candles": [],
+                "retry_after": past_retry,
+                "last_error": "429 rate limited",
+                "last_attempt_at": pf._now_iso(),
+                "source_retry_after": {
+                    "taomarketcap": future_cd,
+                    "blockmachine": future_cd,
+                },
+            }
+        },
+    )
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
+    outcome = pf._fetch_ohlcv_and_maybe_write(
+        "17",
+        cache_path=str(cache),
+        pairs_path=pairs,
+        use_cache=True,
+        allow_synthetic=False,
+    )
+    assert outcome.dispatched is False
+    assert outcome.entry is None
+    row = json.loads(cache.read_text(encoding="utf-8"))["17"]
+    assert row["last_error"] == "429 rate limited"
+
+
+def test_fetch_live_off_empty_cache_writes_no_row(tmp_path, monkeypatch):
+    """Gemini F1b: USE_LIVE_PRICES off must not create a bogus unavailable row."""
+    cache = tmp_path / "price_cache.json"
+    _write_cache(cache, {})
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", False)
+    pf.fetch_ohlcv("18", cache_path=str(cache), use_cache=True)
+    assert json.loads(cache.read_text(encoding="utf-8")) == {}
+
+
 def test_refresher_no_writes_when_live_prices_off(tmp_path, monkeypatch):
     cache = tmp_path / "price_cache.json"
     pairs = tmp_path / "price_pairs.json"

@@ -660,7 +660,7 @@ def _fetch_ohlcv_work(
         source = "unavailable"
 
     entry: Optional[Dict[str, Any]] = None
-    if use_cache and (candles or source == "unavailable"):
+    if use_cache and (candles or (source == "unavailable" and dispatched)):
         entry = {
             "source": source,
             "cached_at": now,
