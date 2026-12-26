@@ -590,6 +590,8 @@ def test_tmc_429_skips_blockmachine_derived(tmp_path, monkeypatch):
         return _hourly_candles(5)
 
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    # Blockmachine skip requires TMC on cooldown *and* no fresh module-level TMC snapshot.
+    monkeypatch.setattr(pf, "_tmc_candles_cache", {"data": None, "cached_at": 0.0})
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", _raise_429("3600"))
     monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", rpc)
     pf.fetch_ohlcv("32", cache_path=str(cache), pairs_path=pairs, use_cache=True)

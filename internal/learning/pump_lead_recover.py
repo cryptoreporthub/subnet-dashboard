@@ -248,8 +248,8 @@ def hydrate_candles_for_resolve(
 ) -> Dict[str, Any]:
     """Ensure OHLCV covers resolve_at. Force-refetch when the window is thin.
 
-    Busts price_cache TTL for that netuid only when coverage is missing so we
-    do not skip a live fetch on a fresh-but-incomplete cache entry.
+    Uses ``ignore_ttl`` on fetch when coverage is missing so we still attempt a
+    live fetch on a fresh-but-incomplete cache entry without rewriting ``cached_at``.
     Never synthesizes candles.
     """
     from internal.council.price_reference import _load_cache
