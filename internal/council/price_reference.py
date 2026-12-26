@@ -681,8 +681,6 @@ def hydrate_candles_for_netuid_historical(
             return False
         return True
     except Exception:
-        _rollback_hydrate_memo(_hydrate_hist_memo, key, prior_memo)
-        _restore_resolver_hydration_budget()
         return False
 
 
@@ -714,6 +712,4 @@ def _hydrate_once(netuid: Any, cache_path: str) -> bool:
             return False
         return True
     except Exception:
-        _rollback_hydrate_memo(_hydrate_memo, key, prior_memo)
-        _restore_resolver_hydration_budget()
         return False
