@@ -8,6 +8,8 @@ import time
 
 import requests
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
 import pytest
 
 import internal.indicators.price_fetcher as pf
@@ -577,6 +579,112 @@ def test_refresher_gecko_merge_via_run_refresh_cycle(tmp_path, monkeypatch):
     row = _read_row(cache_path, "7")
     assert len(row["candles"]) == len(old) + len(fresh)
     assert row["candles"][0]["timestamp"] == old[0]["timestamp"]
+
+
+def test_fetch_ohlcv_all_sources_cooling_returns_usable_candles(tmp_path, monkeypatch):
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "41")
+    cool = time.time() + 3600
+    _write_cache(
+        cache,
+        {
+            "41": {
+                "source": "taomarketcap_derived",
+                "cached_at": time.time() - 9999,
+                "fetched_at": "2026-01-01T00:00:00+00:00",
+                "candles": _hourly_candles(35),
+                "retry_after": 0.0,
+                "source_retry_after": {"taomarketcap": cool, "blockmachine": cool},
+            }
+        },
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+
+    def _boom(label):
+        def _inner(*_a, **_k):
+            calls.append(label)
+            raise RuntimeError(label)
+
+        return _inner
+
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", _boom("tmc"))
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", _boom("rpc"))
+    got = pf.fetch_ohlcv("41", cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    assert len(got) == 35
+    assert calls == []
+
+
+def test_fetch_ohlcv_live_prices_off_stale_usable_row_returns_empty(tmp_path, monkeypatch):
+    cache = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "42")
+    cool = time.time() + 3600
+    _write_cache(
+        cache,
+        {
+            "42": {
+                "source": "taomarketcap_derived",
+                "cached_at": time.time() - 9999,
+                "fetched_at": "2026-01-01T00:00:00+00:00",
+                "candles": _hourly_candles(35),
+                "retry_after": 0.0,
+                "source_retry_after": {"taomarketcap": cool, "blockmachine": cool},
+            }
+        },
+    )
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", False)
+    assert pf.fetch_ohlcv("42", cache_path=str(cache), pairs_path=pairs, use_cache=True) == []
+
+
+def test_refresher_updated_zero_on_batch_write_timeout(tmp_path, monkeypatch):
+    cache_path = tmp_path / "price_cache.json"
+    pairs = _tmc_only_pairs(tmp_path, "43")
+    _write_cache(cache_path, {})
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: _hourly_candles(10))
+
+    def _busy(_path, _merge):
+        raise TimeoutError("busy")
+
+    monkeypatch.setattr(pf, "update_price_cache", _busy)
+    stats = _pcr_run(cache_path, pairs, ["43"])
+    assert stats["updated"] == 0
+
+
+def test_refresher_resets_started_when_schedule_raises(monkeypatch):
+    import internal.indicators.price_cache_refresher as pcr_mod
+
+    pcr_mod._started = False
+    monkeypatch.setattr(
+        "internal.job_scheduler.schedule_interval_seconds",
+        lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("schedule boom")),
+    )
+    with pytest.raises(RuntimeError, match="schedule boom"):
+        pcr_mod.start_price_cache_refresher(immediate=True)
+    assert pcr_mod._started is False
+
+
+def test_refresher_continues_after_per_netuid_exception(tmp_path, monkeypatch):
+    cache_path = tmp_path / "price_cache.json"
+    pairs_path = Path(_tmc_only_pairs(tmp_path, "44"))
+    pair_map = json.loads(Path(pairs_path).read_text(encoding="utf-8"))
+    pair_map["45"] = pair_map["44"]
+    pairs_path.write_text(json.dumps(pair_map), encoding="utf-8")
+    _write_cache(cache_path, {})
+    seen: list[str] = []
+    real_refresh = pcr._refresh_netuid_entry
+
+    def _refresh(netuid, **kw):
+        if netuid == "44":
+            raise RuntimeError("boom1")
+        seen.append(netuid)
+        return real_refresh(netuid, **kw)
+
+    monkeypatch.setattr(pcr, "_refresh_netuid_entry", _refresh)
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", lambda *_a, **_k: _hourly_candles(8))
+    stats = _pcr_run(cache_path, str(pairs_path), ["44", "45"], batch_size=1)
+    assert stats["ok"] and seen == ["45"]
 
 
 def test_tmc_429_skips_blockmachine_derived(tmp_path, monkeypatch):
