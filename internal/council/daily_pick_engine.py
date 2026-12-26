@@ -250,7 +250,19 @@ _LEDGER_SERVE_WAIT_S = 0.15
 
 def _is_real_row(row: Dict[str, Any]) -> bool:
     """A row a scheduler hold must not replace."""
-    return not row.get("scheduler_hold") and bool(row.get("pick") or row.get("hold_kind") != "data")
+    if row.get("scheduler_hold"):
+        return False
+    if row.get("pick"):
+        return True
+    hold_kind = row.get("hold_kind")
+    if hold_kind == "model":
+        return True
+    if hold_kind == "data":
+        return False
+    reason = str(row.get("reason") or "")
+    if reason.startswith("Epoch reset"):
+        return True
+    return False
 
 
 _LEDGER_PASSTHROUGH = object()
