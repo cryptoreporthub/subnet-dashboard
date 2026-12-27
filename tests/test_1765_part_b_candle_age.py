@@ -47,10 +47,16 @@ def test_fetch_prices_fallback_filters_stale_synthetic_unavailable_non_numeric_a
     newest_close = max(fresh_rows, key=lambda c: c["timestamp"])["close"]
     old_rows = _candles(5, newest_age_hours=12.0)
     no_ts_rows = [{"close": 9.0}]
+    now_utc = datetime.now(timezone.utc)
+    rows_with_junk_closes = list(fresh_rows) + [
+        {"timestamp": (now_utc - timedelta(minutes=30)).isoformat(), "close": float("nan")},
+        {"timestamp": (now_utc - timedelta(minutes=20)).isoformat(), "close": 0.0},
+        {"timestamp": (now_utc - timedelta(minutes=10)).isoformat(), "close": True},
+    ]
 
     cache = {
         "1": {"source": "taomarketcap", "candles": fresh_rows},
-        "2": {"source": "taomarketcap", "candles": fresh_rows},
+        "2": {"source": "taomarketcap", "candles": rows_with_junk_closes},
         "3": {"source": "taomarketcap", "candles": old_rows},
         "4": {"source": "synthetic", "candles": fresh_rows},
         "5": {"source": "unavailable", "candles": fresh_rows},
@@ -81,12 +87,17 @@ def test_price_data_freshness_uses_median_candle_age_and_separates_counts(tmp_pa
     cache_path = tmp_path / "price_cache.json"
     now_iso = datetime.now(timezone.utc).isoformat()
     cache = {
-        "1": {"source": "taomarketcap", "fetched_at": now_iso, "candles": _candles(3, newest_age_hours=1.0)},
+        "1": {
+            "source": "taomarketcap",
+            "fetched_at": now_iso,
+            "candles": _candles(3, newest_age_hours=1.0, reverse=True),
+        },
         "2": {"source": "taomarketcap", "fetched_at": now_iso, "candles": _candles(3, newest_age_hours=2.0)},
         "3": {"source": "taomarketcap", "fetched_at": now_iso, "candles": _candles(3, newest_age_hours=20.0)},
         "4": {"source": "synthetic", "fetched_at": now_iso, "candles": _candles(3, newest_age_hours=0.5)},
         "5": {"source": "unavailable", "fetched_at": now_iso, "candles": []},
         "6": {"source": "taomarketcap", "fetched_at": now_iso, "candles": [{"close": 1.0}]},
+        "8": {"source": "geckoterminal", "fetched_at": now_iso, "candles": _candles(2, newest_age_hours=1.0)},
         "107.alpha": 0.05,
     }
     cache_path.write_text(json.dumps(cache), encoding="utf-8")
@@ -94,7 +105,7 @@ def test_price_data_freshness_uses_median_candle_age_and_separates_counts(tmp_pa
     assert meta["is_stale"] is False
     assert meta["usable_rows"] == 3
     assert meta["stale_rows"] == 1
-    assert meta["unavailable_rows"] == 2
+    assert meta["unavailable_rows"] == 3
     assert meta["missing_age_rows"] == 1
     assert 1.5 <= meta["median_candle_age_hours"] <= 2.5
 
@@ -174,3 +185,6 @@ def test_score_snapshot_cycle_logs_price_candle_age_once(tmp_path, monkeypatch, 
 
     age_lines = [r for r in caplog.records if "price candle age:" in r.getMessage()]
     assert len(age_lines) == 1
+    assert age_lines[0].getMessage() == (
+        "price candle age: usable=2 stale=1 missing_age=0 unavailable=3 median_hours=1.5"
+    )
