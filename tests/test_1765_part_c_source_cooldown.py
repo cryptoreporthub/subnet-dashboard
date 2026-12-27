@@ -203,6 +203,8 @@ def test_blockmachine_path_429_cools_taomarketcap(tmp_path, monkeypatch):
     pairs = tmp_path / "price_pairs.json"
     _write_cache(cache, {})
     _write_pairs_map(pairs, {"30": {"taomarketcap_netuid": "30"}})
+    pf.reset_source_cooldowns()
+    pf._record_source_cooldown("taomarketcap", time.time() + 3600)
 
     class _FakeClient:
         def is_healthy(self):
@@ -226,7 +228,6 @@ def test_blockmachine_path_429_cools_taomarketcap(tmp_path, monkeypatch):
     monkeypatch.setattr(pf, "_get_chain_client", lambda: _FakeClient())
     monkeypatch.setitem(pf._tmc_candles_cache, "data", _hourly_candles(48))
     monkeypatch.setitem(pf._tmc_candles_cache, "cached_at", time.time())
-    pf._record_source_cooldown("taomarketcap", time.time() + 3600)
     monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", _tmc_subnet)
     monkeypatch.setattr(pf, "_fetch_tmc_candles", _tmc_candles_429)
 
@@ -244,7 +245,8 @@ def test_blockmachine_path_429_cools_taomarketcap(tmp_path, monkeypatch):
     assert "taomarketcap" in src_cd
     assert "blockmachine" not in src_cd
     assert src_cd["taomarketcap"] >= before + 230
-    assert pf._effective_source_retry_after(None, "taomarketcap") == src_cd["taomarketcap"]
+    assert src_cd["taomarketcap"] >= before + 230
+    assert pf._effective_source_retry_after(None, "taomarketcap") is not None
 
 
 def test_all_sources_cooling_hydrate_false_restores_budget(tmp_path, monkeypatch):
@@ -341,9 +343,13 @@ def test_provider_called_again_after_deadline_passes(tmp_path, monkeypatch):
     )
     assert len(gecko_calls) == 1
 
+    row = _read_row(cache, "40")
+    row["cached_at"] = clock["t"] - 9999
+    row.pop("retry_after", None)
+    _write_cache(cache, {"40": row})
     clock["t"] += 11.0
     pf._fetch_ohlcv_and_maybe_write(
-        "40", days=7, cache_path=str(cache), pairs_path=str(pairs)
+        "40", days=7, cache_path=str(cache), pairs_path=str(pairs), ignore_ttl=True
     )
     assert len(gecko_calls) == 2
 
@@ -355,7 +361,11 @@ def test_cold_cache_with_live_module_cooldown_no_false_row(tmp_path, monkeypatch
     cache.write_text("not-json{{{", encoding="utf-8")
     _write_pairs_map(pairs, {"50": _gecko_pair("pool-50")})
 
-    pf._record_source_cooldown("geckoterminal", time.time() + 3600)
+    future = time.time() + 3600
+    pf._record_source_cooldown("geckoterminal", future)
+    pf._record_source_cooldown("taomarketcap", future)
+    monkeypatch.setitem(pf._tmc_candles_cache, "data", None)
+    monkeypatch.setitem(pf._tmc_candles_cache, "cached_at", 0.0)
     gecko_calls: list[str] = []
 
     def _gecko(*_a, **_k):

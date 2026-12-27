@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -216,6 +217,44 @@ def _merge_source_retry_after(*entries: Any) -> Dict[str, float]:
         for key, deadline in _source_retry_after_from_entry(entry).items():
             merged[key] = max(merged.get(key, 0.0), deadline)
     return merged
+
+
+_SOURCE_COOLDOWNS: Dict[str, float] = {}
+_SOURCE_COOLDOWNS_LOCK = threading.Lock()
+
+
+def reset_source_cooldowns() -> None:
+    """Clear process-wide provider cooldown deadlines (used by tests)."""
+    with _SOURCE_COOLDOWNS_LOCK:
+        _SOURCE_COOLDOWNS.clear()
+
+
+def _record_source_cooldown(src_name: str, deadline: float) -> None:
+    """Record a process-wide provider cooldown; keeps the later finite deadline."""
+    try:
+        value = float(deadline)
+    except (TypeError, ValueError):
+        return
+    if not math.isfinite(value):
+        return
+    key = str(src_name)
+    with _SOURCE_COOLDOWNS_LOCK:
+        prev = _SOURCE_COOLDOWNS.get(key)
+        if prev is None or value > prev:
+            _SOURCE_COOLDOWNS[key] = value
+
+
+def _effective_source_retry_after(entry: Any, src_name: str) -> Optional[float]:
+    """Later of row and process-wide cooldown deadlines (read-only; never writes the row)."""
+    key = str(src_name)
+    row_deadline = _source_retry_after_from_entry(entry).get(key)
+    with _SOURCE_COOLDOWNS_LOCK:
+        mod_deadline = _SOURCE_COOLDOWNS.get(key)
+    if row_deadline is None:
+        return mod_deadline
+    if mod_deadline is None:
+        return row_deadline
+    return max(row_deadline, mod_deadline)
 
 
 def _apply_price_cache_update(
@@ -668,10 +707,10 @@ def _fetch_ohlcv_work(
             src_name = str(src["source"])
             if _usable_native_gecko_row(cached) and src_name != "geckoterminal":
                 continue
-            if _deadline_in_future(source_retry_after.get(src_name), tick):
+            if _deadline_in_future(_effective_source_retry_after(cached, src_name), tick):
                 continue
             if src_name == "blockmachine" and _deadline_in_future(
-                source_retry_after.get("taomarketcap"), tick
+                _effective_source_retry_after(cached, "taomarketcap"), tick
             ) and not _tmc_candles_cache_fresh(tick):
                 continue
             dispatched = True
@@ -704,9 +743,14 @@ def _fetch_ohlcv_work(
                     retry_after_header = _parse_retry_after_header(
                         exc.response.headers.get("Retry-After")
                     )
-                    source_retry_after[src_name] = _compute_retry_after(
+                    cooldown_src = (
+                        "taomarketcap" if src_name == "blockmachine" else src_name
+                    )
+                    deadline = _compute_retry_after(
                         response_at, retry_after_header=retry_after_header
                     )
+                    source_retry_after[cooldown_src] = deadline
+                    _record_source_cooldown(cooldown_src, deadline)
             except Exception as exc:
                 response_at = time.time()
                 error = str(exc)

@@ -369,6 +369,7 @@ def test_concurrent_stale_fallback_merges_gecko_cooldown(tmp_path, monkeypatch):
     cache_path = os.path.abspath(str(cache))
     thread_clock = {"slow": 1_000.0, "fast": 1_010.0}
     fast_written = threading.Event()
+    fast_entered_gecko = threading.Event()
     initial_cache_read = threading.Barrier(2)
     cache_read_pass = {"slow": 0, "fast": 0}
     real_update, real_read_blob, real_time = pf.update_price_cache, soul_map_io.read_blob_checked, time.time
@@ -389,7 +390,10 @@ def test_concurrent_stale_fallback_merges_gecko_cooldown(tmp_path, monkeypatch):
             fast_written.set()
 
     def gecko_stub(*_a, **_k):
+        if threading.current_thread().name == "fast":
+            fast_entered_gecko.set()
         if threading.current_thread().name == "slow":
+            assert fast_entered_gecko.wait(timeout=5)
             return _raise_429("3600")(*_a, **_k)
         return _hourly_candles(35)
 

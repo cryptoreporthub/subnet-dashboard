@@ -34,6 +34,31 @@ def _netuids_from_pairs(pair_map: Dict[str, Any]) -> List[str]:
     return sorted(keys, key=lambda item: int(item))
 
 
+def _netuids_stalest_first(
+    pair_map: Dict[str, Any], cache_blob: Optional[Dict[str, Any]]
+) -> List[str]:
+    """Order netuids stalest-first from one cache snapshot (issue #1771 Part C)."""
+    blob = cache_blob if isinstance(cache_blob, dict) else {}
+
+    def _sort_key(nid: str) -> tuple:
+        entry = blob.get(str(nid))
+        if not isinstance(entry, dict):
+            return (0.0, 0, "", int(nid))
+        try:
+            cached_at = float(entry.get("cached_at", 0.0))
+        except (TypeError, ValueError):
+            cached_at = 0.0
+        return (
+            cached_at,
+            1,
+            str(entry.get("last_attempt_at") or ""),
+            int(nid),
+        )
+
+    ids = _netuids_from_pairs(pair_map)
+    return sorted(ids, key=_sort_key)
+
+
 def _refresh_netuid_entry(
     netuid: str,
     *,
@@ -50,7 +75,7 @@ def _refresh_netuid_entry(
         _entry_ttl_seconds,
         _fetch_ohlcv_work,
         _price_sources_for_subnet,
-        _source_retry_after_from_entry,
+        _effective_source_retry_after,
         gecko_cache_entry_usable,
     )
 
@@ -65,8 +90,9 @@ def _refresh_netuid_entry(
         ):
             return None
     if sources and sources[0].get("source") == "geckoterminal":
-        cooldowns = _source_retry_after_from_entry(existing)
-        if not _deadline_in_future(cooldowns.get("geckoterminal"), tick):
+        if not _deadline_in_future(
+            _effective_source_retry_after(existing, "geckoterminal"), tick
+        ):
             time.sleep(PRICE_CACHE_GECO_PACE_SECONDS)
 
     outcome = _fetch_ohlcv_work(
@@ -114,7 +140,11 @@ def run_refresh_cycle(
         cache = cache_path or PRICE_CACHE_PATH
         pairs = pairs_path or PRICE_PAIRS_PATH
         pair_map = _load_price_pairs(pairs)
-        ids = list(netuids) if netuids is not None else _netuids_from_pairs(pair_map)
+        if netuids is not None:
+            ids = list(netuids)
+        else:
+            snapshot = read_blob_checked(cache)
+            ids = _netuids_stalest_first(pair_map, snapshot.blob)
         chunk_size = batch_size or PRICE_CACHE_REFRESH_BATCH_SIZE
         updated = 0
         skipped_retry = 0
