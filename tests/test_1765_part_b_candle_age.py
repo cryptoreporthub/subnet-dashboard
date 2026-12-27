@@ -72,6 +72,24 @@ def test_fetch_prices_fallback_filters_stale_synthetic_unavailable_non_numeric_a
     assert all(isinstance(k, int) for k in prices)
 
 
+def test_lookup_horizon_price_string_netuid_uses_int_live_prices(monkeypatch):
+    now = datetime.now(timezone.utc)
+    resolve_at = now - timedelta(minutes=15)
+    monkeypatch.setattr(
+        "internal.council.resolver.price_at_resolve_at",
+        lambda *args, **kwargs: ("ungradeable", 0.0, {"candles_in_window": 0}),
+    )
+    status, price, meta = resolver.lookup_horizon_price(
+        {"netuid": "1", "reference_price": 1.0},
+        resolve_at=resolve_at,
+        now=now,
+        live_prices={1: 7.0},
+    )
+    assert status == "ok"
+    assert price == 7.0
+    assert meta.get("price_source") == "live_oracle"
+
+
 def test_fetch_prices_fallback_never_overwrites_str_live_netuid(tmp_path, monkeypatch):
     cache_path = tmp_path / "price_cache.json"
     monkeypatch.setattr(resolver, "PRICE_CACHE_PATH", str(cache_path))
