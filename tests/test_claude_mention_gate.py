@@ -324,13 +324,15 @@ def test_human_job_opts_into_subprocess_env_scrub():
     tokens = shlex.split(args)
     assert tokens.count("--allowedTools") == 1
     allowed = tokens[tokens.index("--allowedTools") + 1].split(",")
+    # .venv/bin/pytest is deliberately absent: the action's untrusted-PR deny list
+    # blocks pytest/python/python3 by prefix but not this path (Replit, #1770).
+    assert not any(".venv" in tool for tool in allowed)
     assert allowed == [
         "Agent",
         "Skill",
         "Bash(pytest:*)",
         "Bash(python -m pytest:*)",
         "Bash(python3 -m pytest:*)",
-        "Bash(.venv/bin/pytest:*)",
         "Bash(git diff:*)",
         "Bash(git log:*)",
         "Bash(git show:*)",
