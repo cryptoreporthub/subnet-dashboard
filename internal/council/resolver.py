@@ -898,8 +898,63 @@ def _save_json(
         )
 
 
+PRICE_HISTORY_STALE_HOURS = float(os.environ.get("PRICE_HISTORY_STALE_HOURS", "6"))
+
+
+def _parse_numeric_netuid(raw_uid: Any) -> Optional[int]:
+    if isinstance(raw_uid, bool):
+        return None
+    if isinstance(raw_uid, int):
+        return raw_uid if raw_uid >= 0 else None
+    text = str(raw_uid).strip()
+    if text.isascii() and text.isdigit():
+        return int(text)
+    return None
+
+
+def _newest_fresh_candle_close(
+    candles: Any, now: datetime, max_age_hours: float
+) -> Optional[float]:
+    if not isinstance(candles, list):
+        return None
+    newest_dt: Optional[datetime] = None
+    newest_close: Optional[float] = None
+    for candle in candles:
+        if not isinstance(candle, dict):
+            continue
+        ts_raw = candle.get("timestamp")
+        if not ts_raw or isinstance(ts_raw, bool):
+            continue
+        try:
+            dt = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        dt = dt.astimezone(timezone.utc)
+        raw_close = candle.get("close")
+        if raw_close is None or isinstance(raw_close, bool):
+            continue
+        try:
+            close = float(raw_close)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(close) or close <= 0:
+            continue
+        if newest_dt is None or dt > newest_dt:
+            newest_dt = dt
+            newest_close = close
+    if newest_dt is None or newest_close is None:
+        return None
+    age_hours = (now - newest_dt).total_seconds() / 3600.0
+    if age_hours > max_age_hours:
+        return None
+    return newest_close
+
+
 def fetch_prices(subnets: Optional[List[Dict[str, Any]]] = None) -> Dict[Any, float]:
     prices: Dict[Any, float] = {}
+    live_uids: set[int] = set()
 
     if subnets is None:
         try:
@@ -914,19 +969,29 @@ def fetch_prices(subnets: Optional[List[Dict[str, Any]]] = None) -> Dict[Any, fl
             price = float(sn.get("price", 0) or 0)
             if uid is not None and price > 0:
                 prices[uid] = price
+                parsed_uid = _parse_numeric_netuid(uid)
+                if parsed_uid is not None:
+                    live_uids.add(parsed_uid)
 
     if len(prices) < 2:
         cache = _load_json(PRICE_CACHE_PATH, {})
-        for uid, raw in cache.items():
-            if isinstance(raw, dict) and gecko_cache_entry_usable(raw) and raw.get("candles"):
-                candles = raw["candles"]
-                if candles:
-                    try:
-                        close = float(candles[-1].get("close", 0))
-                        if close > 0:
-                            prices[uid] = close
-                    except Exception:
-                        pass
+        now = datetime.now(timezone.utc)
+        if isinstance(cache, dict):
+            for raw_uid, raw in cache.items():
+                uid = _parse_numeric_netuid(raw_uid)
+                if uid is None or uid in live_uids:
+                    continue
+                if not isinstance(raw, dict):
+                    continue
+                if raw.get("source") in ("synthetic", "unavailable"):
+                    continue
+                if not gecko_cache_entry_usable(raw):
+                    continue
+                close = _newest_fresh_candle_close(
+                    raw.get("candles"), now, PRICE_HISTORY_STALE_HOURS
+                )
+                if close is not None:
+                    prices[uid] = close
 
     return prices
 
