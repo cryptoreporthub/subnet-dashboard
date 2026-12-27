@@ -127,4 +127,4 @@ jobs:
           # The list is one double-quoted, comma-separated value: the action splits
           # it on commas only, and an unquoted Bash(python -m pytest:*) would break
           # at its spaces.
-          claude_args: '--model sonnet --setting-sources user --strict-mcp-config --plugin-dir "${{ runner.temp }}/pstack-plugin" --allowedTools "Agent,Skill,Bash(pytest:*),Bash(python -m pytest:*),Bash(python3 -m pytest:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git merge-base:*)"'
+          claude_args: '--model sonnet --setting-sources user --strict-mcp-config --plugin-dir "${{ runner.temp }}/pstack-plugin" --allowedTools "Agent,Skill,Bash(pytest:*),Bash(python -m pytest:*),Bash(python3 -m pytest:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git merge-base:*)"'

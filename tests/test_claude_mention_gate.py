@@ -327,13 +327,17 @@ def test_human_job_opts_into_subprocess_env_scrub():
     # .venv/bin/pytest is deliberately absent: the action's untrusted-PR deny list
     # blocks pytest/python/python3 by prefix but not this path (Replit, #1770).
     assert not any(".venv" in tool for tool in allowed)
+    # Bash(git diff:*) is deliberately absent: it also permits
+    # `git diff --no-index -- .git/config /dev/null`, which prints the token in
+    # .git/config (Replit, #1770).
+    assert "Bash(git diff:*)" not in allowed
+    assert not any(tool.startswith("Bash(git diff") for tool in allowed)
     assert allowed == [
         "Agent",
         "Skill",
         "Bash(pytest:*)",
         "Bash(python -m pytest:*)",
         "Bash(python3 -m pytest:*)",
-        "Bash(git diff:*)",
         "Bash(git log:*)",
         "Bash(git show:*)",
         "Bash(git status:*)",
