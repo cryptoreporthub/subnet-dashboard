@@ -45,6 +45,14 @@ GECKO_TERMINAL_API = "https://api.geckoterminal.com/api/v2"
 DEFAULT_DAYS = int(os.environ.get("PRICE_LOOKBACK_DAYS", "7"))
 CALIBRATION_HIST_MAX_DAYS = int(os.environ.get("CALIBRATION_HIST_MAX_DAYS", "30"))
 OHLCV_MERGE_MAX_CANDLES = CALIBRATION_HIST_MAX_DAYS * 24
+_DERIVED_PRICE_SOURCES = frozenset(
+    {
+        "taomarketcap",
+        "taomarketcap_derived",
+        "blockmachine",
+        "blockmachine_derived",
+    }
+)
 CACHE_TTL_SECONDS = int(os.environ.get("PRICE_CACHE_TTL_SECONDS", "300"))
 # Empty fetches are a short negative cache. A 300s hold turns a blip into a
 # five-minute hole for that subnet.
@@ -223,7 +231,7 @@ def _apply_price_cache_update(
     source: str,
     error: Optional[str],
     now: float,
-    merge_candles: bool = False,
+    merge_candles: bool = True,
 ) -> bool:
     existing = data.get(cache_key)
     merged_src = _merge_source_retry_after(existing, entry)
@@ -232,6 +240,9 @@ def _apply_price_cache_update(
         if not _source_retry_after_from_entry(entry):
             return False
         row = dict(existing)
+    elif _usable_native_gecko_row(existing) and source != "geckoterminal":
+        row = dict(existing)
+        row["last_error"] = error
     elif is_unavailable and _price_cache_entry_usable_for_preserve(existing):
         row = dict(existing)
         row["last_attempt_at"] = _now_iso()
@@ -276,6 +287,48 @@ def _price_cache_entry_usable_for_preserve(existing: Any) -> bool:
         return False
     candles = existing.get("candles")
     return isinstance(candles, list) and bool(candles)
+
+
+def _usable_native_gecko_row(existing: Any) -> bool:
+    return (
+        _price_cache_entry_usable_for_preserve(existing)
+        and isinstance(existing, dict)
+        and existing.get("source") == "geckoterminal"
+    )
+
+
+def _parse_candle_timestamp(raw: Any) -> Optional[float]:
+    if not raw:
+        return None
+    try:
+        text = str(raw).replace("Z", "+00:00")
+        dt = datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except (TypeError, ValueError, OSError):
+        return None
+
+
+def _derived_row_fetch_days(existing: Any, requested_days: int) -> int:
+    requested = max(1, int(requested_days))
+    if not isinstance(existing, dict):
+        return min(requested, CALIBRATION_HIST_MAX_DAYS)
+    candles = existing.get("candles")
+    if not isinstance(candles, list) or not candles:
+        return min(requested, CALIBRATION_HIST_MAX_DAYS)
+    parsed: List[float] = []
+    for candle in candles:
+        if not isinstance(candle, dict):
+            continue
+        ts = _parse_candle_timestamp(candle.get("timestamp"))
+        if ts is not None:
+            parsed.append(ts)
+    if len(parsed) >= 2:
+        span_days = max(1, math.ceil((max(parsed) - min(parsed)) / 86400.0))
+    else:
+        span_days = max(1, math.ceil(len(candles) / 24))
+    return min(max(requested, span_days), CALIBRATION_HIST_MAX_DAYS)
 
 
 def gecko_cache_entry_usable(entry: Any) -> bool:
@@ -595,6 +648,11 @@ def _fetch_ohlcv_work(
 
         checked = read_blob_checked(cache_path)
         cached = (checked.blob or {}).get(cache_key)
+        if (
+            isinstance(cached, dict)
+            and str(cached.get("source") or "") in _DERIVED_PRICE_SOURCES
+        ):
+            days = _derived_row_fetch_days(cached, days)
         if isinstance(cached, dict) and not (
             cached.get("source") == "synthetic" and not allow_synthetic
         ):
@@ -628,6 +686,8 @@ def _fetch_ohlcv_work(
         for src in sources:
             tick = time.time()
             src_name = str(src["source"])
+            if _usable_native_gecko_row(cached) and src_name != "geckoterminal":
+                continue
             if _deadline_in_future(source_retry_after.get(src_name), tick):
                 continue
             if src_name == "blockmachine" and _deadline_in_future(
