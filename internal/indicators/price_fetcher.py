@@ -240,14 +240,16 @@ def _apply_price_cache_update(
         if not _source_retry_after_from_entry(entry):
             return False
         row = dict(existing)
-    elif _usable_native_gecko_row(existing) and source != "geckoterminal":
-        row = dict(existing)
-        row["last_error"] = error
     elif is_unavailable and _price_cache_entry_usable_for_preserve(existing):
         row = dict(existing)
         row["last_attempt_at"] = _now_iso()
         row["last_error"] = error
         row["retry_after"] = _compute_retry_after(now)
+    elif _usable_native_gecko_row(existing) and source != "geckoterminal":
+        row = dict(existing)
+        row["last_attempt_at"] = _now_iso()
+        if error is not None:
+            row["last_error"] = error
     else:
         row = dict(entry)
         if is_unavailable:

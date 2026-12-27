@@ -255,6 +255,45 @@ def test_refresher_gecko_429_updated_zero(tmp_path, monkeypatch):
     assert "geckoterminal" in (row.get("source_retry_after") or {})
 
 
+def test_refresher_gecko_502_sets_retry_after_and_skips_next(tmp_path, monkeypatch):
+    netuid = "111"
+    cache = tmp_path / "price_cache.json"
+    pairs = tmp_path / "price_pairs.json"
+    _write_pairs(pairs, netuid)
+    candles = _covering_hourly(30)
+    _write_cache(cache, {netuid: _gecko_row(candles)})
+    gecko_calls: list[str] = []
+
+    def gecko_502(*_a, **_k):
+        gecko_calls.append("gecko")
+        raise RuntimeError("502 Bad Gateway")
+
+    monkeypatch.setattr(pcr.time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", gecko_502)
+    monkeypatch.setattr(
+        pf,
+        "_fetch_tmc_subnet_candles",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("tmc")),
+    )
+    monkeypatch.setattr(
+        pf,
+        "_fetch_rpc_subnet_candles",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("rpc")),
+    )
+    first = _pcr_run(cache, str(pairs), [netuid])
+    assert first["updated"] == 0
+    row = _read_row(cache, netuid)
+    assert row["source"] == "geckoterminal" and row.get("unit") == "tao"
+    assert len(row["candles"]) == len(candles)
+    assert row["candles"][0]["timestamp"] == candles[0]["timestamp"]
+    assert row.get("last_attempt_at")
+    assert isinstance(row.get("retry_after"), (int, float)) and row["retry_after"] > time.time()
+    second = _pcr_run(cache, str(pairs), [netuid])
+    assert second["skipped_retry"] == 1
+    assert gecko_calls == ["gecko"]
+
+
 def test_concurrent_non_gecko_cannot_overwrite_usable_gecko(tmp_path):
     netuid = "108"
     cache = tmp_path / "price_cache.json"
@@ -294,6 +333,7 @@ def test_concurrent_non_gecko_cannot_overwrite_usable_gecko(tmp_path):
     assert len(row["candles"]) == len(gecko_candles)
     assert row["candles"][0]["timestamp"] == gecko_candles[0]["timestamp"]
     assert row.get("last_error")
+    assert row.get("last_attempt_at")
     assert row["source_retry_after"]["geckoterminal"] >= now + 3590
     assert not (
         isinstance(row.get("retry_after"), (int, float)) and row["retry_after"] > now
