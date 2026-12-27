@@ -317,7 +317,26 @@ def test_human_job_opts_into_subprocess_env_scrub():
     # The scrub without sandbox deps would stall Bash, as it did on the review job.
     assert _human()["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
     args = _step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"]
-    assert "--allowedTools" not in args
+    # Tag mode adds its own --allowedTools and the action merges every occurrence,
+    # so this list is added to the defaults. It must stay exactly this set: the
+    # subagent and skill tools plus read-only git and pytest, never bare Bash.
+    import shlex
+    tokens = shlex.split(args)
+    assert tokens.count("--allowedTools") == 1
+    allowed = tokens[tokens.index("--allowedTools") + 1].split(",")
+    assert allowed == [
+        "Agent",
+        "Skill",
+        "Bash(pytest:*)",
+        "Bash(python -m pytest:*)",
+        "Bash(python3 -m pytest:*)",
+        "Bash(.venv/bin/pytest:*)",
+        "Bash(git diff:*)",
+        "Bash(git log:*)",
+        "Bash(git show:*)",
+        "Bash(git status:*)",
+        "Bash(git merge-base:*)",
+    ]
 
 
 def test_sandbox_dependencies_are_installed_before_claude():

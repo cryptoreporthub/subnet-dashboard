@@ -118,4 +118,13 @@ jobs:
           # One --plugin-dir only: claude-code-action drops earlier duplicates.
           # The action still writes its own settings to ~/.claude/settings.json (the
           # user source), and allowed/disallowed tools are passed as SDK options.
-          claude_args: '--model sonnet --setting-sources user --strict-mcp-config --plugin-dir "${{ runner.temp }}/pstack-plugin"'
+          # Tag mode always passes its own --allowedTools (read/search tools, the
+          # comment and CI tools, and its git add/commit/push/rm scripts), and
+          # claude-code-action@4411a9e9 merges every --allowedTools occurrence, so
+          # the list below is added to those defaults instead of replacing them.
+          # Runs 52031043435 and 52052329822 logged no Agent, Skill or general Bash,
+          # and the fallback acceptEdits mode denies any call no rule covers.
+          # The list is one double-quoted, comma-separated value: the action splits
+          # it on commas only, and an unquoted Bash(python -m pytest:*) would break
+          # at its spaces.
+          claude_args: '--model sonnet --setting-sources user --strict-mcp-config --plugin-dir "${{ runner.temp }}/pstack-plugin" --allowedTools "Agent,Skill,Bash(pytest:*),Bash(python -m pytest:*),Bash(python3 -m pytest:*),Bash(.venv/bin/pytest:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git merge-base:*)"'
