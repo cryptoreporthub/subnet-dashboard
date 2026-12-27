@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import time
-from datetime import datetime, timedelta, timezone
 
 import requests
 
@@ -49,16 +48,6 @@ def _tmc_only_pairs(tmp_path, *netuids):
     path = tmp_path / "price_pairs.json"
     path.write_text(json.dumps({n: {"taomarketcap_netuid": n} for n in netuids}))
     return str(path)
-
-
-def _stale_native_gecko_row(candles: list) -> dict:
-    return {
-        "source": "geckoterminal",
-        "unit": "tao",
-        "cached_at": time.time() - 7200,
-        "fetched_at": pf._now_iso(),
-        "candles": candles,
-    }
 
 
 def test_gecko_429_pauses_other_netuid_without_sleep_or_row_copy(tmp_path, monkeypatch):
@@ -245,7 +234,6 @@ def test_blockmachine_path_429_cools_taomarketcap(tmp_path, monkeypatch):
     assert "taomarketcap" in src_cd
     assert "blockmachine" not in src_cd
     assert src_cd["taomarketcap"] >= before + 230
-    assert src_cd["taomarketcap"] >= before + 230
     assert pf._effective_source_retry_after(None, "taomarketcap") is not None
 
 
@@ -422,7 +410,6 @@ def test_refresher_netuids_none_visits_stalest_first(tmp_path, monkeypatch):
     )
 
     visited: list[str] = []
-    real_refresh = pcr._refresh_netuid_entry
 
     def _track(netuid, **kwargs):
         visited.append(str(netuid))
