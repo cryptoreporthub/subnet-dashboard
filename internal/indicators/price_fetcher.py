@@ -53,6 +53,7 @@ _DERIVED_PRICE_SOURCES = frozenset(
         "blockmachine_derived",
     }
 )
+_MIN_PROTECTED_CANDLES = 30  # state_vector needs 30 closes
 CACHE_TTL_SECONDS = int(os.environ.get("PRICE_CACHE_TTL_SECONDS", "300"))
 # Empty fetches are a short negative cache. A 300s hold turns a blip into a
 # five-minute hole for that subnet.
@@ -296,6 +297,7 @@ def _usable_native_gecko_row(existing: Any) -> bool:
         _price_cache_entry_usable_for_preserve(existing)
         and isinstance(existing, dict)
         and existing.get("source") == "geckoterminal"
+        and len(existing["candles"]) >= _MIN_PROTECTED_CANDLES
     )
 
 

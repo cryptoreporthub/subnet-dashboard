@@ -6,6 +6,9 @@ import json
 import time
 from datetime import datetime, timedelta, timezone
 
+import pytest
+import requests
+
 import internal.indicators.price_fetcher as pf
 from internal.council import price_reference as pr
 from internal.indicators import price_cache_refresher as pcr
@@ -338,6 +341,60 @@ def test_concurrent_non_gecko_cannot_overwrite_usable_gecko(tmp_path):
     assert not (
         isinstance(row.get("retry_after"), (int, float)) and row["retry_after"] > now
     )
+
+
+def _raise_http_502(*_a, **_k):
+    resp = requests.Response()
+    resp.status_code = 502
+    raise requests.HTTPError("502 Bad Gateway", response=resp)
+
+
+@pytest.mark.parametrize("n_candles", [2, 29])
+def test_sparse_native_gecko_502_falls_back_to_tmc(tmp_path, monkeypatch, n_candles):
+    netuid = str(120 + n_candles)
+    cache = tmp_path / "price_cache.json"
+    pairs = _gecko_tmc_pairs(tmp_path, netuid)
+    _write_cache(cache, {netuid: _gecko_row(_hourly_candles(n_candles))})
+    tmc_calls: list[str] = []
+
+    def tmc(*_a, **_k):
+        tmc_calls.append("tmc")
+        return _hourly_candles(168)
+
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", _raise_http_502)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", tmc)
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: [])
+    got = pf.fetch_ohlcv(netuid, cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    assert len(got) == 168
+    row = _read_row(cache, netuid)
+    assert tmc_calls == ["tmc"]
+    assert row["source"] == "taomarketcap_derived"
+    assert len(row["candles"]) == 168
+
+
+def test_native_gecko_30_candles_502_keeps_row(tmp_path, monkeypatch):
+    netuid = "150"
+    cache = tmp_path / "price_cache.json"
+    pairs = _gecko_tmc_pairs(tmp_path, netuid)
+    candles = _hourly_candles(30)
+    _write_cache(cache, {netuid: _gecko_row(candles)})
+    tmc_calls: list[str] = []
+
+    def tmc(*_a, **_k):
+        tmc_calls.append("tmc")
+        return _hourly_candles(168)
+
+    monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr(pf, "_fetch_geckoterminal_ohlcv", _raise_http_502)
+    monkeypatch.setattr(pf, "_fetch_tmc_subnet_candles", tmc)
+    monkeypatch.setattr(pf, "_fetch_rpc_subnet_candles", lambda *_a, **_k: [])
+    pf.fetch_ohlcv(netuid, cache_path=str(cache), pairs_path=pairs, use_cache=True)
+    row = _read_row(cache, netuid)
+    assert tmc_calls == []
+    assert row["source"] == "geckoterminal" and row.get("unit") == "tao"
+    assert len(row["candles"]) == 30
+    assert row["candles"][0]["timestamp"] == candles[0]["timestamp"]
 
 
 def test_empty_row_gecko_429_still_fills_from_fallback(tmp_path, monkeypatch):
