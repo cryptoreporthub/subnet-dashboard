@@ -219,6 +219,7 @@ def _merge_source_retry_after(*entries: Any) -> Dict[str, float]:
     return merged
 
 
+# ponytail: process-local ceiling; other worker/web OS processes need file-backed cooldown (#1765 follow-up).
 _SOURCE_COOLDOWNS: Dict[str, float] = {}
 _SOURCE_COOLDOWNS_LOCK = threading.Lock()
 
