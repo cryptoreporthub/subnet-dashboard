@@ -280,5 +280,6 @@ def test_refresher_netuids_none_visits_stalest_first(tmp_path, monkeypatch):
     visited = []
     monkeypatch.setattr(pcr, "_refresh_netuid_entry", lambda nid, **_k: visited.append(str(nid)) and None)
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
+    monkeypatch.setattr("internal.subnet_universe.get_netuids", lambda: [])
     stats = pcr.run_refresh_cycle(cache_path=str(cache), pairs_path=pairs, netuids=None, batch_size=10)
     assert stats["ok"] is True and visited[:3] == ["3", "2", "1"]
