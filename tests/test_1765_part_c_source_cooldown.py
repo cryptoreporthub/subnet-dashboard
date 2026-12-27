@@ -257,6 +257,8 @@ def test_all_sources_cooling_hydrate_false_restores_budget(tmp_path, monkeypatch
     future = time.time() + 3600
     pf._record_source_cooldown("taomarketcap", future)
     pf._record_source_cooldown("geckoterminal", future)
+    monkeypatch.setitem(pf._tmc_candles_cache, "data", None)
+    monkeypatch.setitem(pf._tmc_candles_cache, "cached_at", 0.0)
     monkeypatch.setattr(pf, "USE_LIVE_PRICES", True)
     monkeypatch.setattr(pf, "PRICE_PAIRS_PATH", pairs)
     fetch_calls: list[str] = []
