@@ -54,6 +54,7 @@ from internal.council.weights import (
     nudge_signal_weight,
     save_weights,
 )
+from internal.freshness import PRICE_HISTORY_STALE_HOURS, newest_valid_candle
 from internal.indicators.price_fetcher import gecko_cache_entry_usable
 from internal.learning.freeze import learning_frozen, log_skip
 
@@ -898,9 +899,6 @@ def _save_json(
         )
 
 
-PRICE_HISTORY_STALE_HOURS = float(os.environ.get("PRICE_HISTORY_STALE_HOURS", "6"))
-
-
 def _parse_numeric_netuid(raw_uid: Any) -> Optional[int]:
     if isinstance(raw_uid, bool):
         return None
@@ -910,46 +908,6 @@ def _parse_numeric_netuid(raw_uid: Any) -> Optional[int]:
     if text.isascii() and text.isdigit():
         return int(text)
     return None
-
-
-def _newest_fresh_candle_close(
-    candles: Any, now: datetime, max_age_hours: float
-) -> Optional[float]:
-    if not isinstance(candles, list):
-        return None
-    newest_dt: Optional[datetime] = None
-    newest_close: Optional[float] = None
-    for candle in candles:
-        if not isinstance(candle, dict):
-            continue
-        ts_raw = candle.get("timestamp")
-        if not ts_raw or isinstance(ts_raw, bool):
-            continue
-        try:
-            dt = datetime.fromisoformat(str(ts_raw).replace("Z", "+00:00"))
-        except ValueError:
-            continue
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        dt = dt.astimezone(timezone.utc)
-        raw_close = candle.get("close")
-        if raw_close is None or isinstance(raw_close, bool):
-            continue
-        try:
-            close = float(raw_close)
-        except (TypeError, ValueError):
-            continue
-        if not math.isfinite(close) or close <= 0:
-            continue
-        if newest_dt is None or dt > newest_dt:
-            newest_dt = dt
-            newest_close = close
-    if newest_dt is None or newest_close is None:
-        return None
-    age_hours = (now - newest_dt).total_seconds() / 3600.0
-    if age_hours > max_age_hours:
-        return None
-    return newest_close
 
 
 def fetch_prices(subnets: Optional[List[Dict[str, Any]]] = None) -> Dict[Any, float]:
@@ -987,11 +945,14 @@ def fetch_prices(subnets: Optional[List[Dict[str, Any]]] = None) -> Dict[Any, fl
                     continue
                 if not gecko_cache_entry_usable(raw):
                     continue
-                close = _newest_fresh_candle_close(
-                    raw.get("candles"), now, PRICE_HISTORY_STALE_HOURS
-                )
-                if close is not None:
-                    prices[uid] = close
+                picked = newest_valid_candle(raw.get("candles"))
+                if picked is None:
+                    continue
+                newest_dt, close = picked
+                age_hours = (now - newest_dt).total_seconds() / 3600.0
+                if age_hours > PRICE_HISTORY_STALE_HOURS:
+                    continue
+                prices[uid] = close
 
     return prices
 

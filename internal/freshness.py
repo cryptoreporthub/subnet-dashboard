@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import requests
 
@@ -39,7 +39,6 @@ THRESHOLDS: Dict[str, int] = {
     "recommendations": int(os.environ.get("RECOMMENDATIONS_STALE_SECONDS", "600")),
     "watchlist": int(os.environ.get("WATCHLIST_STALE_SECONDS", "300")),
     "signal_timeline": int(os.environ.get("SIGNAL_TIMELINE_STALE_SECONDS", "300")),
-    "price_cache": int(os.environ.get("PRICE_CACHE_STALE_SECONDS", "900")),
 }
 
 BACKGROUND_INTERVAL_SECONDS = int(
@@ -180,10 +179,10 @@ def signal_timeline_freshness(signal_timeline_path: str = SIGNAL_TIMELINE_PATH) 
 PRICE_HISTORY_STALE_HOURS = float(os.environ.get("PRICE_HISTORY_STALE_HOURS", "6"))
 
 
-def _newest_candle_dt(candles: Any) -> Optional[datetime]:
+def newest_valid_candle(candles: Any) -> Optional[Tuple[datetime, float]]:
     if not isinstance(candles, list):
         return None
-    newest: Optional[datetime] = None
+    newest: Optional[Tuple[datetime, float]] = None
     for candle in candles:
         if not isinstance(candle, dict):
             continue
@@ -205,8 +204,8 @@ def _newest_candle_dt(candles: Any) -> Optional[datetime]:
             continue
         if not math.isfinite(close) or close <= 0:
             continue
-        if newest is None or parsed > newest:
-            newest = parsed
+        if newest is None or parsed > newest[0]:
+            newest = (parsed, close)
     return newest
 
 
@@ -245,11 +244,11 @@ def price_data_freshness(price_cache_path: str = PRICE_CACHE_PATH) -> Dict[str, 
         if item.get("source") in ("synthetic", "unavailable") or not gecko_cache_entry_usable(item):
             unavailable_rows += 1
             continue
-        newest_dt = _newest_candle_dt(item.get("candles"))
-        if newest_dt is None:
+        picked = newest_valid_candle(item.get("candles"))
+        if picked is None:
             missing_age_rows += 1
             continue
-        age_h = max(0.0, (now - newest_dt).total_seconds() / 3600.0)
+        age_h = max(0.0, (now - picked[0]).total_seconds() / 3600.0)
         ages.append(age_h)
         if age_h > stale_hours:
             stale_rows += 1
