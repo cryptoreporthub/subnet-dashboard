@@ -193,7 +193,7 @@ def test_blockmachine_path_429_cools_taomarketcap(tmp_path, monkeypatch):
     _write_cache(cache, {})
     _write_pairs_map(pairs, {"30": {"taomarketcap_netuid": "30"}})
     pf.reset_source_cooldowns()
-    pf._record_source_cooldown("taomarketcap", time.time() + 3600)
+    pf._record_source_cooldown("taomarketcap", time.time() + 60)
 
     class _FakeClient:
         def is_healthy(self):
@@ -234,7 +234,7 @@ def test_blockmachine_path_429_cools_taomarketcap(tmp_path, monkeypatch):
     assert "taomarketcap" in src_cd
     assert "blockmachine" not in src_cd
     assert src_cd["taomarketcap"] >= before + 230
-    assert pf._effective_source_retry_after(None, "taomarketcap") is not None
+    assert pf._effective_source_retry_after(None, "taomarketcap") >= before + 230
 
 
 def test_all_sources_cooling_hydrate_false_restores_budget(tmp_path, monkeypatch):
