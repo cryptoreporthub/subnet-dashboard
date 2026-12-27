@@ -46,12 +46,7 @@ DEFAULT_DAYS = int(os.environ.get("PRICE_LOOKBACK_DAYS", "7"))
 CALIBRATION_HIST_MAX_DAYS = int(os.environ.get("CALIBRATION_HIST_MAX_DAYS", "30"))
 OHLCV_MERGE_MAX_CANDLES = CALIBRATION_HIST_MAX_DAYS * 24
 _DERIVED_PRICE_SOURCES = frozenset(
-    {
-        "taomarketcap",
-        "taomarketcap_derived",
-        "blockmachine",
-        "blockmachine_derived",
-    }
+    {"taomarketcap", "taomarketcap_derived", "blockmachine", "blockmachine_derived"}
 )
 _MIN_PROTECTED_CANDLES = 30  # state_vector needs 30 closes
 CACHE_TTL_SECONDS = int(os.environ.get("PRICE_CACHE_TTL_SECONDS", "300"))
@@ -295,44 +290,28 @@ def _price_cache_entry_usable_for_preserve(existing: Any) -> bool:
 def _usable_native_gecko_row(existing: Any) -> bool:
     return (
         _price_cache_entry_usable_for_preserve(existing)
-        and isinstance(existing, dict)
         and existing.get("source") == "geckoterminal"
         and len(existing["candles"]) >= _MIN_PROTECTED_CANDLES
     )
 
 
-def _parse_candle_timestamp(raw: Any) -> Optional[float]:
-    if not raw:
-        return None
-    try:
-        text = str(raw).replace("Z", "+00:00")
-        dt = datetime.fromisoformat(text)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        return dt.timestamp()
-    except (TypeError, ValueError, OSError):
-        return None
-
-
 def _derived_row_fetch_days(existing: Any, requested_days: int) -> int:
     requested = max(1, int(requested_days))
-    if not isinstance(existing, dict):
-        return min(requested, CALIBRATION_HIST_MAX_DAYS)
-    candles = existing.get("candles")
+    candles = existing.get("candles") if isinstance(existing, dict) else None
     if not isinstance(candles, list) or not candles:
         return min(requested, CALIBRATION_HIST_MAX_DAYS)
     parsed: List[float] = []
     for candle in candles:
-        if not isinstance(candle, dict):
+        raw = candle.get("timestamp") if isinstance(candle, dict) else None
+        if not raw:
             continue
-        ts = _parse_candle_timestamp(candle.get("timestamp"))
-        if ts is not None:
-            parsed.append(ts)
-    if len(parsed) >= 2:
-        span_days = max(1, math.ceil((max(parsed) - min(parsed)) / 86400.0))
-    else:
-        span_days = max(1, math.ceil(len(candles) / 24))
-    return min(max(requested, span_days), CALIBRATION_HIST_MAX_DAYS)
+        try:
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            parsed.append((dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp())
+        except (TypeError, ValueError, OSError):
+            continue
+    span = (max(parsed) - min(parsed)) / 86400.0 if len(parsed) >= 2 else len(candles) / 24
+    return min(max(requested, max(1, math.ceil(span))), CALIBRATION_HIST_MAX_DAYS)
 
 
 def gecko_cache_entry_usable(entry: Any) -> bool:
@@ -652,10 +631,7 @@ def _fetch_ohlcv_work(
 
         checked = read_blob_checked(cache_path)
         cached = (checked.blob or {}).get(cache_key)
-        if (
-            isinstance(cached, dict)
-            and str(cached.get("source") or "") in _DERIVED_PRICE_SOURCES
-        ):
+        if isinstance(cached, dict) and str(cached.get("source") or "") in _DERIVED_PRICE_SOURCES:
             days = _derived_row_fetch_days(cached, days)
         if isinstance(cached, dict) and not (
             cached.get("source") == "synthetic" and not allow_synthetic
