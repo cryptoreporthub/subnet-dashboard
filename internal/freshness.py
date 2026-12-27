@@ -9,12 +9,14 @@ extra infrastructure required.
 
 import contextlib
 import json
+import math
 import os
+import statistics
 import tempfile
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 import requests
 
@@ -37,7 +39,6 @@ THRESHOLDS: Dict[str, int] = {
     "recommendations": int(os.environ.get("RECOMMENDATIONS_STALE_SECONDS", "600")),
     "watchlist": int(os.environ.get("WATCHLIST_STALE_SECONDS", "300")),
     "signal_timeline": int(os.environ.get("SIGNAL_TIMELINE_STALE_SECONDS", "300")),
-    "price_cache": int(os.environ.get("PRICE_CACHE_STALE_SECONDS", "900")),
 }
 
 BACKGROUND_INTERVAL_SECONDS = int(
@@ -174,23 +175,109 @@ def signal_timeline_freshness(signal_timeline_path: str = SIGNAL_TIMELINE_PATH) 
             pass
     return source_freshness(signal_timeline_path, THRESHOLDS["signal_timeline"], newest)
 
+
+PRICE_HISTORY_STALE_HOURS = float(os.environ.get("PRICE_HISTORY_STALE_HOURS", "6"))
+
+
+def newest_valid_candle(candles: Any) -> Optional[Tuple[datetime, float]]:
+    if not isinstance(candles, list):
+        return None
+    newest: Optional[Tuple[datetime, float]] = None
+    for candle in candles:
+        if not isinstance(candle, dict):
+            continue
+        raw = candle.get("timestamp")
+        if not raw or isinstance(raw, bool):
+            continue
+        parsed = _parse_iso(str(raw).replace("Z", "+00:00"))
+        if parsed is None:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.astimezone(timezone.utc)
+        raw_close = candle.get("close")
+        if raw_close is None or isinstance(raw_close, bool):
+            continue
+        try:
+            close = float(raw_close)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(close) or close <= 0:
+            continue
+        if newest is None or parsed > newest[0]:
+            newest = (parsed, close)
+    return newest
+
+
 def price_data_freshness(price_cache_path: str = PRICE_CACHE_PATH) -> Dict[str, Any]:
-    """Freshness for the technical indicator price cache."""
+    """Freshness for the technical indicator price cache based on median newest-candle age."""
+    from internal.indicators.price_fetcher import gecko_cache_entry_usable
     from internal.store.soul_map_io import read_blob_checked
 
-    newest: Optional[str] = None
+    stale_hours = PRICE_HISTORY_STALE_HOURS
+    threshold_seconds = int(stale_hours * 3600)
+    newest_fetched: Optional[str] = None
     checked = read_blob_checked(price_cache_path)
     if checked.kind in ("unreadable", "transient"):
-        meta = source_freshness(price_cache_path, THRESHOLDS["price_cache"], newest)
+        meta = source_freshness(price_cache_path, threshold_seconds, newest_fetched)
         meta["is_stale"] = True
+        meta.update(
+            median_candle_age_hours=None,
+            usable_rows=0,
+            stale_rows=0,
+            missing_age_rows=0,
+            unavailable_rows=0,
+        )
         return meta
-    for item in (checked.blob or {}).values():
+    now = datetime.now(timezone.utc)
+    ages: list[float] = []
+    stale_rows = 0
+    missing_age_rows = 0
+    unavailable_rows = 0
+    blob = checked.blob if isinstance(checked.blob, dict) else {}
+    for item in blob.values():
         if not isinstance(item, dict):
             continue
         fetched = item.get("fetched_at")
-        if fetched and (newest is None or fetched > newest):
-            newest = fetched
-    return source_freshness(price_cache_path, THRESHOLDS["price_cache"], newest)
+        if fetched and (newest_fetched is None or str(fetched) > newest_fetched):
+            newest_fetched = str(fetched)
+        if item.get("source") in ("synthetic", "unavailable") or not gecko_cache_entry_usable(item):
+            unavailable_rows += 1
+            continue
+        picked = newest_valid_candle(item.get("candles"))
+        if picked is None:
+            missing_age_rows += 1
+            continue
+        age_h = max(0.0, (now - picked[0]).total_seconds() / 3600.0)
+        ages.append(age_h)
+        if age_h > stale_hours:
+            stale_rows += 1
+    if not ages:
+        meta = source_freshness(price_cache_path, threshold_seconds, newest_fetched)
+        meta["is_stale"] = True
+        meta.update(
+            median_candle_age_hours=None,
+            usable_rows=0,
+            stale_rows=0,
+            missing_age_rows=missing_age_rows,
+            unavailable_rows=unavailable_rows,
+        )
+        return meta
+    median_age_h = statistics.median(ages)
+    return {
+        "last_updated": datetime.fromtimestamp(
+            now.timestamp() - median_age_h * 3600.0, tz=timezone.utc
+        ).isoformat(),
+        "age_seconds": int(median_age_h * 3600.0),
+        "threshold_seconds": threshold_seconds,
+        "is_stale": median_age_h > stale_hours,
+        "source": "candles",
+        "median_candle_age_hours": round(median_age_h, 4),
+        "usable_rows": len(ages),
+        "stale_rows": stale_rows,
+        "missing_age_rows": missing_age_rows,
+        "unavailable_rows": unavailable_rows,
+    }
 
 def overall_freshness(
     registry_path: str = REGISTRY_PATH,

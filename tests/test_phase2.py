@@ -63,15 +63,21 @@ def test_fetch_prices_from_subnets():
 
 
 def test_fetch_prices_fallback_to_cache(tmp_path, isolate_data_paths):
+    now = datetime.now(timezone.utc)
     cache = {
-        "1": {"candles": [{"close": 5.0}, {"close": 7.0}]},
-        "2": {"candles": []},
+        "1": {
+            "source": "taomarketcap",
+            "candles": [
+                {"timestamp": (now - timedelta(hours=2)).isoformat(), "close": 5.0},
+                {"timestamp": (now - timedelta(hours=1)).isoformat(), "close": 7.0},
+            ],
+        },
+        "2": {"source": "taomarketcap", "candles": []},
     }
     with open(resolver.PRICE_CACHE_PATH, "w") as f:
         json.dump(cache, f)
     prices = resolver.fetch_prices([])
-    # Cache keys remain strings; values are parsed as floats.
-    assert prices == {"1": 7.0}
+    assert prices == {1: 7.0}
 
 
 def test_classify_outcome_up_hit():

@@ -54,6 +54,7 @@ from internal.council.weights import (
     nudge_signal_weight,
     save_weights,
 )
+from internal.freshness import PRICE_HISTORY_STALE_HOURS, newest_valid_candle
 from internal.indicators.price_fetcher import gecko_cache_entry_usable
 from internal.learning.freeze import learning_frozen, log_skip
 
@@ -898,8 +899,20 @@ def _save_json(
         )
 
 
+def _parse_numeric_netuid(raw_uid: Any) -> Optional[int]:
+    if isinstance(raw_uid, bool):
+        return None
+    if isinstance(raw_uid, int):
+        return raw_uid if raw_uid >= 0 else None
+    text = str(raw_uid).strip()
+    if text.isascii() and text.isdigit():
+        return int(text)
+    return None
+
+
 def fetch_prices(subnets: Optional[List[Dict[str, Any]]] = None) -> Dict[Any, float]:
     prices: Dict[Any, float] = {}
+    live_uids: set[int] = set()
 
     if subnets is None:
         try:
@@ -914,19 +927,32 @@ def fetch_prices(subnets: Optional[List[Dict[str, Any]]] = None) -> Dict[Any, fl
             price = float(sn.get("price", 0) or 0)
             if uid is not None and price > 0:
                 prices[uid] = price
+                parsed_uid = _parse_numeric_netuid(uid)
+                if parsed_uid is not None:
+                    live_uids.add(parsed_uid)
 
     if len(prices) < 2:
         cache = _load_json(PRICE_CACHE_PATH, {})
-        for uid, raw in cache.items():
-            if isinstance(raw, dict) and gecko_cache_entry_usable(raw) and raw.get("candles"):
-                candles = raw["candles"]
-                if candles:
-                    try:
-                        close = float(candles[-1].get("close", 0))
-                        if close > 0:
-                            prices[uid] = close
-                    except Exception:
-                        pass
+        now = datetime.now(timezone.utc)
+        if isinstance(cache, dict):
+            for raw_uid, raw in cache.items():
+                uid = _parse_numeric_netuid(raw_uid)
+                if uid is None or uid in live_uids:
+                    continue
+                if not isinstance(raw, dict):
+                    continue
+                if raw.get("source") in ("synthetic", "unavailable"):
+                    continue
+                if not gecko_cache_entry_usable(raw):
+                    continue
+                picked = newest_valid_candle(raw.get("candles"))
+                if picked is None:
+                    continue
+                newest_dt, close = picked
+                age_hours = (now - newest_dt).total_seconds() / 3600.0
+                if age_hours > PRICE_HISTORY_STALE_HOURS:
+                    continue
+                prices[uid] = close
 
     return prices
 
@@ -1336,6 +1362,10 @@ def _lookup_horizon_price(
     live_prices = live_prices or {}
     uid = prediction.get("netuid")
     live = float(live_prices.get(uid, 0) or live_prices.get(str(uid), 0) or 0)
+    if live <= 0:
+        parsed_uid = _parse_numeric_netuid(uid)
+        if parsed_uid is not None:
+            live = float(live_prices.get(parsed_uid, 0) or 0)
     # ponytail: widen live fallback to 60m + 2m — hour picks miss 15m candles; +120s covers tick lag
     live_window_sec = max(CANDLE_LOOKUP_MINUTES * 60, 3600) + 120
     if live > 0 and abs((now - resolve_at).total_seconds()) <= live_window_sec:
