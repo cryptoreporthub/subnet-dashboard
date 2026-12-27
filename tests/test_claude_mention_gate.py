@@ -368,6 +368,10 @@ def test_human_job_uses_only_user_setting_sources():
     assert "--setting-sources" in args
     assert args[args.index("--setting-sources") + 1] == "user"
     assert "--model" in args and args[args.index("--model") + 1] == "sonnet"
+    # Joshua approved --effort high for @claude mentions (Dec 27). The action
+    # passes it through claude_args to the CLI as extraArgs.
+    assert args.count("--effort") == 1
+    assert args[args.index("--effort") + 1] == "high"
     assert "--strict-mcp-config" in args
     assert args.count("--plugin-dir") == 1
     assert args[args.index("--plugin-dir") + 1] == "${{ runner.temp }}/pstack-plugin"
