@@ -128,6 +128,30 @@ def test_price_data_freshness_uses_median_candle_age_and_separates_counts(tmp_pa
     assert 1.5 <= meta["median_candle_age_hours"] <= 2.5
 
 
+def test_price_data_freshness_uses_oldest_valid_close_not_recent_zero(tmp_path, monkeypatch):
+    cache_path = tmp_path / "price_cache.json"
+    monkeypatch.setattr(resolver, "PRICE_CACHE_PATH", str(cache_path))
+    now = datetime.now(timezone.utc)
+    now_iso = now.isoformat()
+    cache = {
+        "1": {
+            "source": "taomarketcap",
+            "fetched_at": now_iso,
+            "candles": [
+                {"timestamp": (now - timedelta(hours=8)).isoformat(), "close": 99.0},
+                {"timestamp": (now - timedelta(hours=1)).isoformat(), "close": 0.0},
+            ],
+        },
+    }
+    cache_path.write_text(json.dumps(cache), encoding="utf-8")
+    meta = freshness.price_data_freshness(str(cache_path))
+    assert meta["is_stale"] is True
+    assert meta["usable_rows"] == 1
+    assert meta["stale_rows"] == 1
+    assert meta["median_candle_age_hours"] >= 7.5
+    assert resolver.fetch_prices([]) == {}
+
+
 def test_price_data_freshness_stale_when_median_old_or_no_usable_rows(tmp_path):
     cache_path = tmp_path / "price_cache.json"
     now_iso = datetime.now(timezone.utc).isoformat()

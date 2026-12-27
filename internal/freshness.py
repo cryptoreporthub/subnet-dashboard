@@ -9,6 +9,7 @@ extra infrastructure required.
 
 import contextlib
 import json
+import math
 import os
 import statistics
 import tempfile
@@ -195,6 +196,15 @@ def _newest_candle_dt(candles: Any) -> Optional[datetime]:
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=timezone.utc)
         parsed = parsed.astimezone(timezone.utc)
+        raw_close = candle.get("close")
+        if raw_close is None or isinstance(raw_close, bool):
+            continue
+        try:
+            close = float(raw_close)
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(close) or close <= 0:
+            continue
         if newest is None or parsed > newest:
             newest = parsed
     return newest
