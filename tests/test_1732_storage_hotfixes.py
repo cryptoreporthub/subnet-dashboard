@@ -15,7 +15,7 @@ import internal.indicators.price_fetcher as pf
 from internal.council import daily_pick_engine as dpe
 from internal.council import pick_scheduler
 from internal.council import state_vector as sv
-from internal.council.price_reference import _bust_cache_ttl, normalize_price_cache_keys
+from internal.council.price_reference import normalize_price_cache_keys
 from internal.indicators.routes import api_indicators_convergence
 from internal.judges.subnet_judges import score_subnet
 from tests.test_price_fetcher_concurrency import _forbid_network_fallback, _tmc_only_pairs
@@ -41,7 +41,7 @@ def test_fetch_ohlcv_quarantines_corrupt_cache_and_rewrites(tmp_path, monkeypatc
     saved = json.loads(cache.read_text(encoding="utf-8"))
     assert "5" in saved
     assert "\n" not in cache.read_text(encoding="utf-8")
-    _bust_cache_ttl("5", str(cache))
+    pf._fetch_ohlcv_and_maybe_write("5", cache_path=str(cache), pairs_path=pairs, ignore_ttl=True)
 
 
 def test_update_price_cache_noop_mutate_after_quarantine_leaves_empty_file(tmp_path):

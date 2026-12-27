@@ -24,11 +24,7 @@ from internal.council.grading import (
     is_pump_desk_claim,
     is_pump_lead,
 )
-from internal.council.price_reference import (
-    PRICE_CACHE_PATH,
-    _bust_cache_ttl,
-    price_at_resolve_at,
-)
+from internal.council.price_reference import PRICE_CACHE_PATH, price_at_resolve_at
 from internal.file_utils import safe_read_json, safe_write_json
 
 logger = logging.getLogger(__name__)
@@ -252,8 +248,8 @@ def hydrate_candles_for_resolve(
 ) -> Dict[str, Any]:
     """Ensure OHLCV covers resolve_at. Force-refetch when the window is thin.
 
-    Busts price_cache TTL for that netuid only when coverage is missing so we
-    do not skip a live fetch on a fresh-but-incomplete cache entry.
+    Uses ``ignore_ttl`` on fetch when coverage is missing so we still attempt a
+    live fetch on a fresh-but-incomplete cache entry without rewriting ``cached_at``.
     Never synthesizes candles.
     """
     from internal.council.price_reference import _load_cache
@@ -263,37 +259,37 @@ def hydrate_candles_for_resolve(
     if horizon_candles_ready(netuid, resolve_at, cache=cache):
         return {"netuid": netuid, "hydrated": False, "ready": True, "reason": "already_ready"}
 
-    try:
-        # Same locked read-modify-replace as fetch_ohlcv. A bare safe_write_json
-        # here replaced the whole file and dropped a sibling netuid's write.
-        _bust_cache_ttl(netuid, resolved_cache)
-    except Exception as exc:
-        logger.debug("pump_lead hydrate cache bust SN%s: %s", netuid, exc)
+    from internal.indicators.price_fetcher import _fetch_ohlcv_and_maybe_write
 
-    candles: List[Any] = []
     try:
-        from internal.indicators.price_fetcher import fetch_ohlcv
-
-        candles = (
-            fetch_ohlcv(
-                str(netuid),
-                use_cache=True,
-                allow_synthetic=False,
-                cache_path=resolved_cache,
-            )
-            or []
+        outcome = _fetch_ohlcv_and_maybe_write(
+            str(netuid),
+            use_cache=True,
+            allow_synthetic=False,
+            cache_path=resolved_cache,
+            ignore_ttl=True,
         )
     except Exception as exc:
         logger.warning("pump_lead hydrate fetch SN%s failed: %s", netuid, exc)
         return {
             "netuid": netuid,
-            "hydrated": True,
+            "hydrated": False,
             "ready": False,
             "reason": "fetch_failed",
             "error": str(exc),
             "candles": 0,
         }
 
+    if not outcome.dispatched:
+        return {
+            "netuid": netuid,
+            "hydrated": False,
+            "ready": False,
+            "reason": "fetch_skipped",
+            "candles": len(outcome.candles) if outcome.candles else 0,
+        }
+
+    candles = outcome.candles or []
     cache = _load_cache(resolved_cache)
     ready = horizon_candles_ready(netuid, resolve_at, cache=cache)
     return {

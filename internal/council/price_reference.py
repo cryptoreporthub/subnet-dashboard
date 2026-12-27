@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from internal.indicators.price_fetcher import gecko_cache_entry_usable
+from internal.indicators.price_fetcher import CALIBRATION_HIST_MAX_DAYS, gecko_cache_entry_usable
 
 logger = logging.getLogger(__name__)
 
@@ -134,7 +134,7 @@ def normalize_price_cache_keys(cache_path: str = PRICE_CACHE_PATH) -> int:
     older code or external tools.
 
     The read and replace share ``update_price_cache`` with ``fetch_ohlcv`` and
-    ``_bust_cache_ttl``. A startup rename must not replace the file out from
+    ``ignore_ttl`` hydrate fetch. A startup rename must not replace the file out from
     under a sibling netuid write.
     """
     from internal.indicators.price_fetcher import update_price_cache
@@ -535,14 +535,6 @@ def resolver_hydration_budget(max_attempts: int):
 # default 7-day lookback to reach the horizon candle.
 _HIST_HYDRATION_THRESHOLD_HOURS = 24.0
 
-# Hard cap on how many days of OHLCV history we will request for a single
-# historical hydration attempt.  Predictions older than this limit are retired
-# with a distinct reason rather than triggering an unboundedly large API fetch
-# that could time out or block the regrade loop.
-# Configurable via CALIBRATION_HIST_MAX_DAYS env var; default 30 days.
-CALIBRATION_HIST_MAX_DAYS = int(os.environ.get("CALIBRATION_HIST_MAX_DAYS", "30"))
-
-
 def _hydrate_on_miss_enabled() -> bool:
     return os.environ.get("CALIBRATION_HYDRATE_ON_MISS", "").strip().lower() in (
         "1", "true", "yes", "on",
@@ -559,28 +551,11 @@ def _consume_resolver_hydration_budget() -> bool:
     return True
 
 
-def _bust_cache_ttl(netuid: Any, cache_path: str) -> None:
-    """Set cached_at=0 for a netuid block so the next fetch_ohlcv bypasses the TTL.
-
-    Mirrors pump_lead_recover.hydrate_candles_for_resolve: fetch_ohlcv with
-    use_cache=True would serve the stale-but-window-missing entry straight back
-    within CACHE_TTL, making the hydration a silent no-op.
-    """
-    from internal.indicators.price_fetcher import update_price_cache
-
-    key = str(netuid)
-
-    def mutate(data: Dict[str, Any]) -> bool:
-        block = data.get(key)
-        if not isinstance(block, dict):
-            return False
-        block["cached_at"] = 0.0
-        return True
-
-    try:
-        update_price_cache(cache_path, mutate)
-    except (TimeoutError, OSError) as exc:
-        logger.warning("_bust_cache_ttl skipped for %s: %s", key, exc)
+def _restore_resolver_hydration_budget() -> None:
+    remaining = _resolver_hydration_budget.get()
+    if remaining is None:
+        return
+    _resolver_hydration_budget.set(remaining + 1)
 
 
 def hydrate_candles_for_netuid(netuid: Any, cache_path: str = PRICE_CACHE_PATH) -> bool:
@@ -620,9 +595,6 @@ def hydrate_candles_for_netuid_historical(
     """
     import math
 
-    key = str(netuid)
-    now_ts = time.time()
-
     # Check age before the rate-limit memo so that "too old" is detected even
     # when the memo would otherwise block a fetch.
     now_dt = datetime.now(timezone.utc)
@@ -643,22 +615,43 @@ def hydrate_candles_for_netuid_historical(
         )
         return None
 
-    if now_ts - _hydrate_hist_memo.get(key, 0.0) < _hydrate_min_interval:
+    return _run_hydrate(netuid, cache_path, _hydrate_hist_memo, days=days_needed)
+
+
+def _run_hydrate(
+    netuid: Any,
+    cache_path: str,
+    memo: Dict[str, float],
+    *,
+    days: Optional[int] = None,
+) -> bool:
+    """Fetch once per interval per memo; ``days=None`` keeps the fetcher's default lookback."""
+    key = str(netuid)
+    now = time.time()
+    if now - memo.get(key, 0.0) < _hydrate_min_interval:
         return False
     if not _consume_resolver_hydration_budget():
         return False
-    _hydrate_hist_memo[key] = now_ts
+    prior_memo = memo.get(key)
+    memo[key] = now
     try:
-        _bust_cache_ttl(netuid, cache_path)
+        from internal.indicators.price_fetcher import _fetch_ohlcv_and_maybe_write
 
-        from internal.indicators.price_fetcher import fetch_ohlcv
-        fetch_ohlcv(
-            str(netuid),
-            days=days_needed,
+        outcome = _fetch_ohlcv_and_maybe_write(
+            key,
             use_cache=True,
             allow_synthetic=False,
             cache_path=cache_path,
+            ignore_ttl=True,
+            **({} if days is None else {"days": days}),
         )
+        if not outcome.dispatched:
+            if prior_memo is None:
+                memo.pop(key, None)
+            else:
+                memo[key] = prior_memo
+            _restore_resolver_hydration_budget()
+            return False
         return True
     except Exception:
         return False
@@ -667,23 +660,4 @@ def hydrate_candles_for_netuid_historical(
 @_timed_hydration
 def _hydrate_once(netuid: Any, cache_path: str) -> bool:
     """Force a fresh OHLCV fetch for a netuid at most once per interval."""
-    key = str(netuid)
-    now = time.time()
-    if now - _hydrate_memo.get(key, 0.0) < _hydrate_min_interval:
-        return False
-    if not _consume_resolver_hydration_budget():
-        return False
-    _hydrate_memo[key] = now
-    try:
-        _bust_cache_ttl(netuid, cache_path)
-
-        from internal.indicators.price_fetcher import fetch_ohlcv
-        fetch_ohlcv(
-            str(netuid),
-            use_cache=True,
-            allow_synthetic=False,
-            cache_path=cache_path,
-        )
-        return True
-    except Exception:
-        return False
+    return _run_hydrate(netuid, cache_path, _hydrate_memo)

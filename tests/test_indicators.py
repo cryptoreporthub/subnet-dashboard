@@ -297,8 +297,7 @@ def test_fetch_ohlcv_empty_without_synthetic(tmp_path, monkeypatch):
         "1", days=2, use_cache=True, cache_path=str(cache_path), pairs_path=str(pairs_path)
     )
     assert candles == []
-    cache = json.load(open(cache_path))
-    assert cache["1"]["source"] == "unavailable"
+    assert not cache_path.exists()
 
 
 def test_gecko_ohlcv_guarantees_alpha_in_tao_orientations():
