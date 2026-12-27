@@ -134,7 +134,8 @@ jobs:
             tests/test_health_routes.py \
             tests/test_raw_errors_issue_1.py \
             tests/test_claude_session_start.py \
-            tests/test_claude_workflow_hooks.py -q 2>&1 | tee ci-test-output.txt
+            tests/test_claude_workflow_hooks.py \
+            tests/test_claude_mention_gate.py -q 2>&1 | tee ci-test-output.txt
       - name: Upload test output artifact
         if: failure()
         continue-on-error: true
