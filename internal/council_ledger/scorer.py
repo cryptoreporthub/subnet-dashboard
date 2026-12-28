@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Mapping, Optional
 
 from internal.council_ledger.types import ScoringSnapshot
 from internal.council.publish_gate import is_live_feed
+from internal.council.recovery_context import prefer_own_chart
 from internal.subnets.tradable import is_tradable_subnet
 from internal.council.state_vector import (
     attach_council_prediction,
@@ -210,6 +211,7 @@ def _scored_row_view(subnet: Mapping[str, Any], score: Mapping[str, Any]) -> Dic
         "weights_used": score.get("weights_used"),
         "pump_overlay": pump,
         "recovery_risk_adjustment": risk,
+        "recovery_context": score.get("recovery_context"),
         "value_boost": score.get("value_boost"),
         "flow_boost": score.get("flow_boost"),
         "size_tilt": score.get("size_tilt"),
@@ -346,6 +348,7 @@ def select_daily_decision_pure(
                         "weights_used": row.get("weights_used"),
                         "pump_overlay": row.get("pump_overlay"),
                         "recovery_risk_adjustment": row.get("recovery_risk_adjustment"),
+                        "recovery_context": row.get("recovery_context"),
                         "telegram_evidence_calibration": row.get("telegram_evidence_calibration"),
                         "value_boost": row.get("value_boost"),
                         "flow_boost": row.get("flow_boost"),
@@ -359,6 +362,7 @@ def select_daily_decision_pure(
         for sn in subnets:
             day_score = score_subnet_pure(snapshot, sn)
             scored.append({"subnet": dict(sn), "score": day_score})
+    scored = prefer_own_chart(scored)
     scored.sort(key=lambda x: float(x["score"]["total_score"]), reverse=True)
     top = scored[0]
     candidate = top["subnet"]

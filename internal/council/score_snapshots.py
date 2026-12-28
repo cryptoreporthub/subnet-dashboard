@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from internal.council.recovery_context import prefer_own_chart
 from internal.council.scorer_identity import (
     compute_input_digest,
     current_scorer_digest,
@@ -660,6 +661,8 @@ def build_top_picks_from_snapshot(
     day_rows = [r for r in (snap.get("day") or []) if isinstance(r, dict)]
     if not hour_rows and not day_rows:
         return None
+    hour_total, day_total = len(hour_rows), len(day_rows)
+    hour_rows, day_rows = prefer_own_chart(hour_rows), prefer_own_chart(day_rows)
     hour_rows.sort(key=lambda r: float(r.get("total_score") or 0), reverse=True)
     day_rows.sort(key=lambda r: float(r.get("total_score") or 0), reverse=True)
     if subnets is None:
@@ -677,8 +680,8 @@ def build_top_picks_from_snapshot(
         "meta": {
             "source": "score_snapshot",
             "snapshot_age_seconds": round(age, 3),
-            "count_hour": len(hour_rows),
-            "count_day": len(day_rows),
+            "count_hour": hour_total,
+            "count_day": day_total,
             **served.label(max_age_seconds=max_age_seconds),
         },
     }

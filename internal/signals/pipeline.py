@@ -116,13 +116,17 @@ def build_signal(sn: Dict[str, Any], market_context: Optional[Dict[str, Any]] = 
         _compute_sell_signals,
         _compute_technical_indicators,
         _detect_oversold_convergence,
+        _get_price_history,
         score_subnet_for_hour,
     )
 
     market_context = market_context or _market_context()
     netuid = sn.get("netuid") or sn.get("id")
     try:
-        indicators = _compute_technical_indicators(sn)
+        history = _get_price_history(
+            sn.get("netuid"), sn, allow_hydration=False, market_context=market_context
+        )
+        indicators = _compute_technical_indicators(sn, price_history=history)
         convergence = _detect_oversold_convergence(indicators)
         hot_raw = _compute_hot_signals(sn, indicators, convergence)
         sell_raw = _compute_sell_signals(sn, indicators, convergence)
