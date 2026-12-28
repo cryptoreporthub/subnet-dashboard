@@ -96,6 +96,6 @@ def test_select_daily_pick_never_loads_conviction_rows(monkeypatch):
         calls["n"] += 1
         return []
 
-    monkeypatch.setattr("internal.message_intel.rollup._conviction_rows", _counting_rows)
+    monkeypatch.setattr("internal.message_intel.rollup._query_conviction_rows", _counting_rows)
     select_daily_pick([_sample(netuid=1), _sample(netuid=2)], {})
     assert calls["n"] == 0
