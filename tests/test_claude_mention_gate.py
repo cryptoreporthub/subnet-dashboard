@@ -319,7 +319,7 @@ def test_human_job_opts_into_subprocess_env_scrub():
     args = _step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"]
     # Tag mode adds its own --allowedTools and the action merges every occurrence,
     # so this list is added to the defaults. It must stay exactly this set: the
-    # subagent and skill tools plus read-only git and pytest, never bare Bash.
+    # subagent and skill tools plus read-only git, never pytest or bare Bash.
     import shlex
     tokens = shlex.split(args)
     assert tokens.count("--allowedTools") == 1
@@ -332,12 +332,14 @@ def test_human_job_opts_into_subprocess_env_scrub():
     # .git/config (Replit, #1770).
     assert "Bash(git diff:*)" not in allowed
     assert not any(tool.startswith("Bash(git diff") for tool in allowed)
+    # pytest in any form is deliberately absent: it runs PR-controlled code in
+    # this job, which holds the Claude login and a push token (Replit, #1770).
+    assert not any("pytest" in tool for tool in allowed)
+    for absent in ("Bash(pytest:*)", "Bash(python -m pytest:*)", "Bash(python3 -m pytest:*)", "Bash(.venv/bin/pytest:*)", "Bash(git diff:*)"):
+        assert absent not in allowed
     assert allowed == [
         "Agent",
         "Skill",
-        "Bash(pytest:*)",
-        "Bash(python -m pytest:*)",
-        "Bash(python3 -m pytest:*)",
         "Bash(git log:*)",
         "Bash(git show:*)",
         "Bash(git status:*)",
