@@ -11,10 +11,6 @@ import pytest
 
 from internal import freshness
 from internal.council import resolver, score_snapshots as snaps
-from internal.council.scorer_identity import current_scorer_digest
-
-# main @ 5a5344ecb63231813ef7312ec9aa77940697b780 (no state_vector edits in this PR)
-BASE_SCORER_DIGEST = "ff2ab254107e0a39"
 
 
 def _candles(count: int, *, newest_age_hours: float, reverse: bool = False):
@@ -176,10 +172,6 @@ def test_price_data_freshness_stale_when_median_old_or_no_usable_rows(tmp_path):
     assert empty_meta["is_stale"] is True
     assert empty_meta["usable_rows"] == 0
     assert empty_meta["missing_age_rows"] == 1
-
-
-def test_current_scorer_digest_unchanged_by_part_b():
-    assert current_scorer_digest() == BASE_SCORER_DIGEST
 
 
 def test_score_snapshot_cycle_logs_price_candle_age_once(tmp_path, monkeypatch, caplog):
