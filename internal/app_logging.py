@@ -18,6 +18,7 @@ INFO_LOGGERS = (
     "live_subnets",
     "process_memory",
     "internal.background_boot",
+    "internal.indicators.price_cache_refresher",
 )
 _HANDLER_NAME = "app-info-stdout"
 
