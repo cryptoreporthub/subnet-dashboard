@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from internal.council.publish_gate import publish_gate_percent
+from internal.council.recovery_context import prefer_own_chart
 from internal.subnet_names import name_for_netuid
 from internal.subnets.tradable import tradable_subnets
 
@@ -140,6 +141,8 @@ def build_deliberation_shortlist(
         scored = []
     if not scored:
         return {**empty, "status": "pending_snapshot"}
+    total_considered = len(scored)
+    scored = prefer_own_chart(scored)
     scored.sort(key=lambda row: float(row["score"].get("total_score", 0)), reverse=True)
     if not scored:
         return empty
@@ -223,7 +226,7 @@ def build_deliberation_shortlist(
     return {
         "picked": picked,
         "alternatives": alternatives,
-        "total_considered": len(scored),
+        "total_considered": total_considered,
         "council_unanimous": len(dissenters) == 0,
         "dissenters": dissenters,
         "last_updated": _utcnow_z(),

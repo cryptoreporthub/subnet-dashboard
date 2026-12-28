@@ -104,3 +104,10 @@ def test_a_non_integer_build_count_is_rejected(seed, key, bad):
     assert type(original) is int and not isinstance(original, bool)  # committed seed uses real ints
     out["build_provenance"][key] = bad
     assert validate_shipped_seed(out) == (False, "bad_provenance_counts")
+
+
+def test_a_seed_scored_without_charts_is_rejected(seed):
+    bare = copy.deepcopy(seed)
+    for row in bare["day"]:
+        row["recovery_context"]["price_structure"]["history_length"] = 0
+    assert validate_shipped_seed(bare) == (False, "too_few_charts")

@@ -507,6 +507,9 @@ def test_refresh_script_builds_the_seed_from_the_chain_receipt_path(tmp_path, mo
     monkeypatch.setattr("internal.council.weights.SOUL_MAP_PATH", str(tmp_path / "soul" / "soul_map.json"))
     chain = su._read_chain()
     monkeypatch.setattr(su, "_default_tmc_fetch", _tmc_for(chain.netuids))
+    candles = [{"close": 1.0 + i * 0.02} for i in range(35)]
+    charts = {str(n): {"source": "geckoterminal", "unit": "tao", "candles": candles} for n in chain.netuids}
+    monkeypatch.setattr("internal.council.state_vector._load_price_cache", lambda: charts)
     dest = tmp_path / "seed.json"
 
     rc = _load_refresh_script().main(["--build-from-chain", "--dest", str(dest)])

@@ -20,7 +20,7 @@ from internal.indicators.convergence import (
     build_indicators_convergence,
     indicators_convergence_error_payload,
 )
-from internal.indicators.price_fetcher import gecko_cache_entry_usable
+from internal.indicators.price_fetcher import _DERIVED_PRICE_SOURCES, gecko_cache_entry_usable
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,7 @@ def _spark_closes_for_subnet(sn: Dict[str, Any], *, cache_only: bool = False) ->
             )
             if not raw or not isinstance(raw, dict):
                 return []
-            if raw.get("source") == "synthetic":
+            if raw.get("source") == "synthetic" or raw.get("source") in _DERIVED_PRICE_SOURCES:
                 return []
             if not gecko_cache_entry_usable(raw):
                 return []

@@ -6,7 +6,7 @@ import math
 import os
 from typing import Any, Dict, List, Optional
 
-from internal.indicators.price_fetcher import gecko_cache_entry_usable
+from internal.indicators.price_fetcher import _DERIVED_PRICE_SOURCES, gecko_cache_entry_usable
 
 ZSCORE_THRESHOLD = float(os.environ.get("HUB_ZSCORE_THRESHOLD", "2.0"))
 ROC_PCT = float(os.environ.get("HUB_ROC_PCT", "5.0"))
@@ -61,7 +61,7 @@ def _candles_for_netuid(cache: Dict[str, Any], netuid: Any) -> Dict[str, List[fl
     raw = cache.get(str(netuid)) or cache.get(int(netuid) if str(netuid).isdigit() else netuid)
     if not isinstance(raw, dict):
         return {"closes": [], "volumes": []}
-    if not gecko_cache_entry_usable(raw):
+    if not gecko_cache_entry_usable(raw) or raw.get("source") in _DERIVED_PRICE_SOURCES:
         return {"closes": [], "volumes": []}
     closes: List[float] = []
     volumes: List[float] = []

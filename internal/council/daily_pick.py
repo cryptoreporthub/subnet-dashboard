@@ -23,6 +23,7 @@ import logging
 import os
 import time
 
+from internal.council.recovery_context import prefer_own_chart
 from internal.council.state_vector import (
     attach_council_prediction,
     pick_reasons,
@@ -243,6 +244,7 @@ def select_daily_pick(
     latency_rows = [r["latency_row"] for r in results if r["latency_row"] is not None]
     _log_score_latency(latency_rows, run_id, score_wall_ms=score_wall_ms)
 
+    scored = prefer_own_chart(scored)
     scored.sort(key=lambda x: x["score"]["total_score"], reverse=True)
     top = scored[0]
     candidate = top["subnet"]

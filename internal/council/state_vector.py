@@ -12,7 +12,7 @@ import uuid as _uuid
 from datetime import datetime as _dt, timedelta as _td, timezone as _tz
 from typing import Any, Dict, List, Optional
 
-from internal.indicators.price_fetcher import gecko_cache_entry_usable
+from internal.indicators.price_fetcher import _DERIVED_PRICE_SOURCES, gecko_cache_entry_usable
 # Hoisted (not swallowed at the call site) so F8 never fail-opens on a missing
 # import; resolver/weights already import it top-level, so no cycle.
 from internal.learning.freeze import learning_frozen
@@ -173,7 +173,8 @@ def _get_price_history(
     )
     if raw and isinstance(raw, dict):
         source = raw.get("source", "cached")
-        if source == "synthetic":
+        # Derived candles are TAO/USD scaled by one alpha price: TAO's chart, not the subnet's.
+        if source == "synthetic" or source in _DERIVED_PRICE_SOURCES:
             return _empty_price_history()
         if not gecko_cache_entry_usable(raw):
             raw = None
@@ -195,7 +196,7 @@ def _get_price_history(
             return _history_from_candles(candles, "lazy_fill")
         if not isinstance(raw, dict):
             return _history_from_candles(candles, "lazy_fill")
-        if raw.get("source") == "synthetic":
+        if raw.get("source") == "synthetic" or raw.get("source") in _DERIVED_PRICE_SOURCES:
             return _empty_price_history()
         if not gecko_cache_entry_usable(raw):
             return _empty_price_history()
@@ -671,7 +672,7 @@ def _compute_technical_score(
     from internal.council.weights import load_signal_weights
 
     if indicators is None:
-        indicators = _compute_technical_indicators(sn)
+        indicators = _compute_technical_indicators(sn, allow_hydration=False)
     if indicators.get("degraded"):
         return {
             "technical_score": 0.5,
@@ -1311,13 +1312,14 @@ def build_subnet_state_vector(netuid: int, subnets: List[dict], registry: Option
         registry = _load_registry()
     reg = _registry_info_for(netuid, registry)
 
-    indicators = _compute_technical_indicators(sn)
+    price_history = _get_price_history(sn.get("netuid"), sn, allow_hydration=False)
+    indicators = _compute_technical_indicators(sn, price_history=price_history)
     from internal.council.recovery_context import build_recovery_context
 
     recovery_context = build_recovery_context(
         sn,
         indicators,
-        _get_price_history(sn.get("netuid"), sn),
+        price_history,
     )
     oversold = _detect_oversold_convergence(indicators)
     overbought = _detect_overbought_convergence(indicators)
@@ -1772,13 +1774,19 @@ def score_subnet_for_hour(
 ) -> Dict[str, Any]:
     """Short-horizon score (0-100) emphasizing momentum and immediate signals."""
     sn = subnet_data or {}
-    indicators = _compute_technical_indicators(sn)
+    price_history = _get_price_history(
+        sn.get("netuid"),
+        sn,
+        allow_hydration=False,
+        market_context=market_context,
+    )
+    indicators = _compute_technical_indicators(sn, price_history=price_history)
     from internal.council.recovery_context import build_recovery_context
 
     recovery_context = build_recovery_context(
         sn,
         indicators,
-        _get_price_history(sn.get("netuid"), sn),
+        price_history,
     )
     convergence = _detect_oversold_convergence(indicators)
     hot = _compute_hot_signals(sn, indicators, convergence)
@@ -2213,7 +2221,7 @@ def pick_reasons(
     sn: Dict[str, Any],
     signal_impact: Optional[Dict[str, Any]] = None,
     *,
-    allow_hydration: bool = True,
+    allow_hydration: bool = False,
     impact_strength: Optional[float] = None,
 ) -> List[str]:
     """Public helper: compute display reasons for a subnet row."""

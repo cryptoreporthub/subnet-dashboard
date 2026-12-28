@@ -155,7 +155,12 @@ def test_scored_rows_for_store_accepts_score_subnet_for_day_blob():
         "change_24h": 1.0,
         "volume_24h": 1e6,
     }
-    row = score_subnet_for_day(sn, {"tao_change_24h": 0})
+    candles = [
+        {"timestamp": 1_700_000_000 + i * 3600, "open": 1.0, "high": 1.01, "low": 0.99, "close": 1.0, "volume": 100.0}
+        for i in range(48)
+    ]
+    cache = {"1": {"source": "geckoterminal", "unit": "tao", "candles": candles}}
+    row = score_subnet_for_day(sn, {"tao_change_24h": 0, "_price_cache_override": cache})
     pure = [{**row, "netuid": 1, "is_tradable": True}]
     stored = _scored_rows_for_store(pure)
     signals = stored[0]["signals"]

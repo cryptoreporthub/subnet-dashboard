@@ -5,6 +5,8 @@ These tests exercise the scoring, RedTeam audit, and daily pick selection
 without requiring live API keys or external network calls.
 """
 
+import math
+
 import pytest
 
 from internal.council.state_vector import (
@@ -112,12 +114,32 @@ def test_audit_daily_pick_rejects_root():
     assert audit["adjusted_confidence"] == 0.0
 
 
+def _own_chart_context(*netuids: int) -> dict:
+    """GeckoTerminal charts that rise in waves, so the test ignores the committed price cache."""
+    closes = [1 + 0.004 * i + 0.05 * math.sin(math.pi * (i + 10) / 10) for i in range(48)]
+    candles = [
+        {
+            "timestamp": 1_700_000_000 + i * 3600,
+            "open": close,
+            "high": close * 1.01,
+            "low": close * 0.99,
+            "close": close,
+            "volume": 100.0 + i,
+        }
+        for i, close in enumerate(closes)
+    ]
+    row = {"source": "geckoterminal", "unit": "tao", "candles": candles}
+    return {"_price_cache_override": {str(n): row for n in netuids}}
+
+
 def test_select_daily_pick_returns_payload():
     subnets = [
         _sample_subnet(netuid=1, emission=2.0, volume=600_000),
         _sample_subnet(netuid=2, emission=0.5, volume=50_000, price_change_24h=-5.0),
     ]
-    pick = select_daily_pick(subnets, feed_source="taomarketcap")
+    pick = select_daily_pick(
+        subnets, _own_chart_context(1, 2), feed_source="taomarketcap"
+    )
 
     assert pick["action"] == "long"
     assert pick["subnet"]["netuid"] == 1

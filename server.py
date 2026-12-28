@@ -3041,6 +3041,7 @@ def _ordered_hour_picks(
         and str(audited.get("action") or "").upper() != "HOLD"
     ):
         from internal.council.hourly_pick import build_audited_hour_pick
+        from internal.council.recovery_context import prefer_own_chart
         from internal.council.score_cache import score_universe
 
         try:
@@ -3054,7 +3055,7 @@ def _ordered_hour_picks(
             logger.warning("hour rank fill skipped: %s", exc)
             return picks[:limit]
         scored = [
-            item for item in hour_scored
+            item for item in prefer_own_chart(hour_scored)
             if top_netuid is None or item["subnet"].get("netuid") != top_netuid
         ]
         scored.sort(key=lambda x: x["score"]["total_score"], reverse=True)

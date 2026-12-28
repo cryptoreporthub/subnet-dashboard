@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
+from internal.council.recovery_context import prefer_own_chart
 from internal.council.state_vector import (
     attach_council_prediction,
     pick_reasons,
@@ -102,6 +103,7 @@ def select_hourly_pick(
         hour_score = score_subnet_for_hour(sn, market_context)
         scored.append({"subnet": sn, "score": hour_score})
 
+    scored = prefer_own_chart(scored)
     scored.sort(key=lambda x: x["score"]["total_score"], reverse=True)
     top = scored[0]
     candidate = top["subnet"]

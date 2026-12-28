@@ -347,3 +347,15 @@ def build_recovery_context(
             "detected": lower_lows_without_recovery,
         },
     }
+
+
+def has_chart(row: Dict[str, Any]) -> bool:
+    """True when the row was scored from the subnet's own chart."""
+    context = (row.get("score") if "subnet" in row else row).get("recovery_context") or {}
+    # 30 closes is what the technical indicators need.
+    return (context.get("price_structure") or {}).get("history_length", 0) >= 30
+
+
+def prefer_own_chart(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep the rows scored from the subnet's own chart; keep every row when none has one."""
+    return [row for row in rows if has_chart(row)] or rows

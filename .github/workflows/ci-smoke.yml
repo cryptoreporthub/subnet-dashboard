@@ -90,6 +90,7 @@ jobs:
             tests/test_resolver_scheduler.py \
             tests/test_pump_ladder_scheduler.py \
             tests/test_scheduler_contract.py \
+            tests/test_1765_pr2_scoring_history.py \
             tests/test_indicators.py \
             tests/test_indicators_routes.py \
             tests/test_1732_storage_hotfixes.py \
