@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
+from internal.council.recovery_context import has_chart
 from internal.council.score_snapshots import is_complete_snapshot
 from internal.council.scorer_identity import finite_number
 from internal.council.seed_digest_verify import shipped_canon_fields_ok
@@ -67,4 +68,7 @@ def validate_shipped_seed(snap: Any) -> Tuple[bool, str]:
         # four plus extras), so require each with a finite number; extra keys are allowed.
         if not all(_is_score(ec.get(k)) for k in _REQUIRED_EXPERT_KEYS):
             return False, "expert_contributions_not_council_shaped"
+    # Scoring never fetches charts (#1777): a build on an empty or mostly failed price cache is not a real one.
+    if 3 * sum(map(has_chart, day_rows)) < len(day_rows):
+        return False, "too_few_charts"
     return True, "ok"
