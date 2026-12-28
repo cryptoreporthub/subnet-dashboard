@@ -41,9 +41,12 @@ jobs:
     env:
       # Best-effort scrub of Anthropic and GitHub secrets from Bash child processes.
       # Opt-in in the action; off unless set. Reduces, does not eliminate, exposure.
-      # This job does not restrict --allowedTools, so Claude can run Bash (and may
-      # push fixes). The scrub makes the CLI require its Bash sandbox, so the next
-      # step installs bubblewrap and socat, matching the review job.
+      # claude_args below adds Agent, Skill and read-only git commands (git log,
+      # git show, git status, git merge-base) to the action's tag-mode defaults.
+      # Running the PR's tests (pytest) is intentionally not allowed in this job,
+      # which holds the Claude login and a token that can push. The scrub makes
+      # the CLI require its Bash sandbox, so the next step installs bubblewrap
+      # and socat, matching the review job.
       CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -118,4 +121,13 @@ jobs:
           # One --plugin-dir only: claude-code-action drops earlier duplicates.
           # The action still writes its own settings to ~/.claude/settings.json (the
           # user source), and allowed/disallowed tools are passed as SDK options.
-          claude_args: '--model sonnet --setting-sources user --strict-mcp-config --plugin-dir "${{ runner.temp }}/pstack-plugin"'
+          # Tag mode always passes its own --allowedTools (read/search tools, the
+          # comment and CI tools, and its git add/commit/push/rm scripts), and
+          # claude-code-action@4411a9e9 merges every --allowedTools occurrence, so
+          # the list below is added to those defaults instead of replacing them.
+          # Runs 52031043435 and 52052329822 logged no Agent, Skill or general Bash,
+          # and the fallback acceptEdits mode denies any call no rule covers.
+          # The list is one double-quoted, comma-separated value: the action splits
+          # it on commas only, and an unquoted Bash(...) value with spaces would
+          # break apart.
+          claude_args: '--model sonnet --effort high --setting-sources user --strict-mcp-config --plugin-dir "${{ runner.temp }}/pstack-plugin" --allowedTools "Agent,Skill,Bash(git log:*),Bash(git show:*),Bash(git status:*),Bash(git merge-base:*)"'
