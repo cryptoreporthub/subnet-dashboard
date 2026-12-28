@@ -116,8 +116,12 @@ def append_ladder_sample(
     name: Optional[str] = None,
     now: Optional[datetime] = None,
     path: Optional[str] = None,
+    ledger: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """Record one price sample from the pump ladder scan."""
+    """Record one price sample from the pump ladder scan.
+
+    With ``ledger`` the sample is applied in memory and the caller saves once.
+    """
     try:
         nu = int(netuid)
     except (TypeError, ValueError):
@@ -135,7 +139,7 @@ def append_ladder_sample(
     ts = now.isoformat().replace("+00:00", "Z")
     phase = str(phase or "DORMANT").upper()
 
-    data = load_ledger(path)
+    data = ledger if ledger is not None else load_ledger(path)
     key = str(nu)
     subnets = data.setdefault("subnets", {})
     entry = subnets.get(key) or {
@@ -153,7 +157,8 @@ def append_ladder_sample(
         entry["last_price"] = px
         _open_segment(entry, direction="flat", start=ts, start_price=px, phase=phase)
         subnets[key] = entry
-        save_ledger(data, path)
+        if ledger is None:
+            save_ledger(data, path)
         return entry
 
     try:
@@ -178,7 +183,8 @@ def append_ladder_sample(
     entry["last_price"] = px
     entry["last_sample_at"] = ts
     subnets[key] = entry
-    save_ledger(data, path)
+    if ledger is None:
+        save_ledger(data, path)
 
     if os.environ.get("PUMP_SEGMENT_TRAIL", "").strip().lower() in ("1", "true", "yes", "on"):
         _maybe_emit_segment_close(entry, nu, name)
@@ -379,20 +385,24 @@ def _re_pump_from_match(match: Dict[str, Any]) -> float:
     return 0.0
 
 
-def re_pump_prob_from_pattern(netuid: Any, path: Optional[str] = None) -> float:
+def re_pump_prob_from_pattern(
+    netuid: Any, path: Optional[str] = None, ledger: Optional[Dict[str, Any]] = None
+) -> float:
     """Pattern-aware re-pump hint for ladder surfaces (PP-1)."""
-    data = load_ledger(path)
+    data = ledger if ledger is not None else load_ledger(path)
     entry = (data.get("subnets") or {}).get(str(int(netuid))) or {}
     segments = list(entry.get("segments") or [])
     return _re_pump_from_match(classify_waveform(segments))
 
 
-def pattern_payload(netuid: Any, path: Optional[str] = None) -> Dict[str, Any]:
+def pattern_payload(
+    netuid: Any, path: Optional[str] = None, ledger: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
     try:
         nu = int(netuid)
     except (TypeError, ValueError):
         return {"netuid": netuid, "segments": [], "waveform": ""}
-    data = load_ledger(path)
+    data = ledger if ledger is not None else load_ledger(path)
     entry = (data.get("subnets") or {}).get(str(nu)) or {}
     segments = list(entry.get("segments") or [])
     open_seg = entry.get("open_segment")
@@ -438,7 +448,7 @@ def active_patterns(limit: int = 12, path: Optional[str] = None) -> List[Dict[st
         if not entry.get("segments") and not entry.get("open_segment"):
             continue
         nu = entry.get("netuid")
-        payload = pattern_payload(nu, path=path)
+        payload = pattern_payload(nu, path=path, ledger=data)
         payload["last_sample_at"] = entry.get("last_sample_at")
         items.append(payload)
     items.sort(key=lambda row: row.get("last_sample_at") or "", reverse=True)

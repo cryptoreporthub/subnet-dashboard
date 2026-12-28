@@ -204,8 +204,12 @@ def transition_subnet(
     signals: Dict[str, Any],
     *,
     now: Optional[datetime] = None,
+    pattern_ledger: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Optional[Dict[str, Any]], bool]:
-    """Update one subnet entry; returns (transition_event, changed)."""
+    """Update one subnet entry; returns (transition_event, changed).
+
+    With ``pattern_ledger`` the price sample is applied to it and the caller saves.
+    """
     now = now or datetime.now(timezone.utc)
     netuid = signals.get("netuid")
     if netuid is None:
@@ -289,6 +293,10 @@ def transition_subnet(
     entry["score_layer"] = classification.get("score_layer") or score_layer_for_phase(new_phase)
     entry["updated_at"] = _now_z()
     entry["signal_snapshot"] = classification.get("signals")
+    # Only the newest transition's signals are ever read (bots/market_desk.py).
+    for old in (entry.get("transitions") or [])[:-1]:
+        if isinstance(old, dict):
+            old.pop("signals", None)
     subnets[key] = entry
 
     try:
@@ -305,6 +313,7 @@ def transition_subnet(
             phase=new_phase,
             name=entry.get("name"),
             now=now,
+            ledger=pattern_ledger,
         )
     except Exception as exc:
         logger.debug("pattern ledger sample skipped SN%s: %s", netuid, exc)
@@ -398,6 +407,10 @@ def _scan_all_subnets_locked(
     # wedge behind a full ~129-subnet scan holding _lock (Fly health 503 wedge).
     from internal.learning.pump_alert import _resolve_owner_wallet
 
+    from internal.pump import pattern_ledger
+
+    # One read and one write per scan, not one of each per subnet.
+    patterns = pattern_ledger.load_ledger()
     transitions: List[Dict[str, Any]] = []
     signal_netuids: List[int] = []
     owner_pairs: List[Tuple[str, int]] = []
@@ -405,7 +418,7 @@ def _scan_all_subnets_locked(
         nu = _netuid_int(row.get("netuid") if isinstance(row, dict) else None)
         if nu is not None:
             signal_netuids.append(nu)
-        event, changed = transition_subnet(data, row)
+        event, changed = transition_subnet(data, row, pattern_ledger=patterns)
         if changed and event:
             transitions.append(event)
         if nu is not None and isinstance(row, dict):
@@ -415,6 +428,11 @@ def _scan_all_subnets_locked(
                     owner_pairs.append((owner, nu))
             except Exception as exc:
                 logger.debug("subnet owner resolve skipped SN%s: %s", nu, exc)
+
+    try:
+        pattern_ledger.save_ledger(patterns)
+    except Exception as exc:
+        logger.warning("pattern ledger save failed: %s", exc)
 
     if owner_pairs:
         try:
@@ -480,7 +498,9 @@ def build_ladder_snapshot(path: Optional[str] = None) -> Dict[str, Any]:
     return get_ladder_snapshot(path)
 
 
-def _normalize_ladder_subnet(entry: Dict[str, Any]) -> Dict[str, Any]:
+def _normalize_ladder_subnet(
+    entry: Dict[str, Any], patterns: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
     """Shape persisted state rows for pump-tracker read API consumers."""
     phase = str(entry.get("phase") or entry.get("current_phase") or "DORMANT").upper()
     score = float(entry.get("composite_score") or 0.0)
@@ -507,7 +527,7 @@ def _normalize_ladder_subnet(entry: Dict[str, Any]) -> Dict[str, Any]:
     try:
         from internal.pump.pattern_ledger import re_pump_prob_from_pattern
 
-        re_pump = re_pump_prob_from_pattern(netuid)
+        re_pump = re_pump_prob_from_pattern(netuid, ledger=patterns)
     except Exception:
         re_pump = 0.0
     return {
@@ -536,7 +556,10 @@ def _build_ladder_payload(path: Optional[str] = None) -> Dict[str, Any]:
     subnets_raw = [
         entry for entry in (data.get("subnets") or {}).values() if isinstance(entry, dict)
     ]
-    subnets = [_normalize_ladder_subnet(entry) for entry in subnets_raw]
+    from internal.pump.pattern_ledger import load_ledger
+
+    patterns = load_ledger()
+    subnets = [_normalize_ladder_subnet(entry, patterns) for entry in subnets_raw]
     subnets.sort(key=lambda s: float(s.get("composite_score") or 0), reverse=True)
     meta = dict(data.get("meta") or {})
     meta.setdefault("total_subnets", len(subnets))
