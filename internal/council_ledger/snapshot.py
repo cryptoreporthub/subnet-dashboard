@@ -77,22 +77,6 @@ def resolve_scoring_snapshot(
         weights_raw = dict(meta.get("weights_raw") or _weights_for_context(base_ctx))
     base_ctx.setdefault("weights", dict(meta.get("weights_applied") or weights_raw))
 
-    telegram_cfg = meta.get("telegram_calibration_config")
-    if telegram_cfg is None:
-        telegram_cfg = base_ctx.get("telegram_calibration_config")
-    if telegram_cfg is None:
-        try:
-            from internal.message_intel.calibration import _config as _telegram_config
-
-            telegram_cfg = copy.deepcopy(_telegram_config())
-        except Exception:
-            telegram_cfg = {}
-    elif isinstance(telegram_cfg, dict):
-        telegram_cfg = copy.deepcopy(telegram_cfg)
-    else:
-        telegram_cfg = {}
-    base_ctx["telegram_calibration_config"] = copy.deepcopy(telegram_cfg)
-
     from internal.council.scoring_context import enrich_scoring_market_context
 
     market_context = enrich_scoring_market_context(base_ctx)
@@ -213,7 +197,6 @@ def resolve_scoring_snapshot(
         **market_context,
         "pump_overlay_alpha": float(pump_alpha),
         "pump_ladder_state": copy.deepcopy(pump_ladder) if isinstance(pump_ladder, dict) else {},
-        "telegram_calibration_config": copy.deepcopy(telegram_cfg) if isinstance(telegram_cfg, dict) else {},
         "soul_map_dispositions_by_netuid": copy.deepcopy(dispositions),
         "skip_pump_overlay": skip_overlay,
     }
@@ -240,6 +223,5 @@ def resolve_scoring_snapshot(
         input_hash=input_hash,
         pump_overlay_alpha=float(pump_alpha),
         pump_ladder_state=copy.deepcopy(pump_ladder) if isinstance(pump_ladder, dict) else {},
-        telegram_calibration_config=copy.deepcopy(telegram_cfg) if isinstance(telegram_cfg, dict) else {},
         soul_map_dispositions_by_netuid=copy.deepcopy(dispositions),
     )

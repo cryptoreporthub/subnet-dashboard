@@ -575,16 +575,9 @@ class DailyPickScheduler:
                         is_cancelled=lambda: self._work_generation != tick_gen,
                         feed_source=feed_source,
                     )
-                ab_benchmark = None
-                if isinstance(pick_payload, dict):
-                    with _rss_bookend("daily_pick_scheduler:ab_benchmark"):
-                        ab_benchmark = _record_ab_benchmark(
-                            subnets, ctx, "daily-pick-scheduler", feed_source
-                        )
                 return {
                     "payload": pick_payload,
                     "meta": work_meta,
-                    "ab_benchmark": ab_benchmark,
                     "subnets": subnets,
                     "ctx": ctx,
                     "feed_source": feed_source,
@@ -653,9 +646,6 @@ class DailyPickScheduler:
                 if isinstance(pick, dict):
                     sn = pick.get("subnet") if isinstance(pick.get("subnet"), dict) else {}
                     result["netuid"] = pick.get("netuid") or sn.get("netuid")
-                result["ab_benchmark"] = (
-                    work_output.get("ab_benchmark") if isinstance(work_output, dict) else None
-                )
                 today_ready = _today_pick_ready()
             else:
                 # ponytail: timeout/error ticks must retry soon — abandoned worker

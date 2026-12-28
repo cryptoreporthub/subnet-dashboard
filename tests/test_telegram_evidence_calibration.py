@@ -25,21 +25,6 @@ def test_calibration_withholds_sparse_and_disabled_data(monkeypatch):
     assert health["factor"] == 1.0
 
 
-def test_calibration_applies_bounded_explainable_adjustment(monkeypatch):
-    from internal.message_intel import calibration
-
-    monkeypatch.setenv("TELEGRAM_EVIDENCE_CALIBRATION", "on")
-    monkeypatch.setenv("TELEGRAM_EVIDENCE_CALIBRATION_MIN_SAMPLES", "4")
-    monkeypatch.setenv("TELEGRAM_EVIDENCE_CALIBRATION_MAX_ADJUSTMENT_POINTS", "1.5")
-    rows = [_row(i, author=f"a{i}") for i in range(1, 7)]
-    monkeypatch.setattr(calibration, "_conviction_rows", lambda db=None: rows)
-    result = calibration.calibration_for_subnet(7)
-    assert result["active"] is True
-    assert result["applied"] is True
-    assert 0 < result["adjustment_points"] <= 1.5
-    assert result["current_evidence"]["contributors"] >= 2
-
-
 def test_calibration_withholds_poor_or_stale_history(monkeypatch):
     from internal.message_intel import calibration
 
@@ -264,15 +249,3 @@ def test_config_returns_default_for_neg_inf_max_adjustment(monkeypatch):
     monkeypatch.setenv("TELEGRAM_EVIDENCE_CALIBRATION_MAX_ADJUSTMENT_POINTS", "-inf")
     cfg = calibration._config()
     assert cfg["max_adjustment_points"] == calibration.DEFAULT_MAX_ADJUSTMENT_POINTS
-
-
-def test_council_score_is_unchanged_when_calibration_unavailable(monkeypatch):
-    from internal.council import state_vector
-
-    monkeypatch.setattr(
-        "internal.message_intel.calibration.calibration_for_subnet",
-        lambda *args, **kwargs: {"adjustment_points": 0.0, "active": False, "applied": False},
-    )
-    sn = {"netuid": 7, "name": "Seven", "price": 1.0, "emission": 1.0, "apy": 10.0}
-    result = state_vector.score_subnet_for_day(sn, {"skip_pump_overlay": True})
-    assert result["telegram_evidence_calibration"]["adjustment_points"] == 0.0

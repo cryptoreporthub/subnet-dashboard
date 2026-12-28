@@ -150,10 +150,12 @@ def test_daily_state_reads_persisted_tracker_after_worker_stops(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 9, "price": 1.0}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
-    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
+    benchmark_calls = []
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: benchmark_calls.append(1))
 
     sched = pick_scheduler.DailyPickScheduler()
     sched.run_once()
+    assert benchmark_calls == []  # the hour pick owns the A/B benchmark
     pick_scheduler.stop_pick_schedulers()
 
     monkeypatch.setattr(pick_scheduler, "get_tracker", lambda _name: None)

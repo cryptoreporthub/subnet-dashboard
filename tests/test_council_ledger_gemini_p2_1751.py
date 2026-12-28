@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 
@@ -150,34 +149,6 @@ def test_successor_retract_persists_build_provenance_without_outbox_prediction(l
     w.close()
 
 
-def test_snapshot_freezes_telegram_config_before_enrich(monkeypatch):
-    calls = []
-
-    def fake_config():
-        calls.append("config")
-        return {"min_rows": 3, "tag": "v1"}
-
-    def fake_enrich(ctx):
-        calls.append("enrich")
-        if "telegram_calibration_config" in ctx:
-            ctx["telegram_calibration_config"]["tag"] = "mutated-in-enrich"
-        return dict(ctx)
-
-    monkeypatch.setattr(
-        "internal.message_intel.calibration._config",
-        fake_config,
-        raising=False,
-    )
-    with patch(
-        "internal.council.scoring_context.enrich_scoring_market_context",
-        side_effect=fake_enrich,
-    ):
-        snap = resolve_scoring_snapshot([], feed_meta={}, as_of="2026-12-19T00:00:00Z")
-    assert calls.index("config") < calls.index("enrich")
-    assert snap.telegram_calibration_config.get("tag") == "v1"
-    assert snap.market_context["telegram_calibration_config"].get("tag") == "v1"
-
-
 def test_snapshot_deepcopies_caller_dispositions():
     shared = {"82": {"disposition": "bullish"}}
     snap = resolve_scoring_snapshot(
@@ -211,13 +182,11 @@ def test_snapshot_dispositions_honor_patched_soul_map_path(tmp_path, monkeypatch
             "market_context": {
                 "weights": {"quant": 0.25, "hype": 0.25, "dark_horse": 0.25, "technical": 0.25},
                 "skip_pump_overlay": True,
-                "telegram_conviction_rows": [],
             },
             "snapshot_status": "ok",
             "snapshot_degraded": False,
             "signal_weights": {},
             "impact_strength": 1.0,
-            "telegram_calibration_config": {},
         },
         as_of="2026-12-19T00:00:00Z",
     )
@@ -370,7 +339,6 @@ def test_snapshot_deepcopies_pump_ladder_and_signal_weights():
             "market_context": {
                 "weights": {"quant": 0.25, "hype": 0.25, "dark_horse": 0.25, "technical": 0.25},
                 "skip_pump_overlay": True,
-                "telegram_conviction_rows": [],
             },
         },
         as_of="2026-12-19T00:00:00Z",
@@ -600,6 +568,3 @@ def test_write_scheduler_hold_recorded_skips_disk(tmp_path, monkeypatch):
         assert Path(paths["picks"]).read_text(encoding="utf-8") == before
     finally:
         og.reset_owner_guard_for_tests()
-
-
-

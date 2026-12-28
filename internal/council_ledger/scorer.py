@@ -180,7 +180,6 @@ def score_subnet_pure(
     mc = dict(snapshot.market_context)
     mc.setdefault("pump_overlay_alpha", snapshot.pump_overlay_alpha)
     mc.setdefault("pump_ladder_state", snapshot.pump_ladder_state or {})
-    mc.setdefault("telegram_calibration_config", snapshot.telegram_calibration_config or {})
     mc.setdefault("soul_map_dispositions_by_netuid", snapshot.soul_map_dispositions_by_netuid or {})
     if mc.get("skip_pump_overlay") is not True:
         mc["skip_pump_overlay"] = False
@@ -220,7 +219,6 @@ def _scored_row_view(subnet: Mapping[str, Any], score: Mapping[str, Any]) -> Dic
         "recovery_adj": recovery_adj,
         "volume_24h": subnet.get("volume") or subnet.get("volume_24h"),
         "scenario_tags": score.get("scenario_tags"),
-        "telegram_evidence_calibration": score.get("telegram_evidence_calibration"),
     }
 
 
@@ -236,30 +234,6 @@ def score_universe_pure(
         rows.append(_scored_row_view(sn, day_score))
     rows.sort(key=lambda r: float(r.get("total_score") or 0), reverse=True)
     return rows
-
-
-def reconstruct_staged_total_pure(score_payload: Mapping[str, Any]) -> float:
-    """Rebuild ``total_score`` from staged fields (test 20b formula)."""
-    contrib = score_payload.get("expert_contributions") or {}
-    experts = {k: float(contrib.get(k) or 0) for k in ("quant", "hype", "dark_horse", "technical")}
-    weights = score_payload.get("weights_used") or {}
-    weighted = sum(experts.get(k, 0) * float(weights.get(k) or 0) for k in experts)
-    value_boost = float(score_payload.get("value_boost") or 0)
-    flow_boost = float(score_payload.get("flow_boost") or 0)
-    size_tilt = float(score_payload.get("size_tilt") or 0)
-    memory_adj = float(score_payload.get("memory_adj") or 0)
-    total = (weighted + value_boost + flow_boost + size_tilt) * 100.0 + memory_adj
-    total = min(100.0, max(0.0, total))
-    tel = score_payload.get("telegram_evidence_calibration")
-    if isinstance(tel, dict):
-        total = min(100.0, max(0.0, total + float(tel.get("adjustment_points") or 0)))
-    pump = score_payload.get("pump_overlay")
-    if isinstance(pump, dict) and pump.get("total_after") is not None:
-        total = float(pump["total_after"])
-    risk = score_payload.get("recovery_risk_adjustment")
-    if isinstance(risk, dict) and risk.get("applied"):
-        total = float(risk.get("score_after") or total)
-    return round(total, 2)
 
 
 def compute_confidence_components_pure(
@@ -349,7 +323,6 @@ def select_daily_decision_pure(
                         "pump_overlay": row.get("pump_overlay"),
                         "recovery_risk_adjustment": row.get("recovery_risk_adjustment"),
                         "recovery_context": row.get("recovery_context"),
-                        "telegram_evidence_calibration": row.get("telegram_evidence_calibration"),
                         "value_boost": row.get("value_boost"),
                         "flow_boost": row.get("flow_boost"),
                         "size_tilt": row.get("size_tilt"),
@@ -415,7 +388,6 @@ def select_daily_decision_pure(
         "confidence": score_payload["confidence"],
         "expert_contributions": score_payload["expert_contributions"],
         "scenario_tags": score_payload.get("scenario_tags"),
-        "telegram_evidence_calibration": score_payload.get("telegram_evidence_calibration"),
         "audit": audit,
         "final_confidence": final_confidence,
         "action": "long",

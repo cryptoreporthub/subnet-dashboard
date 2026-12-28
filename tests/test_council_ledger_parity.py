@@ -93,7 +93,6 @@ def test_pure_decision_runtime_no_env_reads(monkeypatch):
             "signal_weights": {"day": {}, "hour": {}},
             "resolver_hit_rate": None,
             "_price_cache_override": empty_cache,
-            "telegram_conviction_rows": None,
             "scenario_memory_scenarios": [],
             "skip_pump_overlay": True,
         },
@@ -148,7 +147,6 @@ def test_pure_decision_ignores_impact_strength_env_after_snapshot(monkeypatch):
             "signal_weights": {"day": {}, "hour": {}},
             "resolver_hit_rate": None,
             "_price_cache_override": {},
-            "telegram_conviction_rows": None,
             "scenario_memory_scenarios": [],
         },
         "snapshot_status": "ok",
@@ -169,7 +167,7 @@ def test_pure_decision_ignores_impact_strength_env_after_snapshot(monkeypatch):
     assert after["final_confidence"] == baseline["final_confidence"]
 
 
-def test_scored_universe_path_matches_direct_on_tags_and_telegram(monkeypatch):
+def test_scored_universe_path_matches_direct_on_tags(monkeypatch):
     from internal.council_ledger.scorer import (
         score_subnet_pure,
         score_universe_pure,
@@ -184,7 +182,6 @@ def test_scored_universe_path_matches_direct_on_tags_and_telegram(monkeypatch):
             "signal_weights": {"day": {}, "hour": {}},
             "resolver_hit_rate": None,
             "_price_cache_override": {},
-            "telegram_conviction_rows": None,
             "scenario_memory_scenarios": [],
         },
         "snapshot_status": "ok",
@@ -199,13 +196,11 @@ def test_scored_universe_path_matches_direct_on_tags_and_telegram(monkeypatch):
     subnets = [_sample_subnet(3), _sample_subnet(4)]
     snap = resolve_scoring_snapshot(subnets, feed_meta, as_of="2026-12-01T00:15:00Z")
     tags = {"regime": "breakout", "tags": ["vol_surge"]}
-    tel = {"applied": True, "adjustment_points": 1.5, "withheld_reasons": []}
     real_score = score_subnet_pure
 
     def tagged_score(snapshot, subnet):
         out = dict(real_score(snapshot, subnet))
         out["scenario_tags"] = tags
-        out["telegram_evidence_calibration"] = tel
         return out
 
     monkeypatch.setattr(
@@ -218,8 +213,6 @@ def test_scored_universe_path_matches_direct_on_tags_and_telegram(monkeypatch):
     assert direct.get("scenario_tags") == tags
     assert via_rows.get("scenario_tags") == tags
     assert via_rows.get("scenario_tags") == direct.get("scenario_tags")
-    assert direct.get("telegram_evidence_calibration") == tel
-    assert via_rows.get("telegram_evidence_calibration") == tel
 
 
 def test_prewarm_not_called_inside_selection(monkeypatch):
@@ -253,7 +246,6 @@ def test_impact_strength_explicit(monkeypatch):
             "signal_weights": {"day": {}, "hour": {}},
             "_price_cache_override": {},
             "resolver_hit_rate": None,
-            "telegram_conviction_rows": None,
             "scenario_memory_scenarios": [],
             "skip_pump_overlay": True,
         },
