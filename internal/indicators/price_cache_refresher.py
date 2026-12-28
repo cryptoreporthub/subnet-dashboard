@@ -156,35 +156,33 @@ def run_refresh_cycle(
         )
         from internal.store.soul_map_io import read_blob_checked
 
+        stats: Dict[str, Any] = {
+            "ok": True,
+            "skipped": False,
+            "total": 0,
+            "updated": 0,
+            "fresh": 0,
+            "skipped_retry": 0,
+            "rate_limited": 0,
+            "failed": 0,
+        }
         if not USE_LIVE_PRICES:
-            return {
-                "ok": True,
-                "skipped": False,
-                "disabled": True,
-                "total": 0,
-                "updated": 0,
-                "fresh": 0,
-                "skipped_retry": 0,
-                "rate_limited": 0,
-                "failed": 0,
-            }
+            return {**stats, "disabled": True}
 
         cache = cache_path or PRICE_CACHE_PATH
         pairs = pairs_path or PRICE_PAIRS_PATH
         pair_map = _load_price_pairs(pairs)
-        if netuids is not None:
-            ids = list(netuids)
-        else:
-            snapshot = read_blob_checked(cache)
-            ids = _netuids_stalest_first(
-                pair_map, snapshot.blob, extra_netuids=_universe_netuids()
+        ids = (
+            list(netuids)
+            if netuids is not None
+            else _netuids_stalest_first(
+                pair_map,
+                read_blob_checked(cache).blob,
+                extra_netuids=_universe_netuids(),
             )
+        )
+        stats["total"] = len(ids)
         chunk_size = batch_size or PRICE_CACHE_REFRESH_BATCH_SIZE
-        updated = 0
-        fresh = 0
-        skipped_retry = 0
-        rate_limited = 0
-        failed = 0
 
         for offset in range(0, len(ids), chunk_size):
             chunk = ids[offset : offset + chunk_size]
@@ -195,7 +193,7 @@ def run_refresh_cycle(
                     checked = read_blob_checked(cache)
                     existing = (checked.blob or {}).get(str(netuid))
                     if _retry_after_blocks(existing, now):
-                        skipped_retry += 1
+                        stats["skipped_retry"] += 1
                         continue
                     existing_dict = existing if isinstance(existing, dict) else None
                     outcome = _refresh_netuid_entry(
@@ -207,16 +205,16 @@ def run_refresh_cycle(
                         now=now,
                     )
                 except Exception as exc:
-                    failed += 1
+                    stats["failed"] += 1
                     logger.warning(
                         "price cache refresh netuid %s skipped: %s", netuid, exc
                     )
                     continue
                 if outcome is None:
                     if _is_fresh_entry(existing_dict, now):
-                        fresh += 1
+                        stats["fresh"] += 1
                     else:
-                        rate_limited += 1
+                        stats["rate_limited"] += 1
                     continue
                 if not outcome.candles or outcome.source == "unavailable":
                     src_cd = (
@@ -228,9 +226,9 @@ def run_refresh_cycle(
                         _deadline_in_future(v, now) for v in src_cd.values()
                     )
                     if has_live_cd or "429" in str(outcome.error or ""):
-                        rate_limited += 1
+                        stats["rate_limited"] += 1
                     else:
-                        failed += 1
+                        stats["failed"] += 1
                 outcomes.append(outcome)
 
             if not outcomes:
@@ -260,9 +258,9 @@ def run_refresh_cycle(
 
             try:
                 update_price_cache(cache, _merge)
-                updated += chunk_updated[0]
+                stats["updated"] += chunk_updated[0]
             except (TimeoutError, OSError) as exc:
-                failed += sum(
+                stats["failed"] += sum(
                     1 for o in outcomes if o.candles and o.source != "unavailable"
                 )
                 logger.warning(
@@ -271,16 +269,7 @@ def run_refresh_cycle(
                     exc,
                 )
 
-        return {
-            "ok": True,
-            "skipped": False,
-            "total": len(ids),
-            "updated": updated,
-            "fresh": fresh,
-            "skipped_retry": skipped_retry,
-            "rate_limited": rate_limited,
-            "failed": failed,
-        }
+        return stats
     finally:
         _cycle_lock.release()
 
@@ -305,14 +294,10 @@ def start_price_cache_refresher(*, immediate: bool = False) -> Dict[str, Any]:
         elif stats.get("disabled"):
             logger.info("price cache refresh disabled: INDICATOR_USE_LIVE_PRICES=false")
         else:
+            fields = ("total", "updated", "fresh", "skipped_retry", "rate_limited", "failed")
             logger.info(
-                "price cache refresh total=%s updated=%s fresh=%s skipped_retry=%s rate_limited=%s failed=%s",
-                stats.get("total", 0),
-                stats.get("updated", 0),
-                stats.get("fresh", 0),
-                stats.get("skipped_retry", 0),
-                stats.get("rate_limited", 0),
-                stats.get("failed", 0),
+                "price cache refresh %s",
+                " ".join(f"{k}={stats.get(k, 0)}" for k in fields),
             )
 
     try:
