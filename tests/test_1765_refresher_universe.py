@@ -311,3 +311,46 @@ def test_cycle_stats_and_tick_log_distinguish_working_rate_limited_and_failing(
         "total=4 updated=0 fresh=1 skipped_retry=0 rate_limited=2 failed=1" in m
         for m in msgs
     ), f"expected structured summary log, got {msgs!r}"
+
+
+def test_batch_write_error_counts_fetched_rows_as_failed(tmp_path, monkeypatch):
+    calls: List[str] = []
+    _stub_tmc_fetch(monkeypatch, calls)
+    monkeypatch.setattr(
+        pf, "update_price_cache", lambda *_a, **_k: (_ for _ in ()).throw(OSError("disk full"))
+    )
+    pairs_path = tmp_path / "price_pairs.json"
+    pairs_path.write_text(json.dumps({"1": {"taomarketcap_netuid": "1"}}), encoding="utf-8")
+
+    stats = pcr.run_refresh_cycle(
+        cache_path=str(tmp_path / "price_cache.json"), pairs_path=str(pairs_path), netuids=["1"]
+    )
+
+    assert calls == ["1"]
+    assert (stats["total"], stats["updated"], stats["failed"]) == (1, 0, 1)
+
+
+def test_one_netuid_raising_counts_as_failed_and_cycle_continues(tmp_path, monkeypatch):
+    calls: List[str] = []
+    _stub_tmc_fetch(monkeypatch, calls)
+    refresh = pcr._refresh_netuid_entry
+
+    def _refresh(netuid, **kwargs):
+        if netuid == "1":
+            raise RuntimeError("boom")
+        return refresh(netuid, **kwargs)
+
+    monkeypatch.setattr(pcr, "_refresh_netuid_entry", _refresh)
+    pairs_path = tmp_path / "price_pairs.json"
+    pairs_path.write_text(
+        json.dumps({n: {"taomarketcap_netuid": n} for n in ("1", "2")}), encoding="utf-8"
+    )
+
+    stats = pcr.run_refresh_cycle(
+        cache_path=str(tmp_path / "price_cache.json"),
+        pairs_path=str(pairs_path),
+        netuids=["1", "2"],
+    )
+
+    assert calls == ["2"]
+    assert (stats["total"], stats["updated"], stats["failed"]) == (2, 1, 1)
