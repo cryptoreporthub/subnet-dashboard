@@ -192,3 +192,62 @@ def test_top_pick_lists_prefer_a_subnet_with_its_own_chart(monkeypatch):
     shortlist = dpick_shortlist.build_deliberation_shortlist([_sn(1), _sn(2)])
     assert shortlist["alternatives"] == []
     assert shortlist["total_considered"] == 2
+
+
+def test_ordered_hour_picks_rank_fill_prefers_own_chart(monkeypatch):
+    """Rank 2/3 fill in server._ordered_hour_picks must not promote a chartless subnet."""
+    import server as srv
+
+    from tests.fail_closed_testutil import live_feed_kwargs, stub_hourly_scoring
+
+    stub_hourly_scoring(monkeypatch, confidence=0.9, approved=True)
+    subnets = [
+        {
+            "netuid": n,
+            "name": f"S{n}",
+            "symbol": f"S{n}",
+            "price": 12.0,
+            "volume": 500_000.0,
+            "emission": float(n),
+        }
+        for n in (1, 2, 3, 4)
+    ]
+
+    def fake_score_universe(rows, ctx, *, score_hour, score_day):
+        hour = []
+        for sn in rows:
+            uid = sn["netuid"]
+            own_chart = uid in (2, 3)
+            hour.append(
+                {
+                    "subnet": sn,
+                    "score": {
+                        "total_score": 95.0 if uid == 4 else 40.0 + float(uid),
+                        "confidence": 0.9,
+                        "expert_contributions": {},
+                        "scenario_tags": {},
+                        "recovery_context": {
+                            "price_structure": {"history_length": 35 if own_chart else 0}
+                        },
+                        "signal_impact": {
+                            "net_direction": "bullish",
+                            "net_predicted_pct": 2.0,
+                        },
+                    },
+                }
+            )
+        return hour, []
+
+    monkeypatch.setattr("internal.council.score_cache.score_universe", fake_score_universe)
+    monkeypatch.setattr(srv, "_record_pick_in_learning_loop", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "internal.learning.prediction_loop.record_pick_prediction", lambda *a, **k: None
+    )
+
+    picks = srv._ordered_hour_picks(
+        subnets, {}, limit=3, **live_feed_kwargs(srv._ordered_hour_picks)
+    )
+    netuids = [p["netuid"] for p in picks]
+    assert netuids[0] == 1
+    assert 4 not in netuids
+    assert netuids == [1, 3, 2]
