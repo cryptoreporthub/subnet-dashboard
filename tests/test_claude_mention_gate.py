@@ -317,7 +317,34 @@ def test_human_job_opts_into_subprocess_env_scrub():
     # The scrub without sandbox deps would stall Bash, as it did on the review job.
     assert _human()["env"]["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] == "1"
     args = _step(uses_prefix="anthropics/claude-code-action")["with"]["claude_args"]
-    assert "--allowedTools" not in args
+    # Tag mode adds its own --allowedTools and the action merges every occurrence,
+    # so this list is added to the defaults. It must stay exactly this set: the
+    # subagent and skill tools plus read-only git, never pytest or bare Bash.
+    import shlex
+    tokens = shlex.split(args)
+    assert tokens.count("--allowedTools") == 1
+    allowed = tokens[tokens.index("--allowedTools") + 1].split(",")
+    # .venv/bin/pytest is deliberately absent: the action's untrusted-PR deny list
+    # blocks pytest/python/python3 by prefix but not this path (Replit, #1770).
+    assert not any(".venv" in tool for tool in allowed)
+    # Bash(git diff:*) is deliberately absent: it also permits
+    # `git diff --no-index -- .git/config /dev/null`, which prints the token in
+    # .git/config (Replit, #1770).
+    assert "Bash(git diff:*)" not in allowed
+    assert not any(tool.startswith("Bash(git diff") for tool in allowed)
+    # pytest in any form is deliberately absent: it runs PR-controlled code in
+    # this job, which holds the Claude login and a push token (Replit, #1770).
+    assert not any("pytest" in tool for tool in allowed)
+    for absent in ("Bash(pytest:*)", "Bash(python -m pytest:*)", "Bash(python3 -m pytest:*)", "Bash(.venv/bin/pytest:*)", "Bash(git diff:*)"):
+        assert absent not in allowed
+    assert allowed == [
+        "Agent",
+        "Skill",
+        "Bash(git log:*)",
+        "Bash(git show:*)",
+        "Bash(git status:*)",
+        "Bash(git merge-base:*)",
+    ]
 
 
 def test_sandbox_dependencies_are_installed_before_claude():
@@ -343,6 +370,10 @@ def test_human_job_uses_only_user_setting_sources():
     assert "--setting-sources" in args
     assert args[args.index("--setting-sources") + 1] == "user"
     assert "--model" in args and args[args.index("--model") + 1] == "sonnet"
+    # Joshua approved --effort high for @claude mentions (Dec 27). The action
+    # passes it through claude_args to the CLI as extraArgs.
+    assert args.count("--effort") == 1
+    assert args[args.index("--effort") + 1] == "high"
     assert "--strict-mcp-config" in args
     assert args.count("--plugin-dir") == 1
     assert args[args.index("--plugin-dir") + 1] == "${{ runner.temp }}/pstack-plugin"
