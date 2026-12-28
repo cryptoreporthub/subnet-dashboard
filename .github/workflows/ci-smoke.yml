@@ -97,6 +97,7 @@ jobs:
             tests/test_1765_pr1_price_cache.py \
             tests/test_1768_price_row_preserve.py \
             tests/test_1765_part_c_source_cooldown.py \
+            tests/test_1765_refresher_universe.py \
             tests/test_1765_part_b_candle_age.py \
             tests/test_hydration_dispatched_memo.py \
             tests/test_price_fetcher_concurrency.py \

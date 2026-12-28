@@ -34,8 +34,41 @@ def _netuids_from_pairs(pair_map: Dict[str, Any]) -> List[str]:
     return sorted(keys, key=lambda item: int(item))
 
 
+def _universe_netuids() -> List[str]:
+    """Live subnets from subnet_universe (root excluded), or [] when it is unavailable."""
+    try:
+        from internal.subnet_universe import get_netuids
+
+        ids = [str(n) for n in get_netuids() if n > 0]
+    except Exception as exc:
+        logger.warning("price cache refresh universe lookup failed; using pair keys only: %s", exc)
+        return []
+    if not ids:
+        logger.warning("price cache refresh universe empty; using pair keys only")
+    return ids
+
+
+def _is_fresh_entry(existing: Any, now: float) -> bool:
+    if not isinstance(existing, dict):
+        return False
+    from internal.indicators.price_fetcher import (
+        _cache_entry_age_seconds,
+        _entry_ttl_seconds,
+        gecko_cache_entry_usable,
+    )
+
+    age = _cache_entry_age_seconds(existing, now)
+    return (
+        gecko_cache_entry_usable(existing)
+        and age is not None
+        and age < _entry_ttl_seconds(existing)
+    )
+
+
 def _netuids_stalest_first(
-    pair_map: Dict[str, Any], cache_blob: Optional[Dict[str, Any]]
+    pair_map: Dict[str, Any],
+    cache_blob: Optional[Dict[str, Any]],
+    extra_netuids: Optional[List[str]] = None,
 ) -> List[str]:
     """Order netuids stalest-first from one cache snapshot (issue #1771 Part C)."""
     blob = cache_blob if isinstance(cache_blob, dict) else {}
@@ -55,7 +88,9 @@ def _netuids_stalest_first(
             int(nid),
         )
 
-    ids = _netuids_from_pairs(pair_map)
+    ids = set(_netuids_from_pairs(pair_map))
+    if extra_netuids:
+        ids.update(extra_netuids)
     return sorted(ids, key=_sort_key)
 
 
@@ -70,25 +105,16 @@ def _refresh_netuid_entry(
 ) -> Optional["OhlcvFetchOutcome"]:
     from internal.indicators.price_fetcher import (
         DEFAULT_DAYS,
-        _cache_entry_age_seconds,
         _deadline_in_future,
-        _entry_ttl_seconds,
+        _effective_source_retry_after,
         _fetch_ohlcv_work,
         _price_sources_for_subnet,
-        _effective_source_retry_after,
-        gecko_cache_entry_usable,
     )
 
     tick = now if now is not None else time.time()
     sources = _price_sources_for_subnet(netuid, pair_map)
-    if isinstance(existing, dict):
-        age = _cache_entry_age_seconds(existing, tick)
-        if (
-            gecko_cache_entry_usable(existing)
-            and age is not None
-            and age < _entry_ttl_seconds(existing)
-        ):
-            return None
+    if _is_fresh_entry(existing, tick):
+        return None
     if sources and sources[0].get("source") == "geckoterminal":
         if not _deadline_in_future(
             _effective_source_retry_after(existing, "geckoterminal"), tick
@@ -123,31 +149,40 @@ def run_refresh_cycle(
             USE_LIVE_PRICES,
             OhlcvFetchOutcome,
             _apply_price_cache_update,
+            _deadline_in_future,
             _load_price_pairs,
             _retry_after_blocks,
             update_price_cache,
         )
         from internal.store.soul_map_io import read_blob_checked
 
+        stats: Dict[str, Any] = {
+            "ok": True,
+            "skipped": False,
+            "total": 0,
+            "updated": 0,
+            "fresh": 0,
+            "skipped_retry": 0,
+            "rate_limited": 0,
+            "failed": 0,
+        }
         if not USE_LIVE_PRICES:
-            return {
-                "ok": True,
-                "skipped": False,
-                "updated": 0,
-                "skipped_retry": 0,
-            }
+            return {**stats, "disabled": True}
 
         cache = cache_path or PRICE_CACHE_PATH
         pairs = pairs_path or PRICE_PAIRS_PATH
         pair_map = _load_price_pairs(pairs)
-        if netuids is not None:
-            ids = list(netuids)
-        else:
-            snapshot = read_blob_checked(cache)
-            ids = _netuids_stalest_first(pair_map, snapshot.blob)
+        ids = (
+            list(netuids)
+            if netuids is not None
+            else _netuids_stalest_first(
+                pair_map,
+                read_blob_checked(cache).blob,
+                extra_netuids=_universe_netuids(),
+            )
+        )
+        stats["total"] = len(ids)
         chunk_size = batch_size or PRICE_CACHE_REFRESH_BATCH_SIZE
-        updated = 0
-        skipped_retry = 0
 
         for offset in range(0, len(ids), chunk_size):
             chunk = ids[offset : offset + chunk_size]
@@ -158,23 +193,42 @@ def run_refresh_cycle(
                     checked = read_blob_checked(cache)
                     existing = (checked.blob or {}).get(str(netuid))
                     if _retry_after_blocks(existing, now):
-                        skipped_retry += 1
+                        stats["skipped_retry"] += 1
                         continue
+                    existing_dict = existing if isinstance(existing, dict) else None
                     outcome = _refresh_netuid_entry(
                         netuid,
                         cache_path=cache,
                         pairs_path=pairs,
                         pair_map=pair_map,
-                        existing=existing if isinstance(existing, dict) else None,
+                        existing=existing_dict,
                         now=now,
                     )
                 except Exception as exc:
+                    stats["failed"] += 1
                     logger.warning(
                         "price cache refresh netuid %s skipped: %s", netuid, exc
                     )
                     continue
                 if outcome is None:
+                    if _is_fresh_entry(existing_dict, now):
+                        stats["fresh"] += 1
+                    else:
+                        stats["rate_limited"] += 1
                     continue
+                if not outcome.candles or outcome.source == "unavailable":
+                    src_cd = (
+                        outcome.entry.get("source_retry_after")
+                        if isinstance(outcome.entry, dict)
+                        else None
+                    )
+                    has_live_cd = isinstance(src_cd, dict) and any(
+                        _deadline_in_future(v, now) for v in src_cd.values()
+                    )
+                    if has_live_cd or "429" in str(outcome.error or ""):
+                        stats["rate_limited"] += 1
+                    else:
+                        stats["failed"] += 1
                 outcomes.append(outcome)
 
             if not outcomes:
@@ -204,20 +258,18 @@ def run_refresh_cycle(
 
             try:
                 update_price_cache(cache, _merge)
-                updated += chunk_updated[0]
+                stats["updated"] += chunk_updated[0]
             except (TimeoutError, OSError) as exc:
+                stats["failed"] += sum(
+                    1 for o in outcomes if o.candles and o.source != "unavailable"
+                )
                 logger.warning(
                     "price cache refresh batch write skipped for %s: %s",
                     cache,
                     exc,
                 )
 
-        return {
-            "ok": True,
-            "skipped": False,
-            "updated": updated,
-            "skipped_retry": skipped_retry,
-        }
+        return stats
     finally:
         _cycle_lock.release()
 
@@ -239,8 +291,14 @@ def start_price_cache_refresher(*, immediate: bool = False) -> Dict[str, Any]:
         stats = run_refresh_cycle()
         if stats.get("skipped"):
             logger.info("price cache refresh skipped: cycle in flight")
+        elif stats.get("disabled"):
+            logger.info("price cache refresh disabled: INDICATOR_USE_LIVE_PRICES=false")
         else:
-            logger.info("price cache refresh updated %s netuids", stats.get("updated", 0))
+            fields = ("total", "updated", "fresh", "skipped_retry", "rate_limited", "failed")
+            logger.info(
+                "price cache refresh %s",
+                " ".join(f"{k}={stats.get(k, 0)}" for k in fields),
+            )
 
     try:
         schedule_interval_seconds(
