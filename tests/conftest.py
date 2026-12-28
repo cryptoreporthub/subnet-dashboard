@@ -49,6 +49,7 @@ import internal.simivision.caution_cells as caution_cells
 def _redirect_path_defaults(mp, module, old, new):
     """Rebind a path that module functions capture as a default argument at import."""
     for fn in vars(module).values():
+        fn = inspect.unwrap(fn)
         if inspect.isfunction(fn) and fn.__module__ == module.__name__ and fn.__defaults__ and old in fn.__defaults__:
             mp.setattr(fn, "__defaults__", tuple(new if d == old else d for d in fn.__defaults__))
 
@@ -237,6 +238,23 @@ def _reset_pump_overlay_memo():
     _clear_pump_overlay_memo()
     yield
     _clear_pump_overlay_memo()
+
+
+def _clear_price_source_cooldowns() -> None:
+    import sys
+
+    mod = sys.modules.get("internal.indicators.price_fetcher")
+    reset_fn = getattr(mod, "reset_source_cooldowns", None)
+    if callable(reset_fn):
+        reset_fn()
+
+
+@pytest.fixture(autouse=True)
+def _reset_price_source_cooldowns():
+    """Start and end each test with empty process-wide provider cooldowns."""
+    _clear_price_source_cooldowns()
+    yield
+    _clear_price_source_cooldowns()
 
 
 @pytest.fixture(autouse=True)

@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -45,6 +46,10 @@ GECKO_TERMINAL_API = "https://api.geckoterminal.com/api/v2"
 DEFAULT_DAYS = int(os.environ.get("PRICE_LOOKBACK_DAYS", "7"))
 CALIBRATION_HIST_MAX_DAYS = int(os.environ.get("CALIBRATION_HIST_MAX_DAYS", "30"))
 OHLCV_MERGE_MAX_CANDLES = CALIBRATION_HIST_MAX_DAYS * 24
+_DERIVED_PRICE_SOURCES = frozenset(
+    {"taomarketcap", "taomarketcap_derived", "blockmachine", "blockmachine_derived"}
+)
+_MIN_PROTECTED_CANDLES = 30  # state_vector needs 30 closes
 CACHE_TTL_SECONDS = int(os.environ.get("PRICE_CACHE_TTL_SECONDS", "300"))
 # Empty fetches are a short negative cache. A 300s hold turns a blip into a
 # five-minute hole for that subnet.
@@ -214,6 +219,45 @@ def _merge_source_retry_after(*entries: Any) -> Dict[str, float]:
     return merged
 
 
+# ponytail: process-local ceiling; other worker/web OS processes need file-backed cooldown (#1765 follow-up).
+_SOURCE_COOLDOWNS: Dict[str, float] = {}
+_SOURCE_COOLDOWNS_LOCK = threading.Lock()
+
+
+def reset_source_cooldowns() -> None:
+    """Clear process-wide provider cooldown deadlines (used by tests)."""
+    with _SOURCE_COOLDOWNS_LOCK:
+        _SOURCE_COOLDOWNS.clear()
+
+
+def _record_source_cooldown(src_name: str, deadline: float) -> None:
+    """Record a process-wide provider cooldown; keeps the later finite deadline."""
+    try:
+        value = float(deadline)
+    except (TypeError, ValueError):
+        return
+    if not math.isfinite(value):
+        return
+    key = str(src_name)
+    with _SOURCE_COOLDOWNS_LOCK:
+        prev = _SOURCE_COOLDOWNS.get(key)
+        if prev is None or value > prev:
+            _SOURCE_COOLDOWNS[key] = value
+
+
+def _effective_source_retry_after(entry: Any, src_name: str) -> Optional[float]:
+    """Later of row and process-wide cooldown deadlines (read-only; never writes the row)."""
+    key = str(src_name)
+    row_deadline = _source_retry_after_from_entry(entry).get(key)
+    with _SOURCE_COOLDOWNS_LOCK:
+        mod_deadline = _SOURCE_COOLDOWNS.get(key)
+    if row_deadline is None:
+        return mod_deadline
+    if mod_deadline is None:
+        return row_deadline
+    return max(row_deadline, mod_deadline)
+
+
 def _apply_price_cache_update(
     data: Dict[str, Any],
     cache_key: str,
@@ -223,7 +267,7 @@ def _apply_price_cache_update(
     source: str,
     error: Optional[str],
     now: float,
-    merge_candles: bool = False,
+    merge_candles: bool = True,
 ) -> bool:
     existing = data.get(cache_key)
     merged_src = _merge_source_retry_after(existing, entry)
@@ -237,6 +281,11 @@ def _apply_price_cache_update(
         row["last_attempt_at"] = _now_iso()
         row["last_error"] = error
         row["retry_after"] = _compute_retry_after(now)
+    elif _usable_native_gecko_row(existing) and source != "geckoterminal":
+        row = dict(existing)
+        row["last_attempt_at"] = _now_iso()
+        if error is not None:
+            row["last_error"] = error
     else:
         row = dict(entry)
         if is_unavailable:
@@ -276,6 +325,33 @@ def _price_cache_entry_usable_for_preserve(existing: Any) -> bool:
         return False
     candles = existing.get("candles")
     return isinstance(candles, list) and bool(candles)
+
+
+def _usable_native_gecko_row(existing: Any) -> bool:
+    return (
+        _price_cache_entry_usable_for_preserve(existing)
+        and existing.get("source") == "geckoterminal"
+        and len(existing["candles"]) >= _MIN_PROTECTED_CANDLES
+    )
+
+
+def _derived_row_fetch_days(existing: Any, requested_days: int) -> int:
+    requested = max(1, int(requested_days))
+    candles = existing.get("candles") if isinstance(existing, dict) else None
+    if not isinstance(candles, list) or not candles:
+        return min(requested, CALIBRATION_HIST_MAX_DAYS)
+    parsed: List[float] = []
+    for candle in candles:
+        raw = candle.get("timestamp") if isinstance(candle, dict) else None
+        if not raw:
+            continue
+        try:
+            dt = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+            parsed.append((dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp())
+        except (TypeError, ValueError, OSError):
+            continue
+    span = (max(parsed) - min(parsed)) / 86400.0 if len(parsed) >= 2 else len(candles) / 24
+    return min(max(requested, max(1, math.ceil(span))), CALIBRATION_HIST_MAX_DAYS)
 
 
 def gecko_cache_entry_usable(entry: Any) -> bool:
@@ -595,6 +671,8 @@ def _fetch_ohlcv_work(
 
         checked = read_blob_checked(cache_path)
         cached = (checked.blob or {}).get(cache_key)
+        if isinstance(cached, dict) and str(cached.get("source") or "") in _DERIVED_PRICE_SOURCES:
+            days = _derived_row_fetch_days(cached, days)
         if isinstance(cached, dict) and not (
             cached.get("source") == "synthetic" and not allow_synthetic
         ):
@@ -628,10 +706,12 @@ def _fetch_ohlcv_work(
         for src in sources:
             tick = time.time()
             src_name = str(src["source"])
-            if _deadline_in_future(source_retry_after.get(src_name), tick):
+            if _usable_native_gecko_row(cached) and src_name != "geckoterminal":
+                continue
+            if _deadline_in_future(_effective_source_retry_after(cached, src_name), tick):
                 continue
             if src_name == "blockmachine" and _deadline_in_future(
-                source_retry_after.get("taomarketcap"), tick
+                _effective_source_retry_after(cached, "taomarketcap"), tick
             ) and not _tmc_candles_cache_fresh(tick):
                 continue
             dispatched = True
@@ -664,9 +744,14 @@ def _fetch_ohlcv_work(
                     retry_after_header = _parse_retry_after_header(
                         exc.response.headers.get("Retry-After")
                     )
-                    source_retry_after[src_name] = _compute_retry_after(
+                    cooldown_src = (
+                        "taomarketcap" if src_name == "blockmachine" else src_name
+                    )
+                    deadline = _compute_retry_after(
                         response_at, retry_after_header=retry_after_header
                     )
+                    source_retry_after[cooldown_src] = deadline
+                    _record_source_cooldown(cooldown_src, deadline)
             except Exception as exc:
                 response_at = time.time()
                 error = str(exc)

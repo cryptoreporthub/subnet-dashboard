@@ -1729,6 +1729,20 @@ class ScoreSnapshotScheduler:
                     result = {"ok": False, "error": str(exc)}
             finally:
                 log_heavy_job_rss("score_snapshot", "end", started_at=_rss_t0)
+            try:
+                from internal.freshness import price_data_freshness
+
+                age = price_data_freshness()
+                logger.info(
+                    "price candle age: usable=%s stale=%s missing_age=%s unavailable=%s median_hours=%s",
+                    age.get("usable_rows"),
+                    age.get("stale_rows"),
+                    age.get("missing_age_rows"),
+                    age.get("unavailable_rows"),
+                    age.get("median_candle_age_hours"),
+                )
+            except Exception as exc:
+                logger.warning("price candle age check failed: %s", exc)
             result["run_at"] = _now_iso()
             if not result.get("run_id"):
                 result["run_id"] = run_id
