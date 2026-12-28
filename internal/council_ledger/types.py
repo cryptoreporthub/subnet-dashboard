@@ -116,7 +116,6 @@ class ScoringSnapshot:
     # Replay freeze (PR-C1): pure scorer must not re-read these from disk/env.
     pump_overlay_alpha: Optional[float] = None
     pump_ladder_state: Optional[dict[str, Any]] = None
-    telegram_calibration_config: Optional[dict[str, Any]] = None
     soul_map_dispositions_by_netuid: Optional[dict[str, Any]] = None
 
 

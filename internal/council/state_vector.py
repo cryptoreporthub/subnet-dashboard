@@ -1986,29 +1986,6 @@ def score_subnet_for_day(
         memory_adj = 0.0
     total = round((weighted + value_boost + flow_boost + size_tilt) * 100 + memory_adj, 2)
     total = min(100.0, max(0.0, total))
-    telegram_calibration = None
-    try:
-        # Lazy, read-only boundary: Telegram history never changes council weights
-        # and is default-off until operators explicitly enable it.
-        from internal.message_intel.calibration import calibration_for_subnet
-
-        conviction_rows = (market_context or {}).get("telegram_conviction_rows")
-        frozen_cfg = (market_context or {}).get("telegram_calibration_config")
-        telegram_calibration = calibration_for_subnet(
-            sn.get("netuid") or sn.get("id"),
-            conviction_rows=conviction_rows,
-            calibration_health_snapshot=(market_context or {}).get(
-                "telegram_calibration_health"
-            ),
-            conviction_index=(market_context or {}).get("telegram_conviction_index"),
-            config_snapshot=frozen_cfg if isinstance(frozen_cfg, dict) else None,
-        )
-        total = min(100.0, max(0.0, round(total + telegram_calibration["adjustment_points"], 2)))
-    except Exception:
-        telegram_calibration = {
-            "active": False, "applied": False, "adjustment_points": 0.0,
-            "withheld_reasons": ["calibration_unavailable"],
-        }
     pump_overlay = None
     if not (market_context or {}).get("skip_pump_overlay"):
         try:
@@ -2066,7 +2043,6 @@ def score_subnet_for_day(
         "recovery_context": recovery_context,
         "recovery_risk_adjustment": risk_adjustment,
         "pump_overlay": pump_overlay,
-        "telegram_evidence_calibration": telegram_calibration,
     }
 
 

@@ -210,7 +210,9 @@ def record_snapshot(
     if existing:
         return existing
 
-    context = dict(market_context or {})
+    from internal.council.scoring_context import enrich_scoring_market_context
+
+    context = enrich_scoring_market_context(market_context)
     snapshot = {
         "date": captured[:10],
         "captured_at": captured,

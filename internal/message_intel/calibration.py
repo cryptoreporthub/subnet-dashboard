@@ -15,8 +15,8 @@ from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-from internal.message_intel.proof import classify_call, stable_author_id
-from internal.message_intel.rollup import _conviction_rows, _netuids_from_row, _parse_ts
+from internal.message_intel.proof import classify_call
+from internal.message_intel.rollup import _conviction_rows, _parse_ts
 
 VERSION = "telegram-outcomes-v1"
 DEFAULT_MIN_SAMPLES = 10
@@ -253,80 +253,4 @@ def calibration_health(
         },
         "thresholds": {k: cfg[k] for k in ("min_samples", "min_hit_rate", "max_age_days")},
         "factor": factor,
-    }
-
-
-def index_conviction_calls(rows: List[Dict[str, Any]]) -> Dict[int, List[tuple]]:
-    """Group eligible up/down calls by netuid once per batch.
-
-    Entries are (row, proof, epoch_seconds). Each subnet's calibration then reads
-    its own bucket instead of re-parsing every row.
-    """
-    index: Dict[int, List[tuple]] = {}
-    for row in rows:
-        timestamp = _parse_ts(row.get("timestamp")) or _parse_ts(row.get("created_at"))
-        if timestamp is None:
-            continue
-        proof = classify_call(row)
-        if not proof["eligible"] or proof["direction"] not in {"up", "down"}:
-            continue
-        for netuid in _netuids_from_row(row):
-            index.setdefault(netuid, []).append((row, proof, timestamp.timestamp()))
-    return index
-
-
-def calibration_for_subnet(
-    netuid: Any,
-    *,
-    db=None,
-    now: Optional[datetime] = None,
-    conviction_rows: Optional[List[Dict[str, Any]]] = None,
-    calibration_health_snapshot: Optional[Dict[str, Any]] = None,
-    conviction_index: Optional[Dict[int, List[tuple]]] = None,
-    config_snapshot: Optional[Dict[str, Any]] = None,
-) -> Dict[str, Any]:
-    """Return an additive, bounded score adjustment for one subnet's current calls."""
-    rows = conviction_rows if conviction_rows is not None else _conviction_rows(db)
-    health = (
-        calibration_health_snapshot
-        if calibration_health_snapshot is not None
-        else calibration_health(
-            db=db, now=now, conviction_rows=rows, config_snapshot=config_snapshot
-        )
-    )
-    now = now or datetime.now(timezone.utc)
-    cfg = _cfg_from_snapshot(config_snapshot)
-    try:
-        wanted = int(netuid)
-    except (TypeError, ValueError):
-        return {**health, "applied": False, "adjustment_points": 0.0, "current_evidence": None}
-    cutoff = (now - timedelta(hours=cfg["current_window_hours"])).timestamp()
-    index = conviction_index if conviction_index is not None else index_conviction_calls(rows)
-    current = [(row, proof, ts) for row, proof, ts in index.get(wanted, []) if ts >= cutoff]
-    authors = {stable_author_id(row) for row, _, _ in current}
-    direction_sum = sum(1 if proof["direction"] == "up" else -1 for _, proof, _ in current)
-    direction = "bullish" if direction_sum > 0 else "bearish" if direction_sum < 0 else "mixed"
-    evidence = {
-        "netuid": wanted,
-        "current_calls": len(current),
-        "contributors": len(authors),
-        "window_hours": cfg["current_window_hours"],
-        "direction": direction,
-    }
-    reasons = list(health["withheld_reasons"])
-    if len(current) < 2 or len(authors) < 2 or direction == "mixed":
-        reasons.append("insufficient_current_qualified_consensus")
-    applied = health["active"] and not any(r == "insufficient_current_qualified_consensus" for r in reasons)
-    sign = 1 if direction == "bullish" else -1
-    points = 0.0
-    if applied:
-        quality_edge = max(0.0, float(health["hit_rate"] or 0.0) - 0.5)
-        points = round(sign * min(cfg["max_adjustment_points"], quality_edge * 10.0), 2)
-    return {
-        **health,
-        "active": applied,
-        "withheld_reasons": reasons,
-        "applied": applied,
-        "adjustment_points": points,
-        "current_evidence": evidence,
     }

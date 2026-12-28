@@ -300,15 +300,12 @@ def test_calibration_empty_dict_snapshot_not_live_env(monkeypatch):
     monkeypatch.setenv("TELEGRAM_EVIDENCE_CALIBRATION_MIN_SAMPLES", "99")
     from internal.message_intel.calibration import (
         DEFAULT_MIN_SAMPLES,
-        calibration_for_subnet,
         calibration_health,
     )
 
     health = calibration_health(config_snapshot={}, conviction_rows=[])
     assert health["thresholds"]["min_samples"] == DEFAULT_MIN_SAMPLES
     assert health["thresholds"]["min_samples"] != 99
-    sub = calibration_for_subnet(19, config_snapshot={}, conviction_rows=[])
-    assert sub["thresholds"]["min_samples"] == DEFAULT_MIN_SAMPLES
 
 
 def test_open_positions_failure_keeps_outbox_pending(tmp_path, monkeypatch):
@@ -448,7 +445,6 @@ def test_select_daily_decision_pure_uses_snapshot_as_of(monkeypatch):
                     "technical": 0.25,
                 },
                 "skip_pump_overlay": True,
-                "telegram_conviction_rows": [],
             },
             "snapshot_status": "ok",
             "snapshot_degraded": False,
@@ -634,7 +630,6 @@ def test_snapshot_loads_signal_weights_when_absent(tmp_path, monkeypatch):
                     "technical": 0.25,
                 },
                 "skip_pump_overlay": True,
-                "telegram_conviction_rows": [],
             }
         },
         as_of="2026-12-19T00:00:00Z",
@@ -802,7 +797,6 @@ def test_snapshot_preserves_explicit_empty_signal_weights(tmp_path, monkeypatch)
                     "technical": 0.25,
                 },
                 "skip_pump_overlay": True,
-                "telegram_conviction_rows": [],
             }
         },
         as_of="2026-12-19T00:00:00Z",

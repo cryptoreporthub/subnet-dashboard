@@ -168,12 +168,10 @@ def test_pump_pure_matches_for_day_total_and_confidence(monkeypatch):
         "resolver_hit_rate": 0.55,
         "pump_overlay_alpha": 0.25,
         "pump_ladder_state": ladder,
-        "telegram_calibration_config": {"enabled": False, "min_samples": 99},
         "soul_map_dispositions_by_netuid": {},
         "skip_pump_overlay": False,
         "_price_cache_override": {},
         "scenario_memory_scenarios": [],
-        "telegram_conviction_rows": [],
     }
     sn = _sample_subnet(1)
     snap = ScoringSnapshot(
@@ -197,7 +195,6 @@ def test_pump_pure_matches_for_day_total_and_confidence(monkeypatch):
         scorer_digest="d",
         pump_overlay_alpha=0.25,
         pump_ladder_state=ladder,
-        telegram_calibration_config=mc["telegram_calibration_config"],
         soul_map_dispositions_by_netuid={},
     )
 
@@ -223,117 +220,3 @@ def test_pump_pure_matches_for_day_total_and_confidence(monkeypatch):
 
     _compare(False)
     _compare(True)
-
-
-def test_telegram_env_mutation_does_not_drift_pure_score(monkeypatch):
-    from datetime import datetime, timedelta, timezone
-
-    from internal.council_ledger.scorer import score_subnet_pure
-    from internal.council_ledger.types import ScoringSnapshot
-    from internal.message_intel import calibration as cal_mod
-
-    now = datetime.now(timezone.utc)
-    conviction_rows = [
-        {
-            "id": i,
-            "source": "telegram",
-            "author_id": f"a{i}",
-            "timestamp": (now - timedelta(hours=i)).isoformat(),
-            "created_at": now.isoformat(),
-            "verdict": "bullish",
-            "predicted_direction": "up",
-            "conviction": 70,
-            "tao_usd_price": 1.0,
-            "snap_netuid": 2,
-            "netuid": 2,
-            "outcome": "pump",
-            "pump_pct_max": 6.0,
-            "price_24h": 1.06,
-            "price_24h_recorded_at": (now - timedelta(days=1)).isoformat(),
-        }
-        for i in range(1, 7)
-    ]
-    frozen_cfg = {
-        "version": 1,
-        "enabled": True,
-        "min_samples": 4,
-        "min_hit_rate": 0.55,
-        "max_age_days": 30,
-        "current_window_hours": 72,
-        "max_adjustment_points": 2.0,
-    }
-    cal_health = {
-        "version": frozen_cfg["version"],
-        "enabled": True,
-        "active": True,
-        "withheld_reasons": [],
-        "source": "verified_telegram_24h_outcomes",
-        "source_sample_size": 6,
-        "verified_resolved_count": 6,
-        "hits": 6,
-        "hit_rate": 0.85,
-        "freshness": {"max_age_days": 30, "latest_resolved_at": now.isoformat(), "fresh_sample_size": 6},
-        "thresholds": {
-            "min_samples": 4,
-            "min_hit_rate": 0.55,
-            "max_age_days": 30,
-        },
-        "factor": 1.05,
-    }
-    weights = {"quant": 0.25, "hype": 0.25, "dark_horse": 0.25, "technical": 0.25}
-    mc = {
-        "weights": weights,
-        "impact_strength": 1.0,
-        "signal_weights": {"day": {}, "hour": {}},
-        "resolver_hit_rate": None,
-        "pump_overlay_alpha": 0.0,
-        "pump_ladder_state": {},
-        "telegram_calibration_config": dict(frozen_cfg),
-        "telegram_calibration_health": dict(cal_health),
-        "telegram_conviction_index": cal_mod.index_conviction_calls(conviction_rows),
-        "soul_map_dispositions_by_netuid": {},
-        "skip_pump_overlay": True,
-        "_price_cache_override": {},
-        "scenario_memory_scenarios": [],
-        "telegram_conviction_rows": conviction_rows,
-    }
-    sn = _sample_subnet(2)
-    snap = ScoringSnapshot(
-        subnets=(sn,),
-        as_of="2027-01-01T00:00:00Z",
-        market_context=dict(mc),
-        feed_source_raw="taomarketcap",
-        snapshot_status="ok",
-        snapshot_degraded=False,
-        snapshot_resolved_at="2027-01-01T00:00:00Z",
-        publish_gate=0.5,
-        resolver_hit_rate=None,
-        weights_raw=weights,
-        weights_applied=weights,
-        signal_weights=mc["signal_weights"],
-        impact_strength=1.0,
-        day_horizon_hours=24,
-        red_team_max_haircut=0.12,
-        code_sha="parity",
-        input_hash="h",
-        scorer_digest="d",
-        pump_overlay_alpha=0.0,
-        pump_ladder_state={},
-        telegram_calibration_config=dict(frozen_cfg),
-        soul_map_dispositions_by_netuid={},
-    )
-    tele = cal_mod.calibration_for_subnet(
-        2,
-        conviction_rows=conviction_rows,
-        config_snapshot=frozen_cfg,
-        calibration_health_snapshot=cal_health,
-        conviction_index=mc["telegram_conviction_index"],
-    )
-    assert tele["adjustment_points"] != 0.0
-    before = score_subnet_pure(snap, sn)
-    monkeypatch.setenv("TELEGRAM_EVIDENCE_CALIBRATION", "off")
-    monkeypatch.setenv("TELEGRAM_EVIDENCE_CALIBRATION_MIN_SAMPLES", "99")
-    monkeypatch.setenv("TELEGRAM_EVIDENCE_CALIBRATION_MAX_ADJUSTMENT_POINTS", "0.0")
-    after = score_subnet_pure(snap, sn)
-    assert before["total_score"] == after["total_score"]
-    assert before["confidence"] == after["confidence"]
