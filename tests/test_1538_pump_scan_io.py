@@ -73,3 +73,22 @@ def test_only_the_newest_transition_keeps_its_signals(ledger_io):
     transitions = state["subnets"]["1"]["transitions"]
     assert [("signals" in t) for t in transitions] == [False] * (len(transitions) - 1) + [True]
     assert transitions[0]["to_phase"] == "WARMING"
+
+
+def test_scan_saves_the_ladder_when_the_pattern_save_fails(ledger_io, monkeypatch):
+    def disk_full(data, path=None):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(patterns, "save_ledger", disk_full)
+    assert pump_state._scan_all_subnets_locked(signal_rows=_rows(1.0))["ok"]
+    assert len(pump_state.load_state()["subnets"]) == SUBNETS
+
+
+def test_re_pump_prob_scores_the_ledger_it_is_given(ledger_io):
+    segments = [
+        {"direction": "up", "duration_min": 100, "magnitude_pct": 30.0},
+        {"direction": "down", "duration_min": 100, "magnitude_pct": -10.0},
+        {"direction": "up", "duration_min": 100, "magnitude_pct": 30.0},
+    ]
+    ledger = {"subnets": {"7": {"segments": segments}}}
+    assert patterns.re_pump_prob_from_pattern(7, ledger=ledger) == 0.814
