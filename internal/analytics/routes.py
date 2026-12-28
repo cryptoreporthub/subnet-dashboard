@@ -59,12 +59,6 @@ async def api_pump_analytics(netuid: Optional[int] = Query(default=None)):
         data = tracker.get_all_analytics()
         scenario_snapshot = load_scenario_snapshot()
         refresh_agent_b_trails(pump_payload=data, scenario_snapshot=scenario_snapshot)
-        try:
-            from internal.pump.scheduler import ensure_pump_ladder_scheduler
-
-            ensure_pump_ladder_scheduler(immediate=False)
-        except ImportError:
-            pass
         data["summary"] = summarize_pump(data)
         data["scenario_summary"] = summarize_scenario(scenario_snapshot)
         if netuid is not None:

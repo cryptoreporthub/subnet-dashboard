@@ -10,7 +10,7 @@ from internal.council import resolver, weights
 from internal.council.grading import grade_prediction, pump_lead_hit
 from internal.council.resolver import resolve_prediction
 from internal.learning import predictions_store
-from internal.learning.pump_alert import build_pump_alerts
+from internal.learning.pump_alert import build_pump_alerts_desk
 from internal.learning.pump_calibration import (
     load_calibration,
     maybe_adapt_after_resolve,
@@ -151,7 +151,7 @@ def test_build_pump_alerts_includes_trust(monkeypatch):
         "internal.pump.state.load_state",
         lambda: {"subnets": {}, "meta": {}},
     )
-    out = build_pump_alerts([])
+    out = build_pump_alerts_desk([])
     assert "trust" in out
     assert out["trust"].get("line")
 
