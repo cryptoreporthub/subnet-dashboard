@@ -234,3 +234,64 @@ def test_14_db_conn_baseexception_does_not_persist_and_later_commit_does_not_res
         conn.commit()
         n = conn.execute("SELECT COUNT(*) FROM t").fetchone()[0]
     assert n == 0
+
+
+def _wal_race_worker(args):
+    db_path, barrier = args
+    import time
+    from fetchers._sqlite import ensure_schema, write_conn
+    while time.perf_counter() < barrier:
+        pass
+    ensure_schema(db_path, lambda c: c.execute("CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY)"))
+    with write_conn(db_path) as conn:
+        conn.execute("INSERT INTO t DEFAULT VALUES")
+    return True
+
+
+def test_15_two_processes_opening_fresh_wal_db_simultaneously_never_lock(tmp_path):
+    import multiprocessing
+    import time
+
+    ctx = multiprocessing.get_context("spawn")
+    for i in range(12):
+        db_path = str(tmp_path / f"fresh_{i}.db")
+        barrier = time.perf_counter() + 0.08
+        with ctx.Pool(2) as pool:
+            results = pool.map(_wal_race_worker, [(db_path, barrier), (db_path, barrier)])
+        assert results == [True, True]
+
+
+def test_16_enable_wal_retries_locked_and_closes_conn_on_fatal_error(tmp_path, monkeypatch):
+    import sqlite3
+    from fetchers import _sqlite
+
+    class _FlakyConn:
+        def __init__(self, fail_times):
+            self.fail_times = fail_times
+            self.calls = 0
+            self.closed = False
+
+        def execute(self, sql):
+            if sql == "PRAGMA journal_mode":
+                class _Cur:
+                    def fetchone(self): return ("delete",)
+                return _Cur()
+            if sql == "PRAGMA journal_mode=WAL":
+                self.calls += 1
+                if self.calls <= self.fail_times:
+                    raise sqlite3.OperationalError("database is locked")
+            return None
+
+        def close(self):
+            self.closed = True
+
+    monkeypatch.setattr(_sqlite.time, "sleep", lambda _: None)
+    flaky = _FlakyConn(fail_times=2)
+    _sqlite._enable_wal(flaky)
+    assert flaky.calls == 3
+
+    fatal = _FlakyConn(fail_times=99)
+    monkeypatch.setattr(_sqlite.sqlite3, "connect", lambda *a, **k: fatal)
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        _sqlite.get_connection(str(tmp_path / "always_locked.db"))
+    assert fatal.closed is True
