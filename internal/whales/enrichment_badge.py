@@ -94,7 +94,7 @@ def whale_flow_badge(
     if "netuid" not in payload:
         payload = {**payload, "netuid": int(netuid)}
     if payload.get("data_available") and "flow_flip" not in payload:
-        flip = _flow_flip_for_netuid(svc.detect_flow_signals(), int(netuid))
+        flip = _flow_flip_for_netuid(svc.detect_flow_signals(netuid=int(netuid)), int(netuid))
         if flip:
             payload = {**payload, "flow_flip": flip}
     return whale_flow_badge_from_flow(payload)

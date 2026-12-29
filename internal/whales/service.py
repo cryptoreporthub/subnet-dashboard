@@ -15,22 +15,32 @@ All dimensions share one event ledger and per-wallet profile store.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
 import os
+import sqlite3
 import statistics
 import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
+from fetchers._sqlite import db_conn, ensure_schema, write_conn
 from internal.whales.classifiers import classify_wallet, score_dimensions
 
-try:
-    import fcntl
-except ImportError:  # pragma: no cover — non-Unix dev hosts
-    fcntl = None  # type: ignore[assignment]
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY, event_key TEXT UNIQUE, netuid INTEGER, ts REAL, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
+CREATE INDEX IF NOT EXISTS events_netuid_ts ON events(netuid, ts);
+CREATE TABLE IF NOT EXISTS closed_trades (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS open_positions (key TEXT PRIMARY KEY, netuid INTEGER, body TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS open_positions_netuid ON open_positions(netuid);
+CREATE TABLE IF NOT EXISTS profiles (wallet TEXT PRIMARY KEY, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, body TEXT NOT NULL);
+"""
 
 _logger = logging.getLogger(__name__)
 
@@ -55,11 +65,6 @@ def _env_int(name: str, default: int) -> int:
         return int(raw)
     except ValueError:
         return default
-
-
-def _json_compact_enabled() -> bool:
-    raw = (os.environ.get("WHALE_JSON_COMPACT") or "on").strip().lower()
-    return raw not in ("0", "off", "false", "no")
 
 
 def _event_key(
@@ -163,6 +168,20 @@ def _slip_day_chip(row: Dict[str, Any]) -> str:
     return f"Biggest slip · {amt}τ {side} · {short}"
 
 
+def _dumps(value: Any) -> str:
+    return json.dumps(value, separators=(",", ":"))
+
+
+def _one_snapshot(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Every read inside ``fn`` sees the same state, also when the other process writes meanwhile."""
+    @functools.wraps(fn)
+    def wrapper(self: "WhaleIntelligenceService", *args: Any, **kwargs: Any) -> Any:
+        with self._read():
+            return fn(self, *args, **kwargs)
+
+    return wrapper
+
+
 class WhaleIntelligenceService:
     """Central whale tracking service with multi-dimensional leaderboards."""
 
@@ -187,24 +206,29 @@ class WhaleIntelligenceService:
         data_path: Optional[str] = None,
     ):
         custom_paths = config_path is not None or data_path is not None
-        if not custom_paths and getattr(self, "_whale_service_ready", False):
+        if not custom_paths:
+            with self._singleton_lock:
+                if getattr(self, "_whale_service_ready", False):
+                    return
+                self._init_store(config_path, data_path)
+                self._whale_service_ready = True
             return
+        self._init_store(config_path, data_path)
+        self._whale_service_ready = True
 
+    def _init_store(
+        self,
+        config_path: Optional[str],
+        data_path: Optional[str],
+    ) -> None:
         self.config_path = config_path or os.environ.get("WHALES_CONFIG_PATH", "config/whales.json")
         self.data_path = data_path or os.environ.get("WHALES_DATA_PATH", "data/whale_intelligence.json")
-        self._lock = threading.RLock()
-        self._batch_depth = 0
-        self._transaction_depth = 0
-        self._dirty = False
-        self._data_mtime_ns: Optional[int] = None
-        self._data_size: Optional[int] = None
-        self._flock_fd: Optional[int] = None
-        self._event_keys: set[str] = set()
+        self.db_path = os.path.abspath(os.path.splitext(self.data_path)[0] + ".db")
+        os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
+        self._tx = threading.local()
         self.config = self._load_config()
-        self.data = self._load_data()
-        self._refresh_disk_meta()
-        self._rebuild_event_keys()
-        self._whale_service_ready = True
+        ensure_schema(self.db_path, lambda conn: conn.executescript(_SCHEMA))
+        self._import_json_once()
 
     def _load_config(self) -> Dict[str, Any]:
         defaults = {
@@ -235,118 +259,137 @@ class WhaleIntelligenceService:
                 pass
         return defaults
 
-    def _load_data(self) -> Dict[str, Any]:
-        if os.path.exists(self.data_path):
+    def _import_json_once(self) -> None:
+        """Load the old JSON ledger into rows once. The file itself stays as it was."""
+        with self._read() as conn:
+            if conn.execute("SELECT 1 FROM meta WHERE key='imported'").fetchone():
+                return
+        if not os.path.exists(self.data_path):
+            return
+        try:
+            with open(self.data_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+        except (ValueError, OSError) as exc:
+            _logger.error("whale ledger %s is not valid JSON, starting empty: %s", self.data_path, exc)
+            return
+        if not isinstance(raw, dict):
+            _logger.error(
+                "whale ledger %s root must be a JSON object, got %s, starting empty",
+                self.data_path,
+                type(raw).__name__,
+            )
+            return
+        events_raw = raw.get("events")
+        closed_raw = raw.get("closed_trades")
+        positions_raw = raw.get("open_positions")
+        profiles_raw = raw.get("profiles")
+        with self.transaction():
+            conn = self._tx.conn
+            if conn.execute("SELECT 1 FROM meta WHERE key='imported'").fetchone():
+                return
+            has_rows = conn.execute(
+                "SELECT EXISTS(SELECT 1 FROM events) OR EXISTS(SELECT 1 FROM open_positions) "
+                "OR EXISTS(SELECT 1 FROM closed_trades) OR EXISTS(SELECT 1 FROM profiles)"
+            ).fetchone()[0]
+            if has_rows:
+                conn.execute("INSERT OR REPLACE INTO meta VALUES ('imported','true')")
+                self._tx.dirty = False
+                return
+            if isinstance(events_raw, list):
+                def _event_tuples():
+                    for ev in events_raw:
+                        if not isinstance(ev, dict):
+                            continue
+                        ts = _parse_iso(ev.get("timestamp"))
+                        yield (_event_key_from_row(ev), ev.get("netuid"), ts.timestamp() if ts else None, _dumps(ev))
+                conn.executemany(
+                    "INSERT OR IGNORE INTO events(event_key,netuid,ts,body) VALUES (?,?,?,?)",
+                    _event_tuples(),
+                )
+            if isinstance(closed_raw, list):
+                conn.executemany(
+                    "INSERT INTO closed_trades(body) VALUES (?)",
+                    ((_dumps(t),) for t in closed_raw if isinstance(t, dict)),
+                )
+            if isinstance(positions_raw, dict):
+                conn.executemany(
+                    "INSERT INTO open_positions VALUES (?,?,?) "
+                    "ON CONFLICT(key) DO UPDATE SET netuid=excluded.netuid, body=excluded.body",
+                    (
+                        (str(key), pos.get("netuid"), _dumps(pos))
+                        for key, pos in positions_raw.items()
+                        if isinstance(pos, dict)
+                    ),
+                )
+            if isinstance(profiles_raw, dict):
+                conn.executemany(
+                    "INSERT INTO profiles VALUES (?,?) "
+                    "ON CONFLICT(wallet) DO UPDATE SET body=excluded.body",
+                    (
+                        (str(wallet), _dumps(profile))
+                        for wallet, profile in profiles_raw.items()
+                        if isinstance(profile, dict)
+                    ),
+                )
+            conn.execute("INSERT INTO meta VALUES ('imported','true')")
+            self._tx.dirty = False
+            conn.execute("INSERT OR REPLACE INTO meta VALUES ('updated_at',?)", (_dumps(raw.get("updated_at")),))
+
+    @contextmanager
+    def _read(self) -> Iterator[sqlite3.Connection]:
+        """The open transaction's connection, else one read snapshot that nested reads share."""
+        conn = getattr(self._tx, "conn", None) or getattr(self._tx, "reading", None)
+        if conn is not None:
+            yield conn
+            return
+        with db_conn(self.db_path) as conn:
+            conn.execute("BEGIN")
+            self._tx.reading = conn
             try:
-                with open(self.data_path, "r") as f:
-                    raw = json.load(f)
-                if isinstance(raw, dict):
-                    for key in ("events", "open_positions", "profiles", "closed_trades"):
-                        raw.setdefault(key, [] if key != "open_positions" else {})
-                    if isinstance(raw.get("profiles"), list):
-                        raw["profiles"] = {}
-                    return raw
-            except Exception:
-                pass
-        return {
-            "updated_at": _now_iso(),
-            "events": [],
-            "open_positions": {},
-            "profiles": {},
-            "closed_trades": [],
-        }
-
-    def _refresh_disk_meta(self) -> None:
-        try:
-            st = os.stat(self.data_path)
-            self._data_mtime_ns = st.st_mtime_ns
-            self._data_size = st.st_size
-        except OSError:
-            self._data_mtime_ns = None
-            self._data_size = None
-
-    def _rebuild_event_keys(self) -> None:
-        self._event_keys = {_event_key_from_row(ev) for ev in self.data.get("events") or []}
-
-    def _reload_if_stale(self) -> None:
-        try:
-            st = os.stat(self.data_path)
-        except OSError:
-            return
-        if self._data_mtime_ns == st.st_mtime_ns and self._data_size == st.st_size:
-            return
-        self.data = self._load_data()
-        self._refresh_disk_meta()
-        self._rebuild_event_keys()
-
-    def _lock_path(self) -> str:
-        return f"{self.data_path}.lock"
-
-    def _flock_acquire(self) -> None:
-        if fcntl is None:
-            return
-        if self._flock_fd is not None:
-            return
-        fd = os.open(self._lock_path(), os.O_CREAT | os.O_RDWR, 0o644)
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        self._flock_fd = fd
-
-    def _flock_release(self) -> None:
-        if fcntl is None or self._flock_fd is None:
-            return
-        try:
-            fcntl.flock(self._flock_fd, fcntl.LOCK_UN)
-        finally:
-            os.close(self._flock_fd)
-            self._flock_fd = None
+                yield conn
+            finally:
+                self._tx.reading = None
+                conn.rollback()
 
     @contextmanager
     def transaction(self) -> Iterator["WhaleIntelligenceService"]:
-        """Cross-process writer: flock + reload if another process committed."""
-        with self._lock:
-            outer = self._transaction_depth == 0
-            entered = False
+        """One BEGIN IMMEDIATE transaction. A nested call is a savepoint: if it fails, only its rows go."""
+        outer = getattr(self._tx, "conn", None)
+        if outer is not None:
+            self._require_open(outer)
+            prev_dirty = self._tx.dirty
+            outer.execute("SAVEPOINT nested")
             try:
-                if outer:
-                    self._flock_acquire()
-                    self._reload_if_stale()
-                self._transaction_depth += 1
-                entered = True
                 yield self
-            finally:
-                if entered:
-                    self._transaction_depth -= 1
-                    if outer:
-                        try:
-                            if self._batch_depth == 0 and self._dirty:
-                                self._prune_events_retention()
-                                self._save_data()
-                                self._dirty = False
-                        finally:
-                            self._flock_release()
-                elif outer:
-                    self._flock_release()
-
-    @contextmanager
-    def batch(self) -> Iterator[None]:
-        """Defer disk flush until the outermost batch exits (one save)."""
-        with self._lock:
-            self._batch_depth += 1
+            except BaseException:
+                self._tx.dirty = prev_dirty
+                if outer.in_transaction:
+                    outer.execute("ROLLBACK TO nested")
+                    outer.execute("RELEASE nested")
+                raise
+            self._require_open(outer)
+            outer.execute("RELEASE nested")
+            return
+        with write_conn(self.db_path) as conn:
+            self._tx.conn, self._tx.dirty = conn, False
             try:
-                yield
+                yield self
+                self._require_open(conn)
+                if self._tx.dirty:
+                    cutoff = self._event_retention_cutoff()
+                    if cutoff is not None:
+                        conn.execute("DELETE FROM events WHERE ts < ?", (cutoff.timestamp(),))
+                    conn.execute("INSERT OR REPLACE INTO meta VALUES ('updated_at',?)", (_dumps(_now_iso()),))
             finally:
-                self._batch_depth -= 1
-                if self._batch_depth == 0 and self._dirty:
-                    self._prune_events_retention()
-                    self._save_data()
-                    self._dirty = False
+                self._tx.conn = None
 
-    def _mark_dirty(self) -> None:
-        self._dirty = True
-        if self._batch_depth == 0:
-            self._prune_events_retention()
-            self._save_data()
-            self._dirty = False
+    batch = transaction
+
+    @staticmethod
+    def _require_open(conn: sqlite3.Connection) -> None:
+        """A full disk makes SQLite drop the whole transaction. Nothing may be saved after that."""
+        if not conn.in_transaction:
+            raise sqlite3.OperationalError("the whale write was rolled back by SQLite")
 
     def _event_retention_cutoff(self) -> Optional[datetime]:
         days = _env_int("WHALE_EVENT_RETENTION_DAYS", 90)
@@ -354,38 +397,47 @@ class WhaleIntelligenceService:
             return None
         return datetime.now(timezone.utc) - timedelta(days=days)
 
-    def _prune_events_retention(self) -> None:
-        cutoff = self._event_retention_cutoff()
-        if cutoff is None:
-            return
-        events = self.data.get("events") or []
-        kept: List[Dict[str, Any]] = []
-        kept_keys: set[str] = set()
-        for ev in events:
-            ts = _parse_iso(ev.get("timestamp"))
-            if ts and ts < cutoff:
-                continue
-            kept.append(ev)
-            kept_keys.add(_event_key_from_row(ev))
-        if len(kept) == len(events):
-            return
-        self.data["events"] = kept
-        self._event_keys = kept_keys
+    def _insert_event(self, conn: sqlite3.Connection, key: str, event: Dict[str, Any]) -> bool:
+        ts = _parse_iso(event.get("timestamp"))
+        cur = conn.execute(
+            "INSERT OR IGNORE INTO events(event_key,netuid,ts,body) VALUES (?,?,?,?)",
+            (key, event.get("netuid"), ts.timestamp() if ts else None, _dumps(event)),
+        )
+        self._tx.dirty = self._tx.dirty or cur.rowcount > 0
+        return cur.rowcount > 0
 
-    def _save_data(self) -> None:
-        from internal.file_utils import safe_write_json
+    def _put_position(self, conn: sqlite3.Connection, key: str, pos: Dict[str, Any]) -> None:
+        conn.execute(
+            "INSERT INTO open_positions VALUES (?,?,?) "
+            "ON CONFLICT(key) DO UPDATE SET netuid=excluded.netuid, body=excluded.body",
+            (key, pos.get("netuid"), _dumps(pos)),
+        )
+        self._tx.dirty = True
 
-        self.data["updated_at"] = _now_iso()
-        if _json_compact_enabled():
-            safe_write_json(
-                self.data_path,
-                self.data,
-                indent=None,
-                separators=(",", ":"),
-            )
-        else:
-            safe_write_json(self.data_path, self.data)
-        self._refresh_disk_meta()
+    def _put_profile(self, conn: sqlite3.Connection, wallet: str, profile: Dict[str, Any]) -> None:
+        conn.execute(
+            "INSERT INTO profiles VALUES (?,?) ON CONFLICT(wallet) DO UPDATE SET body=excluded.body",
+            (wallet, _dumps(profile)),
+        )
+        self._tx.dirty = True
+
+    def events_since(self, since: datetime, netuid: Optional[int] = None) -> List[Dict[str, Any]]:
+        where, args = ("ts >= ?", [since.timestamp()])
+        if netuid is not None:
+            where, args = where + " AND netuid = ?", args + [int(netuid)]
+        with self._read() as conn:
+            rows = conn.execute(f"SELECT body FROM events WHERE {where} ORDER BY id", args)  # nosec B608
+            return [json.loads(body) for (body,) in rows]
+
+    def _positions(self, netuid: Optional[int] = None) -> List[Dict[str, Any]]:
+        where, args = ("1", ()) if netuid is None else ("netuid = ?", (int(netuid),))
+        with self._read() as conn:
+            rows = conn.execute(f"SELECT body FROM open_positions WHERE {where} ORDER BY rowid", args)  # nosec B608
+            return [json.loads(body) for (body,) in rows]
+
+    def _profiles(self) -> Dict[str, Dict[str, Any]]:
+        with self._read() as conn:
+            return {w: json.loads(b) for w, b in conn.execute("SELECT wallet, body FROM profiles ORDER BY rowid")}
 
     def _position_key(self, wallet: str, netuid: int) -> str:
         return f"{wallet}:{netuid}"
@@ -480,9 +532,6 @@ class WhaleIntelligenceService:
         ev_key = _event_key(
             wallet, int(netuid), side_norm, round(float(amount_tao), 4), ts, tx_hash
         )
-        if ev_key in self._event_keys:
-            return {"status": "ignored", "reason": "duplicate", "event_key": ev_key}
-
         event = {
             "wallet": wallet,
             "netuid": int(netuid),
@@ -499,15 +548,15 @@ class WhaleIntelligenceService:
             "price_change_after_hours": price_change_after_hours,
             "slippage_pct": round(float(slippage_pct), 4) if slippage_pct is not None else None,
         }
-        self.data.setdefault("events", []).append(event)
-        self._event_keys.add(ev_key)
+        conn = self._tx.conn
+        if not self._insert_event(conn, ev_key, event):
+            return {"status": "ignored", "reason": "duplicate", "event_key": ev_key}
 
         closed_trade = None
         pos_key = self._position_key(wallet, netuid)
-        open_positions: Dict[str, Any] = self.data.setdefault("open_positions", {})
 
         if side_norm == "buy":
-            open_positions[pos_key] = {
+            self._put_position(conn, pos_key, {
                 "wallet": wallet,
                 "netuid": int(netuid),
                 "entry_ts": ts,
@@ -516,10 +565,12 @@ class WhaleIntelligenceService:
                 "entry_price": entry_price,
                 "market_cap_rank": market_cap_rank,
                 "total_stake_tao": total_stake_tao,
-            }
+            })
         else:
-            entry = open_positions.pop(pos_key, None)
-            if entry:
+            found = conn.execute("SELECT body FROM open_positions WHERE key=?", (pos_key,)).fetchone()
+            if found:
+                entry = json.loads(found[0])
+                conn.execute("DELETE FROM open_positions WHERE key=?", (pos_key,))
                 hold_hours = _hours_between(entry.get("entry_ts", ts), ts)
                 ep = entry.get("entry_price") or entry_price
                 xp = exit_price
@@ -544,15 +595,14 @@ class WhaleIntelligenceService:
                     "price_change_after_entry": price_change_after_hours,
                     "source": source,
                 }
-                self.data.setdefault("closed_trades", []).append(closed_trade)
+                conn.execute("INSERT INTO closed_trades(body) VALUES (?)", (_dumps(closed_trade),))
                 self._update_profile(wallet, closed_trade)
 
-        self._mark_dirty()
         return {
             "status": "recorded",
             "event": event,
             "closed_trade": closed_trade,
-            "profile": self.data.get("profiles", {}).get(wallet),
+            "profile": self.get_profile(wallet),
         }
 
     def _compute_impact_score(
@@ -574,9 +624,7 @@ class WhaleIntelligenceService:
         return round(min(1.0, stake_ratio * 0.6 + rank_factor * 0.4), 3)
 
     def _update_profile(self, wallet: str, trade: Dict[str, Any]) -> None:
-        profiles: Dict[str, Any] = self.data.setdefault("profiles", {})
-        profile = profiles.setdefault(
-            wallet,
+        profile = self.get_profile(wallet) or (
             {
                 "wallet": wallet,
                 "first_seen": trade.get("entry_ts"),
@@ -596,7 +644,7 @@ class WhaleIntelligenceService:
                 "classifications": [],
                 "scores": {},
                 "tags": [],
-            },
+            }
         )
 
         profile["closed_trades"] = int(profile.get("closed_trades", 0)) + 1
@@ -658,14 +706,20 @@ class WhaleIntelligenceService:
         profile["is_early_mover"] = "early_movers" in profile["classifications"]
         profile["is_conviction_holder"] = "conviction_holders" in profile["classifications"]
         profile["is_rotator"] = "rotators" in profile["classifications"]
+        self._put_profile(self._tx.conn, wallet, profile)
 
     def get_leaderboard(self, category: str, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        return self._rank(list(self._profiles().values()), category, limit)
+
+    def _rank(
+        self, everyone: List[Dict[str, Any]], category: str, limit: Optional[int] = None
+    ) -> List[Dict[str, Any]]:
         limit = limit or int(self.config.get("leaderboard_limit", 50))
         if category not in TRACKING_DIMENSIONS:
             raise ValueError(f"Unknown category: {category}")
 
         profiles = [
-            p for p in self.data.get("profiles", {}).values()
+            p for p in everyone
             if category in p.get("classifications", [])
         ]
 
@@ -681,10 +735,13 @@ class WhaleIntelligenceService:
         return profiles[:limit]
 
     def get_all_leaderboards(self, limit: Optional[int] = None) -> Dict[str, List[Dict[str, Any]]]:
-        return {cat: self.get_leaderboard(cat, limit) for cat in TRACKING_DIMENSIONS}
+        everyone = list(self._profiles().values())
+        return {cat: self._rank(everyone, cat, limit) for cat in TRACKING_DIMENSIONS}
 
     def get_profile(self, wallet: str) -> Optional[Dict[str, Any]]:
-        return self.data.get("profiles", {}).get(wallet.strip())
+        with self._read() as conn:
+            found = conn.execute("SELECT body FROM profiles WHERE wallet=?", ((wallet or "").strip(),)).fetchone()
+        return json.loads(found[0]) if found else None
 
     def log_subnet_owner(self, wallet: str, netuid: int) -> None:
         """Upsert owner wallet profile with last-owned subnet tracking."""
@@ -696,16 +753,14 @@ class WhaleIntelligenceService:
         if not wallet:
             return
         touch_seconds = _env_int("WHALE_PROFILE_TOUCH_SECONDS", 3600)
-        profiles: Dict[str, Any] = self.data.setdefault("profiles", {})
-        profile = profiles.setdefault(
-            wallet,
+        profile = self.get_profile(wallet) or (
             {
                 "wallet": wallet,
                 "first_seen": _now_iso(),
                 "last_seen": _now_iso(),
                 "rug_count": 0,
                 "owner_netuids": [],
-            },
+            }
         )
         nu = int(netuid)
         owner_netuids = profile.setdefault("owner_netuids", [])
@@ -723,14 +778,13 @@ class WhaleIntelligenceService:
         if not already:
             owner_netuids.append(nu)
         profile["last_seen"] = _now_iso()
-        self._mark_dirty()
+        self._put_profile(self._tx.conn, wallet, profile)
 
     def log_subnet_owners(self, pairs: List[Tuple[str, int]]) -> None:
         """Batch owner upserts for pump-style scans (one save when nested in batch())."""
         with self.transaction():
-            with self.batch():
-                for wallet, netuid in pairs:
-                    self._log_subnet_owner_impl(wallet, netuid)
+            for wallet, netuid in pairs:
+                self._log_subnet_owner_impl(wallet, netuid)
 
     def record_rug_alert(self, wallet: str, netuid: int) -> int:
         """Increment rug_count on owner profile; simple per-evaluation bump."""
@@ -741,23 +795,21 @@ class WhaleIntelligenceService:
         wallet = (wallet or "").strip()
         if not wallet:
             return 0
-        profiles: Dict[str, Any] = self.data.setdefault("profiles", {})
-        profile = profiles.setdefault(
-            wallet,
+        profile = self.get_profile(wallet) or (
             {
                 "wallet": wallet,
                 "first_seen": _now_iso(),
                 "last_seen": _now_iso(),
                 "rug_count": 0,
-            },
+            }
         )
         profile["rug_count"] = int(profile.get("rug_count") or 0) + 1
         profile["last_seen"] = _now_iso()
-        self._mark_dirty()
+        self._put_profile(self._tx.conn, wallet, profile)
         return int(profile["rug_count"])
 
     def get_rug_count(self, wallet: str) -> int:
-        profile = self.data.get("profiles", {}).get((wallet or "").strip())
+        profile = self.get_profile(wallet)
         if not profile:
             return 0
         return int(profile.get("rug_count") or 0)
@@ -765,17 +817,23 @@ class WhaleIntelligenceService:
     def get_rugger_watchlist(self, limit: Optional[int] = None) -> List[Dict[str, Any]]:
         return self.get_leaderboard("ruggers", limit)
 
+    @_one_snapshot
     def get_active_alerts(self) -> Dict[str, Any]:
         """Alerts: rugger exits imminent + alpha whale new entries."""
         now = datetime.now(timezone.utc)
         rugger_alerts = []
         follow_alerts = []
-        open_positions = self.data.get("open_positions", {})
-        profiles = self.data.get("profiles", {})
+        with self._read() as conn:
+            joined = conn.execute(
+                "SELECT op.body, p.body FROM open_positions op "
+                "LEFT JOIN profiles p ON p.wallet = TRIM(json_extract(op.body, '$.wallet')) "
+                "ORDER BY op.rowid"
+            ).fetchall()
 
-        for pos in open_positions.values():
+        for pos_body, prof_body in joined:
+            pos = json.loads(pos_body)
             wallet = pos.get("wallet")
-            profile = profiles.get(wallet) or {}
+            profile = json.loads(prof_body) if prof_body else {}
             classifications = profile.get("classifications", [])
             entry_ts = _parse_iso(pos.get("entry_ts"))
             hold_so_far = (now - entry_ts).total_seconds() / 3600.0 if entry_ts else 0.0
@@ -819,7 +877,8 @@ class WhaleIntelligenceService:
         }
 
     def _ledger_has_data(self) -> bool:
-        return bool(self.data.get("events")) or bool(self.data.get("profiles"))
+        with self._read() as conn:
+            return bool(conn.execute("SELECT EXISTS(SELECT 1 FROM events) OR EXISTS(SELECT 1 FROM profiles)").fetchone()[0])
 
     def _ledger_honesty(self) -> Dict[str, Any]:
         has_data = self._ledger_has_data()
@@ -829,16 +888,21 @@ class WhaleIntelligenceService:
             "reason": None if has_data else "no_events",
         }
 
+    @_one_snapshot
     def get_subnet_flow(self, netuid: int) -> Dict[str, Any]:
-        open_positions = self.data.get("open_positions", {})
-        profiles = self.data.get("profiles", {})
         by_class: Dict[str, List[Dict[str, Any]]] = {c: [] for c in TRACKING_DIMENSIONS}
+        with self._read() as conn:
+            joined = conn.execute(
+                "SELECT op.body, p.body FROM open_positions op "
+                "LEFT JOIN profiles p ON p.wallet = TRIM(json_extract(op.body, '$.wallet')) "
+                "WHERE op.netuid = ? ORDER BY op.rowid",
+                (int(netuid),),
+            ).fetchall()
 
-        for pos in open_positions.values():
-            if int(pos.get("netuid", -1)) != int(netuid):
-                continue
+        for pos_body, prof_body in joined:
+            pos = json.loads(pos_body)
             wallet = pos.get("wallet")
-            profile = profiles.get(wallet) or {}
+            profile = json.loads(prof_body) if prof_body else {}
             entry = {
                 "wallet": wallet,
                 "amount_tao": pos.get("amount_tao"),
@@ -863,6 +927,7 @@ class WhaleIntelligenceService:
             )
         return flow
 
+    @_one_snapshot
     def day_move_highlights(
         self,
         netuid: int,
@@ -925,9 +990,7 @@ class WhaleIntelligenceService:
         best_tao_amt = -1.0
         best_slip_ratio = -1.0
 
-        for ev in self.data.get("events") or []:
-            if int(ev.get("netuid", -1)) != int(netuid):
-                continue
+        for ev in self.events_since(cutoff, netuid):
             ts = _parse_iso(ev.get("timestamp"))
             if not ts or ts < cutoff:
                 continue
@@ -1008,7 +1071,8 @@ class WhaleIntelligenceService:
             "chips": chips,
         }
 
-    def detect_flow_signals(self, hours: int = 24) -> Dict[str, Any]:
+    @_one_snapshot
+    def detect_flow_signals(self, hours: int = 24, netuid: Optional[int] = None) -> Dict[str, Any]:
         """Per-subnet flow flips and volume surges from the event ledger."""
         honesty = self._ledger_honesty()
         if not honesty["data_available"]:
@@ -1036,7 +1100,7 @@ class WhaleIntelligenceService:
         prev: Dict[int, Dict[str, float]] = {}
         names: Dict[int, str] = {}
 
-        for ev in self.data.get("events") or []:
+        for ev in self.events_since(prev_start, netuid):
             ts = _parse_iso(ev.get("timestamp"))
             if not ts:
                 continue
@@ -1068,6 +1132,23 @@ class WhaleIntelligenceService:
                 bucket["vol"] += amt
 
         all_netuids = set(cur) | set(prev)
+        rugger_counts: Dict[int, int] = {}
+        if all_netuids:
+            op_where, op_args = ("", ()) if netuid is None else (" WHERE op.netuid = ?", (int(netuid),))
+            with self._read() as conn:
+                for op_nuid, cls_raw in conn.execute(
+                    "SELECT op.netuid, json_extract(p.body, '$.classifications') "
+                    "FROM open_positions op "
+                    "LEFT JOIN profiles p ON p.wallet = TRIM(json_extract(op.body, '$.wallet'))"
+                    + op_where,
+                    op_args,
+                ):
+                    if op_nuid is not None and cls_raw:
+                        cls_list = json.loads(cls_raw)
+                        if isinstance(cls_list, list):
+                            rc = cls_list.count("ruggers")
+                            if rc:
+                                rugger_counts[int(op_nuid)] = rugger_counts.get(int(op_nuid), 0) + rc
         signals: List[Dict[str, Any]] = []
         acc_count = dist_count = flip_count = surge_count = 0
         total_net = 0.0
@@ -1101,7 +1182,7 @@ class WhaleIntelligenceService:
             if flip_dir is None and not surge and abs(net) < min_notional:
                 continue
 
-            flow = self.get_subnet_flow(nuid)
+            rugger_count = rugger_counts.get(nuid, 0)
             strength = min(100, int(abs(net) / max(min_notional, 1) * 10 + (20 if flip_dir else 0) + (15 if surge else 0)))
 
             sig: Dict[str, Any] = {
@@ -1113,8 +1194,8 @@ class WhaleIntelligenceService:
                 "buy_wallets": c.get("buys", 0),
                 "sell_wallets": c.get("sells", 0),
                 "strength": strength,
-                "rugger_count": len(flow.get("by_classification", {}).get("ruggers", [])),
-                "avoid_follow": flow.get("avoid_follow", False),
+                "rugger_count": rugger_count,
+                "avoid_follow": rugger_count > 0,
             }
             if flip_dir:
                 sig["kind"] = "flow_flip"
@@ -1149,15 +1230,15 @@ class WhaleIntelligenceService:
             },
         }
 
+    @_one_snapshot
     def discount_score(self, netuid: int, base_score: float) -> Tuple[float, Dict[str, Any]]:
         flow = self.get_subnet_flow(netuid)
         ruggers = flow.get("by_classification", {}).get("ruggers", [])
         if not ruggers:
             return base_score, {"adjusted": False, "reason": "no_rugger_exposure"}
 
-        profiles = self.data.get("profiles", {})
         max_risk = max(
-            (profiles.get(r["wallet"], {}).get("scores", {}).get("rugger_risk", 0.5) for r in ruggers),
+            ((self.get_profile(r["wallet"]) or {}).get("scores", {}).get("rugger_risk", 0.5) for r in ruggers),
             default=0.5,
         )
         penalty = min(0.35, 0.15 + max_risk * 0.25)
@@ -1169,21 +1250,35 @@ class WhaleIntelligenceService:
             "max_risk_score": max_risk,
         }
 
+    @_one_snapshot
     def summary(self) -> Dict[str, Any]:
-        profiles = self.data.get("profiles", {})
-        counts = {cat: len(self.get_leaderboard(cat, limit=9999)) for cat in TRACKING_DIMENSIONS}
+        counts = {cat: 0 for cat in TRACKING_DIMENSIONS}
+        with self._read() as conn:
+            stats = {
+                table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]  # nosec B608
+                for table in ("profiles", "open_positions", "closed_trades", "events")
+            }
+            updated = conn.execute("SELECT body FROM meta WHERE key='updated_at'").fetchone()
+            for (cls_raw,) in conn.execute("SELECT json_extract(body, '$.classifications') FROM profiles"):
+                if not cls_raw:
+                    continue
+                cls_list = json.loads(cls_raw)
+                if isinstance(cls_list, list):
+                    for cat in counts:
+                        if cat in cls_list:
+                            counts[cat] += 1
         return {
             "status": "success",
             "service": "whale_intelligence",
-            "updated_at": self.data.get("updated_at"),
+            "updated_at": json.loads(updated[0]) if updated else None,
             "dimensions": TRACKING_DIMENSIONS,
             "config": self.config,
             **self._ledger_honesty(),
             "stats": {
-                "total_wallets_tracked": len(profiles),
-                "open_positions": len(self.data.get("open_positions", {})),
-                "closed_trades": len(self.data.get("closed_trades", [])),
-                "total_events": len(self.data.get("events", [])),
+                "total_wallets_tracked": stats["profiles"],
+                "open_positions": stats["open_positions"],
+                "closed_trades": stats["closed_trades"],
+                "total_events": stats["events"],
                 "by_classification": counts,
             },
         }
