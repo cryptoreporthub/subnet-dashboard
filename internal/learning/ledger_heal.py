@@ -120,17 +120,6 @@ def heal_daily_pick_ledger(
     picks_path = _resolve_picks_path(daily_picks_path, DAILY_PICKS_PATH)
     pred_path = predictions_path or predictions_store.PREDICTIONS_PATH
 
-    from internal.store.soul_map_io import read_blob_checked
-
-    checked = read_blob_checked(pred_path)
-    if checked.kind in ("unreadable", "transient"):
-        return {
-            "ok": False,
-            "healed": False,
-            "reason": "ledger_unreadable",
-            "error": checked.error or checked.kind,
-        }
-
     daily = _daily_pick_today(picks_path)
     action = str(daily.get("action") or "").upper()
     if action in ("HOLD", "NONE", "") or not daily.get("has_pick"):
@@ -139,10 +128,10 @@ def heal_daily_pick_ledger(
     netuid = daily.get("pick_netuid")
     if netuid is None:
         return {"ok": False, "healed": False, "reason": "missing_netuid"}
-    if checked.kind == "loaded" and isinstance(checked.blob, dict):
-        pred_data: Dict[str, Any] = checked.blob
-    else:
-        pred_data = {"predictions": [], "resolved": [], "stats": {}}
+    try:
+        pred_data = predictions_store.load_where("netuid=?", (netuid,), path=pred_path)
+    except predictions_store.PredictionsLedgerUnreadable as exc:
+        return {"ok": False, "healed": False, "reason": "ledger_unreadable", "error": exc.error}
 
     today_rec = _today_record(picks_path)
     today_date = today_rec.get("date") if isinstance(today_rec, dict) else None
@@ -295,7 +284,7 @@ def _archive_published(dest_dir: str, receipt: Any) -> bool:
 def unpublished_epoch_receipts(*, predictions_path: Optional[str] = None, archive_dir: Optional[str] = None) -> List[str]:
     """Request ids of epoch receipts whose published archive is missing or unverified. Read-only; raises if the ledger is unreadable."""
     src, dest_dir = predictions_path or predictions_store.PREDICTIONS_PATH, archive_dir or ARCHIVE_DIR
-    history = predictions_store.load_predictions(path=src, fail_closed=True).get("epoch_history", [])
+    history = predictions_store.load_ledger_meta(src).get("epoch_history", [])
     if not isinstance(history, list):
         return ["<epoch_history is not a list>"]
     return [
@@ -349,7 +338,7 @@ def reconcile_epoch_archives(*, predictions_path: Optional[str] = None, archive_
     os.makedirs(dest_dir, exist_ok=True)
     try:
         with predictions_store.locked_predictions_file(path=src):
-            data = predictions_store.load_predictions(path=src, fail_closed=True)
+            data = predictions_store.load_ledger_meta(src)
             raw_history = data.get("epoch_history")
             if raw_history is not None and not isinstance(raw_history, list):
                 return {"ok": False, "reason": "epoch_history_invalid"}

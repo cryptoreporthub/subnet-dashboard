@@ -169,6 +169,10 @@ def _finalize_grade(
     return out
 
 
+def _horizon_label(hours: float) -> str:
+    return f"{int(hours * 60)}m" if hours < 1 else f"{int(hours)}h"
+
+
 def update_pump_horizon_outcomes(
     data: Dict[str, Any],
     *,
@@ -199,7 +203,7 @@ def update_pump_horizon_outcomes(
         if ref <= 0:
             continue
         for horizon in PUMP_OUTCOME_HORIZONS:
-            label = f"{int(horizon * 60)}m" if horizon < 1 else f"{int(horizon)}h"
+            label = _horizon_label(horizon)
             if isinstance(outcomes.get(label), dict) and outcomes[label].get("status") == "graded":
                 continue
             target = created_at + timedelta(hours=horizon)
@@ -389,7 +393,7 @@ def recover_overdue_pump_leads(
     """Move overdue pending pump_lead → resolved/ungradeable with candle grades."""
     resolved_path = path or PREDICTIONS_PATH
     from internal.learning.predictions_store import (
-        PersistOutcome, PredictionsLedgerUnreadable, _row_key, load_predictions,
+        PersistOutcome, PredictionsLedgerUnreadable, _row_key, load_open_work_for_pump,
         merge_ledger_changes,
     )
     from internal.council.learning_effects import pending_pump_learning, reconcile_pump_learning
@@ -431,7 +435,7 @@ def recover_overdue_pump_leads(
             reconcile_pump_learning(resolved_path, cycle_run_id=cycle_run_id)
             if not dry_run else None
         )
-        data = load_predictions(path=resolved_path, fail_closed=True)
+        data = load_open_work_for_pump(tuple(_horizon_label(h) for h in PUMP_OUTCOME_HORIZONS), path=resolved_path)
     except (PredictionsLedgerUnreadable, OSError) as exc:
         err: Dict[str, Any] = {"ok": False, "reason": "ledger_unreadable", "error": str(exc)}
         err.update(_learning_counts(learning_before))
@@ -539,13 +543,6 @@ def recover_overdue_pump_leads(
         return summary
 
     data["predictions"] = still
-    # Keep existing stats helper shape light — full stats recomputed by resolver.
-    try:
-        from internal.council.resolver import _compute_stats
-
-        data["stats"] = _compute_stats(data)
-    except Exception:
-        pass
     from internal.council.resolver import _compute_stats
 
     persisted = merge_ledger_changes(

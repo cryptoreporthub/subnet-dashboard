@@ -149,5 +149,8 @@ case "${ENABLE_INLINE_WORKER:-1}" in
     ;;
 esac
 
+# Before any process reads the ledger: rows follow predictions.json when older code wrote it (#1538).
+python scripts/import_predictions_once.py || echo "WARN: predictions import failed at entrypoint"
+
 _supervise_inline_worker
 exec env -u WEB_MALLOC_ARENA_MAX -u MALLOC_ARENA_MAX ${WEB_MALLOC_ARENA_MAX:+MALLOC_ARENA_MAX=${WEB_MALLOC_ARENA_MAX}} python scripts/run_web_with_guard.py

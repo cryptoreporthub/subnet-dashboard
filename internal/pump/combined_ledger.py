@@ -84,9 +84,9 @@ def _recent_same_shown(calls: List[Dict[str, Any]], shown: int) -> bool:
 
 def _has_pending_exp(netuid: int) -> bool:
     try:
-        from internal.learning.predictions_store import load_predictions
+        from internal.learning.predictions_store import pending_rows
 
-        for row in load_predictions().get("predictions") or []:
+        for row in pending_rows("netuid=?", (netuid,)):
             if not isinstance(row, dict):
                 continue
             if row.get("status") != "pending":
@@ -243,12 +243,10 @@ def _bucket_hits(hits: List[bool]) -> Dict[str, Any]:
 
 
 def _resolved_index() -> Dict[str, Dict[str, Any]]:
-    try:
-        from internal.learning.predictions_store import load_predictions
+    from internal.learning.predictions_store import resolved_rows
 
-        rows = load_predictions().get("resolved") or []
-    except Exception:
-        return {}
+    # Every reader of this index drops rows that are not pump desk claims.
+    rows = resolved_rows("pick_source IN ('pump_lead','pump_combined_exp')")
     out: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         if not isinstance(row, dict):

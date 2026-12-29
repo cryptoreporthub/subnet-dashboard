@@ -243,9 +243,9 @@ def test_outbox_legacy_dedupe_done_when_in_resolved_only(tmp_path):
         reason=None,
         conflicts=(),
         committed_keys=(),
-        ledger={"predictions": [], "resolved": [{"id": "rid-1"}]},
     )
-    out = ob._persist_to_drain(result, pred_id="rid-1", opens_positions=False)
+    ledger = {"predictions": [], "resolved": [{"id": "rid-1"}]}
+    out = ob._persist_to_drain(result, ledger, pred_id="rid-1", opens_positions=False)
     assert out["reason"] == "legacy_dedupe_skip"
 
 
@@ -369,12 +369,12 @@ def test_legacy_dedupe_skip_opens_positions_when_pred_unresolved(monkeypatch):
         reason=None,
         conflicts=(),
         committed_keys=(),
-        ledger={
-            "predictions": [{"id": "pred-retry", "netuid": 3, "name": "R"}],
-            "resolved": [],
-        },
     )
-    out = ob._persist_to_drain(result, pred_id="pred-retry", opens_positions=True)
+    ledger = {
+        "predictions": [{"id": "pred-retry", "netuid": 3, "name": "R"}],
+        "resolved": [],
+    }
+    out = ob._persist_to_drain(result, ledger, pred_id="pred-retry", opens_positions=True)
     assert out["reason"] == "legacy_dedupe_skip"
     assert opened == ["pred-retry"]
 
@@ -497,19 +497,19 @@ def test_legacy_dedupe_skip_does_not_open_retracted(monkeypatch):
         reason=None,
         conflicts=(),
         committed_keys=(),
-        ledger={
-            "predictions": [
-                {
-                    "id": "pred-r-real",
-                    "netuid": 3,
-                    "shadow": True,
-                    "shadow_reason": "retracted",
-                }
-            ],
-            "resolved": [],
-        },
     )
-    out = ob._persist_to_drain(result, pred_id="pred-r-real", opens_positions=True)
+    ledger = {
+        "predictions": [
+            {
+                "id": "pred-r-real",
+                "netuid": 3,
+                "shadow": True,
+                "shadow_reason": "retracted",
+            }
+        ],
+        "resolved": [],
+    }
+    out = ob._persist_to_drain(result, ledger, pred_id="pred-r-real", opens_positions=True)
     assert out["reason"] == "legacy_dedupe_skip"
     assert opened == []
 

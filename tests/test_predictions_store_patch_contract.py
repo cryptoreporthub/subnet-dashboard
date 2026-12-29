@@ -117,7 +117,7 @@ def _scan_module(tree: ast.Module, rel: str) -> list[tuple[int, str]]:
             )
             continue
         if not _accepts_arbitrary_kwargs(resolved):
-            hits.append((node.lineno, "stub must accept **kwargs (fail_closed/persist)"))
+            hits.append((node.lineno, "stub must accept **kwargs (fail_closed)"))
     return hits
 
 
@@ -130,7 +130,6 @@ def test_load_predictions_exposes_keyword_only_fail_closed():
     sig = inspect.signature(predictions_store.load_predictions)
     assert "fail_closed" in sig.parameters
     assert sig.parameters["fail_closed"].kind == inspect.Parameter.KEYWORD_ONLY
-    assert sig.parameters["persist"].kind == inspect.Parameter.KEYWORD_ONLY
 
 
 def test_guard_positive_two_arg_string_lambda_without_kwargs():

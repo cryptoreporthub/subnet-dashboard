@@ -68,7 +68,7 @@ class _Ledger:
             if not mirror:
                 broken.setattr(dpe, "safe_write_json", _fail)
             if predictions_fail:
-                broken.setattr("internal.learning.predictions_store.mutate_predictions", _fail)
+                broken.setattr("internal.learning.predictions_store._committed", _fail)
             tick_mod.run_daily_ledger_tick(
                 [dict(_SN)], {}, feed_source="taomarketcap", as_of=f"{day}T00:15:00Z" if day else None
             )

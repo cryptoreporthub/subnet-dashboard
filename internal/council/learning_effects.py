@@ -4,17 +4,15 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import json
 import logging
 import os
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
 
-from internal.learning.predictions_store import (
-    PersistOutcome,
-    load_predictions,
-    mutate_predictions,
-)
+from internal.learning import predictions_db
+from internal.learning.predictions_store import PersistOutcome, _committed, resolved_rows
 
 logger = logging.getLogger(__name__)
 BOOT_ID = str(uuid.uuid4())
@@ -48,17 +46,21 @@ def pending_pump_learning(row):
 
 
 def _change_learning(path, key, expected, change):
-    def mutate(data, _raw):
-        for row in data["resolved"]:
-            learning = row.get("learning")
-            if isinstance(learning, dict) and learning.get("key") == key:
-                if not expected(learning):
-                    return data, [], [key]
-                change(learning)
-                return data, [key], []
-        return data, [], [key]
+    def apply(conn):
+        found = conn.execute(
+            "SELECT seq, body FROM ledger_rows WHERE bucket='resolved'"
+            " AND json_extract(body, '$.learning.key')=?", (key,),
+        ).fetchone()
+        if found is None:
+            return [], [key]
+        row = json.loads(found[1])
+        if not expected(row["learning"]):
+            return [], [key]
+        change(row["learning"])
+        predictions_db.replace_at(conn, found[0], "resolved", row)
+        return [key], []
 
-    return mutate_predictions(mutate, path=path, caller="learning_effects", trigger="learning")
+    return _committed(apply, path=path, caller="learning_effects", trigger="learning")
 
 
 def reconcile_pump_learning(path, *, cycle_run_id, recovered=True):
@@ -70,11 +72,8 @@ def reconcile_pump_learning(path, *, cycle_run_id, recovered=True):
         "failed": 0,
         "busy": 0,
     }
-    data = load_predictions(path=path, fail_closed=True)
-    for row in data["resolved"]:
-        learning = row.get("learning")
-        if not isinstance(learning, dict) or learning.get("kind") != "pump":
-            continue
+    for row in resolved_rows("json_extract(body, '$.learning.kind')='pump'", path=path, fail_closed=True):
+        learning = row["learning"]
         if learning.get("state") == "indeterminate":
             counts["indeterminate_historic"] += 1
             continue
@@ -90,10 +89,10 @@ def reconcile_pump_learning(path, *, cycle_run_id, recovered=True):
                 counts["busy"] += 1
                 continue
             try:
-                fresh = load_predictions(path=path, fail_closed=True)
                 current = next(
-                    (r for r in fresh["resolved"] if isinstance(r.get("learning"), dict)
-                     and r["learning"].get("key") == key),
+                    resolved_rows(
+                        "json_extract(body, '$.learning.key')=?", (key,), path=path, fail_closed=True
+                    ),
                     None,
                 )
                 if current is None:

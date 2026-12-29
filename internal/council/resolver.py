@@ -750,6 +750,16 @@ def _load_json(path: str, default: Any, *, fail_closed: bool = False) -> Any:
     return result
 
 
+def _load_open_work() -> Dict[str, Any]:
+    from internal.learning.predictions_store import PredictionsLedgerUnreadable, load_open_work
+    from internal.store.soul_map_io import StateUnreadable
+
+    try:
+        return load_open_work(PREDICTIONS_PATH)
+    except PredictionsLedgerUnreadable as exc:
+        raise StateUnreadable(exc.kind, PREDICTIONS_PATH, error=exc.error) from exc
+
+
 def _cycle_writes_revoked_safe() -> bool:
     """Return True only when this thread's resolver cycle was revoked.
 
@@ -779,13 +789,13 @@ def _cycle_persist_guard_safe():
 
 def _commit_predictions_mutation(fn, *, path, caller, trigger):
     from internal.learning.predictions_store import (
-        PersistOutcome, PersistReason, PersistResult, mutate_predictions,
+        PersistOutcome, PersistReason, PersistResult, _committed,
     )
 
     with _cycle_persist_guard_safe():
         if _cycle_writes_revoked_safe():
             return PersistResult(PersistOutcome.SKIPPED_ABANDONED, PersistReason.REVOKED)
-        return mutate_predictions(fn, path=path, caller=caller, trigger=trigger)
+        return _committed(fn, path=path, caller=caller, trigger=trigger)
 
 
 class LedgerPersistFailure(Exception):
@@ -815,12 +825,11 @@ def _commit_ledger_changes(before, after, *, path, caller, trigger):
 
 
 def _adopt_committed_ledger(data: Dict[str, Any], commit_result: Any) -> None:
-    """Replace the in-memory ledger view with the snapshot the commit left on disk."""
+    """Take the committed stats and, after a conflict, the rows the commit left on disk."""
     ledger = getattr(commit_result, "ledger", None)
     if ledger is None:  # a commit result without a snapshot: keep the in-memory view
         return
-    for bucket in ("predictions", "resolved", "stats"):
-        data[bucket] = ledger[bucket]
+    data.update(ledger)
 
 
 def _committed_only(rows: List[Dict[str, Any]], commit_result: Any) -> List[Dict[str, Any]]:
@@ -2171,11 +2180,7 @@ def expire_stale_predictions(
     *,
     grace_multiple: float = _EXPIRY_GRACE_MULTIPLE,
 ) -> Dict[str, Any]:
-    data = _load_json(
-        PREDICTIONS_PATH,
-        {"predictions": [], "resolved": [], "stats": {"correct": 0, "wrong": 0, "pending": 0}},
-        fail_closed=True,
-    )
+    data = _load_open_work()
     before = deepcopy(data)
     predictions: List[Dict[str, Any]] = list(data.get("predictions", []))
     resolved: List[Dict[str, Any]] = list(data.get("resolved", []))
@@ -2197,15 +2202,14 @@ def expire_stale_predictions(
 
     data["predictions"] = still_pending
     data["resolved"] = resolved
-    data["stats"] = _compute_stats(data)
     data["watchdog"] = check_resolver_watchdog(still_pending, now=now)
     commit_result = _commit_ledger_changes(
         before, data, path=PREDICTIONS_PATH, caller="resolver", trigger="expire"
     )
+    _adopt_committed_ledger(data, commit_result)
     if commit_result.conflicts:
         # Conflicted rows were not written, so they did not expire now.
         expired_now = _committed_only(expired_now, commit_result)
-        _adopt_committed_ledger(data, commit_result)
         still_pending, resolved = data["predictions"], data["resolved"]
         data["watchdog"] = check_resolver_watchdog(still_pending, now=now)
 
@@ -2306,11 +2310,7 @@ def _resolve_due_predictions_body(
 ) -> Dict[str, Any]:
     """Resolve predictions whose horizon has elapsed and persist the result."""
     _warn_idless_open_positions()
-    data = _load_json(
-        PREDICTIONS_PATH,
-        {"predictions": [], "resolved": [], "stats": {"correct": 0, "wrong": 0, "pending": 0}},
-        fail_closed=True,
-    )
+    data = _load_open_work()
     before = deepcopy(data)
     now = datetime.now(timezone.utc)
     restored_now = _restore_recently_expired_predictions(data, now=now)
@@ -2334,7 +2334,7 @@ def _resolve_due_predictions_body(
     # mutations (historical_hydration_attempted, horizon_too_old_for_history) are
     # silently overwritten when resolve_due_predictions saves its stale in-memory list.
     if regraded_expired.get("ledger_mutated") or int(regraded_expired.get("regraded") or 0) > 0:
-        fresh = _load_json(PREDICTIONS_PATH, {}, fail_closed=True).get("resolved") or []
+        fresh = _load_open_work()["resolved"]
         resolved = _merge_regraded_resolved(resolved, fresh)
         before["resolved"] = _merge_regraded_resolved(before["resolved"], fresh)
     cache = _load_json(PRICE_CACHE_PATH, {})
@@ -2468,7 +2468,6 @@ def _resolve_due_predictions_body(
 
     data["predictions"] = still_pending
     data["resolved"] = resolved
-    data["stats"] = _compute_stats(data)
     data["watchdog"] = check_resolver_watchdog(still_pending, now=now)
     _stamp_deferred_learning_pending(_learning_deferral.get(), resolved)
     commit_result = _commit_ledger_changes(
@@ -2476,11 +2475,11 @@ def _resolve_due_predictions_body(
     )
     # Learning runs only now. A refused save raised above, so none of it ran.
     _flush_deferred_learning(_learning_deferral.get(), commit_result)
+    _adopt_committed_ledger(data, commit_result)
     if commit_result.conflicts:
         # Conflicted rows were not written, so they are not resolved or expired now.
         resolved_now = _committed_only(resolved_now, commit_result)
         expired_now = _committed_only(expired_now, commit_result)
-        _adopt_committed_ledger(data, commit_result)
         still_pending, resolved = data["predictions"], data["resolved"]
         data["watchdog"] = check_resolver_watchdog(still_pending, now=now)
 
@@ -2549,11 +2548,7 @@ def _regrade_expired_predictions_body(
     limit: int = 50,
 ) -> Dict[str, Any]:
     """Body of regrade_expired_predictions. Runs inside its own learning deferral."""
-    data = _load_json(
-        PREDICTIONS_PATH,
-        {"predictions": [], "resolved": [], "stats": {}},
-        fail_closed=True,
-    )
+    data = _load_open_work()
     before = deepcopy(data)
     resolved: List[Dict[str, Any]] = list(data.get("resolved", []))
     regraded: List[Dict[str, Any]] = []
@@ -2653,7 +2648,6 @@ def _regrade_expired_predictions_body(
     needs_save = bool(regraded or too_old_updated or hist_stamp_updated)
     if needs_save:
         data["resolved"] = resolved
-        data["stats"] = _compute_stats(data)
         _stamp_deferred_learning_pending(_learning_deferral.get(), resolved)
         commit_result = _commit_ledger_changes(
             before, data, path=PREDICTIONS_PATH, caller="resolver", trigger="regrade"
@@ -2661,8 +2655,7 @@ def _regrade_expired_predictions_body(
         # Learning for these rows runs only now. A refused save raised above, so none ran.
         _flush_deferred_learning(_learning_deferral.get(), commit_result)
         regraded = _committed_only(regraded, commit_result)
-        if commit_result.conflicts:
-            _adopt_committed_ledger(data, commit_result)
+        _adopt_committed_ledger(data, commit_result)
 
     return {
         "attempted": attempted,

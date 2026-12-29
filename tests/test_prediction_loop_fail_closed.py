@@ -66,7 +66,7 @@ def test_postmortem_read_error_skips_judge_instead_of_rewriting(monkeypatch):
     monkeypatch.setattr(postmortems, "record", lambda judge, row, **_kw: written.append(judge))
 
     monkeypatch.setattr(postmortems, "list_for_judge", lambda judge: [])
-    assert pl.retry_pending_postmortems(data, observation) == 1
+    assert pl.retry_pending_postmortems(data["resolved"], observation) == 1
     assert written == ["oracle"]
 
     written.clear()
@@ -75,7 +75,7 @@ def test_postmortem_read_error_skips_judge_instead_of_rewriting(monkeypatch):
         raise OSError("postmortem file unreadable")
 
     monkeypatch.setattr(postmortems, "list_for_judge", unreadable)
-    pl.retry_pending_postmortems(data, observation)
+    pl.retry_pending_postmortems(data["resolved"], observation)
     assert written == []
 
 

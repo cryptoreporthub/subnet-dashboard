@@ -214,26 +214,6 @@ def test_policy_section_2_past_aging_is_expired(monkeypatch):
     assert bundle.freshness["counts"]["expired"] == 1
 
 
-def test_read_path_does_not_persist_prediction_migrations(monkeypatch):
-    calls = []
-
-    def _load(*, persist=True, **_kwargs):
-        calls.append(persist)
-        return {"predictions": [], "resolved": []}
-
-    monkeypatch.setattr("internal.bots.proof_scout.load_predictions", _load)
-    monkeypatch.setattr(
-        "internal.bots.proof_scout.build_evidence_report",
-        lambda: {"status": "ok", "paths": {}, "pick_audit": {}, "evidence_sources": []},
-    )
-    monkeypatch.setattr(
-        "internal.message_intel.context.lookup_social_sentiment_for_netuid",
-        lambda netuid: None,
-    )
-    gather_evidence(1, now=NOW)
-    assert calls == [False]
-
-
 def test_invalid_subnet_is_degraded_and_read_only(monkeypatch):
     monkeypatch.setattr(
         "internal.bots.proof_scout.load_predictions",

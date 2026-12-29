@@ -55,9 +55,9 @@ def build_pump_desk_trust(
     """UI payload for Lead scanner trust line."""
     if predictions_data is None:
         try:
-            from internal.learning.predictions_store import load_predictions
+            from internal.learning.predictions_store import resolved_rows
 
-            predictions_data = load_predictions()
+            predictions_data = {"resolved": resolved_rows("pick_source='pump_lead'")}
         except Exception:
             predictions_data = {"resolved": [], "predictions": []}
 

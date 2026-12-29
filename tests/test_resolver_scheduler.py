@@ -239,7 +239,7 @@ def test_resolve_due_restores_recently_expired_malformed_timestamp():
 
 def test_expire_refuses_non_dict_records():
     """Malformed ledger rows are refused without overwriting the ledger."""
-    from internal.learning.predictions_store import PredictionsLedgerUnreadable
+    from internal.store.soul_map_io import StateUnreadable
     now = datetime.now(timezone.utc)
     _write_predictions({
         "predictions": [
@@ -257,7 +257,7 @@ def test_expire_refuses_non_dict_records():
     })
 
     before = Path(resolver.PREDICTIONS_PATH).read_bytes()
-    with pytest.raises(PredictionsLedgerUnreadable):
+    with pytest.raises(StateUnreadable):
         resolver.expire_stale_predictions()
     assert Path(resolver.PREDICTIONS_PATH).read_bytes() == before
 

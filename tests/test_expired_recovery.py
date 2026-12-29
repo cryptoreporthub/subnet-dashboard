@@ -117,28 +117,18 @@ def test_recovery_corrupt_ledger_returns_shaped_unreadable(tmp_path, monkeypatch
 
 
 def test_recovery_transient_ledger_read_returns_shaped_unreadable(tmp_path, monkeypatch):
-    """T5: the reachable transient kind (not a raw OSError) is also shaped."""
-    from internal.learning import expired_recovery, predictions_store
-    from internal.store.soul_map_io import BlobRead
-    from internal.store import soul_map_io
+    """T5: a transient read error is shaped too, not raised."""
+    from internal.learning import expired_recovery, predictions_db, predictions_store
 
     path = tmp_path / "predictions.json"
     path.write_text(json.dumps({"predictions": [], "resolved": [], "stats": {}}))
     monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(path))
     before = path.read_bytes()
-    monkeypatch.setattr(
-        soul_map_io,
-        "read_blob_checked",
-        lambda _path: BlobRead("transient", None, error="EIO"),
-    )
-    # load_predictions imports read_blob_checked at call time or module time?
-    # Patch both the io module and the store's bound name if present.
-    if hasattr(predictions_store, "read_blob_checked"):
-        monkeypatch.setattr(
-            predictions_store,
-            "read_blob_checked",
-            lambda _path: BlobRead("transient", None, error="EIO"),
-        )
+
+    def transient(*_args):
+        raise OSError("transient EIO")
+
+    monkeypatch.setattr(predictions_db, "load", transient)
     result = expired_recovery.recover_expired_predictions()
     assert result["ok"] is False
     assert result["reason"] == "ledger_unreadable"

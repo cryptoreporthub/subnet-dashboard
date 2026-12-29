@@ -1452,12 +1452,12 @@ class PredictionResolverScheduler:
             with timing.stage("ledger_heal", _persist_after_ledger):
                 from internal.learning.predictions_store import (
                     PredictionsLedgerUnreadable,
-                    load_predictions,
+                    load_open_work,
                 )
 
                 try:
                     from internal.learning.ledger_heal import heal_daily_pick_ledger
-                    load_predictions(path=resolver.PREDICTIONS_PATH, fail_closed=True)
+                    load_open_work(resolver.PREDICTIONS_PATH)
                     raw_heal = heal_daily_pick_ledger(dry_run=False)
                     heal_summary = (
                         raw_heal if isinstance(raw_heal, dict) else _neutral_heal_summary()

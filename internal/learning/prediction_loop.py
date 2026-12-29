@@ -11,7 +11,8 @@ from dataclasses import dataclass
 import uuid
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any, Dict, Optional
+from itertools import chain
+from typing import Any, Dict, Iterable, Optional
 
 from internal.council.state_vector import build_prediction_statement
 from internal.council.weights import load_weights
@@ -553,12 +554,11 @@ def reconcile_judge_positions(*, predictions_path: Optional[str] = None) -> int:
     from internal.judges.postmortems import normalize_prediction_id
     from internal.judges.tracker import on_prediction_resolved
     from internal.learning.pick_horizon import day_horizon_hours
-    from internal.learning.predictions_store import load_predictions
+    from internal.learning.predictions_store import pending_rows, resolved_rows
 
-    data = load_predictions(path=predictions_path, fail_closed=True)
     cutoff = datetime.now(timezone.utc) - timedelta(hours=day_horizon_hours() + 1)
     reconciled = 0
-    for row in data["predictions"]:
+    for row in pending_rows("pick_source='council'", path=predictions_path, fail_closed=True):
         if row.get("pick_source") != "council" or row.get("shadow") or row.get("counterfactual"):
             continue
         if row.get("status", "pending") != "pending" or normalize_prediction_id(row.get("id")) is None:
@@ -607,9 +607,10 @@ def reconcile_judge_positions(*, predictions_path: Optional[str] = None) -> int:
                 if pred_id is not None:
                     open_ids.add(pred_id)
     if open_ids:
-        for row in list(data.get("predictions") or []) + list(data.get("resolved") or []):
-            if not isinstance(row, dict):
-                continue
+        for row in chain(
+            pending_rows(path=predictions_path, fail_closed=True),
+            resolved_rows(path=predictions_path, fail_closed=True),
+        ):
             if normalize_prediction_id(row.get("id")) not in open_ids:
                 continue
             if not _gradeable_for_judge_close(row):
@@ -628,27 +629,25 @@ def reconcile_judge_positions(*, predictions_path: Optional[str] = None) -> int:
                 logger.exception("Reconcile close skipped row id=%s", row.get("id"))
                 continue
             reconciled += 1
-    retry_pending_postmortems(data, observation)
+    retry_pending_postmortems(
+        chain(pending_rows(path=predictions_path), resolved_rows(path=predictions_path)), observation
+    )
     return reconciled
 
 
-def retry_pending_postmortems(data: Optional[Dict[str, Any]] = None, observation: Optional[Dict[str, Any]] = None) -> int:
+def retry_pending_postmortems(rows: Iterable[Dict[str, Any]], observation: Optional[Dict[str, Any]] = None) -> int:
     """Write missing postmortems only for judges that actually closed the pick."""
     from internal.judges import postmortems
     from internal.judges.portfolios import observe_portfolios
     from internal.judges.postmortems import normalize_prediction_id
 
-    if data is None:
-        from internal.learning.predictions_store import load_predictions as _load_predictions
-
-        data = _load_predictions()
     if observation is None:
         observation = observe_portfolios()
     if observation.get("kind") != "readable":
         return 0
     retried = 0
     book = observation.get("data") or {}
-    rows = list(data.get("predictions") or []) + list(data.get("resolved") or [])
+    missing: Dict[str, set] = {}
     for name in ("oracle", "echo", "pulse"):
         judge = book.get(name) or {}
         held = {
@@ -666,18 +665,18 @@ def retry_pending_postmortems(data: Optional[Dict[str, Any]] = None, observation
             # An unreadable postmortem file must not look empty: writing now would duplicate records.
             logger.exception("postmortem read failed judge=%s; skipping retry", name)
             continue
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            pred_id = normalize_prediction_id(row.get("id"))
-            if pred_id is None or pred_id not in held or pred_id in existing:
-                continue
-            if not _gradeable_for_judge_close(row) or not _is_wrong_pick(row):
+        missing[name] = held - existing
+    if not any(missing.values()):
+        return 0
+    for row in rows:
+        pred_id = normalize_prediction_id(row.get("id"))
+        for name, wanted in missing.items():
+            if pred_id not in wanted or not _gradeable_for_judge_close(row) or not _is_wrong_pick(row):
                 continue
             try:
                 postmortems.record(name, row, actual_pct=row.get("actual_pct"))
                 retried += 1
-                existing.add(pred_id)
+                wanted.discard(pred_id)
             except Exception:
                 logger.exception("postmortem retry failed judge=%s id=%s", name, pred_id)
     return retried

@@ -146,20 +146,19 @@ def test_epoch_retry_identity_survives_more_than_fifty_later_resets(tmp_path):
 
 def test_epoch_concurrent_append_survives_snapshot_and_clear(tmp_path, monkeypatch):
     from internal.learning import predictions_store
-    from internal.store import soul_map_io
+    from internal.learning import predictions_db
 
     preds, archive = tmp_path / "predictions.json", tmp_path / "archive"
     _write_json(preds, {"predictions": [], "resolved": [{"id": "first"}], "stats": {}})
     entered, release = threading.Event(), threading.Event()
-    original_read = soul_map_io.read_blob_checked
+    original_write = predictions_db._write_json
     errors = []
 
-    def checked(*args, **kwargs):
-        result = original_read(*args, **kwargs)
+    def paused(*args):
         if threading.current_thread().name == "reset-test" and not entered.is_set():
             entered.set()
             assert release.wait(5)
-        return result
+        original_write(*args)
 
     def reset():
         try:
@@ -176,7 +175,7 @@ def test_epoch_concurrent_append_survives_snapshot_and_clear(tmp_path, monkeypat
         except BaseException as exc:
             errors.append(exc)
 
-    monkeypatch.setattr(soul_map_io, "read_blob_checked", checked)
+    monkeypatch.setattr(predictions_db, "_write_json", paused)
     reset_thread = threading.Thread(target=reset, name="reset-test")
     append_thread = threading.Thread(target=append)
     reset_thread.start()

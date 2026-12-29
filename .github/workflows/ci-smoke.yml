@@ -94,6 +94,7 @@ jobs:
             tests/test_1538_pump_scan_io.py \
             tests/test_scoring_skips_telegram_rows.py \
             tests/test_scheduler_contract.py \
+            tests/test_predictions_db.py \
             tests/test_1765_pr2_scoring_history.py \
             tests/test_indicators.py \
             tests/test_indicators_routes.py \

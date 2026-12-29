@@ -82,7 +82,7 @@ def test_retry_postmortems_matches_non_canonical_resolved_id(monkeypatch, raw_id
     monkeypatch.setattr(postmortems, "list_for_judge", lambda judge: [])
     monkeypatch.setattr(postmortems, "record", lambda judge, row, **_kw: written.append(judge))
 
-    assert pl.retry_pending_postmortems(data, observation) == 1
+    assert pl.retry_pending_postmortems(data["resolved"], observation) == 1
     assert written == ["oracle"]
 
 
@@ -97,7 +97,7 @@ def test_retry_postmortems_skips_existing_non_canonical_postmortem(monkeypatch):
     monkeypatch.setattr(postmortems, "list_for_judge", lambda judge: [{"prediction_id": 42}])
     monkeypatch.setattr(postmortems, "record", lambda judge, row, **_kw: written.append(judge))
 
-    assert pl.retry_pending_postmortems(data, observation) == 0
+    assert pl.retry_pending_postmortems(data["resolved"], observation) == 0
     assert written == []
 
 

@@ -7,12 +7,15 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence
 
+from internal.learning.predictions_db import key_text
 from internal.learning.predictions_store import (
     PersistOutcome,
     PersistReason,
     PersistResult,
     _day_pick_date,
     append_prediction_result,
+    load_rows,
+    load_where,
 )
 
 logger = logging.getLogger(__name__)
@@ -140,19 +143,17 @@ def _legacy_day_duplicate(prediction: Optional[Dict[str, Any]], ledger: Dict[str
     )
 
 
-def _present_prediction_ids(predictions_path: Optional[str]) -> set[str]:
-    from internal.learning.predictions_store import load_predictions
-
+def _present_prediction_ids(events: Sequence[Dict[str, Any]], path: Optional[str]) -> set[str]:
+    """Which predictions named by these events are already on the ledger."""
+    named = {
+        str(_parse_payload(str(event.get("payload_json") or "{}")).get("prediction_id") or "")
+        for event in events if event.get("kind") == _RETRACTION_KIND
+    }
     try:
-        data = load_predictions(path=predictions_path)
+        data = load_rows([("id", pred_id) for pred_id in sorted(named - {""})], path=path)
     except Exception:
         return set()
-    ids: set[str] = set()
-    for bucket in ("predictions", "resolved"):
-        for row in data.get(bucket) or []:
-            if isinstance(row, dict) and row.get("id") is not None:
-                ids.add(str(row.get("id")))
-    return ids
+    return {str(row["id"]) for row in data["predictions"] + data["resolved"]}
 
 
 def _prediction_sort_key(row: Dict[str, Any], present_ids: Optional[set[str]] = None) -> tuple:
@@ -196,7 +197,7 @@ def drain_outbox_events(
         summary["errors"].append({"error": "owner_guard_lost"})
         return summary
     pending_rows = writer.list_pending_outbox_events()
-    present_ids = _present_prediction_ids(predictions_path)
+    present_ids = _present_prediction_ids(pending_rows, predictions_path)
     pending_rows.sort(key=lambda row: _prediction_sort_key(row, present_ids))
     current_tick = _drain_ticks_seen
     done_this_pass: set[str] = set()
@@ -376,10 +377,16 @@ def _drain_prediction(
     result = append_prediction_result(
         prediction, path=predictions_path, trigger="council_ledger_outbox"
     )
+    # What the append may have met: its own id, or another pending row for this subnet.
+    ledger = {} if result.outcome is not PersistOutcome.APPLIED else load_where(
+        "row_key=? OR (bucket='predictions' AND netuid=?)",
+        (key_text(("id", pred_id)), prediction.get("netuid")), path=predictions_path,
+    )
     opens_positions = not shadow and payload.get("open_positions")
     past_date = bool(pick_date) and pick_date < today_utc
     outcome = _persist_to_drain(
         result,
+        ledger,
         pred_id=pred_id,
         opens_positions=opens_positions and not past_date,
         prediction=prediction,
@@ -390,7 +397,7 @@ def _drain_prediction(
 
 
 def _maybe_open_positions_from_drain(
-    result: PersistResult,
+    ledger: Dict[str, Any],
     *,
     pred_id: str,
     opens_positions: Any,
@@ -400,7 +407,6 @@ def _maybe_open_positions_from_drain(
     try:
         from internal.judges.portfolios import open_positions_for_prediction
 
-        ledger = result.ledger or {}
         row = next(
             (
                 r
@@ -450,6 +456,7 @@ def _maybe_open_positions_from_drain(
 
 def _persist_to_drain(
     result: PersistResult,
+    ledger: Dict[str, Any],
     *,
     pred_id: str,
     opens_positions: Any,
@@ -470,7 +477,6 @@ def _persist_to_drain(
     if result.outcome is not PersistOutcome.APPLIED:
         return {"pending_reason": f"outcome:{result.outcome}"}
     if not result.committed_keys:
-        ledger = result.ledger or {}
         preds = ledger.get("predictions") or []
         resolved = ledger.get("resolved") or []
         in_preds = bool(pred_id) and any(
@@ -482,7 +488,7 @@ def _persist_to_drain(
         if in_preds or in_resolved:
             if in_preds and not in_resolved:
                 open_fail = _maybe_open_positions_from_drain(
-                    result, pred_id=pred_id, opens_positions=opens_positions
+                    ledger, pred_id=pred_id, opens_positions=opens_positions
                 )
                 if open_fail:
                     return open_fail
@@ -491,7 +497,7 @@ def _persist_to_drain(
             return {"done": True, "reason": "legacy_duplicate"}
         return {"dead_letter": "empty_committed_keys"}
     open_fail = _maybe_open_positions_from_drain(
-        result, pred_id=pred_id, opens_positions=opens_positions
+        ledger, pred_id=pred_id, opens_positions=opens_positions
     )
     if open_fail:
         return open_fail

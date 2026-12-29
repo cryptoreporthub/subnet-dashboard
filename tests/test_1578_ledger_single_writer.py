@@ -3,7 +3,7 @@ import threading
 from contextlib import contextmanager
 
 from internal.council import replay
-from internal.learning import expert_backfill, expired_recovery, predictions_store
+from internal.learning import expert_backfill, expired_recovery, predictions_db, predictions_store
 
 
 def _write_ledger(path, *, pending=None, resolved=None):
@@ -75,14 +75,14 @@ def test_ledger_lock_covers_fresh_read_through_replace(tmp_path, monkeypatch):
     append_done = threading.Event()
     lock_waiting = threading.Event()
     release_mutation = threading.Event()
-    original_write = predictions_store._write_predictions_unlocked
+    original_write = predictions_db._write_json
     original_flock = predictions_store.fcntl.flock
 
-    def pause_after_fresh_read(data, **kwargs):
-        if kwargs.get("writer_function") == "resolver_race":
+    def pause_after_fresh_read(conn, ledger_path):
+        if not read_mutation.is_set():
             read_mutation.set()
             assert release_mutation.wait(5)
-        return original_write(data, **kwargs)
+        return original_write(conn, ledger_path)
 
     def observe_lock_attempt(fd, operation):
         try:
@@ -91,7 +91,7 @@ def test_ledger_lock_covers_fresh_read_through_replace(tmp_path, monkeypatch):
             lock_waiting.set()
             raise
 
-    monkeypatch.setattr(predictions_store, "_write_predictions_unlocked", pause_after_fresh_read)
+    monkeypatch.setattr(predictions_db, "_write_json", pause_after_fresh_read)
     monkeypatch.setattr(predictions_store.fcntl, "flock", observe_lock_attempt)
 
     def resolver_write():
@@ -339,91 +339,16 @@ def test_mutator_reports_failure_before_replace(tmp_path, monkeypatch):
     _write_ledger(path)
     before = path.read_bytes()
     monkeypatch.setattr(
-        predictions_store, "_write_predictions_unlocked",
+        predictions_db.os, "replace",
         lambda *_a, **_kw: (_ for _ in ()).throw(OSError("before replace")),
     )
     result = predictions_store.mutate_predictions(
-        lambda data, raw: (data, ["changed"], []),
+        lambda data, raw: (dict(data, marker=True), ["changed"], []),
         path=str(path), caller="test", trigger="before_replace",
     )
     assert result.outcome == predictions_store.PersistOutcome.FAILED
     assert result.reason == predictions_store.PersistReason.IO_ERROR
     assert path.read_bytes() == before
-
-
-def test_mutator_recognizes_commit_after_replace_error(tmp_path, monkeypatch):
-    from internal.ops import mutation_log
-
-    path = tmp_path / "predictions.json"
-    _write_ledger(path)
-    real_log = mutation_log.log_mutation
-
-    def log_mutation(*_args, **kwargs):
-        if kwargs.get("operation") == "completed":
-            raise OSError("after replace")
-        return real_log(*_args, **kwargs)
-
-    monkeypatch.setattr(mutation_log, "log_mutation", log_mutation)
-
-    def add(data, _raw):
-        data["predictions"].append({"id": "new", "netuid": 23})
-        return data, ["new"], []
-
-    result = predictions_store.mutate_predictions(
-        add, path=str(path), caller="test", trigger="after_replace",
-    )
-    assert result.outcome == predictions_store.PersistOutcome.APPLIED
-    assert json.loads(path.read_text())["predictions"][0]["id"] == "new"
-
-
-def test_mutator_reports_indeterminate_if_post_replace_read_fails(tmp_path, monkeypatch):
-    from internal.ops import mutation_log
-
-    path = tmp_path / "predictions.json"
-    _write_ledger(path)
-    real_load = predictions_store.load_predictions
-    real_log = mutation_log.log_mutation
-    reads = 0
-
-    def load(**kwargs):
-        nonlocal reads
-        reads += 1
-        if reads > 1:
-            raise predictions_store.PredictionsLedgerUnreadable("unreadable")
-        return real_load(**kwargs)
-
-    def log_mutation(*_args, **kwargs):
-        if kwargs.get("operation") == "completed":
-            raise OSError("after replace")
-        return real_log(*_args, **kwargs)
-
-    monkeypatch.setattr(predictions_store, "load_predictions", load)
-    monkeypatch.setattr(mutation_log, "log_mutation", log_mutation)
-    result = predictions_store.mutate_predictions(
-        lambda data, raw: (data, ["changed"], []),
-        path=str(path), caller="test", trigger="indeterminate",
-    )
-    assert result.outcome == predictions_store.PersistOutcome.INDETERMINATE
-
-
-def test_mutator_reports_failed_if_replaced_state_is_absent(tmp_path, monkeypatch):
-    path = tmp_path / "predictions.json"
-    _write_ledger(path)
-
-    def missing_write(*_args, **kwargs):
-        kwargs["on_replaced"]()
-        raise OSError("after replace")
-
-    monkeypatch.setattr(predictions_store, "_write_predictions_unlocked", missing_write)
-
-    def add(data, _raw):
-        data["predictions"].append({"id": "new", "netuid": 23})
-        return data, ["new"], []
-
-    result = predictions_store.mutate_predictions(
-        add, path=str(path), caller="test", trigger="missing_after_replace",
-    )
-    assert result.outcome == predictions_store.PersistOutcome.FAILED
 
 
 def test_revoked_cycle_skips_ledger_write(tmp_path, monkeypatch):

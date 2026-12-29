@@ -84,18 +84,19 @@ def test_pump_pending_learning_recovers_after_commit_crash(tmp_path, monkeypatch
     path = _pump_ledger(tmp_path, monkeypatch)
     calls = []
     monkeypatch.setattr(pump_calibration, "maybe_adapt_after_resolve", lambda **_kw: calls.append(1))
-    real_write = predictions_store._write_predictions_unlocked
+    real_commit = predictions_store._committed
 
-    def crash_after_commit(data, **kwargs):
-        real_write(data, **kwargs)
-        if any(row.get("learning", {}).get("state") == "pending" for row in data["resolved"]):
+    def crash_after_commit(fn, **kwargs):
+        result = real_commit(fn, **kwargs)
+        if any(row.get("learning", {}).get("state") == "pending" for row in json.loads(path.read_text())["resolved"]):
             raise SystemExit("crash after ledger commit")
+        return result
 
-    monkeypatch.setattr(predictions_store, "_write_predictions_unlocked", crash_after_commit)
+    monkeypatch.setattr(predictions_store, "_committed", crash_after_commit)
     with pytest.raises(SystemExit):
         pump_lead_recover.recover_overdue_pump_leads(path=str(path), hydrate=False)
     assert calls == []
-    monkeypatch.setattr(predictions_store, "_write_predictions_unlocked", real_write)
+    monkeypatch.setattr(predictions_store, "_committed", real_commit)
     pump_lead_recover.recover_overdue_pump_leads(path=str(path), hydrate=False)
     assert calls == [1]
     row = json.loads(path.read_text())["resolved"][0]
@@ -342,17 +343,18 @@ def test_ledger_unreadable_preserves_learning_before_indeterminate_count(tmp_pat
 def _leave_pending_learning_row(tmp_path, monkeypatch):
     path = _pump_ledger(tmp_path, monkeypatch)
     monkeypatch.setattr(pump_calibration, "maybe_adapt_after_resolve", lambda **_kw: None)
-    real_write = predictions_store._write_predictions_unlocked
+    real_commit = predictions_store._committed
 
-    def crash_after_commit(data, **kwargs):
-        real_write(data, **kwargs)
-        if any(row.get("learning", {}).get("state") == "pending" for row in data["resolved"]):
+    def crash_after_commit(fn, **kwargs):
+        result = real_commit(fn, **kwargs)
+        if any(row.get("learning", {}).get("state") == "pending" for row in json.loads(path.read_text())["resolved"]):
             raise SystemExit("crash after ledger commit")
+        return result
 
-    monkeypatch.setattr(predictions_store, "_write_predictions_unlocked", crash_after_commit)
+    monkeypatch.setattr(predictions_store, "_committed", crash_after_commit)
     with pytest.raises(SystemExit):
         pump_lead_recover.recover_overdue_pump_leads(path=str(path), hydrate=False)
-    monkeypatch.setattr(predictions_store, "_write_predictions_unlocked", real_write)
+    monkeypatch.setattr(predictions_store, "_committed", real_commit)
     assert json.loads(path.read_text())["resolved"][0]["learning"]["state"] == "pending"
     return path
 

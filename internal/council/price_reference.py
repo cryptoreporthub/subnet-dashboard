@@ -209,20 +209,14 @@ def audit_cache_coverage(
 
     Logs a warning for every netuid in ``missing`` or ``empty``.
     """
+    from internal.learning.predictions_store import PredictionsLedgerUnreadable, distinct_netuids
+
     try:
-        with open(predictions_path, "r", encoding="utf-8") as fh:
-            pdata = json.load(fh)
-    except Exception:
+        seen = {str(uid) for uid in distinct_netuids(path=predictions_path)}
+    except PredictionsLedgerUnreadable:
         return {"ok": [], "missing": [], "empty": []}
 
     cache = _load_cache(cache_path)
-
-    all_preds = list(pdata.get("predictions") or []) + list(pdata.get("resolved") or [])
-    seen: set = set()
-    for p in all_preds:
-        uid = p.get("netuid")
-        if uid is not None:
-            seen.add(str(uid))
 
     ok: List[str] = []
     missing: List[str] = []
