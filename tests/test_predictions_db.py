@@ -69,6 +69,20 @@ def test_boot_import_keeps_rows_and_metadata_and_runs_once(ledger):
     assert _boot(str(ledger)) is False, "a file this store wrote is not news"
 
 
+@pytest.mark.parametrize("script", ["fly_web_entrypoint.sh", "fly_worker_entrypoint.sh"])
+def test_every_entrypoint_imports_before_the_server_starts(script, tmp_path):
+    python = tmp_path / "python"
+    python.write_text(f'#!/bin/sh\necho "$1" >> {tmp_path}/calls\n')
+    python.chmod(0o755)
+    subprocess.run(
+        ["sh", f"scripts/{script}"], cwd=ROOT, check=True, capture_output=True, timeout=30,
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "ENABLE_INLINE_WORKER": "0"},
+    )
+    assert (tmp_path / "calls").read_text().split() == [
+        "scripts/import_predictions_once.py", "scripts/run_web_with_guard.py",
+    ]
+
+
 def test_rollback_then_roll_forward_takes_what_the_old_release_wrote(ledger):
     store.append_prediction_result(_row("new", netuid=2), path=str(ledger))
     old_release = json.loads(ledger.read_text())

@@ -9,6 +9,9 @@ WORKER_MALLOC_ARENA_MAX="${WORKER_MALLOC_ARENA_MAX-2}"
 case "$WORKER_MALLOC_ARENA_MAX" in "") ;; *[!0-9]*|0*) echo "ignoring invalid WORKER_MALLOC_ARENA_MAX (need 1-9 then digits)" >&2; WORKER_MALLOC_ARENA_MAX="" ;; esac
 DEDICATED_BOOT_IMMEDIATE="${LIVE_SUBNETS_BOOT_IMMEDIATE:-off}"
 
+# Before the worker reads the ledger: rows follow predictions.json when older code wrote it (#1538).
+python scripts/import_predictions_once.py || echo "WARN: predictions import failed at entrypoint"
+
 PORT="${WORKER_HTTP_PORT:-8081}"
 echo "starting dedicated worker HTTP on :${PORT} (WORKER_HEAVY=${WORKER_HEAVY:-essential}, LIVE_SUBNETS_BOOT_IMMEDIATE=${DEDICATED_BOOT_IMMEDIATE})..."
 exec env RUN_MODE=worker \
