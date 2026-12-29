@@ -203,7 +203,7 @@ def import_if_changed(ledger_path: str) -> bool:
 
 
 def ready(ledger_path: str) -> str:
-    """Path of the store. Refuses while predictions.json exists but was never imported."""
+    """Path of the store for a read. Refuses while predictions.json exists but was never imported."""
     if not os.path.exists(db_path(ledger_path)) and not os.path.exists(ledger_path):
         import_if_changed(ledger_path)
     path = _open(ledger_path)
@@ -220,7 +220,7 @@ def write(ledger_path: str) -> Iterator[sqlite3.Connection]:
     A file this process has not seen is checked first, so a save never overwrites newer rows.
     """
     with write_conn(_open(ledger_path)) as conn:
-        if _seen.get(ledger_path, "") != _stamp(ledger_path):
+        if _seen.get(ledger_path, "") != _stamp(ledger_path) or not _known(conn):
             try:
                 _import(conn, ledger_path)
             except ValueError as exc:

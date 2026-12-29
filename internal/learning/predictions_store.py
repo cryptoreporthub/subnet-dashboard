@@ -91,6 +91,8 @@ class PersistResult:
 
 
 def parse_predictions_ledger(data: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(data, dict):
+        raise LedgerSchemaError("ledger must be an object")
     result = dict(data)
     for bucket in ("predictions", "resolved"):
         rows = result.get(bucket, [])

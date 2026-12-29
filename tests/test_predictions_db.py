@@ -118,10 +118,24 @@ def test_save_without_a_boot_import_keeps_what_another_release_wrote(ledger, imp
     assert _read(ledger)[:2] == [kept, ["b"]]
 
 
-def test_save_refuses_to_replace_a_broken_file(ledger):
-    ledger.write_text("{broken")
-    assert _in_new_process(_APPEND, ledger).stdout.split() == ["REFUSED"]
-    assert ledger.read_text() == "{broken"
+@pytest.mark.parametrize("bad", ["{broken", "[]", "null", "[1]", '""'])
+def test_save_refuses_to_replace_a_broken_file(ledger, bad):
+    good = ledger.read_text()
+    ledger.write_text(bad)
+    done = _in_new_process(_APPEND, ledger)
+    assert done.stdout.split() == ["REFUSED"], done.stderr
+    assert ledger.read_text() == bad
+    ledger.write_text(good)
+    assert _read(ledger)[:2] == [["a"], ["b"]]
+
+
+def test_save_after_the_store_lost_its_rows_takes_them_from_the_file(ledger):
+    store.append_prediction_result(_row("new", netuid=2), path=str(ledger))
+    with predictions_db.write_conn(predictions_db.db_path(str(ledger))) as conn:
+        conn.execute("DELETE FROM ledger_rows")
+        conn.execute("DELETE FROM ledger_meta")
+    store.append_prediction_result(_row("next", netuid=3), path=str(ledger))
+    assert _ids(json.loads(ledger.read_text())) == [["a", "new", "next"], ["b"]]
 
 
 def test_repeated_saves_do_not_read_the_file_again(ledger, monkeypatch):

@@ -154,7 +154,7 @@ def _isolate_caution_cells_seen(tmp_path, monkeypatch):
 
 @pytest.fixture(scope="session", autouse=True)
 def _predictions_file_reaches_the_store():
-    """Tests seed the ledger as predictions.json. Production imports that file only at boot."""
+    """Tests seed the ledger as predictions.json. Production imports that file at boot and on a save."""
     from internal.learning import predictions_db
 
     real_ready, stamps = predictions_db.ready, {}
