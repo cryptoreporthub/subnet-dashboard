@@ -47,10 +47,11 @@ def test_merge_remote_registry_preserves_local_fields(tmp_path):
 
     remote = {
         "0": {
-            "name": "Root",
+            "name": "Old Root",
             "description": "new",
             "owner": "owner-key",
-        }
+        },
+        "145": {"name": "Old name"},
     }
     remote_path = tmp_path / "remote.json"
     remote_path.write_text(json.dumps(remote))
@@ -60,6 +61,7 @@ def test_merge_remote_registry_preserves_local_fields(tmp_path):
     )
     assert result["ok"] is True
     merged = json.loads(local_path.read_text())
+    assert (merged["0"]["name"], merged["145"]["name"]) == ("Root", "SN145")
     assert merged["0"]["description"] == "new"
     assert merged["0"]["owner"] == "owner-key"
     assert merged["0"]["emission"] == 3.0

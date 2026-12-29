@@ -226,7 +226,7 @@ def _canonical_subnet_name(netuid: int, registry_item: Dict[str, Any]) -> str:
     try:
         from internal.subnet_names import name_for_netuid
 
-        return name_for_netuid(netuid, use_taostats=False)
+        return name_for_netuid(netuid)
     except Exception:
         return registry_item.get("name", f"SN{netuid}")
 

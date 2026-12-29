@@ -422,7 +422,7 @@ def _build_rows(netuids: List[int], tmc_rows: Dict[int, Dict[str, Any]]) -> List
         try:
             from internal.subnet_names import enrich_subnet_row
 
-            row = enrich_subnet_row(row, use_taostats=False)
+            row = enrich_subnet_row(row)
         except Exception:
             pass
         rows.append(row)

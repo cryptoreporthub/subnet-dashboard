@@ -73,8 +73,7 @@ def _simivision_seed(tmp_path_factory, drain_simivision_refresh, redirect_path_d
         mp.setenv("MESSAGE_INTEL_DB", str(absent / "message_intel.db"))
         # get_registry() and _consensus_map() read config/registry.json and data/soul_map.json by literal path.
         mp.setattr(srv, "load_data", lambda filename: {})
-        mp.setattr(subnet_names, "_remote_registry", lambda: {})
-        mp.setattr(subnet_names, "_tmc_display_names", lambda: {})
+        mp.setattr(subnet_names, "_chain_names", lambda: {})
         # get_registry() falls back to a live feed when config/registry.json is absent.
         mp.setattr(srv, "load_subnets_source", lambda timeout=None: [])
         rows = tradable_subnets(list(srv.get_registry().values())) or tradable_subnets(

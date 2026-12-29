@@ -457,7 +457,7 @@ def test_yesterday_summary_sn39_uses_deprecated_label(monkeypatch):
         lambda: {"39": "SN39 (deprecated)"},
     )
     monkeypatch.setattr(
-        "internal.subnet_names._tmc_display_names",
+        "internal.subnet_names._chain_names",
         lambda: {3: "Templar", 39: "EdgeMaxxing"},
     )
     rows = [
@@ -1021,7 +1021,7 @@ def test_telegram_proof_band_and_high_conviction_strip(intel_env, monkeypatch):
     assert recent_item["status"] == "hit"
     assert recent_item["source_url"] == "https://t.me/officialsubnetsummer/10042"
 
-    monkeypatch.setattr("internal.subnet_names._tmc_display_names", lambda: {100: "Cortex"})
+    monkeypatch.setattr("internal.subnet_names._chain_names", lambda: {100: "Cortex"})
     hc_strip = rollup.build_high_conviction_strip(min_conviction=70.0, db=db)
     assert len(hc_strip) == 1
     hc_item = hc_strip[0]

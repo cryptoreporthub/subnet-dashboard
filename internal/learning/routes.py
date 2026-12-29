@@ -8,6 +8,7 @@ import os
 import threading
 import time
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -1269,23 +1270,29 @@ async def api_learning_metrics():
         }
 
 
+# One slot: the whole ledger is large, so a burst queues here instead of filling a shared pool.
+_PREDICTIONS_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="predictions-read")
+
+
 @learning_router.get("/api/predictions")
 async def api_predictions():
-    try:
+    def _build() -> JSONResponse:
         from internal.subnet_names import refresh_stored_names
 
         data = load_predictions()
-        predictions = refresh_stored_names(data.get("predictions", []))
-        resolved = refresh_stored_names(data.get("resolved", []))
-        stats = resolver._compute_stats(data)
-        return {
-            "predictions": predictions,
-            "resolved": resolved,
-            "stats": stats,
-        }
+        return JSONResponse(
+            {
+                "predictions": refresh_stored_names(data.get("predictions", [])),
+                "resolved": refresh_stored_names(data.get("resolved", [])),
+                "stats": resolver._compute_stats(data),
+            }
+        )
+
+    try:
+        return await _to_thread_timeout(_build, 15, label="api_predictions", executor=_PREDICTIONS_EXECUTOR)
     except Exception as exc:
-        logger.error("Error fetching predictions: %s", exc)
-        return {"predictions": [], "resolved": [], "stats": {}, "error": str(exc)}
+        logger.error("Error fetching predictions: %r", exc)
+        return {"predictions": [], "resolved": [], "stats": {}, "error": str(exc) or type(exc).__name__}
 
 
 _RESOLVED_READ_ONLY_FALSE = frozenset({"false", "0", "no", "off", "f", "n", ""})

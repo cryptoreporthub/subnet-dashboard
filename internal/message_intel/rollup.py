@@ -2492,7 +2492,7 @@ def _rollup_subnet_name(netuid: int, registry_names: Optional[Dict[int, str]] = 
     try:
         from internal.subnet_names import display_name_for_netuid
 
-        return display_name_for_netuid(int(netuid), use_taostats_fallback=False)
+        return display_name_for_netuid(int(netuid))
     except (TypeError, ValueError):
         pass
     if registry_names:

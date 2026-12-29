@@ -163,6 +163,7 @@ def collect_chain_rows() -> tuple[List[dict[str, Any]], List[int], dict[str, Any
             batch_expired=bool(batch.get("batch_expired")),
             netuid_outcomes=dict(batch.get("netuid_outcomes") or {}),
         )
+        meta["owner_set_names"] = batch.get("owner_set_names") or {}
         return batch["rows"], requested, meta
     rows = client.get_all_subnet_data(netuids=requested or None)
     outcomes = {int(n): "ok" for n in (_row_netuid(r) for r in rows) if n is not None}

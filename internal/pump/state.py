@@ -518,7 +518,6 @@ def _normalize_ladder_subnet(
             name = display_name_for_netuid(
                 nu,
                 ladder_hint=entry.get("name"),
-                use_taostats_fallback=False,
             )
         else:
             name = entry.get("name") or "SN?"
@@ -577,13 +576,15 @@ def _build_ladder_payload(path: Optional[str] = None) -> Dict[str, Any]:
 
 def get_top_movers(limit: int = 20, path: Optional[str] = None) -> Dict[str, Any]:
     """Recent phase transitions from persisted ladder state (graceful empty list)."""
+    from internal.subnet_names import resolve_subnet_name
+
     data = load_state(path)
     rows: List[Dict[str, Any]] = []
     for entry in (data.get("subnets") or {}).values():
         if not isinstance(entry, dict):
             continue
         netuid = entry.get("netuid")
-        name = entry.get("name") or f"SN{netuid}"
+        name = resolve_subnet_name(netuid, row_name=entry.get("name"))
         for tx in entry.get("transitions") or []:
             if not isinstance(tx, dict):
                 continue

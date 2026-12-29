@@ -363,7 +363,7 @@ def merge_remote_registry(
             # Seed a new subnet with remote metadata and placeholders.
             local[key] = {
                 "id": int(key),
-                "name": remote_item.get("name"),
+                "name": f"SN{key}",
                 "status": "unknown",
                 "risk_flags": [],
                 "last_updated": now,
@@ -382,9 +382,8 @@ def merge_remote_registry(
             updated_count += 1
             continue
 
-        # Merge descriptive fields only.
+        # Descriptive fields only. Names come from the chain, not from this file.
         merge_fields = [
-            "name",
             "owner",
             "github",
             "hw_requirements",

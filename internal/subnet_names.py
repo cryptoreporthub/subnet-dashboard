@@ -10,24 +10,15 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
-import requests
-
 logger = logging.getLogger(__name__)
 
 REGISTRY_PATH = os.environ.get("REGISTRY_PATH", "config/registry.json")
 OVERRIDES_PATH = os.environ.get("SUBNET_NAME_OVERRIDES_PATH", "config/subnet_name_overrides.json")
-REMOTE_REGISTRY_URL = os.environ.get(
-    "REMOTE_REGISTRY_URL",
-    "https://raw.githubusercontent.com/taostat/subnets-infos/main/subnets.json",
-)
 _BAD_NAMES = frozenset({"", "unknown", "deprecated", "none", "unnamed", "snnone"})
 _CACHE_TTL_SECONDS = int(os.environ.get("SUBNET_NAMES_CACHE_TTL", "300"))
-_NEGATIVE_CACHE_TTL_SECONDS = int(os.environ.get("SUBNET_NAMES_NEGATIVE_CACHE_TTL", "120"))
 
 _lock = threading.Lock()
-_remote_cache: Dict[str, Any] = {"at": 0.0, "data": {}}
-_identity_cache: Dict[int, Dict[str, Any]] = {}
-_tmc_name_cache: Dict[str, Any] = {"at": 0.0, "by_netuid": {}}
+_chain_cache: Dict[str, Any] = {"key": None, "data": {}}
 
 
 def _is_bad_name(name: Any) -> bool:
@@ -59,7 +50,7 @@ _override_cache: Dict[str, Any] = {"at": 0.0, "data": {}}
 
 
 def _load_name_overrides() -> Dict[str, str]:
-    """Curator corrections when on-chain / taostat identity is stale or a meme placeholder."""
+    """Curator labels that beat the chain name. Keep this short: the chain is the authority."""
     now = time.time()
     with _lock:
         if now - float(_override_cache.get("at") or 0) < _CACHE_TTL_SECONDS:
@@ -81,149 +72,77 @@ def _load_name_overrides() -> Dict[str, str]:
     return out
 
 
-def _remote_registry() -> Dict[str, Any]:
-    now = time.time()
-    with _lock:
-        if now - float(_remote_cache.get("at") or 0) < _CACHE_TTL_SECONDS:
-            cached = _remote_cache.get("data")
-            if isinstance(cached, dict):
-                return cached
+def _chain_names_path() -> str:
+    from internal.live_subnets import _cache_path
+
+    return os.path.join(os.path.dirname(_cache_path()), "chain_subnet_names.json")
+
+
+def _chain_names() -> Dict[int, str]:
+    """Names the chain sync saved. "" means the owner has set none. Never touches the network."""
+    path = _chain_names_path()
     try:
-        resp = requests.get(REMOTE_REGISTRY_URL, timeout=4)
-        resp.raise_for_status()
-        data = resp.json()
-        if isinstance(data, dict):
+        st = os.stat(path)
+        key = (path, st.st_ino, st.st_mtime_ns, st.st_size)
+        if _chain_cache["key"] != key:
+            with open(path, encoding="utf-8") as f:
+                data = {int(k): str(v) for k, v in json.load(f).items()}
             with _lock:
-                _remote_cache["at"] = now
-                _remote_cache["data"] = data
-            return data
+                _chain_cache.update(key=key, data=data)
+        return _chain_cache["data"]
+    except FileNotFoundError:
+        return {}
     except Exception as exc:
-        logger.debug("remote registry fetch failed: %s", exc)
-    with _lock:
-        cached = _remote_cache.get("data")
-        return cached if isinstance(cached, dict) else {}
+        logger.warning("chain subnet names unreadable: %s", exc)
+        return {}
 
 
-def _tmc_display_names() -> Dict[int, str]:
-    """Cached TaoMarketCap names — fallback when registry/taostat rows are Unknown."""
-    now = time.time()
-    with _lock:
-        if now - float(_tmc_name_cache.get("at") or 0) < _CACHE_TTL_SECONDS:
-            cached = _tmc_name_cache.get("by_netuid")
-            if isinstance(cached, dict):
-                return cached
-    by: Dict[int, str] = {}
+def save_chain_names(owner_set_names: Dict[int, str]) -> None:
+    """Replace the saved names with this sync's. An empty (failed) read keeps the last ones."""
+    names = {int(n): "" if is_generic_display_name(v, n) else v for n, v in owner_set_names.items()}
+    if not names or names == _chain_names():
+        return
+    from internal.file_utils import safe_write_json
+
     try:
-        from fetchers.taomarketcap import _get_all_subnets_tao
-
-        for row in _get_all_subnets_tao() or []:
-            try:
-                n = int(row.get("netuid"))
-            except (TypeError, ValueError):
-                continue
-            nm = row.get("name")
-            if not nm or _is_bad_name(nm):
-                continue
-            label = str(nm).strip()
-            if re.match(rf"^SN{n}$", label, re.I):
-                continue
-            by[n] = label
+        safe_write_json(_chain_names_path(), names, indent=None)
     except Exception as exc:
-        logger.debug("TMC name cache failed: %s", exc)
-    with _lock:
-        _tmc_name_cache["at"] = now
-        _tmc_name_cache["by_netuid"] = by
-    return by
+        logger.warning("chain subnet names not saved: %s", exc)
 
 
-def _taostats_identity(netuid: int) -> Optional[str]:
-    cached = _identity_cache.get(netuid)
-    if cached is not None:
-        ttl = _CACHE_TTL_SECONDS if cached.get("name") else _NEGATIVE_CACHE_TTL_SECONDS
-        if time.time() - cached.get("at", 0) < ttl:
-            return cached.get("name")
-    try:
-        from fetchers.taostats_client import get_subnet_identity
-
-        payload = get_subnet_identity(netuid)
-        name = None
-        if isinstance(payload, dict):
-            records = payload.get("data") or payload.get("results") or [payload]
-            if records and isinstance(records, list):
-                row = records[0] if isinstance(records[0], dict) else {}
-                name = row.get("name") or row.get("subnet_name") or row.get("identity")
-        if name and not _is_bad_name(name):
-            _identity_cache[netuid] = {"at": time.time(), "name": str(name)}
-            return str(name)
-        _identity_cache[netuid] = {"at": time.time(), "name": None}
-    except Exception as exc:
-        logger.debug("taostats identity for SN%d failed: %s", netuid, exc)
-        _identity_cache[netuid] = {"at": time.time(), "name": None}
-    return None
-
-
-def _tmc_label(netuid: int, tmc_name: Optional[str] = None) -> Optional[str]:
-    """Cached TaoMarketCap table first; row hint only when cache is cold."""
-    hit = _tmc_display_names().get(netuid)
-    if hit:
-        return hit
-    if tmc_name and not _is_bad_name(tmc_name):
-        cleaned = str(tmc_name).strip()
-        if cleaned.lower() != "snnone" and not cleaned.startswith("SNNone"):
-            if not re.match(rf"^SN{netuid}$", cleaned, re.I):
-                return cleaned
-    return None
+def _known_name(n: int) -> Optional[str]:
+    """Override, else the chain's answer. None until the chain sync has seen this subnet."""
+    override = _load_name_overrides().get(str(n))
+    if override:
+        return override
+    names = _chain_names()
+    return (names[n] or f"SN{n}") if n in names else None
 
 
 def resolve_subnet_name(
     netuid: int,
     *,
     local: Optional[Dict[str, Any]] = None,
-    remote: Optional[Dict[str, Any]] = None,
-    tmc_name: Optional[str] = None,
-    use_taostats: bool = False,
-    use_tmc_names: bool = True,
+    row_name: Optional[str] = None,
 ) -> str:
-    """Priority: override → TMC → local registry → TaoStats identity → GitHub taostat → SN{n}.
+    """Priority: override → name set on chain → SN{n}. Reads local files only.
 
-    ``use_tmc_names=False`` skips the blocking TaoMarketCap network fetch. The
-    emergency/shell homepage build (8s prime budget) calls this path, so a slow
-    TMC fetch must never keep GET / wedged on the "Loading council desk…" shell.
+    Until the chain sync has seen a subnet, the row's own name and then the
+    local registry stand in.
     """
-    if netuid is None:
-        return "SN?"
     try:
         n = int(netuid)
     except (TypeError, ValueError):
         return "SN?"
-
-    override = _load_name_overrides().get(str(n))
-    if override and str(override).strip():
-        return str(override).strip()
-
-    tmc_hit = _tmc_label(n, tmc_name) if use_tmc_names else None
-    if tmc_hit:
-        return tmc_hit
-
+    known = _known_name(n)
+    if known:
+        return known
+    if not is_generic_display_name(row_name, n):
+        return str(row_name).strip()
     local = local if local is not None else _load_local_registry()
     local_item = local.get(str(n)) if isinstance(local, dict) else None
-    if isinstance(local_item, dict):
-        lname = local_item.get("name")
-        if not _is_bad_name(lname):
-            return str(lname).strip()
-
-    if use_taostats:
-        ts_name = _taostats_identity(n)
-        if ts_name:
-            return ts_name
-
-    remote = remote if remote is not None else _remote_registry()
-    remote_item = remote.get(str(n)) if isinstance(remote, dict) else None
-    if isinstance(remote_item, dict):
-        rname = remote_item.get("name")
-        if not _is_bad_name(rname):
-            return str(rname).strip()
-
+    if isinstance(local_item, dict) and not _is_bad_name(local_item.get("name")):
+        return str(local_item["name"]).strip()
     return f"SN{n}"
 
 
@@ -266,7 +185,6 @@ def display_name_for_netuid(
     *,
     subnet_row: Optional[Dict[str, Any]] = None,
     ladder_hint: Optional[str] = None,
-    use_taostats_fallback: bool = False,
 ) -> str:
     """Canonical display name for UI cards (pump desk, picks, trail)."""
     try:
@@ -274,15 +192,12 @@ def display_name_for_netuid(
     except (TypeError, ValueError):
         return "SN?"
 
-    # A deliberate operator override always wins, even over a "trustworthy"
-    # live feed name (Blockmachine/TMC). Otherwise the override only surfaces
-    # in the degraded path and the live hero label regresses.
-    override = _load_name_overrides().get(str(n))
-    if override and str(override).strip():
-        return str(override).strip()
+    known = _known_name(n)
+    if known:
+        return known
 
     row_name = subnet_row.get("name") if isinstance(subnet_row, dict) else None
-    canon = resolve_subnet_name(n, tmc_name=None, use_taostats=False)
+    canon = resolve_subnet_name(n)
 
     hint = ladder_hint
     if not hint and isinstance(subnet_row, dict):
@@ -300,10 +215,7 @@ def display_name_for_netuid(
         if not is_generic_display_name(canon, n) and str(row_name).strip() != canon:
             return canon
 
-    name = resolve_subnet_name(n, tmc_name=hint, use_taostats=False)
-    if is_generic_display_name(name, n) and use_taostats_fallback:
-        name = resolve_subnet_name(n, tmc_name=hint, use_taostats=True)
-    return name
+    return resolve_subnet_name(n, row_name=hint)
 
 
 def enrich_subnet_row(row: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
@@ -313,8 +225,8 @@ def enrich_subnet_row(row: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
     if netuid is None:
         return out
     out["netuid"] = netuid
-    tmc_name = kwargs.get("tmc_name", out.get("name"))
-    resolved = resolve_subnet_name(netuid, tmc_name=tmc_name, **kwargs)
+    kwargs.setdefault("row_name", out.get("name"))
+    resolved = resolve_subnet_name(netuid, **kwargs)
     if str(resolved).lower() in {"snnone", "none"} or resolved.startswith("SNNone"):
         resolved = f"SN{netuid}"
     out["name"] = resolved
@@ -323,50 +235,13 @@ def enrich_subnet_row(row: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
     return out
 
 
-def enrich_subnet_rows(
-    rows: List[Dict[str, Any]],
-    *,
-    use_tmc_names: bool = True,
-) -> List[Dict[str, Any]]:
+def enrich_subnet_rows(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     local = _load_local_registry()
-    remote = _remote_registry()
-    return [
-        enrich_subnet_row(
-            r,
-            local=local,
-            remote=remote,
-            use_taostats=False,
-            use_tmc_names=use_tmc_names,
-        )
-        for r in (rows or [])
-    ]
+    return [enrich_subnet_row(r, local=local) for r in (rows or [])]
 
 
-def enrich_subnet_rows_live(
-    rows: List[Dict[str, Any]],
-    *,
-    use_tmc_names: bool = True,
-) -> List[Dict[str, Any]]:
-    """Like enrich_subnet_rows but may call TaoStats identity (slower)."""
-    local = _load_local_registry()
-    remote = _remote_registry()
-    return [
-        enrich_subnet_row(
-            r,
-            local=local,
-            remote=remote,
-            use_taostats=True,
-            use_tmc_names=use_tmc_names,
-        )
-        for r in (rows or [])
-    ]
-
-
-def name_for_netuid(netuid: Any, *, use_taostats: bool = False) -> str:
-    try:
-        return resolve_subnet_name(int(netuid), use_taostats=use_taostats)
-    except (TypeError, ValueError):
-        return "SN?"
+def name_for_netuid(netuid: Any) -> str:
+    return resolve_subnet_name(netuid)
 
 
 def canonical_subnet_display(sn: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -380,8 +255,7 @@ def canonical_subnet_display(sn: Optional[Dict[str, Any]]) -> Optional[Dict[str,
         return None
     try:
         row = enrich_subnet_row(
-            {"netuid": int(netuid), "name": sn.get("name"), "symbol": sn.get("symbol")},
-            use_taostats=False,
+            {"netuid": int(netuid), "name": sn.get("name"), "symbol": sn.get("symbol")}
         )
     except Exception:
         row = {"netuid": int(netuid), "name": name_for_netuid(netuid), "symbol": sn.get("symbol")}
@@ -438,11 +312,9 @@ def refresh_stored_names(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         if netuid is None:
             netuid = item.get("subnet_id") or item.get("id")
         if netuid is not None:
-            item["name"] = display_name_for_netuid(int(netuid), use_taostats_fallback=False)
+            item["name"] = resolve_subnet_name(netuid, row_name=item.get("name"))
         subnet = item.get("subnet")
         if isinstance(subnet, dict) and subnet.get("netuid") is not None:
-            sub = dict(subnet)
-            sub["name"] = display_name_for_netuid(int(sub["netuid"]), use_taostats_fallback=False)
-            item["subnet"] = sub
+            item["subnet"] = {**subnet, "name": resolve_subnet_name(subnet["netuid"], row_name=subnet.get("name"))}
         out.append(item)
     return out

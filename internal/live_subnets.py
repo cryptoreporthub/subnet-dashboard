@@ -227,6 +227,8 @@ def _normalize_fetch_result(raw: FetchChainReturn) -> Optional[ChainFetchResult]
 
 
 def _merge_into_registry(live: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    from internal.subnet_names import enrich_subnet_row
+
     by_netuid = {}
     for r in live:
         n = _netuid_of(r)
@@ -265,15 +267,11 @@ def _merge_into_registry(live: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             merged["live"] = False
         if merged.get("netuid") is None and n is not None:
             merged["netuid"] = n
-        try:
-            from internal.subnet_names import enrich_subnet_row
-            merged = enrich_subnet_row(merged, use_taostats=False)
-        except Exception:
-            pass
+        merged = enrich_subnet_row(merged)
         out.append(merged)
     for n, lv in by_netuid.items():
         if n not in seen:
-            extra = dict(lv)
+            extra = enrich_subnet_row(lv)
             extra["live"] = True
             extra.setdefault("source", "blockmachine")
             out.append(extra)
@@ -423,6 +421,7 @@ def _fetch_chain_data():
             int(k): str(v)
             for k, v in (msg.get("netuid_outcomes") or {}).items()
         },
+        "owner_set_names": msg.get("owner_set_names") or {},
     }
 
 
@@ -482,6 +481,9 @@ def _sync_once() -> bool:
             logger.warning("live_subnets sync: chain fetch failed or timed out")
             _record_boot_status(phase="sync_done", ok=False, reason="timeout")
             return False
+        from internal.subnet_names import save_chain_names
+
+        save_chain_names(fetch.get("owner_set_names") or {})
         rows = fetch.get("rows") or []
         if not rows:
             empty_reason = "empty_netuids" if not _registry_netuids() else "empty"

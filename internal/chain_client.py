@@ -173,72 +173,65 @@ def _decode_scale_compact(raw):
         return (first >> 2), 1
     elif mode == 0b01:
         if len(raw) < 2:
-            return 0, 1
+            return 0, 0
         return ((first >> 2) | (raw[1] << 6)), 2
     elif mode == 0b10:
         if len(raw) < 4:
-            return 0, 1
+            return 0, 0
         val = (first >> 2) | (raw[1] << 6) | (raw[2] << 14) | (raw[3] << 22)
         return val, 4
     else:
         byte_len = (first >> 2) + 4
         if len(raw) < 1 + byte_len:
-            return 0, 1
+            return 0, 0
         val = 0
         for i in range(byte_len):
             val |= raw[1 + i] << (8 * i)
         return val, 1 + byte_len
 
 
-def _decode_dynamic_info_pool(raw):
-    """Decode current Subtensor DynamicInfo enough to read pool reserves.
-
-    Current nodes return SCALE-encoded ``Option<DynamicInfo>`` as a byte
-    array. Older nodes exposed the same values through ``Swap_get_pool``,
-    which is no longer exported by the runtime used by the live RPC.
-    """
+def _bytes_of(raw):
     if isinstance(raw, str):
         raw = _hex_to_bytes(raw)
-    if not isinstance(raw, (bytes, bytearray, list, tuple)) or not raw:
-        return None
-    data = list(raw)
-    if data[0] == 0:
-        return None
-    if data[0] != 1:
-        return None
+    return list(raw) if isinstance(raw, (bytes, bytearray, list, tuple)) else []
 
-    def compact_at(offset):
-        value, consumed = _decode_scale_compact(data[offset:])
-        if not consumed:
-            raise ValueError("invalid compact value")
-        return value, offset + consumed
 
-    def compact_vec_at(offset):
-        length, offset = compact_at(offset)
-        values = []
-        for _ in range(length):
-            value, offset = compact_at(offset)
-            values.append(value)
-        return values, offset
+def _compact_at(data, offset):
+    # A compact is at most 68 bytes; slicing the whole list again would be quadratic.
+    value, consumed = _decode_scale_compact(data[offset:offset + 68])
+    if not consumed:
+        raise ValueError("invalid compact value")
+    return value, offset + consumed
 
-    try:
-        offset = 1
-        netuid, offset = compact_at(offset)
-        # AccountId is [u8; 32] for Bittensor hotkeys and coldkeys.
-        offset += 64
-        if offset > len(data):
-            return None
-        subnet_name, offset = compact_vec_at(offset)
-        token_symbol, offset = compact_vec_at(offset)
-        # tempo, last_step, blocks_since_last_step, emission
-        for _ in range(4):
-            _, offset = compact_at(offset)
-        alpha_in, offset = compact_at(offset)
-        alpha_out, offset = compact_at(offset)
-        tao_in, offset = compact_at(offset)
-    except (IndexError, TypeError, ValueError):
-        return None
 
+def _compact_vec_at(data, offset):
+    length, offset = _compact_at(data, offset)
+    values = []
+    for _ in range(length):
+        value, offset = _compact_at(data, offset)
+        values.append(value)
+    return values, offset
+
+
+def _pool_fields_at(data, offset):
+    """Fields of a DynamicInfo up to ``tao_in``: (netuid, name, symbol, alpha_in, alpha_out, tao_in, next offset)."""
+    netuid, offset = _compact_at(data, offset)
+    # AccountId is [u8; 32] for Bittensor hotkeys and coldkeys.
+    offset += 64
+    if offset > len(data):
+        raise ValueError("truncated DynamicInfo")
+    subnet_name, offset = _compact_vec_at(data, offset)
+    token_symbol, offset = _compact_vec_at(data, offset)
+    # tempo, last_step, blocks_since_last_step, emission
+    for _ in range(4):
+        _, offset = _compact_at(data, offset)
+    alpha_in, offset = _compact_at(data, offset)
+    alpha_out, offset = _compact_at(data, offset)
+    tao_in, offset = _compact_at(data, offset)
+    return netuid, subnet_name, token_symbol, alpha_in, alpha_out, tao_in, offset
+
+
+def _pool_dict(netuid, subnet_name, token_symbol, alpha_in, alpha_out, tao_in):
     if tao_in <= 0:
         return None
     tao_reserve = tao_in / 1e9
@@ -255,6 +248,74 @@ def _decode_dynamic_info_pool(raw):
         "alpha_reserve_raw": int(alpha_in),
         "alpha_out": int(alpha_out),
     }
+
+
+def _decode_dynamic_info_pool(raw):
+    """Decode current Subtensor DynamicInfo enough to read pool reserves.
+
+    Current nodes return SCALE-encoded ``Option<DynamicInfo>`` as a byte
+    array. Older nodes exposed the same values through ``Swap_get_pool``,
+    which is no longer exported by the runtime used by the live RPC.
+    """
+    data = _bytes_of(raw)
+    if not data or data[0] != 1:
+        return None
+    try:
+        *fields, _ = _pool_fields_at(data, 1)
+    except (IndexError, TypeError, ValueError):
+        return None
+    return _pool_dict(*fields)
+
+
+def _decode_all_dynamic_info(raw):
+    """``Vec<Option<DynamicInfo>>`` as ({netuid: pool}, {netuid: name the owner set}).
+
+    The name is "" when the owner has set none. The chain then fills
+    ``subnet_name`` from a built-in list of old names ("agent-arena",
+    "glagolitic_dobro"), so only the identity record counts. Raises ValueError
+    when the bytes do not end exactly where this layout says they should.
+    """
+    data = _bytes_of(raw)
+    pools, names = {}, {}
+    try:
+        count, offset = _compact_at(data, 0)
+        for _ in range(count):
+            present, offset = data[offset], offset + 1
+            if not present:
+                continue
+            *fields, offset = _pool_fields_at(data, offset)
+            netuid = int(fields[0])
+            # emissions x3, pending x2, volume, registered_at
+            for _ in range(7):
+                _, offset = _compact_at(data, offset)
+            has_identity, offset = data[offset], offset + 1
+            if present != 1 or has_identity > 1 or netuid in names:
+                raise ValueError("unexpected DynamicInfo layout")
+            identity = []
+            # name, repo, contact, url, discord, description, logo, additional
+            for _ in range(8 if has_identity else 0):
+                length, offset = _compact_at(data, offset)
+                identity.append(data[offset:offset + length])
+                offset += length
+            offset += 16  # moving_price
+            names[netuid] = bytes(identity[0]).decode("utf-8", errors="replace").strip() if identity else ""
+            pool = _pool_dict(*fields)
+            if pool:
+                pools[netuid] = pool
+    except IndexError as exc:
+        raise ValueError("truncated DynamicInfo list") from exc
+    if not names or offset != len(data):
+        raise ValueError("unexpected DynamicInfo layout")
+    return pools, names
+
+
+def _decode_all_alpha_prices(raw):
+    """``Vec<SubnetPrice>`` (u16 netuid, u64 price) as {netuid: price}. Raises ValueError on any other layout."""
+    data = _hex_to_bytes(raw or "")
+    count, offset = _compact_at(data, 0)
+    if not count or len(data) != offset + 10 * count:
+        raise ValueError("unexpected SubnetPrice layout")
+    return {netuid: price / PRICE_SCALE for netuid, price in struct.iter_unpack("<HQ", data[offset:])}
 
 
 def _decode_scale_u128(raw):
@@ -887,10 +948,25 @@ class ChainClient:
         if not self.is_healthy():
             logger.warning("RPC health false-negative — attempting lite price fetch anyway")
 
+        # Two calls for every subnet: two calls each got the sync rate limited near subnet 60.
+        try:
+            prices = _decode_all_alpha_prices(self._call("state_call", ["SwapRuntimeApi_current_alpha_price_all", "0x"]))
+        except Exception as exc:
+            logger.warning("current_alpha_price_all failed, asking per subnet: %s", exc)
+            prices = None
+        try:
+            pools, owner_set_names = _decode_all_dynamic_info(self._call("subnetInfo_getAllDynamicInfo", []))
+        except Exception as exc:
+            logger.warning("getAllDynamicInfo failed, asking per subnet: %s", exc)
+            pools, owner_set_names = None, {}
+
         def _one(netuid: int):
             """Return row + outcome; caller alone records outcomes (no shared mutable dict)."""
             try:
-                price, outcome = self.get_alpha_price_probed(netuid)
+                if prices is None:
+                    price, outcome = self.get_alpha_price_probed(netuid)
+                else:
+                    price, outcome = prices.get(netuid), "ok"
                 if outcome == "rpc_error":
                     return None, "rpc_error"
                 if outcome == "no_price" or price is None:
@@ -901,7 +977,7 @@ class ChainClient:
                     "price": price,
                     "source": "blockmachine",
                 }
-                pool = self.get_pool_state(netuid)
+                pool = self.get_pool_state(netuid) if pools is None else pools.get(netuid)
                 if pool:
                     row.update(
                         {
@@ -975,6 +1051,7 @@ class ChainClient:
             "rows": rows,
             "batch_expired": batch_expired,
             "netuid_outcomes": dict(outcomes),
+            "owner_set_names": owner_set_names,
         }
 
 

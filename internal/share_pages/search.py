@@ -6,6 +6,7 @@ import time
 from typing import Any, Dict, List, Tuple
 
 from internal.ss58 import is_valid_ss58
+from internal.subnet_names import resolve_subnet_name
 
 _PREDICTIONS_MEMO: Dict[str, Any] = {"at": 0.0, "data": None}
 _PREDICTIONS_TTL = 60.0
@@ -69,12 +70,12 @@ def global_search(query: str, limit: int = 8) -> List[Dict[str, Any]]:
                     netuid = int(netuid)
                 except (TypeError, ValueError):
                     continue
-                name = str(row.get("name") or "")
+                name = resolve_subnet_name(netuid, local=registry)
                 if ql in name.lower() or ql == str(netuid):
                     add(
                         {
                             "type": "subnet",
-                            "label": f"{name or 'SN' + str(netuid)} (SN{netuid})",
+                            "label": f"{name} (SN{netuid})",
                             "url": f"/subnet/{netuid}",
                             "hint": "registry",
                         }
@@ -94,7 +95,7 @@ def global_search(query: str, limit: int = 8) -> List[Dict[str, Any]]:
                         continue
                     if ql in pid.lower():
                         netuid = pred.get("netuid")
-                        name = pred.get("name") or (f"SN{netuid}" if netuid is not None else "Graded call")
+                        name = resolve_subnet_name(netuid, row_name=pred.get("name")) if netuid is not None else pred.get("name") or "Graded call"
                         add(
                             {
                                 "type": "pick",
