@@ -1020,8 +1020,6 @@ def _attach_watch_when_empty(
 def _collect_pump_buckets(
     state: Dict[str, Any],
     subnets: List[Dict[str, Any]],
-    *,
-    desk: bool = False,
 ) -> Tuple[
     List[Tuple[float, Dict[str, Any], Optional[Dict[str, Any]]]],
     List[Tuple[float, Dict[str, Any], Optional[Dict[str, Any]]]],
@@ -1043,7 +1041,7 @@ def _collect_pump_buckets(
         except (TypeError, ValueError):
             rank = score
         if phase in _EARLY_PHASES:
-            leads = _snapshot_lead_signals(entry) if desk else _lead_signals(subnet, entry)
+            leads = _snapshot_lead_signals(entry)
             if phase == "ACCUMULATING" or _lead_qualifies(
                 leads["buy_ratio"], leads["volume_intensity"]
             ):
@@ -1063,11 +1061,7 @@ def _collect_pump_buckets(
     return early, pumping, cooling
 
 
-def _finalize_pump_payload(
-    alerts: List[Dict[str, Any]],
-    *,
-    desk: bool,
-) -> Dict[str, Any]:
+def _finalize_pump_payload(alerts: List[Dict[str, Any]]) -> Dict[str, Any]:
     for alert in alerts:
         brief = {"move": alert["move"], "thesis": alert["thesis"]}
         if not hero_copy_is_clean(brief):
@@ -1097,9 +1091,9 @@ def _finalize_pump_payload(
         "empty_message": _EMPTY_MESSAGE,
         "error": None,
         "trust": trust,
-        "desk": desk,
+        "desk": True,
     }
-    if desk and alerts:
+    if alerts:
         hero = next((a for a in alerts if a.get("timing") == "lead"), None)
         if hero:
             payload["hero"] = hero
@@ -1142,13 +1136,13 @@ def build_pump_alerts_desk(subnets: Optional[List[Dict[str, Any]]] = None) -> Di
             "desk": True,
         }
 
-    early, pumping, cooling = _collect_pump_buckets(state, rows, desk=True)
+    early, pumping, cooling = _collect_pump_buckets(state, rows)
     alerts = (
         _sort_bucket(early, _MAX_EARLY, row_builder=build_desk_row)
         + _sort_bucket(pumping, _MAX_PUMPING, row_builder=build_desk_row)
         + _sort_bucket(cooling, _MAX_COOLING, row_builder=build_desk_row)
     )
-    payload = _finalize_pump_payload(alerts, desk=True)
+    payload = _finalize_pump_payload(alerts)
     payload = _attach_watch_when_empty(payload, state, rows)
     try:
         from internal.pump.combined import attach_angles_to_desk
@@ -1162,48 +1156,3 @@ def build_pump_alerts_desk(subnets: Optional[List[Dict[str, Any]]] = None) -> Di
         except Exception:
             pass
     return payload
-
-
-def build_pump_alerts(subnets: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
-    """Return predictive pump lane payload for SSR + GET /api/pump-alerts."""
-    rows = _pump_subnet_rows(subnets)
-    try:
-        from internal.pump.refresh import kick_ladder_fresh, ladder_age_minutes, STALE_MINUTES
-        from internal.pump.state import load_state
-
-        # Don't block the request on a full ladder rescan — chips/UI need to stay snappy.
-        age = ladder_age_minutes()
-        kick_ladder_fresh(force=age is None or age > float(STALE_MINUTES))
-        state = load_state()
-    except Exception as exc:
-        return {
-            "status": "unavailable",
-            "count": 0,
-            "early_count": 0,
-            "confirmed_count": 0,
-            "alerts": [],
-            "empty_message": _EMPTY_MESSAGE,
-            "error": str(exc),
-            "trust": {
-                "ready": False,
-                "line": "Early alerts: grading starts once lead phase entries resolve (1h).",
-            },
-        }
-
-    early, pumping, cooling = _collect_pump_buckets(state, rows, desk=False)
-    alerts = _sort_bucket(early, _MAX_EARLY) + _sort_bucket(pumping, _MAX_PUMPING) + _sort_bucket(
-        cooling, _MAX_COOLING
-    )
-
-    # Background: warm whale ledger for the names on the desk (and active ladder).
-    try:
-        from internal.pump.taostats_overlay import active_ladder_netuids
-        from internal.whales.warm import kick_whale_ledger_warm
-
-        desk = [int(a["netuid"]) for a in alerts if a.get("netuid") is not None]
-        kick_whale_ledger_warm(desk + active_ladder_netuids())
-    except Exception:
-        pass
-
-    payload = _finalize_pump_payload(alerts, desk=False)
-    return _attach_watch_when_empty(payload, state, rows)

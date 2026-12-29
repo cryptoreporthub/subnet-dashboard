@@ -95,7 +95,6 @@ primary_region = "sjc"
   SCORE_SNAPSHOT_WRITE_TIMEOUT_SECONDS = "480"
   CONVICTION_ALERTS_ENABLED = "off"
   PUMP_LADDER_REFRESH_MINUTES = "20"
-  PUMP_LADDER_STALE_MINUTES = "12"
   # Never immediate full scan on boot — wedges HTTP on shared VM (white screen / 503).
   PUMP_LADDER_BOOT_IMMEDIATE = "off"
   # Inline worker first pump scan — 120s wedge killed prod after #480; 5min still wedged.

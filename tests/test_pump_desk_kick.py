@@ -15,10 +15,13 @@ def test_desk_payload_does_not_kick_ladder_on_get(tmp_path, monkeypatch):
 
     pump_save_state({"subnets": {}, "meta": {"last_scan_at": "2020-01-01T00:00:00Z"}})
 
-    with patch("internal.pump.refresh.kick_ladder_fresh") as kick:
+    with patch("internal.pump.state.scan_all_subnets") as scan, patch(
+        "internal.pump.scheduler.schedule_in_seconds"
+    ) as schedule:
         from internal.pump.desk_payload import load_pump_alerts_desk_payload
 
         payload = load_pump_alerts_desk_payload([])
-    kick.assert_not_called()
+    scan.assert_not_called()
+    schedule.assert_not_called()
     assert isinstance(payload, dict)
     assert "status" in payload

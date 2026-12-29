@@ -14,7 +14,6 @@ from internal.learning.pump_alert import (
     _progress_series_from_trail,
     build_alert_row,
     build_desk_row,
-    build_pump_alerts,
     build_pump_alerts_desk,
 )
 from internal.pump.state import transition_subnet
@@ -23,9 +22,8 @@ from server import app
 
 @pytest.fixture(autouse=True)
 def _no_ladder_refresh():
-    with patch("internal.pump.refresh.kick_ladder_fresh"):
-        with patch("internal.pump.refresh.ensure_ladder_fresh"):
-            yield
+    with patch("internal.pump.state.scan_all_subnets"):
+        yield
 
 
 def _ladder_entry(phase: str, netuid: int = 29, score: float = 0.71) -> dict:
@@ -200,7 +198,7 @@ def test_build_pump_alerts_includes_lead_before_confirmed():
         }
     }
     with patch("internal.pump.state.load_state", return_value=ladder):
-        out = build_pump_alerts([])
+        out = build_pump_alerts_desk([])
     assert out["early_count"] == 1
     assert out["confirmed_count"] == 1
     assert out["count"] == 2
@@ -214,7 +212,7 @@ def test_accumulating_shows_without_strict_lead_gate():
     entry["signal_snapshot"] = {"buy_ratio": 0.4, "volume_intensity": 0.1}
     ladder = {"subnets": {"42": entry}}
     with patch("internal.pump.state.load_state", return_value=ladder):
-        out = build_pump_alerts([])
+        out = build_pump_alerts_desk([])
     assert out["early_count"] == 1
     assert out["alerts"][0]["badge"] == "BUILDING"
 
@@ -224,7 +222,7 @@ def test_stirring_without_lead_signals_excluded():
     entry["signal_snapshot"] = {"buy_ratio": 0.4, "volume_intensity": 0.1}
     ladder = {"subnets": {"29": entry}}
     with patch("internal.pump.state.load_state", return_value=ladder):
-        out = build_pump_alerts([])
+        out = build_pump_alerts_desk([])
     assert out["count"] == 0
     assert out["status"] == "empty"
     assert out.get("watch_count") == 1
@@ -551,9 +549,12 @@ def test_build_pump_alerts_desk_includes_hero_and_metrics():
     assert hero["subtitle"]
     ladder = {"subnets": {"29": _ladder_entry("PUMPING", score=0.81)}}
     with patch("internal.pump.state.load_state", return_value=ladder):
-        with patch("internal.pump.refresh.kick_ladder_fresh") as kick:
+        with patch("internal.pump.state.scan_all_subnets") as scan, patch(
+            "internal.pump.scheduler.schedule_in_seconds"
+        ) as schedule:
             out = build_pump_alerts_desk([])
-    kick.assert_not_called()
+    scan.assert_not_called()
+    schedule.assert_not_called()
     assert out["confirmed_count"] == 1
     assert out.get("hero") is None
     assert out["desk"] is True
