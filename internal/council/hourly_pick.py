@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from internal.council.recovery_context import prefer_own_chart
+from internal.council.scoring_context import enrich_scoring_market_context
 from internal.council.state_vector import (
     attach_council_prediction,
     pick_reasons,
@@ -98,6 +99,7 @@ def select_hourly_pick(
         _PICK_CACHE.update(key=cache_key, ts=now, payload=copy.deepcopy(empty))
         return empty
 
+    market_context = enrich_scoring_market_context(market_context)
     scored = []
     for sn in subnets:
         hour_score = score_subnet_for_hour(sn, market_context)
