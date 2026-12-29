@@ -166,7 +166,7 @@ def test_council_subnet_feed_returns_rows(monkeypatch):
 def test_enrich_rejects_snnone():
     from internal.subnet_names import enrich_subnet_row
 
-    row = enrich_subnet_row({"netuid": 82, "name": "SNNone"}, use_taostats=False)
+    row = enrich_subnet_row({"netuid": 82, "name": "SNNone"})
     assert row["name"] != "SNNone"
     assert row["name"]
 

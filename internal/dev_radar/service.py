@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from internal.simivision.weighing_room import subnet_graded_snippet
-from internal.subnet_names import name_for_netuid
+from internal.subnet_names import resolve_subnet_name
 
 _CACHE: Dict[str, Any] = {"at": 0.0, "payload": None}
 _CACHE_TTL_SEC = 300.0
@@ -121,7 +121,7 @@ def build_dev_radar_rows(subnets: List[Dict[str, Any]], *, limit: Optional[int] 
         rows.append(
             {
                 "netuid": nu,
-                "name": sn.get("name") or name_for_netuid(nu),
+                "name": resolve_subnet_name(nu, row_name=sn.get("name")),
                 "github": github if has_repo else None,
                 "has_public_repo": has_repo,
                 "risk_flag": None if has_repo else "no_public_repo",

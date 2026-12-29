@@ -1097,7 +1097,7 @@ def _normalize_registry_subnet(sn: Dict[str, Any]) -> Dict[str, Any]:
     try:
         from internal.subnet_names import enrich_subnet_row
 
-        return enrich_subnet_row(row, use_taostats=False)
+        return enrich_subnet_row(row)
     except Exception:
         name = str(row.get("name") or "")
         if name.lower() in ("deprecated", "unknown", "none", ""):
@@ -1209,9 +1209,8 @@ def _today_daily_pick_for_board() -> Optional[Dict[str, Any]]:
 def _registry_shell_subnets() -> List[Dict[str, Any]]:
     """Registry-first rows with a bounded live fallback for the homepage shell.
 
-    ``use_tmc_names=False`` keeps the 8s emergency-prime budget from being blown
-    by a slow TaoMarketCap fetch. A missing local registry still gets a short,
-    bounded live-feed attempt so a fresh volume keeps subnet context.
+    A missing local registry still gets a short, bounded live-feed attempt so a
+    fresh volume keeps subnet context.
     """
     from internal.subnet_names import enrich_subnet_rows
     from internal.subnets.tradable import tradable_subnets
@@ -1224,7 +1223,7 @@ def _registry_shell_subnets() -> List[Dict[str, Any]]:
         except Exception as exc:
             logger.debug("homepage shell live subnet fallback failed: %s", exc)
             rows = []
-    subnets = enrich_subnet_rows(tradable_subnets(rows), use_tmc_names=False)
+    subnets = enrich_subnet_rows(tradable_subnets(rows))
     return subnets
 
 
@@ -1941,7 +1940,7 @@ def get_registry():
     consensus = _consensus_map()
     enriched = {}
     for key, value in data.items():
-        item = enrich_subnet_row(dict(value), use_taostats=False)
+        item = enrich_subnet_row(dict(value))
         subnet_id = item.get("id", int(key))
         item.setdefault("id", subnet_id)
         item.setdefault("netuid", subnet_id)
@@ -2042,7 +2041,7 @@ def _list_subnets_base_rows() -> Dict[str, Any]:
         item = _tag_subnet_row(s, feed_meta)
         item.setdefault("id", s.get("netuid", 0))
         item.setdefault("netuid", item.get("id"))
-        row = enrich_subnet_row(item, use_taostats=False)
+        row = enrich_subnet_row(item)
         if used_registry:
             row = _null_unfetched_metrics(row)
         items.append(row)
@@ -2168,7 +2167,7 @@ def _list_subnets_registry_fallback(request: Request, *, status: str = "success"
         item = _tag_subnet_row(s, feed_meta)
         item.setdefault("id", s.get("netuid", 0))
         item.setdefault("netuid", item.get("id"))
-        row = enrich_subnet_row(item, use_taostats=False)
+        row = enrich_subnet_row(item)
         if used_registry:
             row = _null_unfetched_metrics(row)
         items.append(row)
@@ -2196,17 +2195,17 @@ def get_subnet(subnet_id: int):
             for row in live_rows:
                 if int(row.get("netuid", row.get("id", -1))) == subnet_id:
                     return {"subnet_id": subnet_id,
-                            "data": enrich_subnet_row(dict(row), use_taostats=False)}
+                            "data": enrich_subnet_row(dict(row))}
         except Exception:
             pass
         return JSONResponse(status_code=404, content={"error": "Subnet not found"})
-    merged = enrich_subnet_row(dict(subnet_data), use_taostats=False)
+    merged = enrich_subnet_row(dict(subnet_data))
     try:
         live_rows = load_subnets_source()
         for row in live_rows:
             if int(row.get("netuid", row.get("id", -1))) == subnet_id:
                 merged.update({k: v for k, v in row.items() if v not in (None, "")})
-                merged = enrich_subnet_row(merged, use_taostats=False)
+                merged = enrich_subnet_row(merged)
                 break
     except Exception:
         pass

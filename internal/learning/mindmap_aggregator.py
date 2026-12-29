@@ -358,7 +358,7 @@ def _refresh_trail_names(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 netuid = evidence.get("netuid")
         if netuid is not None:
             try:
-                item["subnet"] = name_for_netuid(int(netuid), use_taostats=False)
+                item["subnet"] = name_for_netuid(int(netuid))
             except (TypeError, ValueError):
                 pass
         out.append(item)

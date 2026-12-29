@@ -230,6 +230,8 @@ def _rows_missing_market_values(rows: List[Dict]) -> bool:
 
 def _overlay_market_fields(base: List[Dict], market: List[Dict]) -> List[Dict]:
     """Copy TMC price/volume/chg onto registry/chain rows; append TMC-only netuids."""
+    from internal.subnet_names import enrich_subnet_row
+
     by_netuid: Dict[int, Dict] = {}
     for s in market or []:
         try:
@@ -261,10 +263,9 @@ def _overlay_market_fields(base: List[Dict], market: List[Dict]) -> List[Dict]:
                 ):
                     if m.get(f) is not None:
                         merged[f] = m[f]
-                # Names: canonical resolver (taostat/registry beats TMC)
+                # Names: canonical resolver (the chain name beats TMC)
                 try:
-                    from internal.subnet_names import enrich_subnet_row
-                    merged = enrich_subnet_row(merged, tmc_name=m.get("name"), use_taostats=False)
+                    merged = enrich_subnet_row(merged, row_name=m.get("name"))
                 except Exception:
                     if m.get("name") and not merged.get("name"):
                         merged["name"] = m["name"]
@@ -275,7 +276,7 @@ def _overlay_market_fields(base: List[Dict], market: List[Dict]) -> List[Dict]:
 
     for n, m in by_netuid.items():
         if n not in seen:
-            out.append(dict(m))
+            out.append(enrich_subnet_row(m))
     return out
 
 

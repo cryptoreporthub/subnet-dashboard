@@ -119,7 +119,8 @@ def test_pumping_row_chase_risk_not_entry():
     assert "Coldint" in row["trigger"] or "SN29" in row["trigger"]
 
 
-def test_stale_signal_snapshot_rebuilt_from_subnet_row():
+def test_stale_signal_snapshot_rebuilt_from_subnet_row(monkeypatch):
+    monkeypatch.setattr("internal.subnet_names._chain_names", lambda: {28: "gm"})
     row = build_alert_row(
         {
             "netuid": 28,
@@ -166,7 +167,7 @@ def test_resolve_name_prefers_live_ladder_over_stale_registry():
 
 def test_resolve_name_override_when_ladder_blank(monkeypatch):
     monkeypatch.setattr(
-        "internal.subnet_names._tmc_display_names",
+        "internal.subnet_names._chain_names",
         lambda: {54: "Yanez MIID"},
     )
     row = build_alert_row(

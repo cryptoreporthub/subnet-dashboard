@@ -112,8 +112,7 @@ def _merge_subnet(bm, ts, tmc):
         from internal.subnet_names import resolve_subnet_name
         name = resolve_subnet_name(
             int(netuid),
-            tmc_name=tmc.get("name") if tmc else None,
-            use_taostats=False,
+            row_name=tmc.get("name") if tmc else None,
         )
     except Exception:
         if tmc and tmc.get("name") and str(tmc.get("name")).lower() not in ("unknown", "deprecated", ""):

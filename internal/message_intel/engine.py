@@ -174,7 +174,7 @@ def _registry_subnet_names() -> Dict[int, str]:
             netuid = int(row.get("id", key))
         except (TypeError, ValueError):
             continue
-        names[netuid] = display_name_for_netuid(netuid, use_taostats_fallback=False)
+        names[netuid] = display_name_for_netuid(netuid)
     return names
 
 
@@ -221,7 +221,7 @@ def _enrich_message_row(row: Dict[str, Any], names: Optional[Dict[int, str]] = N
             from internal.subnet_names import display_name_for_netuid
 
             out["subnet_name"] = display_name_for_netuid(
-                int(netuid), use_taostats_fallback=False
+                int(netuid)
             )
         except (TypeError, ValueError):
             if names:
