@@ -85,6 +85,7 @@ jobs:
             tests/test_dpick_parallel_fetch.py \
             tests/test_tmc_singleflight.py \
             tests/test_liveness_tracker.py \
+            tests/test_scenario_memory_loaded_once.py \
             tests/test_soul_map_io.py \
             tests/test_no_handrolled_liveness.py \
             tests/test_resolver_scheduler.py \
