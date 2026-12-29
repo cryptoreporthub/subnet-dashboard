@@ -94,6 +94,49 @@ def test_rollback_then_roll_forward_takes_what_the_old_release_wrote(ledger):
     assert _read(ledger, "boot")[:2] == [["new", "old"], ["b", "a"]]
 
 
+_APPEND = """
+import sys
+from internal.learning import predictions_store as store
+print(store.append_prediction_result({"id": "next", "netuid": 9, "status": "pending"}, path=sys.argv[1]).outcome.name)
+"""
+
+
+@pytest.mark.parametrize("imported_before", [True, False])
+def test_save_without_a_boot_import_keeps_what_another_release_wrote(ledger, imported_before):
+    """The import failed at boot, or the worker was restarted alone after a save died past the swap."""
+    if imported_before:
+        newer = json.loads(ledger.read_text())
+        newer["predictions"].append(_row("newer", netuid=3))
+        ledger.write_text(json.dumps(newer))
+    else:
+        (ledger.parent / "fresh").mkdir()
+        ledger = ledger.rename(ledger.parent / "fresh" / ledger.name)
+    done = _in_new_process(_APPEND, ledger)
+    assert done.stdout.split() == ["APPLIED"], done.stderr
+    kept = ["a", "newer", "next"] if imported_before else ["a", "next"]
+    assert _ids(json.loads(ledger.read_text())) == [kept, ["b"]]
+    assert _read(ledger)[:2] == [kept, ["b"]]
+
+
+def test_save_refuses_to_replace_a_broken_file(ledger):
+    ledger.write_text("{broken")
+    assert _in_new_process(_APPEND, ledger).stdout.split() == ["REFUSED"]
+    assert ledger.read_text() == "{broken"
+
+
+def test_repeated_saves_do_not_read_the_file_again(ledger, monkeypatch):
+    store.append_prediction_result(_row("new", netuid=2), path=str(ledger))
+    monkeypatch.setattr(predictions_db, "_sha", lambda _path: pytest.fail("hashed a file it wrote itself"))
+    assert store.append_prediction_result(_row("next", netuid=3), path=str(ledger)).committed_keys == ("next",)
+
+
+@pytest.mark.parametrize("stored,asked", [("9", 9), (9, "9"), ("9", "9"), (9.0, 9)])
+def test_a_subnet_number_matches_in_any_type(ledger, stored, asked):
+    store.append_prediction_result(_row("first", netuid=stored), path=str(ledger))
+    assert _ids(store.load_predictions(path=str(ledger), where="netuid=?", args=(asked,))) == [["first"], []]
+    assert store.append_prediction_result(_row("again", netuid=asked), path=str(ledger)).committed_keys == ()
+
+
 def test_missing_or_broken_file_keeps_the_rows(ledger):
     ledger.write_text("{broken")
     assert _read(ledger, "boot")[:2] == [["a"], ["b"]]
