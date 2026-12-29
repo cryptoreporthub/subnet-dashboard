@@ -184,7 +184,9 @@ def generate_signals(persist: bool = True) -> Dict[str, Any]:
             "signals": [],
             "changed_signals": [],
         }
-    ctx = _market_context()
+    from internal.council.scoring_context import enrich_scoring_market_context
+
+    ctx = enrich_scoring_market_context(_market_context())
     signals = [build_signal(sn, ctx) for sn in subnets]
     changed: List[Dict[str, Any]] = []
     appended = 0
