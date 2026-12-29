@@ -180,6 +180,24 @@ def _predictions_file_reaches_the_store():
 
 
 @pytest.fixture(autouse=True)
+def _close_sqlite_connections_a_test_opened():
+    """``fetchers._sqlite`` keeps one open connection per path for the life of the process.
+
+    Production has a few fixed paths. Tests have one per tmp_path, about three descriptors each,
+    and the full suite would run past 1024.
+    """
+    from fetchers import _sqlite
+
+    before = set(_sqlite._conns)
+    yield
+    for path in set(_sqlite._conns) - before:
+        with _sqlite._lock_for(path):
+            _sqlite._conns.pop(path).close()
+            with _sqlite._meta_lock:
+                _sqlite._schema_ready.discard(path)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_message_intel_db(tmp_path, monkeypatch):
     """Redirect message-intel DB to a per-test temp file (prevents live-DB pollution)."""
     db_path = str(tmp_path / "test_message_intel.db")
