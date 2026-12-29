@@ -293,7 +293,6 @@ class WhaleIntelligenceService:
             ).fetchone()[0]
             if has_rows:
                 conn.execute("INSERT OR REPLACE INTO meta VALUES ('imported','true')")
-                self._tx.dirty = False
                 return
             if isinstance(events_raw, list):
                 def _event_tuples():
@@ -332,7 +331,6 @@ class WhaleIntelligenceService:
                     ),
                 )
             conn.execute("INSERT INTO meta VALUES ('imported','true')")
-            self._tx.dirty = False
             conn.execute("INSERT OR REPLACE INTO meta VALUES ('updated_at',?)", (_dumps(raw.get("updated_at")),))
 
     @contextmanager

@@ -716,6 +716,39 @@ def test_non_object_or_malformed_json_starts_empty_and_preserves_file(whale_path
     assert Path(data).read_text(encoding="utf-8") == payload
 
 
+def test_corrupt_database_fails_loudly_and_recovers_once_removed(whale_paths):
+    config, data = whale_paths
+    payload = json.dumps({"profiles": {"w": {"wallet": "w"}}})
+    Path(data).write_text(payload, encoding="utf-8")
+    db = Path(data).with_suffix(".db")
+    db.write_bytes(b"not a database " * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        WhaleIntelligenceService(config_path=config, data_path=data)
+    assert db.read_bytes() == b"not a database " * 100
+    db.unlink()
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    assert svc.get_profile("w") == {"wallet": "w"}
+    assert Path(data).read_text(encoding="utf-8") == payload
+
+
+def test_relative_and_absolute_paths_share_one_connection(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with db_conn("shared.db") as first:
+        pass
+    with db_conn(str(tmp_path / "shared.db")) as second:
+        pass
+    assert first is second
+
+
+def test_import_keeps_one_of_two_identical_events(whale_paths):
+    config, data = whale_paths
+    ev = {"wallet": "w", "netuid": 1, "side": "buy", "amount_tao": 50.0, "tx_hash": "dup",
+          "timestamp": datetime.now(timezone.utc).isoformat()}
+    Path(data).write_text(json.dumps({"events": [ev, ev]}), encoding="utf-8")
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    assert svc.summary()["stats"]["total_events"] == 1
+
+
 def test_service_creates_missing_parent_directory(tmp_path):
     data = tmp_path / "nested" / "dir" / "whale_intelligence.json"
     cfg = tmp_path / "whales.json"
@@ -778,7 +811,7 @@ def test_rugger_watchlist_default_reuses_whale_singleton(tmp_path, monkeypatch):
 def test_import_double_check_inside_tx_prevents_duplicate_closed_trades(whale_paths, monkeypatch):
     config, data = whale_paths
     Path(data).write_text(
-        json.dumps({"closed_trades": [], "events": [], "open_positions": {}, "profiles": {}}),
+        json.dumps({"closed_trades": [{"wallet": "w1"}, {"wallet": "w2"}]}),
         encoding="utf-8",
     )
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
@@ -806,4 +839,4 @@ def test_import_double_check_inside_tx_prevents_duplicate_closed_trades(whale_pa
     monkeypatch.setattr(svc, "_read", _bypass_precheck)
     svc._import_json_once()
     monkeypatch.undo()
-    assert svc.summary()["stats"]["closed_trades"] == 0
+    assert svc.summary()["stats"]["closed_trades"] == 2
