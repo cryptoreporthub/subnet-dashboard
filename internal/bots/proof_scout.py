@@ -239,7 +239,7 @@ def gather_evidence(
         logger.warning("proof_scout ops evidence failed for SN%s: %s", parsed, exc)
 
     try:
-        ledger = load_predictions(persist=False)
+        ledger = load_predictions()
         sources_read.append("learning.predictions")
         items.extend(
             _items_from_predictions(

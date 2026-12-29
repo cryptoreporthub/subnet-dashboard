@@ -58,7 +58,7 @@ def test_save_predictions_emits_atomic_ops(tmp_path, monkeypatch, caplog):
 
     payloads = _payloads(caplog)
     ops = [p["operation"] for p in payloads]
-    assert ops == ["start", "temp-write", "rename", "completed"]
+    assert ops == ["start", "completed"]
     for p in payloads:
         _assert_required(p)
         assert p["path"] == str(path)

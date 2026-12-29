@@ -124,10 +124,9 @@ def magnitude_calibration(
 def _gradeable_resolved_count(rows: Optional[List[Dict[str, Any]]] = None) -> int:
     try:
         if rows is None:
-            from internal.learning.predictions_store import load_predictions
+            from internal.learning.predictions_store import resolved_rows
 
-            data = load_predictions()
-            rows = data.get("resolved") or []
+            rows = resolved_rows()
     except Exception:
         return 0
     n = 0

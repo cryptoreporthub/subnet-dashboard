@@ -14,7 +14,7 @@ from typing import Any, Dict, Optional
 from internal.learning.predictions_store import (
     PersistOutcome,
     append_prediction_result,
-    load_predictions,
+    pending_rows,
 )
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,7 @@ def has_pending_pump_lead(netuid: Any) -> bool:
         nu = int(netuid)
     except (TypeError, ValueError):
         return False
-    for row in load_predictions().get("predictions") or []:
+    for row in pending_rows("netuid=? AND pick_source='pump_lead'", (nu,)):
         if not isinstance(row, dict):
             continue
         if row.get("status") != "pending":

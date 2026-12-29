@@ -36,22 +36,22 @@ def _outcome_label(prediction: Dict[str, Any]) -> Optional[str]:
     return None
 
 
-def _load_prediction_buckets() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    try:
-        from internal.learning.predictions_store import load_predictions
+# The fields this module reads. Bodies are large, and the backfill runs every minute.
+_FIELDS = (
+    "id", "status", "outcome", "correct", "actual_pct", "predicted_pct",
+    "netuid", "horizon_type", "scenario_id", "name",
+)
 
-        data = load_predictions()
-    except Exception as exc:
-        logger.warning("scenario outcome backfill: predictions load failed: %s", exc)
-        return [], []
+
+def _load_prediction_buckets() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    from internal.learning.predictions_store import pending_rows, resolved_rows
 
     resolved: List[Dict[str, Any]] = []
     pending: List[Dict[str, Any]] = []
     seen = set()
-    for bucket in ("resolved", "predictions"):
-        for pred in data.get(bucket, []) or []:
-            if not isinstance(pred, dict):
-                continue
+    for bucket, rows in (("resolved", resolved_rows()), ("predictions", pending_rows())):
+        for row in rows:
+            pred = {field: row[field] for field in _FIELDS if field in row}
             pid = pred.get("id")
             if pid and pid in seen:
                 continue

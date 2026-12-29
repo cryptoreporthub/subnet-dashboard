@@ -123,7 +123,7 @@ def _day_ledger_present(
     if isinstance(data, dict):
         payload = data
     else:
-        payload = load_predictions(path=predictions_path)
+        payload = load_predictions(path=predictions_path, where="netuid=?", args=(want,))
     # P2 on #1748: normalize to the date-only day key that _day_pick_date() uses,
     # so a caller passing a full ISO timestamp matches the row. Empty/whitespace
     # falls back to None (the conservative match-any-day-row path) rather than
@@ -576,7 +576,10 @@ def build_learning_loop_health(
         except Exception:
             pred_data = {"predictions": [], "resolved": [], "stats": {}}
     else:
-        pred_data = _timed_health_stage("predictions", load_predictions)
+        pred_data = _timed_health_stage(
+            "predictions", load_predictions,
+            where="bucket='predictions' OR netuid=?", args=(daily.get("pick_netuid"),),
+        )
 
     pending_rows: List[Any] = list(pred_data.get("predictions") or [])
     pending = len(pending_rows)

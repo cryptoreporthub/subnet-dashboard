@@ -88,9 +88,9 @@ def _apply_lock() -> Iterator[None]:
 
 def _ledger_effect_state(key, effect) -> str:
     """Re-read durable effect state for one row/effect under the apply lock."""
-    from internal.learning.predictions_store import load_predictions, _row_key
+    from internal.learning.predictions_store import load_rows, _row_key
 
-    data = load_predictions(fail_closed=True)
+    data = load_rows([key])
     for bucket in ("predictions", "resolved"):
         for row in data.get(bucket) or []:
             if not isinstance(row, dict):
@@ -110,9 +110,9 @@ def _ledger_effect_state(key, effect) -> str:
 
 def _ledger_effects(key) -> Optional[Dict[str, Any]]:
     """The marker the ledger holds for a row, or None when the ledger has no such row or marker."""
-    from internal.learning.predictions_store import load_predictions, _row_key
+    from internal.learning.predictions_store import load_rows, _row_key
 
-    data = load_predictions(fail_closed=True)
+    data = load_rows([key])
     for row in _both_buckets(data):
         if isinstance(row, dict) and _row_key(row) == key:
             effects = row.get("learning_effects")
@@ -300,7 +300,7 @@ def move_effects_on_ledger(
     from internal.learning.predictions_store import (
         PersistOutcome,
         _row_key,
-        load_predictions,
+        load_rows,
         merge_ledger_changes,
     )
 
@@ -309,7 +309,7 @@ def move_effects_on_ledger(
     wanted: Dict[Tuple[Any, ...], List[str]] = {}
     for key, effect in pairs:
         wanted.setdefault(key, []).append(effect)
-    before = load_predictions(fail_closed=True)
+    before = load_rows(set(wanted) | set(warnings or {}))
     after = deepcopy(before)
     wanted_keys = set(wanted) | set(warnings or {})
     matched: set = set()
@@ -356,10 +356,10 @@ def move_effects_on_ledger(
 def _move_effect_on_ledger(
     row: Dict[str, Any], effect: str, warnings: Optional[List[str]] = None
 ) -> None:
-    from internal.learning.predictions_store import load_predictions, merge_ledger_changes, _row_key
+    from internal.learning.predictions_store import load_rows, merge_ledger_changes, _row_key
 
     key = _row_key(row)
-    before = load_predictions(fail_closed=True)
+    before = load_rows([key])
     after = deepcopy(before)
     target = None
     for bucket in ("predictions", "resolved"):
@@ -406,11 +406,11 @@ def _move_effect_on_ledger(
 
 
 def _mark_effect_indeterminate(row: Dict[str, Any], effect: str, *, allow_missing: bool = False) -> None:
-    from internal.learning.predictions_store import load_predictions, merge_ledger_changes, _row_key, PersistOutcome
+    from internal.learning.predictions_store import load_rows, merge_ledger_changes, _row_key, PersistOutcome
     from internal.council.resolver import _compute_stats
 
     key = _row_key(row)
-    before = load_predictions(fail_closed=True)
+    before = load_rows([key])
     after = deepcopy(before)
     target = None
     for bucket in ("predictions", "resolved"):

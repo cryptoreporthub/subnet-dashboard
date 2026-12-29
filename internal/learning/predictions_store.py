@@ -9,13 +9,12 @@ import hashlib
 import json
 import logging
 import os
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Optional
-
-from internal.file_utils import _fsync_dir
 
 logger = logging.getLogger(__name__)
 
@@ -86,11 +85,14 @@ class PersistResult:
     reason: Optional[PersistReason] = None
     committed_keys: tuple = ()
     conflicts: tuple = ()
-    # The ledger this commit left on disk. Set only on an APPLIED result.
+    # Set by merge_ledger_changes: stats for the whole ledger, and on a conflict the committed
+    # version of the rows the caller works on.
     ledger: Optional[Dict[str, Any]] = field(default=None, repr=False, compare=False)
 
 
 def parse_predictions_ledger(data: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(data, dict):
+        raise LedgerSchemaError("ledger must be an object")
     result = dict(data)
     for bucket in ("predictions", "resolved"):
         rows = result.get(bucket, [])
@@ -231,129 +233,105 @@ def canonicalize_ledger(data: Dict[str, Any]) -> bool:
 
 def load_predictions(
     *,
-    persist: bool = False,
     fail_closed: bool = False,
     path: Optional[str] = None,
+    where: str = "1",
+    args: tuple = (),
 ) -> Dict[str, Any]:
-    """Load predictions.json. Read-only callers may degrade; writers use ``fail_closed=True``."""
-    from internal.store.soul_map_io import read_blob_checked
+    """Load the ledger, or only the rows that match. Read-only callers may degrade; writers use ``fail_closed=True``."""
+    from internal.learning import predictions_db
 
-    ledger_path = _resolved_predictions_path(path)
-    checked = read_blob_checked(ledger_path)
-    if checked.kind in ("unreadable", "transient"):
+    try:
+        data = predictions_db.load(_resolved_predictions_path(path), where, args)
+    except (sqlite3.DatabaseError, OSError, ValueError) as exc:
         if fail_closed:
-            raise PredictionsLedgerUnreadable(checked.kind, error=checked.error or "")
-        logger.warning(
-            "predictions ledger degraded read kind=%s error=%s",
-            checked.kind,
-            checked.error or "",
-        )
+            raise PredictionsLedgerUnreadable("unreadable", error=str(exc)) from exc
+        logger.warning("predictions ledger degraded read error=%s", exc)
         return _default_data()
-    if checked.kind == "missing":
-        data = _default_data()
-    elif isinstance(checked.blob, dict):
-        data = checked.blob
-    else:
-        data = _default_data()
-    if not isinstance(data, dict):
-        data = _default_data()
     if fail_closed:
         data = parse_predictions_ledger(data)
     else:
         data.setdefault("predictions", [])
         data.setdefault("resolved", [])
         data.setdefault("stats", _default_data()["stats"])
-    changed = canonicalize_ledger(data)
-    if changed and persist:
-        result = mutate_predictions(
-            lambda fresh, _raw: (fresh, ["migrations"], []),
-            path=path, caller="load_predictions", trigger="migration",
-        )
-        if result.reason is PersistReason.LOCK_TIMEOUT:
-            raise FileLockTimeout("Timed out waiting for predictions ledger")
-        if result.outcome is not PersistOutcome.APPLIED:
-            raise PredictionsLedgerUnreadable("persist_refused", error=str(result.reason))
+    canonicalize_ledger(data)
     return data
 
 
-def mutate_predictions(fn, *, path=None, caller, trigger) -> PersistResult:
+def _committed(fn, *, path, caller="predictions_store", trigger=None) -> PersistResult:
+    """Run ``fn(conn) -> (keys, conflicts[, ledger])`` as one saved change.
+
+    The predictions file lock stays the outer lock: the epoch archive and the weight rebalance
+    hold it to keep every ledger write out while they work.
+    """
+    from internal.learning import predictions_db
+    from internal.ops.mutation_log import log_mutation
+
     ledger_path = _resolved_predictions_path(path)
+
+    def log(operation):
+        log_mutation(operation=operation, path=ledger_path, writer_function=caller, trigger=trigger)
+
     try:
         with locked_predictions_file(timeout_seconds=5.0, path=ledger_path):
-            try:
-                with open(ledger_path, "rb") as handle:
-                    raw = handle.read()
-            except FileNotFoundError:
-                raw = b""
-            except OSError:
-                return PersistResult(PersistOutcome.REFUSED, PersistReason.UNREADABLE)
-            try:
-                data = load_predictions(fail_closed=True, path=path)
-                raw_data = json.loads(raw) if raw else {}
-                unidentified = {}
-                for bucket in ("predictions", "resolved"):
-                    unidentified[bucket] = [
-                        (copy.deepcopy(canonical), original)
-                        for canonical, original in zip(data[bucket], raw_data.get(bucket, []))
-                        if _row_key(canonical) is None
-                    ]
-                updated, keys, conflicts = fn(data, raw)
-                updated = parse_predictions_ledger(updated)
-                canonicalize_ledger(updated)
-                for bucket, rows in unidentified.items():
-                    used = set()
-                    for canonical, original in rows:
-                        match = next(
-                            (i for i, row in enumerate(updated[bucket])
-                             if i not in used and row == canonical),
-                            None,
-                        )
-                        if match is None:
-                            return PersistResult(
-                                PersistOutcome.REFUSED, PersistReason.CONFLICT_ONLY,
-                                (), (("unidentified", bucket),),
-                            )
-                        used.add(match)
-                        updated[bucket][match] = original
-            except LedgerSchemaError:
-                return PersistResult(PersistOutcome.REFUSED, PersistReason.SCHEMA_INVALID)
-            except PredictionsLedgerUnreadable:
-                return PersistResult(PersistOutcome.REFUSED, PersistReason.UNREADABLE)
-            if conflicts and not keys:
-                return PersistResult(
-                    PersistOutcome.REFUSED, PersistReason.CONFLICT_ONLY, (), tuple(conflicts)
-                )
-            if not keys:
-                return PersistResult(PersistOutcome.APPLIED, ledger=data)
-            replaced = False
-
-            def mark_replaced():
-                nonlocal replaced
-                replaced = True
-
-            try:
-                _write_predictions_unlocked(
-                    updated, path=path, writer_function=caller, trigger=trigger,
-                    on_replaced=mark_replaced,
-                )
-            except Exception:
-                if not replaced:
-                    return PersistResult(PersistOutcome.FAILED, PersistReason.IO_ERROR)
-                try:
-                    actual = load_predictions(fail_closed=True, path=path)
-                except (PredictionsLedgerUnreadable, OSError):
-                    return PersistResult(PersistOutcome.INDETERMINATE, PersistReason.POST_REPLACE_ERROR)
-                expected = copy.deepcopy(updated)
-                canonicalize_ledger(expected)
-                if actual != expected:
-                    return PersistResult(PersistOutcome.FAILED, PersistReason.POST_REPLACE_ERROR)
-            return PersistResult(
-                PersistOutcome.APPLIED, None, tuple(keys), tuple(conflicts), updated
-            )
+            with predictions_db.write(ledger_path) as conn:
+                keys, conflicts, *ledger = fn(conn)
+                if keys:
+                    log("start")
     except FileLockTimeout:
         return PersistResult(PersistOutcome.FAILED, PersistReason.LOCK_TIMEOUT)
-    except OSError:
-        return PersistResult(PersistOutcome.FAILED, PersistReason.IO_ERROR)
+    except LedgerSchemaError:
+        return PersistResult(PersistOutcome.REFUSED, PersistReason.SCHEMA_INVALID)
+    except predictions_db.CommitFailedAfterSwap as exc:
+        log("failed")
+        logger.error("predictions saved to the file but not to the store: %s", exc)
+        return PersistResult(PersistOutcome.INDETERMINATE, PersistReason.POST_REPLACE_ERROR)
+    except (sqlite3.OperationalError, OSError) as exc:
+        log("failed")
+        logger.error("predictions save failed: %s", exc)
+        locked = isinstance(exc, sqlite3.OperationalError) and "locked" in str(exc)
+        return PersistResult(PersistOutcome.FAILED, PersistReason.LOCK_TIMEOUT if locked else PersistReason.IO_ERROR)
+    except sqlite3.DatabaseError as exc:
+        logger.error("predictions store unreadable: %s", exc)
+        return PersistResult(PersistOutcome.REFUSED, PersistReason.UNREADABLE)
+    if conflicts and not keys:
+        return PersistResult(PersistOutcome.REFUSED, PersistReason.CONFLICT_ONLY, (), tuple(conflicts))
+    if keys:
+        log("completed")
+    return PersistResult(PersistOutcome.APPLIED, None, tuple(keys), tuple(conflicts), *ledger)
+
+
+def mutate_predictions(fn, *, path=None, caller, trigger) -> PersistResult:
+    """Change the whole ledger at once. Only the epoch reset, retraction and backfills need this."""
+    from internal.learning import predictions_db
+
+    def apply(conn):
+        data = {**_default_data(), **predictions_db.meta(conn)}
+        for bucket in predictions_db.BUCKETS:
+            data[bucket] = list(predictions_db.rows_in(conn, "bucket=?", (bucket,)))
+        try:
+            with open(_resolved_predictions_path(path), "rb") as handle:
+                raw = handle.read()
+        except FileNotFoundError:
+            raw = b""
+        unnamed = {
+            bucket: [copy.deepcopy(row) for row in data[bucket] if _row_key(row) is None]
+            for bucket in predictions_db.BUCKETS
+        }
+        updated, keys, conflicts = fn(data, raw)
+        if not keys:
+            return keys, conflicts
+        updated = parse_predictions_ledger(updated)
+        for bucket, rows in unnamed.items():
+            left = [row for row in updated[bucket] if _row_key(row) is None]
+            for row in rows:
+                if row not in left:
+                    return [], [("unidentified", bucket)]
+                left.remove(row)
+        predictions_db.replace_all(conn, updated)
+        return keys, conflicts
+
+    return _committed(apply, path=path, caller=caller, trigger=trigger)
 
 
 def _row_key(row):
@@ -368,8 +346,14 @@ def _fingerprint(row):
 
 
 def merge_ledger_changes(
-    before, after, *, path=None, caller, trigger, commit=mutate_predictions, stats_fn=None,
+    before, after, *, path=None, caller, trigger, commit=None, stats_fn=None,
 ):
+    """Write the rows that differ between ``before`` and ``after``, one row at a time.
+
+    Both sides may hold only part of the ledger. A row missing from both is untouched.
+    """
+    from internal.learning import predictions_db
+
     before = parse_predictions_ledger(copy.deepcopy(before))
     canonicalize_ledger(before)
     after = parse_predictions_ledger(copy.deepcopy(after))
@@ -386,52 +370,54 @@ def merge_ledger_changes(
 
     original, desired = indexed(before), indexed(after)
 
-    def apply(fresh, _raw):
-        current = indexed(fresh)
+    def apply(conn):
         keys, conflicts = [], []
         for bucket in ("predictions", "resolved"):
-            old_unkeyed = [row for row in before.get(bucket, []) if _row_key(row) is None]
-            new_unkeyed = [row for row in after.get(bucket, []) if _row_key(row) is None]
-            if old_unkeyed != new_unkeyed:
+            if [r for r in before[bucket] if _row_key(r) is None] != [r for r in after[bucket] if _row_key(r) is None]:
                 conflicts.append(("unidentified", bucket))
         for key in dict.fromkeys([*original, *desired]):
-            old, new, live = original.get(key, []), desired.get(key, []), current.get(key, [])
+            old, new = original.get(key, []), desired.get(key, [])
             if old == new:
                 continue
+            live = predictions_db.find(conn, key)
             if len(old) > 1 or len(new) > 1 or len(live) > 1:
                 conflicts.append(key)
                 continue
-            if old and (not live or _fingerprint(old[0][1]) != _fingerprint(live[0][1])):
+            if bool(old) != bool(live) or (
+                old and _fingerprint(old[0][1]) != _fingerprint(json.loads(live[0][2]))
+            ):
                 conflicts.append(key)
                 continue
-            if not old and live:
-                conflicts.append(key)
-                continue
-            if live and new and live[0][0] == new[0][0]:
-                rows = fresh[live[0][0]]
-                rows[rows.index(live[0][1])] = new[0][1]
+            if live and new and live[0][1] == new[0][0]:
+                predictions_db.replace_at(conn, live[0][0], *new[0])
             else:
                 if live:
-                    fresh[live[0][0]].remove(live[0][1])
+                    conn.execute("DELETE FROM ledger_rows WHERE seq=?", (live[0][0],))
                 if new:
-                    fresh[new[0][0]].append(new[0][1])
+                    predictions_db.insert(conn, *new[0])
             keys.append(key)
-        for field in after.keys() - {"predictions", "resolved", "stats"}:
-            if before.get(field) == after[field]:
+        fresh = predictions_db.meta(conn)
+        for name in after.keys() - {"predictions", "resolved", "stats"}:
+            if before.get(name) == after[name]:
                 continue
-            if fresh.get(field) != before.get(field):
-                conflicts.append(("metadata", field))
+            if fresh.get(name) != before.get(name):
+                conflicts.append(("metadata", name))
                 continue
-            fresh[field] = copy.deepcopy(after[field])
-            keys.append(("metadata", field))
+            predictions_db.set_meta(conn, name, after[name])
+            keys.append(("metadata", name))
+        stats = ledger_stats(conn, stats_fn)
         if keys:
-            if stats_fn is None:
-                update_stats(fresh)
-            else:
-                fresh["stats"] = stats_fn(fresh)
-        return fresh, keys, conflicts
+            predictions_db.set_meta(conn, "stats", stats)
+        ledger = {"stats": stats}
+        if conflicts:
+            ours = json.dumps([predictions_db.key_text(key) for key in {**original, **desired}])
+            for bucket in predictions_db.BUCKETS:
+                ledger[bucket] = list(predictions_db.rows_in(
+                    conn, f"bucket=? AND ({_OPEN_WORK} OR row_key IN (SELECT value FROM json_each(?)))", (bucket, ours),
+                ))
+        return keys, conflicts, ledger
 
-    return commit(apply, path=path, caller=caller, trigger=trigger)
+    return (commit or _committed)(apply, path=path, caller=caller, trigger=trigger)
 
 
 def save_predictions(
@@ -468,66 +454,6 @@ def save_predictions(
         raise PredictionsLedgerUnreadable("persist_refused", error=str(result.reason))
 
 
-def _write_predictions_unlocked(
-    data: Dict[str, Any],
-    *,
-    path: Optional[str] = None,
-    writer_function: str = "_write_predictions_unlocked",
-    trigger: str = "save_predictions",
-    on_replaced=None,
-) -> None:
-    """Atomically write predictions.json while the caller owns the file lock."""
-    from internal.ops.mutation_log import log_mutation
-
-    ledger_path = _resolved_predictions_path(path)
-    log_mutation(
-        operation="start",
-        path=ledger_path,
-        writer_function=writer_function,
-        trigger=trigger,
-    )
-    try:
-        os.makedirs(os.path.dirname(ledger_path) or ".", exist_ok=True)
-        tmp = ledger_path + ".tmp"
-        log_mutation(
-            operation="temp-write",
-            path=ledger_path,
-            writer_function=writer_function,
-            trigger=trigger,
-        )
-        # The caller holds the ledger lock, so the fixed .tmp name cannot collide.
-        # Sync the temp file before the rename and the directory after it, the same
-        # durability safe_write_json gives, so a power cut cannot leave an empty ledger.
-        with open(tmp, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, indent=2)
-            handle.flush()
-            os.fsync(handle.fileno())
-        log_mutation(
-            operation="rename",
-            path=ledger_path,
-            writer_function=writer_function,
-            trigger=trigger,
-        )
-        os.replace(tmp, ledger_path)
-        _fsync_dir(os.path.dirname(ledger_path) or ".")
-        if on_replaced is not None:
-            on_replaced()
-        log_mutation(
-            operation="completed",
-            path=ledger_path,
-            writer_function=writer_function,
-            trigger=trigger,
-        )
-    except Exception:
-        log_mutation(
-            operation="failed",
-            path=ledger_path,
-            writer_function=writer_function,
-            trigger=trigger,
-        )
-        raise
-
-
 def prediction_is_terminal(pred_id: Any, *, path: Optional[str] = None) -> bool:
     """True when a prediction id is already graded or retracted on the ledger.
 
@@ -536,25 +462,16 @@ def prediction_is_terminal(pred_id: Any, *, path: Optional[str] = None) -> bool:
     if pred_id is None:
         return False
     try:
-        data = load_predictions(path=path)
+        data = load_rows([("id", str(pred_id))], path=path)
     except Exception:
         return False
     # A graded resolution or a retraction blocks a late live open. Expired/ungradeable
     # rows may still have (or need) open paper positions for recovery to close.
-    terminal_status = {"resolved", "retracted"}
-    terminal_outcome = {"hit", "miss"}
-    terminal = False
-    for bucket in ("predictions", "resolved"):
-        for row in data.get(bucket) or []:
-            if not isinstance(row, dict):
-                continue
-            if row.get("id") != pred_id and str(row.get("id")) != str(pred_id):
-                continue
-            status = str(row.get("status") or "")
-            outcome = str(row.get("outcome") or "")
-            if status in terminal_status or outcome in terminal_outcome:
-                terminal = True
-    return terminal
+    return any(
+        str(row.get("status") or "") in ("resolved", "retracted")
+        or str(row.get("outcome") or "") in ("hit", "miss")
+        for row in data["predictions"] + data["resolved"]
+    )
 
 
 def pending_hour_prediction(
@@ -567,15 +484,9 @@ def pending_hour_prediction(
     if netuid is None:
         return None
     want_shadow = bool(shadow)
-    try:
-        rows = load_predictions(path=path).get("predictions") or []
-    except Exception:
-        return None
-    for existing in rows:
+    for existing in pending_rows("netuid=?", (netuid,), path=path):
         if (
-            isinstance(existing, dict)
-            and existing.get("netuid") == netuid
-            and existing.get("horizon_type", "hour") == "hour"
+            existing.get("horizon_type", "hour") == "hour"
             and existing.get("status") == "pending"
             and bool(existing.get("shadow") or existing.get("counterfactual")) == want_shadow
         ):
@@ -605,10 +516,9 @@ def has_pending_duplicate(
     if netuid is None:
         return False
     want_shadow = bool(shadow)
-    for existing in load_predictions(path=path).get("predictions", []) or []:
+    for existing in pending_rows("netuid=?", (netuid,), path=path):
         if (
-            existing.get("netuid") != netuid
-            or existing.get("horizon_type", "hour") != horizon_type
+            existing.get("horizon_type", "hour") != horizon_type
             or existing.get("status") != "pending"
             or bool(existing.get("shadow") or existing.get("counterfactual")) != want_shadow
         ):
@@ -647,14 +557,15 @@ def append_prediction_result(
         return PersistResult(PersistOutcome.APPLIED)
     shadow = bool(prediction.get("shadow") or prediction.get("counterfactual"))
 
-    def append(data, _raw):
-        pending = data.get("predictions", [])
-        pred_id = prediction.get("id")
-        candidate_day = _day_pick_date(prediction)
-        for existing in pending:
+    pred_id = prediction.get("id")
+    candidate_day = _day_pick_date(prediction)
+
+    def append(conn):
+        from internal.learning import predictions_db
+
+        for existing in predictions_db.rows_in(conn, "bucket='predictions' AND netuid=?", (netuid,)):
             if (
-                existing.get("netuid") == netuid
-                and existing.get("horizon_type", "hour") == horizon_type
+                existing.get("horizon_type", "hour") == horizon_type
                 and existing.get("status") == "pending"
                 and bool(existing.get("shadow") or existing.get("counterfactual")) == shadow
             ):
@@ -664,22 +575,16 @@ def append_prediction_result(
                 if horizon_type == "day" and candidate_day is not None:
                     if _day_pick_date(existing) != candidate_day:
                         continue
-                return data, [], []
-        if pred_id and any(
-            row.get("id") == pred_id
-            for bucket in ("predictions", "resolved")
-            for row in data.get(bucket, [])
-        ):
+                return [], []
+        if pred_id and predictions_db.find(conn, _row_key(prediction)):
             # An id is the key every later update matches on, so a second row
             # with the same id would make those updates ambiguous.
-            return data, [], [("id", pred_id)]
+            return [], [("id", pred_id)]
+        predictions_db.insert(conn, "predictions", prediction)
+        predictions_db.set_meta(conn, "stats", ledger_stats(conn))
+        return [str(pred_id or netuid)], []
 
-        pending.append(prediction)
-        data["predictions"] = pending
-        update_stats(data)
-        return data, [str(prediction.get("id") or netuid)], []
-
-    return mutate_predictions(append, path=path, caller="append_prediction", trigger=trigger)
+    return _committed(append, path=path, caller="append_prediction", trigger=trigger)
 
 
 def append_prediction(
@@ -715,6 +620,103 @@ def update_stats(data: Dict[str, Any]) -> None:
     else:
         stats["accuracy"] = 0.0
     data["stats"] = stats
+
+
+STATS_FIELDS = (
+    "outcome", "correct", "pick_source", "shadow", "counterfactual", "retirement_reason",
+    "reference_price", "resolved_price", "historical_hydration_attempted", "expert",
+    "signal_source", "price_source", "created_at", "resolved_at",
+)
+
+
+def ledger_stats(conn, stats_fn=None) -> Dict[str, Any]:
+    """Stats over every stored row, keeping only the fields the stats functions read."""
+    from internal.learning import predictions_db
+
+    data: Dict[str, Any] = {
+        bucket: [
+            {k: row[k] for k in STATS_FIELDS if k in row}
+            for row in predictions_db.rows_in(conn, "bucket=?", (bucket,))
+        ]
+        for bucket in predictions_db.BUCKETS
+    }
+    data["stats"] = predictions_db.meta(conn).get("stats")
+    if stats_fn is not None:
+        return stats_fn(data)
+    update_stats(data)
+    return data["stats"]
+
+
+def load_where(where: str, args: tuple = (), *, path: Optional[str] = None) -> Dict[str, Any]:
+    return load_predictions(fail_closed=True, path=path, where=where, args=args)
+
+
+def load_rows(keys, *, path: Optional[str] = None) -> Dict[str, Any]:
+    """The rows with these ``_row_key`` keys, in the usual dict shape."""
+    from internal.learning.predictions_db import key_text
+
+    marks = json.dumps([key_text(key) for key in keys])
+    return load_where("row_key IN (SELECT value FROM json_each(?))", (marks,), path=path)
+
+
+# Pending rows plus the expired ones the resolver may still restore or regrade.
+_OPEN_WORK = "bucket='predictions' OR outcome='expired'"
+
+
+def load_open_work(path: Optional[str] = None) -> Dict[str, Any]:
+    return load_where(_OPEN_WORK, path=path)
+
+
+def load_open_work_for_pump(horizons, *, path: Optional[str] = None) -> Dict[str, Any]:
+    """Pending rows plus the pump claims that still miss a graded horizon."""
+    ungraded = " OR ".join(
+        f"""json_extract(body, '$.horizon_outcomes."{label}".status') IS NOT 'graded'""" for label in horizons
+    )
+    return load_where(
+        f"bucket='predictions' OR (pick_source IN ('pump_lead','pump_combined_exp') AND ({ungraded}))",
+        path=path,
+    )
+
+
+def load_ledger_meta(path: Optional[str] = None) -> Dict[str, Any]:
+    """The ledger's top-level fields, such as ``epoch_history``, without any row."""
+    return load_where("0", path=path)
+
+
+def distinct_netuids(*, path: Optional[str] = None) -> List[Any]:
+    from fetchers._sqlite import db_conn
+    from internal.learning import predictions_db
+
+    try:
+        with db_conn(predictions_db.ready(_resolved_predictions_path(path))) as conn:
+            return [uid for (uid,) in conn.execute(
+                "SELECT DISTINCT json_extract(body, '$.netuid') FROM ledger_rows"
+            ) if uid is not None]
+    except (sqlite3.DatabaseError, OSError) as exc:
+        raise PredictionsLedgerUnreadable("unreadable", error=str(exc)) from exc
+
+
+def _stream(bucket: str, where: str, args: tuple, path: Optional[str], fail_closed: bool):
+    from internal.learning import predictions_db
+
+    try:
+        yield from predictions_db.iter_rows(
+            _resolved_predictions_path(path), f"bucket='{bucket}' AND ({where})", args
+        )
+    except (sqlite3.DatabaseError, OSError, ValueError) as exc:
+        if fail_closed:
+            raise PredictionsLedgerUnreadable("unreadable", error=str(exc)) from exc
+        logger.warning("predictions ledger degraded read error=%s", exc)
+
+
+def pending_rows(where: str = "1", args: tuple = (), *, path: Optional[str] = None, fail_closed: bool = False):
+    """Pending rows, one at a time. Never reads a resolved row."""
+    return _stream("predictions", where, args, path, fail_closed)
+
+
+def resolved_rows(where: str = "1", args: tuple = (), *, path: Optional[str] = None, fail_closed: bool = False):
+    """Resolved rows, one at a time."""
+    return _stream("resolved", where, args, path, fail_closed)
 
 
 def count_unclassified(data: Optional[Dict[str, Any]] = None) -> int:

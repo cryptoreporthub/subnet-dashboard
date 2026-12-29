@@ -42,14 +42,12 @@ def test_ledger_write_fsyncs_temp_before_rename_and_fsyncs_dir(tmp_path, monkeyp
     monkeypatch.setattr(os, "fsync", record_fsync)
     monkeypatch.setattr(os, "replace", record_replace)
 
-    predictions_store._write_predictions_unlocked(
-        {"predictions": [{"id": "r1"}], "resolved": [], "stats": {}},
-        path=str(path),
-    )
+    saved = predictions_store.append_prediction_result({"id": "r1", "netuid": 1}, path=str(path))
+    assert saved.outcome is predictions_store.PersistOutcome.APPLIED
 
     rename_at = next(i for i, (kind, _) in enumerate(events) if kind == "replace")
     file_syncs_before = [i for i, (k, v) in enumerate(events) if k == "fsync" and v == "file" and i < rename_at]
     dir_syncs_after = [i for i, (k, v) in enumerate(events) if k == "fsync" and v == "dir" and i > rename_at]
     assert file_syncs_before, f"temp file not fsynced before rename: {events}"
     assert dir_syncs_after, f"directory not fsynced after rename: {events}"
-    assert json.loads(path.read_text())["predictions"] == [{"id": "r1"}]
+    assert json.loads(path.read_text())["predictions"][0]["id"] == "r1"

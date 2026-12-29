@@ -41,8 +41,8 @@ def test_effectiveness_summary_pick_source_buckets(tmp_path, monkeypatch):
         "predictions": [],
     }
     monkeypatch.setattr(
-        "internal.learning.predictions_store.load_predictions",
-        lambda *_a, **_k: preds,
+        "internal.learning.predictions_store.resolved_rows",
+        lambda *_a, **_k: preds["resolved"],
     )
 
     summary = combined_ledger.build_effectiveness_summary()
@@ -82,8 +82,8 @@ def test_effectiveness_links_call_to_prediction(tmp_path, monkeypatch):
     ledger.write_text(json.dumps({"calls": [call], "version": 1}))
 
     monkeypatch.setattr(
-        "internal.learning.predictions_store.load_predictions",
-        lambda *_a, **_k: {"resolved": [_resolved_row("pred99", correct=True, pick_source="pump_combined_exp")], "predictions": []},
+        "internal.learning.predictions_store.resolved_rows",
+        lambda *_a, **_k: [_resolved_row("pred99", correct=True, pick_source="pump_combined_exp")],
     )
 
     summary = combined_ledger.build_effectiveness_summary()
