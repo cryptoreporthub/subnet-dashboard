@@ -164,8 +164,46 @@ def test_merged_data_handles_none_price_changes():
     assert merged["price_change_30d"] is None
 
 
-def test_homepage_ssr_renders_when_subnet_has_none_price_change_24h():
+def _subnets_sort_netuids(sort_field: str, order: str) -> list[int]:
+    from starlette.requests import Request
+
     import server as srv
+
+    base = {
+        "items": [
+            {"id": 0, "netuid": 0, "price_change_24h": None},
+            {"id": 1, "netuid": 1, "price_change_24h": -1.0},
+            {"id": 2, "netuid": 2, "price_change_24h": 4.2},
+        ],
+        "feed_meta": {"source": "test", "sources": ["test"], "universe_status": "ok"},
+    }
+    scope = {
+        "type": "http",
+        "method": "GET",
+        "path": "/api/subnets",
+        "headers": [],
+        "query_string": f"sort={sort_field}&order={order}".encode(),
+    }
+    out = srv._apply_subnets_query(base, Request(scope))
+    return [row["netuid"] for row in out["subnets"]]
+
+
+def test_subnets_sort_unknown_price_change_24h_last_on_desc():
+    assert _subnets_sort_netuids("price_change_24h", "desc") == [2, 1, 0]
+
+
+def test_subnets_sort_unknown_price_change_24h_last_on_asc():
+    assert _subnets_sort_netuids("price_change_24h", "asc") == [1, 2, 0]
+
+
+def test_homepage_ssr_renders_when_subnet_has_none_price_change_24h(monkeypatch):
+    import server as srv
+
+    def _boom(*_a, **_k):
+        raise AssertionError("TaoMarketCap sync_get must not run in homepage SSR hotfix test")
+
+    monkeypatch.setattr(srv, "_registry_shell_subnets", lambda: [])
+    monkeypatch.setattr("internal.http_client.sync_get", _boom)
 
     ctx = srv._minimal_index_context(srv._HomepageStubRequest())
     ctx["subnets"] = [
