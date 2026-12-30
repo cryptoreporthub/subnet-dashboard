@@ -81,11 +81,6 @@ def _simivision_seed(tmp_path_factory, drain_simivision_refresh, redirect_path_d
         )
         mp.setattr(srv, "_get_subnets_with_source", lambda *, timeout=None: (copy.deepcopy(rows), "registry"))
         mp.setattr(srv, "_get_subnets_hydrate", lambda: (copy.deepcopy(rows), "registry-fallback"))
-        mp.setattr(
-            srv,
-            "_safe_macro_overlay",
-            lambda: {"mood": "unavailable", "tailwind": 0.0, "sources": [], "signal_count": 0},
-        )
         # The board prepends a primary-call row (no "recommendation") when a pick exists. The pick
         # comes from today's daily-pick file or the in-process worker cache, both shared with earlier modules.
         mp.setattr(srv, "_today_daily_pick_for_board", lambda: None)

@@ -551,7 +551,7 @@ def repair_stale_contrarian_weights(
     """Drop legacy contrarian slot and replay learned weights from the ledger."""
     if learning_frozen():
         return False
-    data = _load_raw(path)
+    data = _load_raw(path, copy_blob=False)
     if not _raw_has_legacy_contrarian(data):
         return False
     if predictions_path is None:
@@ -576,7 +576,7 @@ def load_weights(path: Optional[str] = None) -> Dict[str, float]:
                 raise ConcurrentWeightUpdate(
                     "legacy weight repair did not settle after bounded retries"
                 ) from exc
-    data = _load_raw(path)
+    data = _load_raw(path, copy_blob=False)
     raw_weights = _council_weight_snapshot(data)
     if isinstance(raw_weights, dict):
         return normalize_council_weights(raw_weights)

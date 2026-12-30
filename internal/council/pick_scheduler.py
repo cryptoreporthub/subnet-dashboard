@@ -12,6 +12,7 @@ import contextlib
 import logging
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -31,6 +32,7 @@ DAILY_JOB_ID = "daily-pick-scheduler"
 HOUR_JOB_ID = "hour-pick-scheduler"
 
 HOUR_PICK_REFRESH_MINUTES = int(os.environ.get("HOUR_PICK_REFRESH_MINUTES", "180"))
+HOUR_PICK_RETRY_MINUTES = int(os.environ.get("HOUR_PICK_RETRY_MINUTES", "15"))
 DAILY_PICK_SLOT_UTC_HOUR = int(os.environ.get("DAILY_PICK_SLOT_UTC_HOUR", "0"))
 DAILY_PICK_SLOT_UTC_MINUTE = int(os.environ.get("DAILY_PICK_SLOT_UTC_MINUTE", "15"))
 # ponytail: one failed cold-start/slot tick must not wait until tomorrow 00:15.
@@ -87,6 +89,14 @@ def _seconds_until_next_daily_tick(*, today_ready: bool) -> float:
     if today_ready:
         return _seconds_until_daily_slot()
     retry_m = max(1, min(DAILY_PICK_RETRY_MINUTES, 120))
+    return float(retry_m * 60)
+
+
+def _seconds_until_next_hour_tick(*, refresh_minutes: int, tick_ok: bool) -> float:
+    """Full interval when tick succeeded; bounded retry otherwise."""
+    if tick_ok:
+        return float(refresh_minutes * 60)
+    retry_m = max(1, min(HOUR_PICK_RETRY_MINUTES, 120))
     return float(retry_m * 60)
 
 
@@ -224,6 +234,41 @@ def _market_context(subnets: Any) -> Dict[str, Any]:
         return _market_context_with_weights(subnets or [])
     except Exception:
         return {}
+
+
+def _hour_pick_already_stored() -> Optional[Dict[str, Any]]:
+    """This hour's pick, if the ledger already holds one. Survives a restart.
+
+    A save that lands after its tick timed out is only remembered in memory, and the
+    ledger dedupes by subnet, so a new process could store a second pick.
+    """
+    from internal.learning.predictions_store import pending_rows
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    # Unreadable is not "no pick": fail the tick and retry instead of storing a second one.
+    for row in pending_rows(fail_closed=True):
+        if row.get("pick_source") != "council" or row.get("horizon_type", "hour") != "hour":
+            continue
+        try:
+            created = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if created > cutoff:
+            return row
+    return None
+
+
+def _repair_stored_hour_pick(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Make pick history agree with the stored row and report it as this tick's pick."""
+    from internal.council import pick_history
+    from internal.learning.prediction_loop import PickRecord, PickRecordKind
+
+    stored = PickRecord(PickRecordKind.SKIPPED, prediction=row, reason="duplicate")
+    subnet = {"netuid": row.get("netuid")}
+    outcome = pick_history.settle_hour_pick_history(stored, {}, subnet)
+    return {"pick_record_outcome": outcome, "pick": {"subnet": subnet}}
 
 
 def _record_hour_pick(pick: Dict[str, Any], subnets: Any, market_context: Dict[str, Any]) -> Optional[str]:
@@ -728,6 +773,8 @@ class HourPickScheduler:
         self._work_lock = threading.Lock()
         self._work_generation = 0
         self._inflight_future: Optional[Any] = None
+        # (record, time) of a timed-out attempt whose save may still land.
+        self._late_record: Optional[Tuple[Dict[str, Any], float]] = None
         self.liveness = LivenessTracker(
             name=HOUR_PICK_TRACKER_NAME,
             interval_seconds=self.refresh_minutes * 60,
@@ -825,6 +872,8 @@ class HourPickScheduler:
         timeout = max(5, min(HOUR_PICK_TICK_TIMEOUT_SECONDS, 600))
         with self._work_lock:
             self._work_generation += 1
+        # Filled once the pick is stored, so a slow benchmark cannot undo it.
+        recorded: Dict[str, Any] = {}
 
         def _run_hour_pick() -> Dict[str, Any]:
             import contextlib
@@ -839,33 +888,56 @@ class HourPickScheduler:
             with scope:
                 from internal.council.hourly_pick import select_hourly_pick
 
+                from internal.council.scoring_context import enrich_scoring_market_context
+
                 with self._work_lock:
                     tick_gen = self._work_generation
                 work_out: Dict[str, Any] = {}
-                subnets, feed_source = _load_subnets_with_source()
-                ctx = _market_context(subnets)
-                work_out["ab_benchmark"] = _record_ab_benchmark(
-                    subnets, ctx, "hour-pick-scheduler", feed_source
-                )
-                pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
-                _reconcile_judge_positions_for_tick(work_out)
+                prior = _hour_pick_already_stored()
+                if prior is not None:
+                    work_out = _repair_stored_hour_pick(prior)
+                    _reconcile_judge_positions_for_tick(work_out)
+                    return work_out
+                with stage_trace.stage("feed_load"):
+                    subnets, feed_source = _load_subnets_with_source()
+                with stage_trace.stage("market_context"):
+                    ctx = enrich_scoring_market_context(_market_context(subnets))
+                with stage_trace.stage("select_pick"):
+                    pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
+                with stage_trace.stage("reconcile_judges"):
+                    _reconcile_judge_positions_for_tick(work_out)
                 with self._work_lock:
                     cancelled = self._work_generation != tick_gen
                 if cancelled:
                     work_out["pick_record_outcome"] = "cancelled"
                     return work_out
-                pick_outcome = _record_hour_pick(
-                    pick if isinstance(pick, dict) else {}, subnets, ctx
-                )
+                with stage_trace.stage("record_pick"):
+                    pick_outcome = _record_hour_pick(
+                        pick if isinstance(pick, dict) else {}, subnets, ctx
+                    )
                 work_out["pick_record_outcome"] = pick_outcome
-                if pick_outcome not in ("indeterminate", "failed"):
-                    work_out["pick"] = pick
+                with self._work_lock:
+                    if pick_outcome not in ("indeterminate", "failed"):
+                        work_out["pick"] = pick
+                        recorded.update(work_out)
+                    cancelled = self._work_generation != tick_gen
+                if cancelled:
+                    return work_out
+                with stage_trace.stage("ab_benchmark"):
+                    work_out["ab_benchmark"] = _record_ab_benchmark(
+                        subnets, ctx, "hour-pick-scheduler", feed_source
+                    )
                 return work_out
 
         with self._submit_lock:
             inflight = self._inflight_future
             if inflight is not None and not inflight.done():
                 return {"return_now": self._refuse_inflight(reschedule)}
+            late, self._late_record = self._late_record, None
+            if late and late[0] and time.monotonic() - late[1] < self.refresh_minutes * 60:
+                # The save landed after the timeout; selecting again could store a second pick.
+                return {"return_now": None, "result": result, "work_out": dict(late[0]), "reschedule": reschedule}
+            trace = stage_trace.begin()
             pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hour-pick-work")
             fut = pool.submit(_run_hour_pick)
             self._inflight_future = fut
@@ -876,6 +948,7 @@ class HourPickScheduler:
         except FuturesTimeoutError:
             with self._work_lock:
                 self._work_generation += 1
+                recorded_snapshot = dict(recorded)
             from internal.heavy_job_gate import register_abandoned_work
 
             register_abandoned_work(
@@ -883,13 +956,26 @@ class HourPickScheduler:
                 is_alive=lambda f=fut: not f.done(),
                 lease_seconds=float(timeout),
             )
-            result["error"] = f"hour pick tick timed out after {timeout}s"
-            logger.warning("%s (worker abandoned)", result["error"])
+            message = f"hour pick tick timed out after {timeout}s"
+            stall = stage_trace.describe_stall(trace)
+            result["stall"] = stall
+            if recorded_snapshot:
+                # The pick is stored; retrying would be able to store a second one.
+                work_out = recorded_snapshot
+                result["ab_benchmark_error"] = message
+            else:
+                result["error"] = message
+                self._late_record = (recorded, time.monotonic())
+            if stall:
+                logger.warning("%s | %s (worker abandoned)", message, stall)
+            else:
+                logger.warning("%s (worker abandoned)", message)
         except Exception as exc:
             result["error"] = str(exc)
             logger.warning("hour pick scheduler tick failed: %s", exc)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+        result["stages"] = trace.report()
         return {
             "return_now": None,
             "result": result,
@@ -931,7 +1017,10 @@ class HourPickScheduler:
 
         tick_ok = bool(result.get("ok"))
         if not tick_ok and result.get("error") and not result.get("skipped"):
-            self.liveness.record_failure(error=str(result["error"]))
+            failure = str(result["error"])
+            if result.get("stall"):
+                failure = f"{failure} | {result['stall']}"
+            self.liveness.record_failure(error=failure)
 
         with _lock:
             self._last_result = {
@@ -940,7 +1029,11 @@ class HourPickScheduler:
             still_scheduled = _hour is self
 
         if still_scheduled and (reschedule or tick_ok):
-            schedule_in_seconds(HOUR_JOB_ID, self._tick, self.refresh_minutes * 60)
+            delay = _seconds_until_next_hour_tick(
+                refresh_minutes=self.refresh_minutes, tick_ok=tick_ok
+            )
+            schedule_in_seconds(HOUR_JOB_ID, self._tick, delay)
+            result["next_delay_seconds"] = delay
         return result
 
 

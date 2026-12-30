@@ -47,22 +47,6 @@ def score_universe(
     from internal.council.scoring_context import enrich_scoring_market_context
 
     ctx = enrich_scoring_market_context(market_context)
-    # Hoist soul_map-backed dials once — scoring used to re-deepcopy soul_map
-    # per subnet via load_impact_strength / load_signal_weights.
-    if "impact_strength" not in ctx:
-        try:
-            from internal.council.weights import load_impact_strength
-
-            ctx["impact_strength"] = float(load_impact_strength())
-        except Exception:
-            ctx["impact_strength"] = 1.0
-    if "signal_weights" not in ctx:
-        try:
-            from internal.council.weights import load_signal_weights
-
-            ctx["signal_weights"] = load_signal_weights()
-        except Exception:
-            pass
 
     key = _universe_key(subnets, ctx)
     now = time.time()

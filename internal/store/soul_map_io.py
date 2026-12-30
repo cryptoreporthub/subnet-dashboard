@@ -289,8 +289,9 @@ def read_soul_map(path: Optional[str] = None, *, copy_blob: bool = True) -> Dict
 
         checked = read_blob_checked(resolved)
         if checked.kind == "loaded" and checked.blob is not None:
-            _cache_put(resolved, checked.blob, now)
-            cached = _cache[resolved][1]
+            # read_blob_checked returns a freshly parsed dict with no external refs.
+            _cache[resolved] = (now, checked.blob)
+            cached = checked.blob
             return copy.deepcopy(cached) if copy_blob else cached
         if checked.kind == "missing":
             empty: Dict[str, Any] = {}
