@@ -123,18 +123,19 @@ def _merge_subnet(bm, ts, tmc):
         else ts.get("price") if ts and ts.get("price")
         else tmc.get("price", 0) if tmc else 0
     )
+    # ponytail: Taostats fills missing deltas with 0.0 — truthy pick defers to TMC; TMC keeps explicit None.
     price_change_24h = (
-        ts.get("price_change_1d") if ts and ts.get("price_change_1d") is not None
+        ts.get("price_change_1d") if ts and ts.get("price_change_1d")
         else tmc.get("price_change_24h") if tmc and tmc.get("price_change_24h") is not None
         else None
     )
     price_change_7d = (
-        ts.get("price_change_7d") if ts and ts.get("price_change_7d") is not None
+        ts.get("price_change_7d") if ts and ts.get("price_change_7d")
         else tmc.get("price_change_7d") if tmc and tmc.get("price_change_7d") is not None
         else None
     )
     price_change_30d = (
-        ts.get("price_change_30d") if ts and ts.get("price_change_30d") is not None
+        ts.get("price_change_30d") if ts and ts.get("price_change_30d")
         else tmc.get("price_change_30d") if tmc and tmc.get("price_change_30d") is not None
         else None
     )

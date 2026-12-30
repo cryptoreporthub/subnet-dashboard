@@ -126,6 +126,24 @@ def test_tie_break_does_not_let_missing_price_change_beat_real_leader():
         assert out_flat["winner_changed"] is True
 
 
+def test_merged_taostats_zero_placeholder_defers_to_tmc_24h():
+    """Taostats client uses 0.0 for missing 1d change; must not override TMC's real value."""
+    from fetchers.merged_data import _merge_subnet
+
+    ts_row = {"netuid": 1, "name": "Apex", "price_change_1d": 0.0}
+    tmc_row = {
+        "netuid": 1,
+        "name": "Apex",
+        "symbol": "APX",
+        "price": 0.05,
+        "price_change_24h": 4.2,
+        "volume": 1000.0,
+        "market_cap": 50000.0,
+    }
+    merged = _merge_subnet(None, ts_row, tmc_row)
+    assert merged["price_change_24h"] == 4.2
+
+
 def test_merged_data_handles_none_price_changes():
     from fetchers.merged_data import _merge_subnet
 
