@@ -1795,7 +1795,10 @@ def score_subnet_for_hour(
         sn, indicators, hot, sell, horizon_type="hour", market_context=market_context
     )
 
-    experts = _expert_contributions(sn, indicators, signal_impact, hot, sell)
+    strength = _impact_strength_from_market_context(market_context)
+    experts = _expert_contributions(
+        sn, indicators, signal_impact, hot, sell, impact_strength=strength
+    )
     try:
         from internal.signal_hub.overlay import apply_hub_overlay
 
@@ -1825,7 +1828,7 @@ def score_subnet_for_hour(
     try:
         from internal.subnets.impact import impact_scale_factor
 
-        mom_scale = min(1.5, 0.55 + 0.45 * impact_scale_factor(sn))
+        mom_scale = min(1.5, 0.55 + 0.45 * impact_scale_factor(sn, strength=strength))
     except Exception:
         mom_scale = 1.0
     momentum_boost = max(-0.10, min(0.10, (chg24 / 100.0) * mom_scale))

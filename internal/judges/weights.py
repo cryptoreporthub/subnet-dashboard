@@ -47,7 +47,7 @@ def load_judge_weights(path: Optional[str] = None) -> Dict[str, float]:
     from internal.store.soul_map_io import read_soul_map
 
     resolved = path or SOUL_MAP_PATH
-    data = read_soul_map(resolved)
+    data = read_soul_map(resolved, copy_blob=False)
     return normalize_judge_weights(data.get("judge_weights"))
 
 

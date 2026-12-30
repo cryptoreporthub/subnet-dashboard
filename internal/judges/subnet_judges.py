@@ -154,6 +154,9 @@ def score_subnet(
     netuid: int,
     subnet: Dict[str, Any],
     market_context: Optional[Dict] = None,
+    *,
+    judge_weights: Optional[Dict[str, float]] = None,
+    weights_degraded: bool = False,
 ) -> Dict[str, Any]:
     """Score a single subnet with all three judges + consensus."""
     name = subnet.get("name", f"Subnet {netuid}")
@@ -227,16 +230,18 @@ def score_subnet(
     numeric_scores = [
         float(s) for s in (oracle_score, echo_score, pulse_score) if s is not None
     ]
-    weights_degraded = False
-    try:
-        from internal.judges.weights import normalized_judge_weights
+    if isinstance(judge_weights, dict):
+        jw = judge_weights
+    else:
+        try:
+            from internal.judges.weights import normalized_judge_weights
 
-        jw = normalized_judge_weights()
-    except Exception:
-        from internal.judges.weights import DEFAULT_JUDGE_WEIGHTS
+            jw = normalized_judge_weights()
+        except Exception:
+            from internal.judges.weights import DEFAULT_JUDGE_WEIGHTS
 
-        jw = dict(DEFAULT_JUDGE_WEIGHTS)
-        weights_degraded = True
+            jw = dict(DEFAULT_JUDGE_WEIGHTS)
+            weights_degraded = True
 
     usable = {
         "oracle": oracle_score is not None,
@@ -355,11 +360,28 @@ def score_all_subnets(
             logging.getLogger(__name__).warning("Failed to fetch merged data: %s", exc)
             subnets = []
 
+    hoisted_degraded = False
+    try:
+        from internal.judges.weights import normalized_judge_weights
+
+        hoisted_jw: Dict[str, float] = normalized_judge_weights()
+    except Exception:
+        from internal.judges.weights import DEFAULT_JUDGE_WEIGHTS
+
+        hoisted_jw = dict(DEFAULT_JUDGE_WEIGHTS)
+        hoisted_degraded = True
+
     results = []
     for subnet in subnets:
         netuid = subnet.get("netuid", subnet.get("id", 0))
         try:
-            result = score_subnet(netuid, subnet, market_context)
+            result = score_subnet(
+                netuid,
+                subnet,
+                market_context,
+                judge_weights=hoisted_jw,
+                weights_degraded=hoisted_degraded,
+            )
             results.append(result)
         except Exception as exc:
             results.append(
