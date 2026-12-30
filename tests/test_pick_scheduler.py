@@ -809,6 +809,32 @@ def test_hour_pick_is_not_repeated_by_a_new_process_in_the_same_hour(monkeypatch
     assert result["ok"] is True and result["netuid"] == 9
 
 
+def test_hour_pick_prior_row_still_reconciles_judge_positions(monkeypatch, tmp_path):
+    from internal.learning import predictions_store
+
+    monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(tmp_path / "predictions.json"))
+    monkeypatch.setattr("internal.council.pick_history.PICK_HISTORY_PATH", str(tmp_path / "pick_history.json"))
+    predictions_store.append_prediction({
+        "id": "late", "netuid": 9, "horizon_type": "hour", "status": "pending",
+        "pick_source": "council", "signal_source": "momentum", "reference_price": 1.0,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    reconcile_calls = []
+
+    def _reconcile(out):
+        reconcile_calls.append(1)
+        out["reconcile_ok"] = True
+
+    records = []
+    sched, _ = _hour_tick_fixture(monkeypatch, lambda *_a: records.append(1) or "recorded")
+    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", _reconcile)
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
+    result = sched._tick()
+    assert records == []
+    assert reconcile_calls == [1]
+    assert result["ok"] is True and result.get("reconcile_ok") is True
+
+
 @pytest.mark.parametrize("other", [
     {"pick_source": "pump_lead"},
     {"pick_source": "council_shadow", "shadow": True},

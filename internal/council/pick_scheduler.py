@@ -894,7 +894,9 @@ class HourPickScheduler:
                 work_out: Dict[str, Any] = {}
                 prior = _hour_pick_already_stored()
                 if prior is not None:
-                    return _repair_stored_hour_pick(prior)
+                    work_out = _repair_stored_hour_pick(prior)
+                    _reconcile_judge_positions_for_tick(work_out)
+                    return work_out
                 with stage_trace.stage("feed_load"):
                     subnets, feed_source = _load_subnets_with_source()
                 with stage_trace.stage("market_context"):
