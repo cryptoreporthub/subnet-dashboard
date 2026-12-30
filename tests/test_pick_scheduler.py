@@ -835,6 +835,22 @@ def test_hour_pick_prior_row_still_reconciles_judge_positions(monkeypatch, tmp_p
     assert result["ok"] is True and result.get("reconcile_ok") is True
 
 
+def test_hour_tick_fails_instead_of_picking_when_the_ledger_is_unreadable(monkeypatch):
+    from internal.learning import predictions_db
+
+    def _broken(*_a, **_k):
+        raise OSError("disk read error")
+        yield
+
+    monkeypatch.setattr(predictions_db, "iter_rows", _broken)
+    records = []
+    sched, scheduled = _hour_tick_fixture(monkeypatch, lambda *_a: records.append(1) or "recorded")
+    result = sched._tick()
+    assert records == []
+    assert result["ok"] is False
+    assert scheduled == [15 * 60]
+
+
 @pytest.mark.parametrize("other", [
     {"pick_source": "pump_lead"},
     {"pick_source": "council_shadow", "shadow": True},
