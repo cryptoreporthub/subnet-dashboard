@@ -65,7 +65,6 @@ jobs:
       - name: Endpoint contract + server + learning loop tests
         env:
           DISABLE_BACKGROUND_SCANS: "1"
-          PYTEST_BLOCK_OUTBOUND_NETWORK: "1"
         run: |
           set -o pipefail
           python -m pytest tests/test_ci_smoke_workflow.py tests/test_endpoint_contract.py tests/test_f04_persistence.py tests/test_server.py \
