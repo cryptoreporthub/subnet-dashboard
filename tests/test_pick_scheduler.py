@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -788,3 +789,41 @@ def test_hour_save_that_lands_after_the_timeout_is_not_picked_again(monkeypatch)
     assert scheduled == [15 * 60, 180 * 60]
     sched._tick()
     assert records == [1, 1]
+
+
+def test_hour_pick_is_not_repeated_by_a_new_process_in_the_same_hour(monkeypatch, tmp_path):
+    from internal.learning import predictions_store
+
+    monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(tmp_path / "predictions.json"))
+    monkeypatch.setattr("internal.council.pick_history.PICK_HISTORY_PATH", str(tmp_path / "pick_history.json"))
+    predictions_store.append_prediction({
+        "id": "late", "netuid": 9, "horizon_type": "hour", "status": "pending",
+        "pick_source": "council", "signal_source": "momentum", "reference_price": 1.0,
+        "created_at": datetime.now(timezone.utc).isoformat(),
+    })
+    records = []
+    sched, _ = _hour_tick_fixture(monkeypatch, lambda *_a: records.append(1) or "recorded")
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
+    result = sched._tick()
+    assert records == []
+    assert result["ok"] is True and result["netuid"] == 9
+
+
+@pytest.mark.parametrize("other", [
+    {"pick_source": "pump_lead"},
+    {"pick_source": "council_shadow", "shadow": True},
+    {"pick_source": "council", "horizon_type": "day"},
+])
+def test_hour_pick_is_not_blocked_by_other_pending_rows(monkeypatch, tmp_path, other):
+    from internal.learning import predictions_store
+
+    monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(tmp_path / "predictions.json"))
+    predictions_store.append_prediction({
+        "id": "other", "netuid": 9, "horizon_type": "hour", "status": "pending", "reference_price": 1.0,
+        "created_at": datetime.now(timezone.utc).isoformat(), **other,
+    })
+    records = []
+    sched, _ = _hour_tick_fixture(monkeypatch, lambda *_a: records.append(1) or "recorded")
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
+    sched._tick()
+    assert records == [1]
