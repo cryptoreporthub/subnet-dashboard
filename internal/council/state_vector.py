@@ -1634,18 +1634,27 @@ def _scenario_tags(
     else:
         volume_tag = "high"
 
-    price_change_24h = float(sn.get("price_change_24h", 0) or 0)
-    price_direction = "up" if price_change_24h >= 0 else "down"
+    raw_chg24 = sn.get("price_change_24h")
+    chg24: Optional[float]
+    if raw_chg24 is None:
+        chg24 = None
+    else:
+        try:
+            chg24 = float(raw_chg24)
+        except (TypeError, ValueError):
+            chg24 = None
 
     from internal.subnets.apy import undervalued_verdict
 
-    return {
+    tags: Dict[str, str] = {
         "regime": regime,
         "rsi": rsi_tag,
         "volume": volume_tag,
-        "price_direction": price_direction,
         "valuation": undervalued_verdict(sn),
     }
+    if chg24 is not None:
+        tags["price_direction"] = "up" if chg24 >= 0 else "down"
+    return tags
 
 
 _HIT_RATE_CACHE: Dict[str, Any] = {"key": None, "min_n": None, "value": None}
