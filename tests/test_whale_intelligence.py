@@ -863,3 +863,130 @@ def test_import_double_check_inside_tx_prevents_duplicate_closed_trades(whale_pa
     svc._import_json_once()
     monkeypatch.undo()
     assert svc.summary()["stats"]["closed_trades"] == 2
+
+
+def _leg(netuid, amount=100.0, tx="0xabc", wallet="w1", side="buy", ts=None):
+    return {
+        "wallet": wallet,
+        "netuid": netuid,
+        "side": side,
+        "amount_tao": amount,
+        "tx_hash": tx,
+        "timestamp": ts if ts is not None else datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _netuids(svc):
+    old = datetime.now(timezone.utc) - timedelta(days=30)
+    return sorted(e["netuid"] for e in svc.events_since(old))
+
+
+def test_each_leg_of_one_transaction_is_recorded_once(tmp_path):
+    svc = WhaleIntelligenceService(data_path=str(tmp_path / "w.json"))
+    for netuid in (1, 2, 1):
+        svc.record_event("w1", netuid, "buy", 100.0, tx_hash="0xabc")
+    svc.record_event("w2", 1, "buy", 100.0, tx_hash="0xabc")
+    svc.record_event("w1", 1, "sell", 100.0, tx_hash="0xabc")
+    svc.record_event("w1", 1, "buy", 100.00001, tx_hash="0xabc")
+    assert _netuids(svc) == [1, 1, 1, 2]
+
+
+def test_import_keeps_every_leg_of_one_transaction(tmp_path):
+    path = tmp_path / "w.json"
+    legs = [_leg(1), _leg(2), _leg(1, 250.0), _leg(1)]
+    path.write_text(json.dumps({"events": legs}))
+    assert _netuids(WhaleIntelligenceService(data_path=str(path))) == [1, 1, 2]
+
+
+def test_boot_restores_legs_the_hash_only_key_dropped_once(tmp_path, caplog):
+    import logging
+
+    path = tmp_path / "w.json"
+    stale_ts = (datetime.now(timezone.utc) - timedelta(days=120)).isoformat()
+    legs = [
+        _leg(1),
+        _leg(2),
+        _leg(3),
+        _leg(4, tx=None),
+        _leg(5, ts=stale_ts),
+    ]
+    path.write_text(json.dumps({"events": legs, "open_positions": {"w1:1": {"netuid": 1}}}))
+    svc = WhaleIntelligenceService(data_path=str(path))
+    db = sqlite3.connect(svc.db_path)
+    db.execute("DELETE FROM events WHERE netuid <> 1")
+    db.execute("UPDATE events SET event_key='tx:0xabc'")
+    db.execute("DELETE FROM meta WHERE key='tx_leg_keys'")
+    db.execute("DELETE FROM open_positions")
+    db.commit()
+    db.close()
+
+    with caplog.at_level(logging.WARNING, logger="internal.whales.service"):
+        again = WhaleIntelligenceService(data_path=str(path))
+    assert _netuids(again) == [1, 2, 3]
+    assert again.summary()["stats"]["open_positions"] == 0
+    assert any("restored" in rec.getMessage() and ": 2" in rec.getMessage() for rec in caplog.records)
+    assert again.record_event("w1", 1, "buy", 100.0, tx_hash="0xabc")["reason"] == "duplicate"
+    db = sqlite3.connect(svc.db_path)
+    db.execute("DELETE FROM events WHERE netuid = 3")
+    db.commit()
+    db.close()
+    assert _netuids(WhaleIntelligenceService(data_path=str(path))) == [1, 2]
+
+
+def test_event_key_normalizes_wallet_side_tx_and_no_hash_amount(tmp_path):
+    path = tmp_path / "w.json"
+    ts = datetime.now(timezone.utc).isoformat()
+    path.write_text(json.dumps({
+        "events": [
+            {"wallet": " w1 ", "netuid": 1, "side": "stake", "amount_tao": 100.0, "tx_hash": "0xABC", "timestamp": ts},
+            {"wallet": "w1", "netuid": 2, "side": "buy", "amount_tao": 100.123456, "timestamp": ts},
+            {"wallet": "w1", "netuid": None, "side": "buy", "amount_tao": 50.0, "tx_hash": "0xdef", "timestamp": ts},
+        ]
+    }))
+    svc = WhaleIntelligenceService(data_path=str(path))
+    assert svc.record_event("w1", 1, "buy", 100.0, timestamp=ts, tx_hash="0xabc")["reason"] == "duplicate"
+    assert svc.record_event("w1", 2, "buy", 100.123456, timestamp=ts)["reason"] == "duplicate"
+    assert svc.summary()["stats"]["total_events"] == 3
+
+
+def test_boot_restore_handles_rollback_collision_and_corrupt_json(tmp_path):
+    path = tmp_path / "w.json"
+    ev = _leg(1, tx="0xabc")
+    path.write_text(json.dumps({"events": [ev, _leg(2, tx="0xabc")]}))
+    svc = WhaleIntelligenceService(data_path=str(path))
+
+    db = sqlite3.connect(svc.db_path)
+    db.execute("DELETE FROM meta WHERE key='tx_leg_keys'")
+    db.execute("DELETE FROM events WHERE netuid = 2")
+    db.execute("UPDATE events SET event_key='tx:0xabc'")
+    db.commit()
+    db.close()
+
+    path.write_text("{corrupt")
+    degraded = WhaleIntelligenceService(data_path=str(path))
+    assert degraded.record_event("w1", 1, "buy", 100.0, tx_hash="0xabc")["reason"] == "duplicate"
+
+    db = sqlite3.connect(svc.db_path)
+    db.execute(
+        "INSERT INTO events(event_key, netuid, ts, body) VALUES (?,?,?,?)",
+        ("tx:0xabc", 1, datetime.now(timezone.utc).timestamp(), json.dumps(ev)),
+    )
+    db.commit()
+    db.close()
+
+    path.write_text(json.dumps({"events": [ev, _leg(2, tx="0xabc")]}))
+    recovered = WhaleIntelligenceService(data_path=str(path))
+    assert _netuids(recovered) == [1, 2]
+    assert recovered.summary()["stats"]["total_events"] == 2
+
+
+def test_boot_rekeys_rows_old_code_wrote_during_a_rollback(tmp_path):
+    path = tmp_path / "w.json"
+    svc = WhaleIntelligenceService(data_path=str(path))
+    svc.record_event("w1", 1, "buy", 100.0, tx_hash="0xabc")
+    db = sqlite3.connect(svc.db_path)
+    db.execute("INSERT INTO events(event_key,netuid,ts,body) SELECT 'tx:0xabc',netuid,ts,body FROM events")
+    db.commit()
+    db.close()
+    again = WhaleIntelligenceService(data_path=str(path))
+    assert again.summary()["stats"]["total_events"] == 1
