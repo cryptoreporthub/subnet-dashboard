@@ -22,6 +22,26 @@ def _safe_float(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def _known_price_change_24h(subnet: Dict[str, Any]) -> Optional[float]:
+    raw = subnet.get("price_change_24h")
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def market_price_changes_24h(subnets: List[Dict[str, Any]]) -> List[float]:
+    """Known 24h changes only — unknown rows omitted from market-wide math."""
+    out: List[float] = []
+    for sn in subnets:
+        chg = _known_price_change_24h(sn)
+        if chg is not None:
+            out.append(chg)
+    return out
+
+
 def _volatility_proxy(subnet: Dict[str, Any]) -> float:
     """Proxy volatility using absolute 24h change and 7d dispersion."""
     chg24 = abs(_safe_float(subnet.get("price_change_24h")))
@@ -103,7 +123,7 @@ def detect_rotation_patterns(subnets: List[Dict[str, Any]]) -> List[Dict[str, An
         return []
 
     n = len(subnets)
-    price_changes = [_safe_float(sn.get("price_change_24h")) for sn in subnets]
+    price_changes = market_price_changes_24h(subnets)
     volumes = [_safe_float(sn.get("volume")) for sn in subnets]
     apys = [_safe_float(sn.get("apy")) for sn in subnets]
     emissions = [_safe_float(sn.get("emission")) for sn in subnets]
@@ -119,7 +139,8 @@ def detect_rotation_patterns(subnets: List[Dict[str, Any]]) -> List[Dict[str, An
     momentum_candidates = [
         sn
         for sn in subnets
-        if _safe_float(sn.get("price_change_24h")) > 3
+        if (chg := _known_price_change_24h(sn)) is not None
+        and chg > 3
         and _safe_float(sn.get("volume")) >= median_volume
     ]
     if momentum_candidates:
@@ -137,7 +158,8 @@ def detect_rotation_patterns(subnets: List[Dict[str, Any]]) -> List[Dict[str, An
         sn
         for sn in subnets
         if _safe_float(sn.get("apy")) >= median_apy
-        and _safe_float(sn.get("price_change_24h")) > 0
+        and (chg := _known_price_change_24h(sn)) is not None
+        and chg > 0
     ]
     if yield_candidates:
         confidence = min(1.0, len(yield_candidates) / max(1, n * 0.4))
@@ -154,7 +176,8 @@ def detect_rotation_patterns(subnets: List[Dict[str, Any]]) -> List[Dict[str, An
         sn
         for sn in subnets
         if _safe_float(sn.get("emission")) >= median_emission
-        and _safe_float(sn.get("price_change_24h")) < -1
+        and (chg := _known_price_change_24h(sn)) is not None
+        and chg < -1
     ]
     if defense_candidates:
         confidence = min(1.0, len(defense_candidates) / max(1, n * 0.4))
@@ -170,7 +193,8 @@ def detect_rotation_patterns(subnets: List[Dict[str, Any]]) -> List[Dict[str, An
     reversion_candidates = [
         sn
         for sn in subnets
-        if _safe_float(sn.get("price_change_24h")) < -3
+        if (chg := _known_price_change_24h(sn)) is not None
+        and chg < -3
         and _safe_float(sn.get("apy")) >= median_apy
     ]
     if reversion_candidates:

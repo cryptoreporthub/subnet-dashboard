@@ -37,13 +37,21 @@ def _load_price_cache() -> Dict[str, Any]:
         return {}
 
 
+def _known_price_change_24h(raw: Any) -> Optional[float]:
+    if raw is None or raw == "":
+        return None
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return None
+
+
 def _population_changes(subnets: List[Dict[str, Any]]) -> List[float]:
     out: List[float] = []
     for sn in subnets:
-        try:
-            out.append(float(sn.get("price_change_24h", 0) or 0))
-        except (TypeError, ValueError):
-            continue
+        chg = _known_price_change_24h(sn.get("price_change_24h"))
+        if chg is not None:
+            out.append(chg)
     return out
 
 
