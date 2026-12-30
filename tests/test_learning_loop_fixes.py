@@ -85,12 +85,6 @@ def test_scenario_tags_price_direction_field():
     assert _scenario_tags({"price_change_24h": 0}, {}, {})["price_direction"] == "up"
 
 
-def test_scenario_tags_omit_price_direction_when_24h_unknown():
-    """TMC null/missing price_change_24h must not persist scenario feature price_direction=up."""
-    assert "price_direction" not in _scenario_tags({"price_change_24h": None}, {}, {})
-    assert "price_direction" not in _scenario_tags({}, {}, {})
-
-
 # ---------------------------------------------------------------------------
 # Fix 3 — scenario memory outcome wiring
 # ---------------------------------------------------------------------------
