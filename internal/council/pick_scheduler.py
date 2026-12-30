@@ -236,6 +236,40 @@ def _market_context(subnets: Any) -> Dict[str, Any]:
         return {}
 
 
+def _hour_pick_already_stored() -> Optional[Dict[str, Any]]:
+    """This hour's pick, if the ledger already holds one. Survives a restart.
+
+    A save that lands after its tick timed out is only remembered in memory, and the
+    ledger dedupes by subnet, so a new process could store a second pick.
+    """
+    from internal.learning.predictions_store import pending_rows
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    for row in pending_rows():
+        if row.get("pick_source") != "council" or row.get("horizon_type", "hour") != "hour":
+            continue
+        try:
+            created = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if created > cutoff:
+            return row
+    return None
+
+
+def _repair_stored_hour_pick(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Make pick history agree with the stored row and report it as this tick's pick."""
+    from internal.council import pick_history
+    from internal.learning.prediction_loop import PickRecord, PickRecordKind
+
+    stored = PickRecord(PickRecordKind.SKIPPED, prediction=row, reason="duplicate")
+    subnet = {"netuid": row.get("netuid")}
+    outcome = pick_history.settle_hour_pick_history(stored, {}, subnet)
+    return {"pick_record_outcome": outcome, "pick": {"subnet": subnet}}
+
+
 def _record_hour_pick(pick: Dict[str, Any], subnets: Any, market_context: Dict[str, Any]) -> Optional[str]:
     if not pick:
         return
@@ -858,6 +892,9 @@ class HourPickScheduler:
                 with self._work_lock:
                     tick_gen = self._work_generation
                 work_out: Dict[str, Any] = {}
+                prior = _hour_pick_already_stored()
+                if prior is not None:
+                    return _repair_stored_hour_pick(prior)
                 with stage_trace.stage("feed_load"):
                     subnets, feed_source = _load_subnets_with_source()
                 with stage_trace.stage("market_context"):
