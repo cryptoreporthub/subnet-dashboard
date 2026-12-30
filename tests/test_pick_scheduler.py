@@ -766,3 +766,25 @@ def test_hour_failed_save_stays_failed_when_benchmark_times_out(monkeypatch):
     assert result["ok"] is False
     assert "timed out" in result["error"]
     assert scheduled == [15 * 60]
+
+
+def test_hour_save_that_lands_after_the_timeout_is_not_picked_again(monkeypatch):
+    release = threading.Event()
+    records = []
+    sched, scheduled = _hour_tick_fixture(
+        monkeypatch, lambda *_a: records.append(1) or release.wait(30) and "recorded"
+    )
+    monkeypatch.setattr(pick_scheduler, "HOUR_PICK_TICK_TIMEOUT_SECONDS", 5)
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
+    try:
+        first = sched._tick()
+    finally:
+        release.set()
+    sched._inflight_future.result(timeout=5)
+    second = sched._tick()
+    assert records == [1]
+    assert first["ok"] is False and second["ok"] is True
+    assert second["netuid"] == 3
+    assert scheduled == [15 * 60, 180 * 60]
+    sched._tick()
+    assert records == [1, 1]
