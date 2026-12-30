@@ -78,13 +78,9 @@ def test_ensure_warm_scans_only_missing(tmp_path, monkeypatch):
         calls.append(list(netuids))
         return {"status": "success", "scanned": len(netuids), "ingested": 3, "subnets": []}
 
-    class FakeSvc:
-        def __init__(self, *a, **k):
-            self.data = real.data
-
     monkeypatch.setattr(ts, "is_available", lambda: True)
     monkeypatch.setattr(scanner_mod, "scan_netuids", capture_scan)
-    monkeypatch.setattr(svc_mod, "WhaleIntelligenceService", FakeSvc)
+    monkeypatch.setattr(svc_mod, "get_whale_service", lambda: real)
     warm_mod._last_warm_attempt = 0.0
 
     out = ensure_whale_ledger_warm([6, 97, 22], force=True)
@@ -121,7 +117,7 @@ def test_scanner_parses_taostats_rao_and_nominator_dict(monkeypatch, tmp_path):
     result = scan_subnet_delegations(108, service=svc)
     assert result["rows_seen"] == 1
     assert result["ingested"] == 1
-    ev = svc.data["events"][-1]
+    ev = svc.events_since(datetime(2000, 1, 1, tzinfo=timezone.utc))[-1]
     assert ev["amount_tao"] == 175.0
     assert ev["side"] == "buy"
     assert ev["slippage_pct"] == 3.7

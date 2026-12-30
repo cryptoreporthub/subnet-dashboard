@@ -2,13 +2,16 @@
 
 import json
 import multiprocessing as mp
-import os
+import sqlite3
 import threading
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from fetchers._sqlite import db_conn
 from internal.whales.service import WhaleIntelligenceService, TRACKING_DIMENSIONS
 from internal.whales.scanner import scan_subnet_delegations
 
@@ -23,6 +26,22 @@ def _mp_record_whale_events(config_path: str, data_path: str, prefix: str) -> No
             50.0,
             tx_hash=f"{prefix}-{i}",
         )
+
+
+def _events(svc: WhaleIntelligenceService) -> list:
+    return svc.events_since(datetime(2000, 1, 1, tzinfo=timezone.utc))
+
+
+@contextmanager
+def _commits(svc: WhaleIntelligenceService):
+    seen: list = []
+    with db_conn(svc.db_path) as conn:
+        conn.set_trace_callback(lambda sql: seen.append(sql) if sql.startswith("COMMIT") else None)
+    try:
+        yield seen
+    finally:
+        with db_conn(svc.db_path) as conn:
+            conn.set_trace_callback(None)
 
 
 @pytest.fixture
@@ -70,43 +89,6 @@ def _seed_rugger(svc: WhaleIntelligenceService, wallet: str, netuid: int = 18):
     for day in (1, 2):
         svc.record_event(wallet, netuid, "buy", 200.0, timestamp=f"2026-07-0{day}T08:00:00+00:00", entry_price=1.0)
         svc.record_event(wallet, netuid, "sell", 180.0, timestamp=f"2026-07-0{day}T14:00:00+00:00", exit_price=0.85)
-
-
-def test_save_data_uses_sidecar_tmp_not_mkstemp_json(whale_paths):
-    config, data = whale_paths
-    svc = WhaleIntelligenceService(config_path=config, data_path=data)
-    _seed_alpha_whale(svc, "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY")
-
-    data_dir = Path(data).parent
-    assert not list(data_dir.glob("tmp*.json"))
-    assert Path(data).exists()
-    assert not list(data_dir.glob(f"{Path(data).name}.*.*.tmp"))
-
-
-def test_save_data_compact_path_fsyncs(whale_paths, monkeypatch):
-    """Default WHALE_JSON_COMPACT uses safe_write_json (temp + dir fsync)."""
-    config, data = whale_paths
-    monkeypatch.setenv("WHALE_JSON_COMPACT", "on")
-    svc = WhaleIntelligenceService(config_path=config, data_path=data)
-    fsync_calls = 0
-    real_fsync = os.fsync
-
-    def count_fsync(fd):
-        nonlocal fsync_calls
-        fsync_calls += 1
-        return real_fsync(fd)
-
-    monkeypatch.setattr(os, "fsync", count_fsync)
-    svc.record_event(
-        "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
-        1,
-        "buy",
-        100.0,
-        tx_hash="fsync-test-1",
-    )
-    assert fsync_calls >= 2
-    raw = Path(data).read_text(encoding="utf-8")
-    assert "\n" not in raw or raw.count("\n") <= 1
 
 
 def test_dimensions_defined():
@@ -240,8 +222,6 @@ def test_detect_flow_signals_honest_empty(whale_paths):
 
 
 def test_detect_flow_signals_accumulation_flip(whale_paths):
-    from datetime import datetime, timedelta, timezone
-
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
     now = datetime.now(timezone.utc)
@@ -269,9 +249,30 @@ def test_detect_flow_signals_accumulation_flip(whale_paths):
     assert any(s["netuid"] == 64 and s["flip_direction"] == "accumulation" for s in flips)
 
 
-def test_day_move_highlights_biggest_tao_and_slip(whale_paths):
-    from datetime import datetime, timedelta, timezone
+@pytest.mark.parametrize(
+    "chain_names, expected",
+    [({"64": "OnChain"}, "OnChain"), ({}, "SN64")],
+)
+def test_flow_signal_keeps_a_name_when_named_event_left_the_window(
+    whale_paths, monkeypatch, chain_names, expected
+):
+    from internal import subnet_names
 
+    monkeypatch.setattr(subnet_names, "_chain_names", lambda: {int(k): v for k, v in chain_names.items()})
+    monkeypatch.setattr(subnet_names, "_load_name_overrides", lambda: {})
+    monkeypatch.setattr(subnet_names, "_load_local_registry", lambda: {})
+    config, data = whale_paths
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    now = datetime.now(timezone.utc)
+    wallet = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+    svc.record_event(wallet, 64, "buy", 200.0, timestamp=(now - timedelta(hours=72)).isoformat(), subnet_name="Chutes")
+    svc.record_event(wallet, 64, "buy", 200.0, timestamp=(now - timedelta(hours=6)).isoformat())
+
+    signals = svc.detect_flow_signals(hours=24)["signals"]
+    assert [s["subnet_name"] for s in signals if s["netuid"] == 64] == [expected]
+
+
+def test_day_move_highlights_biggest_tao_and_slip(whale_paths):
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
     now = datetime.now(timezone.utc)
@@ -318,8 +319,6 @@ def test_day_move_highlights_biggest_tao_and_slip(whale_paths):
 
 
 def test_day_move_highlights_same_event_one_chip(whale_paths):
-    from datetime import datetime, timedelta, timezone
-
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
     now = datetime.now(timezone.utc)
@@ -340,8 +339,6 @@ def test_day_move_highlights_same_event_one_chip(whale_paths):
 
 
 def test_day_move_highlights_falls_back_to_7d(whale_paths):
-    from datetime import datetime, timedelta, timezone
-
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
     now = datetime.now(timezone.utc)
@@ -363,8 +360,7 @@ def test_day_move_highlights_falls_back_to_7d(whale_paths):
 def test_batch_defers_single_save(whale_paths):
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
-    saves = []
-    with patch.object(svc, "_save_data", side_effect=lambda: saves.append(1)):
+    with _commits(svc) as commits:
         with svc.batch():
             for i in range(5):
                 svc.record_event(
@@ -375,12 +371,11 @@ def test_batch_defers_single_save(whale_paths):
                     timestamp=f"2026-07-01T08:00:{i:02d}+00:00",
                     tx_hash=f"hash-{i}",
                 )
-    assert len(saves) == 1
+    assert len(commits) == 1
+    assert len(_events(svc)) == 5
 
 
 def test_idempotent_replay_by_tx_hash(whale_paths):
-    from datetime import datetime, timezone
-
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
     wallet = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
@@ -398,45 +393,23 @@ def test_idempotent_replay_by_tx_hash(whale_paths):
     assert first["status"] == "recorded"
     assert second["status"] == "ignored"
     assert second["reason"] == "duplicate"
-    assert len(svc.data["events"]) == 1
-    assert len(svc.data["closed_trades"]) == 0
+    assert len(_events(svc)) == 1
+    assert svc.summary()["stats"]["closed_trades"] == 0
 
 
 def test_retention_prunes_old_events_only(whale_paths, monkeypatch):
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
-    monkeypatch.setenv("WHALE_EVENT_RETENTION_DAYS", "30")
-    from datetime import datetime, timedelta, timezone
-
     now = datetime.now(timezone.utc)
-    svc.data["events"] = [
-        {
-            "wallet": "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
-            "netuid": 1,
-            "side": "buy",
-            "amount_tao": 50.0,
-            "timestamp": (now - timedelta(days=120)).isoformat(),
-        },
-        {
-            "wallet": "5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty",
-            "netuid": 2,
-            "side": "buy",
-            "amount_tao": 60.0,
-            "timestamp": (now - timedelta(days=2)).isoformat(),
-            "tx_hash": "keep-me",
-        },
-    ]
-    svc.data["profiles"] = {"keeper": {"wallet": "keeper", "closed_trades": 1}}
-    svc._rebuild_event_keys()
-    svc._prune_events_retention()
-    assert len(svc.data["events"]) == 1
-    assert svc.data["events"][0]["tx_hash"] == "keep-me"
-    assert svc.data["profiles"]["keeper"]["closed_trades"] == 1
+    svc.record_event("old", 1, "buy", 50.0, timestamp=(now - timedelta(days=120)).isoformat())
+    svc.record_event("old", 1, "sell", 50.0, timestamp=(now - timedelta(days=119)).isoformat())
+    monkeypatch.setenv("WHALE_EVENT_RETENTION_DAYS", "30")
+    svc.record_event("new", 2, "buy", 60.0, timestamp=now.isoformat(), tx_hash="keep-me")
+    assert [e["tx_hash"] for e in _events(svc)] == ["keep-me"]
+    assert svc.get_profile("old")["closed_trades"] == 1
 
 
 def test_record_event_naive_iso_timestamp_with_retention(whale_paths, monkeypatch):
-    from datetime import datetime, timedelta, timezone
-
     from fastapi.testclient import TestClient
 
     config, data = whale_paths
@@ -478,13 +451,10 @@ def test_record_event_naive_iso_timestamp_with_retention(whale_paths, monkeypatc
         )
     assert resp.status_code == 200
     assert resp.json().get("status") == "recorded"
-    stored = json.loads(Path(data).read_text())
-    assert any(e.get("tx_hash") == "naive-api" for e in stored.get("events", []))
+    assert any(e["tx_hash"] == "naive-api" for e in _events(svc))
 
 
 def test_old_event_reingest_ignored_after_retention_prune(whale_paths, monkeypatch):
-    from datetime import datetime, timedelta, timezone
-
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
     monkeypatch.setenv("WHALE_EVENT_RETENTION_DAYS", "30")
@@ -495,11 +465,7 @@ def test_old_event_reingest_ignored_after_retention_prune(whale_paths, monkeypat
 
     svc.record_event(wallet, 7, "buy", 100.0, timestamp=recent_ts, tx_hash="recent-open")
     pos_key = f"{wallet}:7"
-    assert pos_key in svc.data["open_positions"]
-
-    svc._prune_events_retention()
-    assert len(svc.data["events"]) == 1
-    svc._event_keys.clear()
+    assert pos_key in {f"{p['wallet']}:{p['netuid']}" for p in svc._positions()}
 
     replay = svc.record_event(
         wallet,
@@ -511,43 +477,8 @@ def test_old_event_reingest_ignored_after_retention_prune(whale_paths, monkeypat
     )
     assert replay["status"] == "ignored"
     assert replay["reason"] == "older_than_retention"
-    assert pos_key in svc.data["open_positions"]
-    assert len(svc.data["events"]) == 1
-
-
-def test_transaction_releases_flock_when_save_fails(whale_paths):
-    config, data = whale_paths
-    svc = WhaleIntelligenceService(config_path=config, data_path=data)
-    releases: list[int] = []
-    real_release = svc._flock_release
-
-    def counting_release() -> None:
-        releases.append(1)
-        real_release()
-
-    with patch.object(svc, "_save_data", side_effect=OSError("disk full")):
-        with patch.object(svc, "_flock_release", side_effect=counting_release):
-            with pytest.raises(OSError, match="disk full"):
-                with svc.transaction():
-                    svc._dirty = True
-    assert len(releases) == 1
-
-
-def test_compact_json_write(whale_paths, monkeypatch):
-    config, data = whale_paths
-    monkeypatch.setenv("WHALE_JSON_COMPACT", "on")
-    svc = WhaleIntelligenceService(config_path=config, data_path=data)
-    svc.record_event(
-        "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
-        1,
-        "buy",
-        10.0,
-        tx_hash="compact-1",
-    )
-    raw = Path(data).read_text()
-    assert "\n  " not in raw
-    loaded = json.loads(raw)
-    assert loaded["events"]
+    assert pos_key in {f"{p['wallet']}:{p['netuid']}" for p in svc._positions()}
+    assert len(_events(svc)) == 1
 
 
 def test_loads_legacy_indented_file(whale_paths, monkeypatch):
@@ -569,12 +500,10 @@ def test_loads_legacy_indented_file(whale_paths, monkeypatch):
     }
     Path(data).write_text(json.dumps(payload, indent=2))
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
-    assert len(svc.data["events"]) == 1
+    assert len(_events(svc)) == 1
 
 
 def test_singleton_threads_keep_all_events(whale_paths, tmp_path):
-    from datetime import datetime, timedelta, timezone
-
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
     base = datetime.now(timezone.utc)
@@ -595,63 +524,7 @@ def test_singleton_threads_keep_all_events(whale_paths, tmp_path):
         t.start()
     for t in threads:
         t.join()
-    assert len(svc.data["events"]) == 20
-
-
-def test_nested_transaction_flock_release_once(whale_paths):
-    config, data = whale_paths
-    svc = WhaleIntelligenceService(config_path=config, data_path=data)
-    acquires: list[int] = []
-    releases: list[int] = []
-
-    real_acquire = svc._flock_acquire
-    real_release = svc._flock_release
-
-    def counting_acquire() -> None:
-        acquires.append(1)
-        real_acquire()
-
-    def counting_release() -> None:
-        releases.append(1)
-        real_release()
-
-    with patch.object(svc, "_flock_acquire", side_effect=counting_acquire):
-        with patch.object(svc, "_flock_release", side_effect=counting_release):
-            with svc.transaction():
-                svc.record_event(
-                    "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY",
-                    1,
-                    "buy",
-                    100.0,
-                    tx_hash="nested-route-tx",
-                )
-    assert len(acquires) == 1
-    assert len(releases) == 1
-
-
-def test_transaction_acquire_failure_resets_depth(whale_paths):
-    config, data = whale_paths
-    svc = WhaleIntelligenceService(config_path=config, data_path=data)
-    acquire_attempts: list[int] = []
-
-    def failing_acquire() -> None:
-        acquire_attempts.append(1)
-        raise OSError("flock blocked")
-
-    with patch.object(svc, "_flock_acquire", side_effect=failing_acquire):
-        with pytest.raises(OSError, match="flock blocked"):
-            with svc.transaction():
-                pass
-    assert svc._transaction_depth == 0
-    assert len(acquire_attempts) == 1
-
-    acquire_attempts.clear()
-    with patch.object(svc, "_flock_acquire", side_effect=failing_acquire):
-        with pytest.raises(OSError, match="flock blocked"):
-            with svc.transaction():
-                pass
-    assert svc._transaction_depth == 0
-    assert len(acquire_attempts) == 1
+    assert len(_events(svc)) == 20
 
 
 def test_two_process_same_path_no_lost_updates(whale_paths):
@@ -666,13 +539,10 @@ def test_two_process_same_path_no_lost_updates(whale_paths):
     for proc in workers:
         proc.join()
     assert all(proc.exitcode == 0 for proc in workers)
-    loaded = json.loads(Path(data).read_text())
-    assert len(loaded["events"]) == 20
+    assert len(_events(WhaleIntelligenceService(config_path=config, data_path=data))) == 20
 
 
 def test_scan_subnet_batch_one_save(whale_paths, monkeypatch):
-    from datetime import datetime, timezone
-
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
     ts = datetime.now(timezone.utc).isoformat()
@@ -690,8 +560,306 @@ def test_scan_subnet_batch_one_save(whale_paths, monkeypatch):
         "internal.whales.scanner._fetch_delegation_rows",
         lambda netuid: rows,
     )
-    saves = []
-    with patch.object(svc, "_save_data", side_effect=lambda: saves.append(1)):
+    with _commits(svc) as commits:
         scan_subnet_delegations(7, service=svc)
-    assert len(saves) == 1
-    assert len(svc.data["events"]) == 3
+    assert len(commits) == 1
+    assert len(_events(svc)) == 3
+
+
+def test_import_keeps_every_row_once_and_leaves_the_file(whale_paths):
+    config, data = whale_paths
+    event = {"wallet": "w", "netuid": 9, "side": "buy", "amount_tao": 25.0, "timestamp": "2026-07-01T08:00:00+00:00"}
+    Path(data).write_text(json.dumps({
+        "updated_at": "2026-07-01T00:00:00+00:00",
+        "events": [event],
+        "open_positions": {"w:9": {"wallet": "w", "netuid": 9, "entry_ts": event["timestamp"], "amount_tao": 25.0}},
+        "profiles": {"w": {"wallet": "w", "rug_count": 2}},
+        "closed_trades": [{"wallet": "w"}, {"wallet": "w"}],
+    }))
+    before = Path(data).read_bytes()
+    for _ in range(2):
+        svc = WhaleIntelligenceService(config_path=config, data_path=data)
+        summary = svc.summary()
+        assert summary["updated_at"] == "2026-07-01T00:00:00+00:00"
+        assert {k: summary["stats"][k] for k in ("total_events", "open_positions", "total_wallets_tracked", "closed_trades")} == {
+            "total_events": 1, "open_positions": 1, "total_wallets_tracked": 1, "closed_trades": 2,
+        }
+    assert svc.record_rug_alert("w", 9) == 3
+    assert WhaleIntelligenceService(config_path=config, data_path=data).get_rug_count("w") == 3
+    assert Path(data).read_bytes() == before
+
+
+def test_leaderboard_ties_keep_first_seen_order_after_an_update(whale_paths):
+    config, data = whale_paths
+    tied = {"classifications": ["ruggers"], "scores": {"rugger_risk": 0.9}, "closed_trades": 3}
+    Path(data).write_text(json.dumps({"profiles": {w: {"wallet": w, **tied} for w in ("first", "second")}}))
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    svc.record_rug_alert("first", 1)
+    assert [p["wallet"] for p in svc.get_leaderboard("ruggers")] == ["first", "second"]
+
+
+def test_broken_json_starts_empty_and_is_not_overwritten(whale_paths):
+    config, data = whale_paths
+    Path(data).write_text("{broken")
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    assert svc.record_event("w", 1, "buy", 50.0)["status"] == "recorded"
+    assert Path(data).read_text() == "{broken"
+
+
+@pytest.mark.parametrize("outer, inner", [("transaction", "batch"), ("batch", "transaction")])
+def test_nested_writes_are_one_all_or_nothing_commit(whale_paths, outer, inner):
+    config, data = whale_paths
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    with pytest.raises(RuntimeError):
+        with getattr(svc, outer)():
+            with getattr(svc, inner)():
+                svc.record_event("w", 1, "buy", 50.0)
+                assert len(_events(svc)) == 1, "a read inside the write sees its rows"
+            raise RuntimeError("stop")
+    assert _events(svc) == []
+    assert svc.record_event("w", 1, "buy", 50.0)["status"] == "recorded"
+
+
+def test_an_event_that_fails_halfway_leaves_nothing_and_the_rest_of_the_scan_stays(whale_paths, monkeypatch):
+    config, data = whale_paths
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    rows = [
+        {"coldkey": wallet, "amount_tao": 50.0, "direction": side, "tx_hash": tx}
+        for wallet, side, tx in (("wallet-first", "stake", "a"), ("w" * 8, "unstake", "b"), ("wallet-last", "stake", "c"))
+    ]
+    svc.record_event("w" * 8, 7, "buy", 50.0, tx_hash="opened-before")
+    monkeypatch.setattr("internal.whales.scanner._fetch_delegation_rows", lambda netuid: rows)
+    with patch.object(svc, "_update_profile", side_effect=sqlite3.OperationalError("disk")):
+        result = scan_subnet_delegations(7, service=svc)
+    assert (result["ingested"], result["skipped"]) == (2, 1)
+    assert [e["tx_hash"] for e in _events(svc)] == ["opened-before", "a", "c"]
+    assert svc.summary()["stats"]["closed_trades"] == 0
+    assert ("w" * 8) in {p["wallet"] for p in svc._positions()}
+
+
+def test_a_full_disk_fails_the_whole_scan_and_saves_nothing(whale_paths, monkeypatch):
+    config, data = whale_paths
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    svc.record_event("saved-before", 7, "buy", 50.0, tx_hash="before")
+    rows = [
+        {"coldkey": wallet, "amount_tao": 50.0, "direction": "stake", "tx_hash": wallet}
+        for wallet in ("fits-first", "x" * 200_000, "fits-last")
+    ]
+    monkeypatch.setattr("internal.whales.scanner._fetch_delegation_rows", lambda netuid: rows)
+    with db_conn(svc.db_path) as conn:
+        pages = conn.execute("PRAGMA page_count").fetchone()[0]
+        conn.execute(f"PRAGMA max_page_count={pages + 5}")
+    with pytest.raises(sqlite3.OperationalError, match="rolled back"):
+        scan_subnet_delegations(7, service=svc)
+    assert [e["tx_hash"] for e in _events(svc)] == ["before"]
+    with db_conn(svc.db_path) as conn:
+        conn.execute("PRAGMA max_page_count=1000000")
+    assert scan_subnet_delegations(7, service=svc)["ingested"] == 3
+
+
+def test_multi_table_readers_see_one_snapshot_across_concurrent_writes(whale_paths, monkeypatch):
+    config, data = whale_paths
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    now = datetime.now(timezone.utc)
+    with svc.transaction():
+        svc._insert_event(
+            svc._tx.conn,
+            "ev-prev",
+            {"wallet": "w", "netuid": 7, "side": "sell", "amount_tao": 80.0, "timestamp": (now - timedelta(hours=30)).isoformat()},
+        )
+        svc._insert_event(
+            svc._tx.conn,
+            "ev-cur",
+            {"wallet": "w", "netuid": 7, "side": "buy", "amount_tao": 120.0, "timestamp": (now - timedelta(hours=2)).isoformat()},
+        )
+        svc._put_position(svc._tx.conn, "w:7", {"wallet": "w", "netuid": 7, "amount_tao": 50.0})
+        svc._put_profile(
+            svc._tx.conn,
+            "w",
+            {"wallet": "w", "classifications": ["ruggers"], "scores": {"rugger_risk": 0.9}},
+        )
+
+    def wipe_from_other_conn():
+        with sqlite3.connect(svc.db_path) as other:
+            other.execute("DELETE FROM open_positions")
+            other.execute("DELETE FROM events")
+            other.execute("DELETE FROM profiles")
+
+    # 1. discount_score: wipe between get_subnet_flow and get_profile
+    orig_flow = svc.get_subnet_flow
+    monkeypatch.setattr(svc, "get_subnet_flow", lambda n: (res := orig_flow(n), wipe_from_other_conn())[0])
+    adj, meta = svc.discount_score(7, 1.0)
+    assert meta["adjusted"] is True and meta["max_risk_score"] == 0.9 and adj < 1.0
+    monkeypatch.undo()
+
+    # Re-seed for remaining snapshot checks
+    with svc.transaction():
+        svc._insert_event(
+            svc._tx.conn,
+            "ev-prev",
+            {"wallet": "w", "netuid": 7, "side": "sell", "amount_tao": 80.0, "timestamp": (now - timedelta(hours=30)).isoformat()},
+        )
+        svc._insert_event(
+            svc._tx.conn,
+            "ev-cur",
+            {"wallet": "w", "netuid": 7, "side": "buy", "amount_tao": 120.0, "timestamp": (now - timedelta(hours=2)).isoformat()},
+        )
+        svc._put_position(svc._tx.conn, "w:7", {"wallet": "w", "netuid": 7, "amount_tao": 50.0})
+        svc._put_profile(
+            svc._tx.conn,
+            "w",
+            {"wallet": "w", "classifications": ["ruggers"], "scores": {"rugger_risk": 0.9}},
+        )
+
+    # 2. detect_flow_signals: wipe right after events_since; open_positions must still match snapshot
+    orig_ev = svc.events_since
+    monkeypatch.setattr(svc, "events_since", lambda since, n=None: (res := orig_ev(since, n), wipe_from_other_conn())[0])
+    sig_payload = svc.detect_flow_signals(24)
+    assert sig_payload["signals"] and sig_payload["signals"][0]["rugger_count"] == 1
+    monkeypatch.undo()
+
+    # 3. summary: wipe right before _ledger_honesty; data_available must still match counts
+    with svc.transaction():
+        svc._put_profile(svc._tx.conn, "w", {"wallet": "w", "classifications": ["ruggers"]})
+    orig_honesty = svc._ledger_honesty
+    monkeypatch.setattr(svc, "_ledger_honesty", lambda: (wipe_from_other_conn(), orig_honesty())[1])
+    snap = svc.summary()
+    assert snap["stats"]["total_wallets_tracked"] == 1 and snap["data_available"] is True
+    monkeypatch.undo()
+    assert svc.get_active_alerts()["total"] == 0
+
+
+@pytest.mark.parametrize("payload", ["[]", "null", '"bad"', "123", '{ "events": "bad", "profiles": ["bad"], "open_positions": [] }'])
+def test_non_object_or_malformed_json_starts_empty_and_preserves_file(whale_paths, payload):
+    config, data = whale_paths
+    Path(data).write_text(payload, encoding="utf-8")
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    assert svc.summary()["stats"]["total_events"] == 0
+    assert svc.record_event("w", 1, "buy", 50.0)["status"] == "recorded"
+    assert Path(data).read_text(encoding="utf-8") == payload
+
+
+def test_corrupt_database_fails_loudly_and_recovers_once_removed(whale_paths):
+    config, data = whale_paths
+    payload = json.dumps({"profiles": {"w": {"wallet": "w"}}})
+    Path(data).write_text(payload, encoding="utf-8")
+    db = Path(data).with_suffix(".db")
+    db.write_bytes(b"not a database " * 100)
+    with pytest.raises(sqlite3.DatabaseError):
+        WhaleIntelligenceService(config_path=config, data_path=data)
+    assert db.read_bytes() == b"not a database " * 100
+    db.unlink()
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    assert svc.get_profile("w") == {"wallet": "w"}
+    assert Path(data).read_text(encoding="utf-8") == payload
+
+
+def test_relative_and_absolute_paths_share_one_connection(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    with db_conn("shared.db") as first:
+        pass
+    with db_conn(str(tmp_path / "shared.db")) as second:
+        pass
+    assert first is second
+
+
+def test_import_keeps_one_of_two_identical_events(whale_paths):
+    config, data = whale_paths
+    ev = {"wallet": "w", "netuid": 1, "side": "buy", "amount_tao": 50.0, "tx_hash": "dup",
+          "timestamp": datetime.now(timezone.utc).isoformat()}
+    Path(data).write_text(json.dumps({"events": [ev, ev]}), encoding="utf-8")
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    assert svc.summary()["stats"]["total_events"] == 1
+
+
+def test_service_creates_missing_parent_directory(tmp_path):
+    data = tmp_path / "nested" / "dir" / "whale_intelligence.json"
+    cfg = tmp_path / "whales.json"
+    svc = WhaleIntelligenceService(config_path=str(cfg), data_path=str(data))
+    assert svc.record_event("w", 1, "buy", 50.0)["status"] == "recorded"
+    assert Path(svc.db_path).exists()
+
+
+def test_savepoint_rollback_does_not_leak_dirty_flag(whale_paths, monkeypatch):
+    config, data = whale_paths
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    svc.record_event("w1", 1, "buy", 50.0, tx_hash="seed")
+    ts_before = svc.summary()["updated_at"]
+    monkeypatch.setattr(svc, "_put_position", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("sp_boom")))
+    with svc.transaction():
+        with pytest.raises(RuntimeError, match="sp_boom"):
+            svc.record_event("w2", 1, "buy", 50.0, tx_hash="fail")
+    assert svc.summary()["updated_at"] == ts_before
+
+
+def test_missing_json_at_deploy_does_not_get_overwritten_after_rollback(whale_paths):
+    config, data = whale_paths
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    svc.record_event("w1", 1, "buy", 50.0, tx_hash="new1")
+    svc.record_rug_alert("w1", 1)
+    # Simulate rollback release creating whale_intelligence.json with stale profile
+    Path(data).write_text(
+        json.dumps({
+            "events": [{"wallet": "rb", "netuid": 2, "side": "buy", "amount_tao": 60.0, "timestamp": datetime.now(timezone.utc).isoformat()}],
+            "profiles": {"w1": {"wallet": "w1", "rug_count": 0}},
+            "updated_at": "2026-01-01T00:00:00+00:00",
+        }),
+        encoding="utf-8",
+    )
+    svc2 = WhaleIntelligenceService(config_path=config, data_path=data)
+    assert svc2.get_rug_count("w1") == 1
+    assert svc2.summary()["updated_at"] != "2026-01-01T00:00:00+00:00"
+
+
+def test_boot_script_isolates_whale_error_from_predictions_import(tmp_path, monkeypatch):
+    import scripts.import_predictions_once as boot_mod
+    called = []
+    monkeypatch.setattr(boot_mod, "get_whale_service", lambda: (_ for _ in ()).throw(RuntimeError("whale_fail")))
+    monkeypatch.setattr(boot_mod, "import_if_changed", lambda p: called.append(p))
+    rc = boot_mod.main()
+    assert rc == 1
+    assert called == [boot_mod.PREDICTIONS_PATH]
+
+
+def test_rugger_watchlist_default_reuses_whale_singleton(tmp_path, monkeypatch):
+    from internal.ruggers.watchlist import RuggerWatchlist
+    monkeypatch.setenv("WHALES_DATA_PATH", str(tmp_path / "intel.json"))
+    monkeypatch.setattr(WhaleIntelligenceService, "_singleton", None)
+    w1 = RuggerWatchlist()
+    w2 = RuggerWatchlist()
+    assert w1._service is w2._service
+    assert w1._service is WhaleIntelligenceService()
+
+
+def test_import_double_check_inside_tx_prevents_duplicate_closed_trades(whale_paths, monkeypatch):
+    config, data = whale_paths
+    Path(data).write_text(
+        json.dumps({"closed_trades": [{"wallet": "w1"}, {"wallet": "w2"}]}),
+        encoding="utf-8",
+    )
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    # Simulate a second caller that bypassed the pre-check before the first finished importing
+    orig_read = svc._read
+    first_call = {"seen": False}
+
+    class _FakeConn:
+        def execute(self, sql, *a):
+            class _Cur:
+                def fetchone(self_inner):
+                    return None
+            return _Cur()
+
+    from contextlib import contextmanager
+    @contextmanager
+    def _bypass_precheck():
+        if not first_call["seen"]:
+            first_call["seen"] = True
+            yield _FakeConn()
+            return
+        with orig_read() as c:
+            yield c
+
+    monkeypatch.setattr(svc, "_read", _bypass_precheck)
+    svc._import_json_once()
+    monkeypatch.undo()
+    assert svc.summary()["stats"]["closed_trades"] == 2

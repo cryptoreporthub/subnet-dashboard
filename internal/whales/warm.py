@@ -110,7 +110,7 @@ def ensure_whale_ledger_warm(
             # Ladder may be empty mid-refresh — still try a few liquid names.
             candidates = [64, 6, 2, 3, 7, 10, 18, 52, 97, 1]
         missing = _netuids_missing_recent(
-            svc.data.get("events") or [],
+            svc.events_since(datetime.now(timezone.utc) - timedelta(hours=24)),
             candidates,
             hours=24.0,
         )

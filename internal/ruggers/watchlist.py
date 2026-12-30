@@ -28,6 +28,8 @@ class RuggerWatchlist:
     ):
         if service is not None:
             self._service = service
+        elif config_path is None and data_path is None:
+            self._service = WhaleIntelligenceService()
         else:
             cfg = config_path or os.environ.get("WHALES_CONFIG_PATH", "config/whales.json")
             path = data_path or os.environ.get("WHALES_DATA_PATH", "data/whale_intelligence.json")

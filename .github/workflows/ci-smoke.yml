@@ -97,6 +97,8 @@ jobs:
             tests/test_scoring_skips_telegram_rows.py \
             tests/test_scheduler_contract.py \
             tests/test_predictions_db.py \
+            tests/test_whale_intelligence.py \
+            tests/test_1732_pr2_sqlite.py \
             tests/test_1765_pr2_scoring_history.py \
             tests/test_indicators.py \
             tests/test_indicators_routes.py \
