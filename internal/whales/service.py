@@ -67,6 +67,15 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _norm_side(side: str) -> str:
+    s = (side or "").strip().lower()
+    if s == "stake":
+        return "buy"
+    if s == "unstake":
+        return "sell"
+    return s
+
+
 def _event_key(
     wallet: str,
     netuid: int,
@@ -75,18 +84,30 @@ def _event_key(
     timestamp: str,
     tx_hash: Optional[str],
 ) -> str:
-    if tx_hash:
-        return f"tx:{tx_hash}"
-    raw = f"{wallet}|{netuid}|{side}|{amount_tao}|{timestamp}"
+    w = (wallet or "").strip()
+    s = _norm_side(side)
+    amt = round(float(amount_tao or 0), 4)
+    tx = str(tx_hash).strip().lower() if tx_hash is not None else ""
+    if tx:
+        return f"tx:{tx}|{w}|{netuid}|{s}|{amt}"
+    raw = f"{w}|{netuid}|{s}|{amt}|{timestamp}"
     return "h:" + hashlib.sha1(raw.encode("utf-8"), usedforsecurity=False).hexdigest()
 
 
 def _event_key_from_row(event: Dict[str, Any]) -> str:
+    try:
+        netuid = int(event.get("netuid"))
+    except (TypeError, ValueError):
+        netuid = -1
+    try:
+        amount = float(event.get("amount_tao") or 0)
+    except (TypeError, ValueError):
+        amount = 0.0
     return _event_key(
         str(event.get("wallet") or ""),
-        int(event.get("netuid", -1)),
+        netuid,
         str(event.get("side") or ""),
-        float(event.get("amount_tao") or 0),
+        amount,
         str(event.get("timestamp") or ""),
         event.get("tx_hash"),
     )
@@ -229,6 +250,50 @@ class WhaleIntelligenceService:
         self.config = self._load_config()
         ensure_schema(self.db_path, lambda conn: conn.executescript(_SCHEMA))
         self._import_json_once()
+        self._restore_tx_legs_once()
+
+    def _restore_tx_legs_once(self) -> None:
+        done = "SELECT 1 FROM meta WHERE key='tx_leg_keys'"
+        hash_only = "SELECT id, body FROM events WHERE event_key LIKE 'tx:%' AND instr(event_key, '|') = 0"
+        with self._read() as conn:
+            marked = conn.execute(done).fetchone() is not None
+            if marked and conn.execute(hash_only).fetchone() is None:
+                return
+        events: Any = []
+        json_readable = True
+        if not marked and os.path.exists(self.data_path):
+            try:
+                with open(self.data_path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+                if not isinstance(raw, dict):
+                    raise ValueError(f"root must be a JSON object, got {type(raw).__name__}")
+                events = raw.get("events")
+            except (ValueError, OSError) as exc:
+                _logger.error("whale ledger %s unreadable, event restore waits: %s", self.data_path, exc)
+                json_readable = False
+        with self.transaction():
+            conn = self._tx.conn
+            for row_id, body in conn.execute(hash_only).fetchall():
+                new_key = _event_key_from_row(json.loads(body))
+                cur = conn.execute(
+                    "UPDATE OR IGNORE events SET event_key=? WHERE id=?",
+                    (new_key, row_id),
+                )
+                if cur.rowcount == 0:
+                    conn.execute("DELETE FROM events WHERE id=?", (row_id,))
+            if not json_readable or conn.execute(done).fetchone():
+                return
+            cutoff = self._event_retention_cutoff()
+            added = 0
+            for ev in events if isinstance(events, list) else []:
+                if not isinstance(ev, dict) or not str(ev.get("tx_hash") or "").strip():
+                    continue
+                ts = _parse_iso(ev.get("timestamp"))
+                if cutoff is not None and ts is not None and ts < cutoff:
+                    continue
+                added += self._insert_event(conn, _event_key_from_row(ev), ev)
+            conn.execute("INSERT INTO meta VALUES ('tx_leg_keys','true')")
+        _logger.warning("whale events restored from %s: %d", self.data_path, added)
 
     def _load_config(self) -> Dict[str, Any]:
         defaults = {
@@ -496,11 +561,7 @@ class WhaleIntelligenceService:
         slippage_pct: Optional[float] = None,
         min_notional: Optional[float] = None,
     ) -> Dict[str, Any]:
-        side_norm = side.strip().lower()
-        if side_norm in ("stake",):
-            side_norm = "buy"
-        elif side_norm in ("unstake",):
-            side_norm = "sell"
+        side_norm = _norm_side(side)
         if side_norm not in ("buy", "sell"):
             raise ValueError("side must be buy or sell")
 
