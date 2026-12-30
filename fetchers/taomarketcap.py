@@ -5,8 +5,9 @@ Handles both list and dict ({"subnets": [...]}) API responses.
 Now paginates through all pages to get the full ~129 subnets.
 """
 import json
-import os
 import logging
+import math
+import os
 import time
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
@@ -59,38 +60,75 @@ def set_cache(key: str, data: Dict):
         )
         conn.commit()
 
+def _first_present(row: dict, *keys: str):
+    for key in keys:
+        val = row.get(key)
+        if val is not None:
+            return val
+    return None
+
+
+def _optional_round(val, digits: int) -> Optional[float]:
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return round(num, digits)
+
+
+def _round_or_zero(val, digits: int) -> float:
+    rounded = _optional_round(val, digits)
+    return 0.0 if rounded is None else rounded
+
+
+def _int_or_zero(val) -> int:
+    if val is None or isinstance(val, bool):
+        return 0
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _parse_subnet_row(row: dict) -> Dict:
     """Normalise a raw API row into our standard subnet dict."""
-    netuid = row.get("subnet", 0)
-    if isinstance(netuid, dict):
-        netuid = netuid.get("id") or netuid.get("netuid") or netuid.get("subnet") or 0
-    try:
-        netuid = int(netuid)
-    except (TypeError, ValueError):
-        netuid = 0
+    if not isinstance(row, dict):
+        raise ValueError(f"Expected dict row, got {type(row).__name__}")
+    raw_netuid = row.get("subnet")
+    if isinstance(raw_netuid, dict):
+        raw_netuid = _first_present(raw_netuid, "id", "netuid", "subnet")
+    if raw_netuid is None or isinstance(raw_netuid, bool):
+        raise ValueError("Missing subnet netuid")
+    netuid = int(raw_netuid)
+    if netuid < 0:
+        raise ValueError(f"Invalid negative netuid: {netuid}")
     name = row.get("name") or f"SN{netuid}"
     if name in ("Unknown", "None", "deprecated"):
         name = f"SN{netuid}"
-    pchg_w = row.get("price_difference_week", 0) or 0
+    stake = _round_or_zero(_first_present(row, "total_stake", "stake"), 4)
     return {
         "netuid": netuid,
         "name": name,
-        "emission": round(row.get("emission", 0), 4),
-        "volume": round(row.get("volume", 0), 2),
-        "market_cap": round(row.get("marketcap", 0), 2),
-        "price": round(row.get("price", 0), 8),
-        "price_change_24h": round(row.get("price_difference_day", row.get("price_difference", 0)), 4),
-        "price_change_7d": round(row.get("price_difference_week", 0), 4),
-        "price_change_30d": round(row.get("price_difference_month", 0), 4),
-        "status": "active" if row.get("subnet") is not None else "unknown",
-        "stake": round(row.get("total_stake", row.get("stake", 0)), 4),
-        "total_stake": round(row.get("total_stake", row.get("stake", 0)), 4),
-        "delegation_count": row.get("delegated", row.get("delegation_count", 0)),
-        "owner_count": row.get("owners", row.get("owner_count", 0)),
-        "registration_cost": round(row.get("cost", row.get("registration_cost", 0)), 4),
-        "age_blocks": row.get("blocks_since_registration", row.get("age_blocks", row.get("age", 0))),
-        "symbol": row.get("symbol", ""),
-        "marketcap_rank": row.get("marketcap_rank", 0),
+        "emission": _round_or_zero(row.get("emission"), 4),
+        "volume": _round_or_zero(row.get("volume"), 2),
+        "market_cap": _round_or_zero(row.get("marketcap"), 2),
+        "price": _optional_round(row.get("price"), 8),
+        "price_change_24h": _optional_round(_first_present(row, "price_difference_day", "price_difference"), 4),
+        "price_change_7d": _optional_round(row.get("price_difference_week"), 4),
+        "price_change_30d": _optional_round(row.get("price_difference_month"), 4),
+        "status": "active",
+        "stake": stake,
+        "total_stake": stake,
+        "delegation_count": _int_or_zero(_first_present(row, "delegated", "delegation_count")),
+        "owner_count": _int_or_zero(_first_present(row, "owners", "owner_count")),
+        "registration_cost": _round_or_zero(_first_present(row, "cost", "registration_cost"), 4),
+        "age_blocks": _int_or_zero(_first_present(row, "blocks_since_registration", "age_blocks", "age")),
+        "symbol": row.get("symbol") or "",
+        "marketcap_rank": _int_or_zero(row.get("marketcap_rank")),
     }
 
 def fetch_all_subnets_from_api() -> Optional[List[Dict]]:
@@ -133,14 +171,22 @@ def fetch_all_subnets_from_api() -> Optional[List[Dict]]:
                 break
 
             new_count = 0
-            for row in rows:
-                parsed = _parse_subnet_row(row)
+            skipped = 0
+            for idx, row in enumerate(rows):
+                try:
+                    parsed = _parse_subnet_row(row)
+                except Exception as exc:
+                    skipped += 1
+                    logger.warning("Skipping bad subnet row on page %d index %d: %s", page, idx, exc)
+                    continue
                 netuid = parsed.get("netuid")
                 if netuid in seen_netuids:
                     continue
                 seen_netuids.add(netuid)
                 all_subnets.append(parsed)
                 new_count += 1
+            if skipped:
+                logger.warning("Page %d skipped %d invalid subnet row(s)", page, skipped)
 
             logger.info("Page %d: %d new / %d parsed (total unique: %d)", page, new_count, len(rows), len(all_subnets))
 
@@ -337,7 +383,7 @@ def _get_all_subnets_tao() -> List[Dict]:
         if cached_data:
             logger.info("Returning %d subnets from stale cache", len(cached_data))
             return cached_data
-    logger.warning("No cache available, returning static fallback")
+    logger.warning("No cache available, returning empty list")
     return []
 
 

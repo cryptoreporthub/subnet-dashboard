@@ -2049,6 +2049,23 @@ def _list_subnets_base_rows() -> Dict[str, Any]:
     return {"items": items, "feed_meta": feed_meta, "universe_snapshot": snap}
 
 
+def _subnet_sort_field_value(item: Dict[str, Any], sort_field: str) -> Any:
+    value = item.get(sort_field)
+    if value is None and sort_field == "total_stake":
+        value = item.get("staking_data", {}).get("total_stake")
+    elif value is None and sort_field == "apy":
+        value = item.get("staking_data", {}).get("apy")
+    return value
+
+
+def _subnet_sortable_key(value: Any) -> Optional[tuple]:
+    if isinstance(value, (int, float)):
+        return (0, value)
+    if isinstance(value, str):
+        return (1, value.lower())
+    return None
+
+
 def _apply_subnets_query(
     base: Dict[str, Any],
     request: Request,
@@ -2069,19 +2086,17 @@ def _apply_subnets_query(
     order = params.get("order", "asc").lower()
     reverse = order == "desc"
 
-    def sort_key(item):
-        value = item.get(sort_field)
-        if value is None and sort_field == "total_stake":
-            value = item.get("staking_data", {}).get("total_stake")
-        elif value is None and sort_field == "apy":
-            value = item.get("staking_data", {}).get("apy")
-        if isinstance(value, (int, float)):
-            return (0, value)
-        if isinstance(value, str):
-            return (1, value.lower())
-        return (2, "")
-
-    items = sorted(items, key=sort_key, reverse=reverse)
+    valued: List[tuple] = []
+    missing_sort: List[Dict[str, Any]] = []
+    for item in items:
+        raw = _subnet_sort_field_value(item, sort_field)
+        key = _subnet_sortable_key(raw)
+        if key is None:
+            missing_sort.append(item)
+        else:
+            valued.append((key, item))
+    valued.sort(key=lambda pair: pair[0], reverse=reverse)
+    items = [item for _, item in valued] + missing_sort
 
     try:
         limit = int(params.get("limit", 0))
@@ -2786,8 +2801,11 @@ def _market_mood_proxy(subnets: List[Dict[str, Any]]) -> float:
     """Market-wide 24h change proxy from the average subnet change."""
     changes = []
     for sn in subnets or []:
+        raw = sn.get("price_change_24h")
+        if raw is None:
+            continue
         try:
-            changes.append(float(sn.get("price_change_24h", 0) or 0))
+            changes.append(float(raw))
         except (TypeError, ValueError):
             continue
     return sum(changes) / len(changes) if changes else 0.0

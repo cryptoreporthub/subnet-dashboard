@@ -8,8 +8,41 @@ from fastapi.testclient import TestClient
 from server import app
 
 
+_OFFLINE_SUBNETS = [
+    {
+        "netuid": 0,
+        "name": "Root",
+        "symbol": "TAO",
+        "price": 1.0,
+        "price_change_24h": None,
+        "price_change_7d": None,
+        "price_change_30d": None,
+        "emission": 0.0,
+        "volume": 250000.0,
+        "market_cap": 10000000.0,
+        "status": "active",
+    },
+    {
+        "netuid": 1,
+        "name": "Apex",
+        "symbol": "APX",
+        "price": 0.05,
+        "price_change_24h": 2.4,
+        "price_change_7d": 5.1,
+        "price_change_30d": None,
+        "emission": 1.5,
+        "volume": 50000.0,
+        "market_cap": 1000000.0,
+        "status": "active",
+    },
+]
+
+
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    import fetchers.taomarketcap as tmc
+
+    monkeypatch.setattr(tmc, "_get_all_subnets_tao", lambda: [dict(r) for r in _OFFLINE_SUBNETS])
     with TestClient(app) as c:
         yield c
 

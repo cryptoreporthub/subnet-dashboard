@@ -390,3 +390,13 @@ def usable_soul_map(tmp_path, monkeypatch):
 def _learning_freeze_off_by_default(monkeypatch):
     """Learning tests keep testing learning. Freeze tests set LEARNING_FREEZE=on themselves."""
     monkeypatch.setenv("LEARNING_FREEZE", "off")
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_tmc_sqlite_cache():
+    """Keep TaoMarketCap SQLite cache in scratch storage so tests never read or write data/subnets.db."""
+    import fetchers.taomarketcap as tmc
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(tmc, "DB_PATH", os.path.join(_SCRATCH_DIR, "subnets.db"))
+        yield

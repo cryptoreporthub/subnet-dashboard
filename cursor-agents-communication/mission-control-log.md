@@ -353,3 +353,11 @@
 
 - **Wave 2:** `loop_health.py` worker-ok over web failure; daemon watcher assert fix in `test_resolver_revive.py`; pytest proofs (endpoint **149**, loop+revive **48**, scheduler **76**). Store: `internal/pr1571-wave2-review-triage-2026-11-07.md`, `internal/pr1571-wave1-evidence-2026-11-07.md`.
 - **Replit handoff:** short PR comment supersedes [#6700529886](https://github.com/cryptoreporthub/subnet-dashboard/pull/1571#issuecomment-6700529886); suggest `@ditto review` on tip (no in-repo trigger found). CI pending post-push. No merge/deploy.
+
+## 2026-12-30 — PR #1796 review handoff (@ditto / @claude)
+
+- **Head:** `966b682fd664c5f2d9f704dcbc843aa63a88153d` on `cursor/tmc-hotfix-open-pr-b20b`; base gate `b58b676d`.
+- **CI:** smoke, unit1, full-suite, Claude review, Auto-Review success; full-suite **NEW FAILURES (0)** vs main.
+- **Bot reviews @ 966b682f:** Cursor Auto-Review PASS-WITH-NITS; Replit PASS-WITH-NITS (prior signal dilution fixed).
+- **GitHub:** `@ditto review` + `@claude review` posted; worker mirrored STATUS to Ditto. No merge/deploy without Joshua GO.
+- **Evidence (Project store):** `internal/1796-fullsuite-delta-966b682f.md`, `internal/1796-null-24h-gate-report.md`.

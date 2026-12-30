@@ -98,25 +98,31 @@ def evaluate_subnet_anomalies(
     if netuid is None:
         return []
 
-    try:
-        chg24 = float(sn.get("price_change_24h", 0) or 0)
-    except (TypeError, ValueError):
-        chg24 = 0.0
+    raw_chg24 = sn.get("price_change_24h")
+    chg24: Optional[float]
+    if raw_chg24 is None or raw_chg24 == "":
+        chg24 = None
+    else:
+        try:
+            chg24 = float(raw_chg24)
+        except (TypeError, ValueError):
+            chg24 = None
 
     hits: List[Dict[str, Any]] = []
-    z = population_zscore(chg24, population_changes)
-    if abs(z) >= ZSCORE_THRESHOLD:
-        hits.append(
-            {
-                "type": "price_population_z",
-                "subnet_id": netuid,
-                "name": sn.get("name"),
-                "z_score": round(z, 4),
-                "price_change_24h": chg24,
-                "direction": _direction_from_value(chg24),
-                "severity": "warning" if abs(z) < DUAL_GUARD_Z else "critical",
-            }
-        )
+    if chg24 is not None:
+        z = population_zscore(chg24, population_changes)
+        if abs(z) >= ZSCORE_THRESHOLD:
+            hits.append(
+                {
+                    "type": "price_population_z",
+                    "subnet_id": netuid,
+                    "name": sn.get("name"),
+                    "z_score": round(z, 4),
+                    "price_change_24h": chg24,
+                    "direction": _direction_from_value(chg24),
+                    "severity": "warning" if abs(z) < DUAL_GUARD_Z else "critical",
+                }
+            )
 
     series = _candles_for_netuid(cache, netuid)
     closes = series["closes"]
