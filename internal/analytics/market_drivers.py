@@ -345,6 +345,8 @@ def _risk_label(decomp: Dict[str, Any], sn: Dict[str, Any]) -> str:
     if decomp["yield_trap"]:
         return "high"
     chg7 = decomp["price_change_7d"]
+    if chg7 is None:
+        return "unknown"
     vol = _f(sn.get("volume"))
     if abs(chg7) >= 15 or (vol > 0 and abs(chg7) >= 8):
         return "high"
@@ -353,7 +355,9 @@ def _risk_label(decomp: Dict[str, Any], sn: Dict[str, Any]) -> str:
     return "low"
 
 
-def _momentum_arrow(chg7: float) -> str:
+def _momentum_arrow(chg7: Optional[float]) -> str:
+    if chg7 is None:
+        return "unknown"
     if chg7 >= 5:
         return "up_strong"
     if chg7 >= 1:
@@ -368,6 +372,8 @@ def _momentum_arrow(chg7: float) -> str:
 def _letter_grade(decomp: Dict[str, Any], risk: str) -> str:
     """Grade wallet outlook from price + yield trap — not APY alone."""
     chg7 = decomp["price_change_7d"]
+    if chg7 is None:
+        return "\u2014"
     if decomp["yield_trap"]:
         return "D" if chg7 <= -10 else "C-"
     if chg7 >= 15 and risk != "high":
@@ -394,7 +400,9 @@ def _why_lines(
     apy = decomp["staking_yield_apy"]
     chg7 = decomp["price_change_7d"]
 
-    if abs(chg7) >= 1:
+    if chg7 is None:
+        lines.append("7d price change unknown")
+    elif abs(chg7) >= 1:
         direction = "up" if chg7 > 0 else "down"
         lines.append(f"Token price {direction} {abs(chg7):.1f}% over 7d (price move — not yield)")
     else:
@@ -463,6 +471,7 @@ def _headline(grade: str, momentum: str, risk: str) -> str:
         "down_strong": "Sharp price decline",
         "down": "Price falling",
         "flat": "Flat price",
+        "unknown": "7d price change unknown",
     }.get(momentum, "Mixed")
     return f"Grade {grade} · {mom} · Risk {risk}"
 
