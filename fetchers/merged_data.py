@@ -124,18 +124,21 @@ def _merge_subnet(bm, ts, tmc):
         else tmc.get("price", 0) if tmc else 0
     )
     price_change_24h = (
-        ts.get("price_change_1d") if ts and ts.get("price_change_1d")
-        else tmc.get("price_change_24h", 0) if tmc else 0
+        ts.get("price_change_1d") if ts and ts.get("price_change_1d") is not None
+        else tmc.get("price_change_24h") if tmc and tmc.get("price_change_24h") is not None
+        else None
     )
     price_change_7d = (
-        ts.get("price_change_7d") if ts and ts.get("price_change_7d")
-        else tmc.get("price_change_7d", 0) if tmc else 0
+        ts.get("price_change_7d") if ts and ts.get("price_change_7d") is not None
+        else tmc.get("price_change_7d") if tmc and tmc.get("price_change_7d") is not None
+        else None
     )
     price_change_30d = (
-        ts.get("price_change_30d") if ts and ts.get("price_change_30d")
-        else tmc.get("price_change_30d", 0) if tmc else 0
+        ts.get("price_change_30d") if ts and ts.get("price_change_30d") is not None
+        else tmc.get("price_change_30d") if tmc and tmc.get("price_change_30d") is not None
+        else None
     )
-    price_change_1h = ts.get("price_change_1h", 0) if ts else 0
+    price_change_1h = ts.get("price_change_1h") if ts and ts.get("price_change_1h") is not None else None
     stake = (
         bm.get("stake") if bm and bm.get("stake")
         else tmc.get("stake", 0) if tmc else 0
@@ -199,10 +202,10 @@ def _merge_subnet(bm, ts, tmc):
     return {
         "netuid": netuid, "name": name, "symbol": symbol,
         "price": round(price, 8) if price else 0,
-        "price_change_1h": round(price_change_1h, 4),
-        "price_change_24h": round(price_change_24h, 4),
-        "price_change_7d": round(price_change_7d, 4),
-        "price_change_30d": round(price_change_30d, 4),
+        "price_change_1h": round(price_change_1h, 4) if price_change_1h is not None else None,
+        "price_change_24h": round(price_change_24h, 4) if price_change_24h is not None else None,
+        "price_change_7d": round(price_change_7d, 4) if price_change_7d is not None else None,
+        "price_change_30d": round(price_change_30d, 4) if price_change_30d is not None else None,
         "stake": round(stake, 4) if stake else 0,
         "total_stake": round(total_stake, 4) if total_stake else 0,
         "emission": round(emission, 4) if emission else 0,

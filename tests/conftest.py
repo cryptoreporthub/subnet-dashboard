@@ -390,3 +390,73 @@ def usable_soul_map(tmp_path, monkeypatch):
 def _learning_freeze_off_by_default(monkeypatch):
     """Learning tests keep testing learning. Freeze tests set LEARNING_FREEZE=on themselves."""
     monkeypatch.setenv("LEARNING_FREEZE", "off")
+
+
+_LOCAL_TEST_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1", "0.0.0.0", "testserver"})
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolate_tmc_sqlite_cache():
+    """Keep TaoMarketCap SQLite cache in scratch storage so tests never read or write data/subnets.db."""
+    import fetchers.taomarketcap as tmc
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(tmc, "DB_PATH", os.path.join(_SCRATCH_DIR, "subnets.db"))
+        yield
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _block_outbound_network():
+    """Fail fast on live outbound HTTP in tests unless ALLOW_LIVE_NETWORK_TESTS=1."""
+    if os.environ.get("ALLOW_LIVE_NETWORK_TESTS") == "1":
+        yield
+        return
+
+    from urllib.parse import urlparse
+    import urllib.request
+    import httpx
+    import requests
+
+    def _is_local_host(host: str | None) -> bool:
+        return (host or "").strip().lower() in _LOCAL_TEST_HOSTS
+
+    orig_httpx_send = httpx.Client.send
+    orig_httpx_async_send = httpx.AsyncClient.send
+    orig_req_send = requests.Session.send
+    orig_urllib_open = urllib.request.OpenerDirector.open
+
+    def _guarded_httpx_send(self, request, *args, **kwargs):
+        transport = getattr(self, "_transport", None)
+        if isinstance(transport, (httpx.MockTransport, httpx.ASGITransport, httpx.WSGITransport)):
+            return orig_httpx_send(self, request, *args, **kwargs)
+        if not _is_local_host(request.url.host):
+            raise ConnectionError(f"Outbound network blocked in tests: {request.url}")
+        return orig_httpx_send(self, request, *args, **kwargs)
+
+    async def _guarded_httpx_async_send(self, request, *args, **kwargs):
+        transport = getattr(self, "_transport", None)
+        if isinstance(transport, (httpx.MockTransport, httpx.ASGITransport, httpx.WSGITransport)):
+            return await orig_httpx_async_send(self, request, *args, **kwargs)
+        if not _is_local_host(request.url.host):
+            raise ConnectionError(f"Outbound network blocked in tests: {request.url}")
+        return await orig_httpx_async_send(self, request, *args, **kwargs)
+
+    def _guarded_req_send(self, request, *args, **kwargs):
+        parsed = urlparse(getattr(request, "url", "") or "")
+        if not _is_local_host(parsed.hostname):
+            raise ConnectionError(f"Outbound network blocked in tests: {request.url}")
+        return orig_req_send(self, request, *args, **kwargs)
+
+    def _guarded_urllib_open(self, fullurl, *args, **kwargs):
+        url = fullurl.full_url if hasattr(fullurl, "full_url") else str(fullurl)
+        parsed = urlparse(url)
+        if parsed.scheme in ("http", "https") and not _is_local_host(parsed.hostname):
+            raise ConnectionError(f"Outbound network blocked in tests: {url}")
+        return orig_urllib_open(self, fullurl, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(httpx.Client, "send", _guarded_httpx_send)
+        mp.setattr(httpx.AsyncClient, "send", _guarded_httpx_async_send)
+        mp.setattr(requests.Session, "send", _guarded_req_send)
+        mp.setattr(urllib.request.OpenerDirector, "open", _guarded_urllib_open)
+        yield

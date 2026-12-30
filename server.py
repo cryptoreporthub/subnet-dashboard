@@ -2786,8 +2786,11 @@ def _market_mood_proxy(subnets: List[Dict[str, Any]]) -> float:
     """Market-wide 24h change proxy from the average subnet change."""
     changes = []
     for sn in subnets or []:
+        raw = sn.get("price_change_24h")
+        if raw is None:
+            continue
         try:
-            changes.append(float(sn.get("price_change_24h", 0) or 0))
+            changes.append(float(raw))
         except (TypeError, ValueError):
             continue
     return sum(changes) / len(changes) if changes else 0.0
