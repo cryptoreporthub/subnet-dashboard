@@ -12,6 +12,7 @@ import contextlib
 import logging
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, Tuple
@@ -737,6 +738,8 @@ class HourPickScheduler:
         self._work_lock = threading.Lock()
         self._work_generation = 0
         self._inflight_future: Optional[Any] = None
+        # (record, time) of a timed-out attempt whose save may still land.
+        self._late_record: Optional[Tuple[Dict[str, Any], float]] = None
         self.liveness = LivenessTracker(
             name=HOUR_PICK_TRACKER_NAME,
             interval_seconds=self.refresh_minutes * 60,
@@ -890,6 +893,10 @@ class HourPickScheduler:
             inflight = self._inflight_future
             if inflight is not None and not inflight.done():
                 return {"return_now": self._refuse_inflight(reschedule)}
+            late, self._late_record = self._late_record, None
+            if late and late[0] and time.monotonic() - late[1] < self.refresh_minutes * 60:
+                # The save landed after the timeout; selecting again could store a second pick.
+                return {"return_now": None, "result": result, "work_out": dict(late[0]), "reschedule": reschedule}
             trace = stage_trace.begin()
             pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="hour-pick-work")
             fut = pool.submit(_run_hour_pick)
@@ -918,6 +925,7 @@ class HourPickScheduler:
                 result["ab_benchmark_error"] = message
             else:
                 result["error"] = message
+                self._late_record = (recorded, time.monotonic())
             if stall:
                 logger.warning("%s | %s (worker abandoned)", message, stall)
             else:
