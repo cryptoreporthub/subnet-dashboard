@@ -1088,6 +1088,8 @@ class WhaleIntelligenceService:
                 },
             }
 
+        from internal.subnet_names import resolve_subnet_name
+
         now = datetime.now(timezone.utc)
         cur_start = now - timedelta(hours=hours)
         prev_start = now - timedelta(hours=hours * 2)
@@ -1185,7 +1187,7 @@ class WhaleIntelligenceService:
 
             sig: Dict[str, Any] = {
                 "netuid": nuid,
-                "subnet_name": names.get(nuid),
+                "subnet_name": resolve_subnet_name(nuid, row_name=names.get(nuid)),
                 "net_flow_tao": net,
                 "prev_net_flow_tao": prev_net,
                 "volume_tao": vol,
