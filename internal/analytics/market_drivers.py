@@ -32,20 +32,35 @@ def _f(value: Any, default: float = 0.0) -> float:
         return default
 
 
+def _optional_change(value: Any) -> Optional[float]:
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def decompose_returns(sn: Dict[str, Any]) -> Dict[str, Any]:
     """Split staking income from token price change (never conflate them)."""
     apy = subnet_apy_percent(sn)
-    chg24 = _f(sn.get("price_change_24h"))
-    chg7 = _f(sn.get("price_change_7d"))
-    chg30 = _f(sn.get("price_change_30d"))
+    chg24 = _optional_change(sn.get("price_change_24h"))
+    chg7 = _optional_change(sn.get("price_change_7d"))
+    chg30 = _optional_change(sn.get("price_change_30d"))
     weekly_yield = round(apy / 52.0, 2) if apy is not None else None
-    wallet_7d = (
-        round(chg7 + weekly_yield, 2)
-        if weekly_yield is not None
-        else round(chg7, 2)
-    )
+    if chg7 is None:
+        wallet_7d = None
+    elif weekly_yield is not None:
+        wallet_7d = round(chg7 + weekly_yield, 2)
+    else:
+        wallet_7d = round(chg7, 2)
     trap_apy, trap_chg7 = _effective_yield_trap_thresholds()
-    yield_trap = apy is not None and apy >= trap_apy and chg7 <= trap_chg7
+    yield_trap = (
+        apy is not None
+        and chg7 is not None
+        and apy >= trap_apy
+        and chg7 <= trap_chg7
+    )
     dominant = _dominant_driver(chg7, chg24, apy, yield_trap)
     warnings: List[str] = []
     if yield_trap:
@@ -53,15 +68,15 @@ def decompose_returns(sn: Dict[str, Any]) -> Dict[str, Any]:
             f"High staking yield ({apy:.1f}% APY) but token down {abs(chg7):.1f}% "
             "over 7d — yield income may not offset price loss"
         )
-    if apy is not None and apy >= 20 and chg7 > 10:
+    if apy is not None and chg7 is not None and apy >= 20 and chg7 > 10:
         warnings.append(
             "Token already pumped on 7d price — high APY is staking income, not past price gain"
         )
     return {
         "staking_yield_apy": apy,
-        "price_change_24h": round(chg24, 2),
-        "price_change_7d": round(chg7, 2),
-        "price_change_30d": round(chg30, 2),
+        "price_change_24h": round(chg24, 2) if chg24 is not None else None,
+        "price_change_7d": round(chg7, 2) if chg7 is not None else None,
+        "price_change_30d": round(chg30, 2) if chg30 is not None else None,
         "weekly_yield_estimate_pct": weekly_yield,
         "wallet_impact_7d_estimate_pct": wallet_7d,
         "dominant_driver": dominant,
@@ -76,16 +91,16 @@ def decompose_returns(sn: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _dominant_driver(
-    chg7: float,
-    chg24: float,
+    chg7: Optional[float],
+    chg24: Optional[float],
     apy: Optional[float],
     yield_trap: bool,
 ) -> str:
     if yield_trap:
         return "yield_trap"
-    if abs(chg7) >= 5:
+    if chg7 is not None and abs(chg7) >= 5:
         return "price_momentum_up" if chg7 > 0 else "price_momentum_down"
-    if abs(chg24) >= 3:
+    if chg24 is not None and abs(chg24) >= 3:
         return "price_intraday"
     if apy is not None and apy >= YIELD_TRAP_APY_PCT:
         return "yield_support"
@@ -95,14 +110,18 @@ def _dominant_driver(
 def market_driver_tags(sn: Dict[str, Any]) -> Dict[str, Any]:
     """Compact tags for scenario memory / learning loop."""
     d = decompose_returns(sn)
-    return {
+    tags: Dict[str, Any] = {
         "return_driver": d["dominant_driver"],
         "yield_trap": d["yield_trap"],
-        "price_momentum_7d": "up" if d["price_change_7d"] >= 0 else "down",
         "staking_yield_apy": d["staking_yield_apy"],
-        "price_change_7d": d["price_change_7d"],
-        "wallet_impact_7d_estimate_pct": d["wallet_impact_7d_estimate_pct"],
     }
+    chg7 = d["price_change_7d"]
+    if chg7 is not None:
+        tags["price_momentum_7d"] = "up" if chg7 >= 0 else "down"
+        tags["price_change_7d"] = chg7
+        if d["wallet_impact_7d_estimate_pct"] is not None:
+            tags["wallet_impact_7d_estimate_pct"] = d["wallet_impact_7d_estimate_pct"]
+    return tags
 
 
 def _gradeable_resolved() -> List[Dict[str, Any]]:
