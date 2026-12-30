@@ -407,7 +407,15 @@ def _isolate_tmc_sqlite_cache():
 
 @pytest.fixture(scope="session", autouse=True)
 def _block_outbound_network():
-    """Fail fast on live outbound HTTP in tests unless ALLOW_LIVE_NETWORK_TESTS=1."""
+    """Fail fast on live outbound HTTP when PYTEST_BLOCK_OUTBOUND_NETWORK=1 (smoke CI).
+
+    Full-suite and most local runs leave this off so intentional fixture hosts
+    (e.g. rpc.example.invalid) and unmocked paths behave like main.
+    Override with ALLOW_LIVE_NETWORK_TESTS=1 to permit real APIs in a guarded run.
+    """
+    if os.environ.get("PYTEST_BLOCK_OUTBOUND_NETWORK") != "1":
+        yield
+        return
     if os.environ.get("ALLOW_LIVE_NETWORK_TESTS") == "1":
         yield
         return
