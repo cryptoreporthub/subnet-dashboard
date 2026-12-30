@@ -73,25 +73,28 @@ def apply_tie_break_pure(
         )
 
     if not winner_changed:
-        l_vol = abs(float(l_sn.get("price_change_24h", 0) or 0))
-        r_vol = abs(float(r_sn.get("price_change_24h", 0) or 0))
-        if r_vol < l_vol - 0.5:
-            reasons.append(
-                "Runner-up has lower 24h volatility ("
-                + str(round(r_vol, 2))
-                + "% vs "
-                + str(round(l_vol, 2))
-                + "%)"
-            )
-            winner_changed = True
-        elif l_vol < r_vol - 0.5:
-            reasons.append(
-                "Leader has lower 24h volatility ("
-                + str(round(l_vol, 2))
-                + "% vs "
-                + str(round(r_vol, 2))
-                + "%)"
-            )
+        l_chg = l_sn.get("price_change_24h")
+        r_chg = r_sn.get("price_change_24h")
+        if l_chg is not None and r_chg is not None:
+            l_vol = abs(float(l_chg))
+            r_vol = abs(float(r_chg))
+            if r_vol < l_vol - 0.5:
+                reasons.append(
+                    "Runner-up has lower 24h volatility ("
+                    + str(round(r_vol, 2))
+                    + "% vs "
+                    + str(round(l_vol, 2))
+                    + "%)"
+                )
+                winner_changed = True
+            elif l_vol < r_vol - 0.5:
+                reasons.append(
+                    "Leader has lower 24h volatility ("
+                    + str(round(l_vol, 2))
+                    + "% vs "
+                    + str(round(r_vol, 2))
+                    + "%)"
+                )
 
     if not winner_changed:
         from internal.subnets.impact import relative_flow

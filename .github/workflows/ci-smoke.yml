@@ -68,6 +68,9 @@ jobs:
         run: |
           set -o pipefail
           python -m pytest tests/test_ci_smoke_workflow.py tests/test_endpoint_contract.py tests/test_f04_persistence.py tests/test_server.py \
+            tests/test_taomarketcap_hotfix.py \
+            tests/test_null_24h_market_math.py \
+            tests/test_market_drivers.py \
             tests/test_learning_loop_health.py \
             tests/test_learning_metrics_cold_fallback.py \
             tests/test_scenario_memory_get_readonly.py \
