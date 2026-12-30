@@ -539,3 +539,230 @@ def test_daily_run_once_does_not_schedule_when_not_singleton(monkeypatch):
     result = sched.run_once()
     assert result["ok"] is True
     assert scheduled == []
+
+
+def _hour_tick_fixture(monkeypatch, record):
+    pick_scheduler.stop_pick_schedulers()
+    scheduled = []
+    monkeypatch.setattr(
+        "internal.council.hourly_pick.select_hourly_pick",
+        lambda subnets, ctx, **_kw: {"subnet": {"netuid": 3}, "final_confidence": 0.4},
+    )
+    monkeypatch.setattr(pick_scheduler, "_record_hour_pick", record)
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 3}], "taomarketcap"))
+    monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
+    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda _o: None)
+    monkeypatch.setattr(
+        pick_scheduler,
+        "schedule_in_seconds",
+        lambda job_id, func, seconds: scheduled.append(seconds),
+    )
+    sched = pick_scheduler.HourPickScheduler(refresh_minutes=180)
+    _arm_hour_sched(sched)
+    return sched, scheduled
+
+
+def test_hour_failed_tick_retries_soon(monkeypatch):
+    sched, scheduled = _hour_tick_fixture(monkeypatch, lambda *_a: "failed")
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
+    result = sched._tick()
+    assert result["ok"] is False
+    assert scheduled == [15 * 60]
+
+
+def test_hour_benchmark_runs_after_pick_is_recorded(monkeypatch):
+    order = []
+    sched, _ = _hour_tick_fixture(monkeypatch, lambda *_a: order.append("record"))
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: order.append("benchmark"))
+    sched.run_once()
+    assert order == ["record", "benchmark"]
+
+
+def test_hour_slow_benchmark_keeps_recorded_pick_and_does_not_retry(monkeypatch):
+    release = threading.Event()
+    records = []
+    sched, scheduled = _hour_tick_fixture(monkeypatch, lambda *_a: records.append(1))
+    monkeypatch.setattr(pick_scheduler, "HOUR_PICK_TICK_TIMEOUT_SECONDS", 5)
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: release.wait(30))
+    try:
+        result = sched.run_once()
+    finally:
+        release.set()
+        if sched._inflight_future is not None:
+            try:
+                sched._inflight_future.result(timeout=5)
+            except Exception:
+                pass
+    assert records == [1]
+    assert result["ok"] is True
+    assert "timed out" in result["ab_benchmark_error"]
+    assert scheduled == [180 * 60]
+
+
+def test_score_all_subnets_loads_judge_weights_once(monkeypatch):
+    from internal.judges import subnet_judges, weights
+
+    calls = []
+    monkeypatch.setattr(
+        weights,
+        "normalized_judge_weights",
+        lambda *_a, **_k: calls.append(1) or dict(weights.DEFAULT_JUDGE_WEIGHTS),
+    )
+    rows = [{"netuid": i, "name": f"SN{i}", "price": 1.0} for i in (1, 2, 3)]
+    out = subnet_judges.score_all_subnets(rows, market_context={})
+    assert len(out) == 3 and not any("error" in r for r in out)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_load_judge_weights_does_not_copy_soul_map(monkeypatch, tmp_path, cached):
+    import copy
+
+    from internal.judges.weights import load_judge_weights
+    from internal.store import soul_map_io
+
+    path = str(tmp_path / "soul_map.json")
+    soul_map_io.write_soul_map(lambda blob: blob.update({"history": [{"a": 1}]}), path=path)
+    soul_map_io._cache.clear()
+    if cached:
+        soul_map_io.read_soul_map(path, copy_blob=False)
+    copies = []
+    real = copy.deepcopy
+    monkeypatch.setattr(copy, "deepcopy", lambda x, *a: copies.append(x) or real(x, *a))
+    load_judge_weights(path)
+    assert not [c for c in copies if isinstance(c, dict) and "history" in c]
+
+
+def test_market_context_makes_no_macro_overlay_calls(monkeypatch):
+    import server as srv
+
+    calls = []
+    monkeypatch.setattr(
+        "internal.integrations.macro_overlay.build_macro_overlay",
+        lambda **_kw: calls.append(1) or {},
+    )
+    monkeypatch.setattr(srv, "_market_mood_proxy", lambda _s: 0.0)
+    ctx = srv._market_context_with_weights([])
+    assert calls == []
+    assert "macro_overlay" not in ctx
+
+
+def test_hour_timeout_reports_stall_to_liveness_and_logs(monkeypatch, caplog):
+    import logging
+
+    release = threading.Event()
+    sched, scheduled = _hour_tick_fixture(monkeypatch, lambda *_a: None)
+    monkeypatch.setattr(pick_scheduler, "HOUR_PICK_TICK_TIMEOUT_SECONDS", 5)
+    monkeypatch.setattr(
+        "internal.council.hourly_pick.select_hourly_pick",
+        lambda *_a, **_k: release.wait(30) or {},
+    )
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
+    with caplog.at_level(logging.WARNING, logger="internal.council.pick_scheduler"):
+        try:
+            result = sched._tick()
+        finally:
+            release.set()
+            if sched._inflight_future is not None:
+                try:
+                    sched._inflight_future.result(timeout=5)
+                except Exception:
+                    pass
+    assert result["ok"] is False
+    assert "select_pick" in (result.get("stall") or "")
+    snap = sched.liveness.snapshot()
+    assert "select_pick" in (snap.get("last_error") or "")
+    assert any("select_pick" in rec.getMessage() for rec in caplog.records)
+    assert scheduled == [15 * 60]
+
+
+def test_enrich_scoring_context_dispositions_isolated_from_cache(tmp_path, monkeypatch):
+    from internal.council import scoring_context, weights
+    from internal.store import soul_map_io
+
+    path = str(tmp_path / "soul_map.json")
+    soul_map_io.write_soul_map(
+        lambda blob: blob.update(
+            {
+                "soul_map_state": {
+                    "message_intel_dispositions": {
+                        "7": {"disposition": "bullish", "confidence": 0.8}
+                    }
+                }
+            }
+        ),
+        path=path,
+    )
+    soul_map_io._cache.clear()
+    monkeypatch.setattr(weights, "SOUL_MAP_PATH", path)
+
+    ctx = scoring_context.enrich_scoring_market_context({})
+    ctx["soul_map_dispositions_by_netuid"]["7"]["disposition"] = "mutated"
+
+    cached = soul_map_io.read_soul_map(path, copy_blob=False)
+    assert cached["soul_map_state"]["message_intel_dispositions"]["7"]["disposition"] == "bullish"
+
+
+def test_score_subnet_for_hour_uses_hoisted_impact_strength(monkeypatch):
+    from internal.council import state_vector
+    from internal.store import soul_map_io
+
+    reads = []
+    real_read = soul_map_io.read_soul_map
+
+    def _spy_read(*args, **kwargs):
+        reads.append(1)
+        return real_read(*args, **kwargs)
+
+    monkeypatch.setattr(soul_map_io, "read_soul_map", _spy_read)
+    ctx = {
+        "impact_strength": 0.75,
+        "signal_weights": {"hour": {}, "day": {}},
+        "soul_map_dispositions_by_netuid": {},
+        "scenario_memory_scenarios": [],
+        "skip_pump_overlay": True,
+    }
+    sn = {
+        "netuid": 12,
+        "name": "SN12",
+        "price": 0.25,
+        "price_change_24h": 5.0,
+        "volume_24h": 500.0,
+        "market_cap": 10000.0,
+        "tao_in": 2000.0,
+    }
+    out = state_vector.score_subnet_for_hour(sn, ctx)
+    assert isinstance(out, dict) and "total_score" in out
+    assert reads == []
+
+
+def test_score_all_subnets_degrades_judge_weights_once(monkeypatch):
+    from internal.judges import subnet_judges, weights
+
+    calls = []
+
+    def _fail(*_a, **_k):
+        calls.append(1)
+        raise RuntimeError("weights boom")
+
+    monkeypatch.setattr(weights, "normalized_judge_weights", _fail)
+    rows = [{"netuid": i, "name": f"SN{i}", "price": 1.0} for i in (1, 2, 3)]
+    out = subnet_judges.score_all_subnets(rows, market_context={})
+    assert len(out) == 3
+    assert len(calls) == 1
+    assert all(r["consensus"].get("weights_degraded") is True for r in out)
+
+
+def test_hour_failed_save_stays_failed_when_benchmark_times_out(monkeypatch):
+    release = threading.Event()
+    sched, scheduled = _hour_tick_fixture(monkeypatch, lambda *_a: "failed")
+    monkeypatch.setattr(pick_scheduler, "HOUR_PICK_TICK_TIMEOUT_SECONDS", 5)
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: release.wait(30))
+    try:
+        result = sched._tick()
+    finally:
+        release.set()
+        sched._inflight_future.result(timeout=10)
+    assert result["ok"] is False
+    assert "timed out" in result["error"]
+    assert scheduled == [15 * 60]
