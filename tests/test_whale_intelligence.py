@@ -249,6 +249,29 @@ def test_detect_flow_signals_accumulation_flip(whale_paths):
     assert any(s["netuid"] == 64 and s["flip_direction"] == "accumulation" for s in flips)
 
 
+@pytest.mark.parametrize(
+    "chain_names, expected",
+    [({"64": "OnChain"}, "OnChain"), ({}, "SN64")],
+)
+def test_flow_signal_keeps_a_name_when_named_event_left_the_window(
+    whale_paths, monkeypatch, chain_names, expected
+):
+    from internal import subnet_names
+
+    monkeypatch.setattr(subnet_names, "_chain_names", lambda: {int(k): v for k, v in chain_names.items()})
+    monkeypatch.setattr(subnet_names, "_load_name_overrides", lambda: {})
+    monkeypatch.setattr(subnet_names, "_load_local_registry", lambda: {})
+    config, data = whale_paths
+    svc = WhaleIntelligenceService(config_path=config, data_path=data)
+    now = datetime.now(timezone.utc)
+    wallet = "5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY"
+    svc.record_event(wallet, 64, "buy", 200.0, timestamp=(now - timedelta(hours=72)).isoformat(), subnet_name="Chutes")
+    svc.record_event(wallet, 64, "buy", 200.0, timestamp=(now - timedelta(hours=6)).isoformat())
+
+    signals = svc.detect_flow_signals(hours=24)["signals"]
+    assert [s["subnet_name"] for s in signals if s["netuid"] == 64] == [expected]
+
+
 def test_day_move_highlights_biggest_tao_and_slip(whale_paths):
     config, data = whale_paths
     svc = WhaleIntelligenceService(config_path=config, data_path=data)
