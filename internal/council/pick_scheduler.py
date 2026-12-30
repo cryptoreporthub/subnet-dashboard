@@ -245,7 +245,8 @@ def _hour_pick_already_stored() -> Optional[Dict[str, Any]]:
     from internal.learning.predictions_store import pending_rows
 
     cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
-    for row in pending_rows():
+    # Unreadable is not "no pick": fail the tick and retry instead of storing a second one.
+    for row in pending_rows(fail_closed=True):
         if row.get("pick_source") != "council" or row.get("horizon_type", "hour") != "hour":
             continue
         try:
