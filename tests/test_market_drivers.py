@@ -47,6 +47,17 @@ def test_market_driver_tags_for_scenario_memory():
     assert tags["price_momentum_7d"] == "down"
 
 
+def test_unknown_7d_change_not_persisted_as_up_momentum():
+    """TMC null price_change_7d must not become scenario feature price_momentum_7d=up."""
+    from internal.learning.prediction_loop import _subnet_snapshot
+
+    snap = _subnet_snapshot(
+        {"netuid": 1, "price": 0.05, "price_change_7d": None, "apy": 10.0}
+    )
+    assert "price_momentum_7d" not in snap
+    assert snap.get("price_change_7d") is None
+
+
 def test_learned_price_drivers_honest_empty():
     out = learned_price_drivers()
     assert "disclaimer" in out
