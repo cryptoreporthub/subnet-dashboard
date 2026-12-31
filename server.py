@@ -1219,7 +1219,8 @@ def _registry_shell_subnets() -> List[Dict[str, Any]]:
     rows = list(local_registry.values()) if isinstance(local_registry, dict) else []
     if not rows:
         try:
-            rows = load_subnets_source(timeout=2.0)
+            # The shell also builds the first picks, so no stale rows here either (#1797).
+            rows = [r for r in load_subnets_source(timeout=2.0) if not r.get("stale")]
         except Exception as exc:
             logger.debug("homepage shell live subnet fallback failed: %s", exc)
             rows = []
@@ -2743,20 +2744,6 @@ async def api_pump_alerts():
 # Subnets come from the deduped taomarketcap source so picks never repeat a subnet.
 # ---------------------------------------------------------------------------
 
-# taomarketcap-shaped static fallback used when live/cached data is unavailable.
-_STATIC_SUBNETS = [
-    {"netuid": 29, "name": "Coldint", "emission": 3.0, "apy": 42.5, "volume": 1250000,
-     "market_cap": 45000000, "price": 28.50, "price_change_24h": 12.3,
-     "price_change_7d": 18.2, "price_change_30d": 24.9, "status": "active"},
-    {"netuid": 19, "name": "Inference", "emission": 2.1, "apy": 38.2, "volume": 980000,
-     "market_cap": 32000000, "price": 15.20, "price_change_24h": 8.7,
-     "price_change_7d": 12.1, "price_change_30d": 16.8, "status": "active"},
-    {"netuid": 12, "name": "Compute", "emission": 1.8, "apy": 35.1, "volume": 750000,
-     "market_cap": 28000000, "price": 12.40, "price_change_24h": 5.2,
-     "price_change_7d": 9.4, "price_change_30d": 13.0, "status": "active"},
-]
-
-
 def _get_subnets_with_source(*, timeout: float | None = None):
     """Return (subnets, source) for picks — tradable only (excludes Root)."""
     from internal.subnets.tradable import tradable_subnets
@@ -2789,7 +2776,7 @@ def _get_subnets_hydrate():
             for r in tradable
         ) else "registry-fallback"
         return tradable, meta_source
-    return tradable_subnets([dict(s) for s in _STATIC_SUBNETS]), "static-fallback"
+    return [], "none"
 
 
 def _display_subnets():
@@ -2802,7 +2789,7 @@ def _market_mood_proxy(subnets: List[Dict[str, Any]]) -> float:
     changes = []
     for sn in subnets or []:
         raw = sn.get("price_change_24h")
-        if raw is None:
+        if raw is None or sn.get("stale"):
             continue
         try:
             changes.append(float(raw))
@@ -2817,6 +2804,8 @@ def _market_context_with_weights(subnets: List[Dict[str, Any]]) -> Dict[str, Any
     gainers = 0
     losers = 0
     for sn in subnets or []:
+        if sn.get("stale"):
+            continue
         try:
             chg = float(sn.get("price_change_24h", 0) or 0)
         except (TypeError, ValueError):
@@ -2895,7 +2884,8 @@ def _record_pick_in_learning_loop(
 
 def _highest_emission_pick(subnets: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Pick-shaped fallback using the highest-emission subnet."""
-    best = max(subnets, key=lambda s: s.get("emission", 0) or 0) if subnets else {}
+    fresh = [s for s in (subnets or []) if not s.get("stale")]
+    best = max(fresh, key=lambda s: s.get("emission", 0) or 0) if fresh else {}
     return {
         "subnet": {"netuid": best.get("netuid"), "name": best.get("name"), "symbol": best.get("symbol")},
         "score": 0.0,
@@ -2975,6 +2965,12 @@ def _safe_simivision_payload(
     return {"status": "success", "data": {"top": top, "meta": meta}}
 
 
+def _fallback_picks(subnets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Highest-emission fallback, or no pick when no fresh row exists."""
+    pick = _highest_emission_pick(subnets)
+    return [pick] if pick["subnet"].get("netuid") is not None else []
+
+
 def _ordered_hour_picks(
     subnets, market_context, limit: int = 3, feed_source: Optional[str] = None
 ) -> List[Dict[str, Any]]:
@@ -2983,6 +2979,7 @@ def _ordered_hour_picks(
     no subnet is served as a LONG without an approved audit. Excludes the #1 netuid
     so no subnet repeats. #1 is recorded into the learning loop (pick -> prediction)."""
     picks: List[Dict[str, Any]] = []
+    subnets = [s for s in (subnets or []) if not s.get("stale")]
     if not subnets:
         return picks
 
@@ -3326,8 +3323,6 @@ def _daily_pick_weighed_shortlist(pick_payload: Optional[Dict[str, Any]]) -> Lis
             hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
             subnets, _ = _get_subnets_with_source(timeout=hydrate_timeout)
             if not subnets:
-                subnets, _ = _get_subnets_hydrate()
-            if not subnets:
                 return []
             market_context = _market_context_with_weights(subnets)
             enriched = attach_shortlist_to_daily_pick(dict(pick_payload), subnets, market_context)
@@ -3520,7 +3515,7 @@ async def api_top_pick_day():
         subnets, _ = _get_subnets_with_source(timeout=hydrate_timeout)
         if not subnets:
             subnets, _ = _get_subnets_hydrate()
-        return {"picks": [_highest_emission_pick(subnets)]}
+        return {"picks": _fallback_picks(subnets)}
 
     try:
         return await _to_thread_timeout(_build, PICK_HANDLER_TIMEOUT, label="top-pick-day")
@@ -3555,7 +3550,7 @@ async def api_top_pick_hour():
             return cached
         if not _HOUR_PICK_LOCK.acquire(blocking=False):
             subnets, _ = _get_subnets_hydrate()
-            return {"picks": [_highest_emission_pick(subnets)], "status": "busy"}
+            return {"picks": _fallback_picks(subnets), "status": "busy"}
         try:
             # Re-check cache after winning the lock (another thread may have filled it).
             cached = _cached_for(fingerprint)
@@ -3567,7 +3562,7 @@ async def api_top_pick_hour():
             except Exception as e:
                 logger.error("Error fetching hour pick: %s", e)
             if not picks:
-                picks = [_highest_emission_pick(subnets)]
+                picks = _fallback_picks(subnets)
             payload = {"picks": picks}
             _hour_pick_cache_put(payload, fingerprint)
             return payload
@@ -3577,12 +3572,8 @@ async def api_top_pick_hour():
     try:
         return await _to_thread_timeout(_build, PICK_HANDLER_TIMEOUT, label="top-pick-hour")
     except asyncio.TimeoutError:
-        # No cache serve and no feed read here: both would run on the event loop, so a
-        # timed-out request gets the HOLD fallback built from the in-memory static rows.
-        from internal.subnets.tradable import tradable_subnets
-
-        static_rows = tradable_subnets([dict(s) for s in _STATIC_SUBNETS])
-        return {"picks": [_highest_emission_pick(static_rows)], "status": "timeout"}
+        # No cache serve and no feed read here: both would run on the event loop.
+        return {"picks": [], "status": "timeout"}
     except Exception as exc:
         logger.error("top-pick/hour failed: %s", exc)
         return {"picks": [], "error": str(exc)}

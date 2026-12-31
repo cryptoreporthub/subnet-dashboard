@@ -34,12 +34,21 @@ def subnet_feed_meta(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         ) or live_bm < len(rows):
             sources.append("taomarketcap")
         return {"source": "blockmachine", "sources": sources}
+    stale_cache = sum(1 for r in rows if str(r.get("source") or "").lower() == "stale_cache")
+    if stale_cache > len(rows) // 2:
+        return {"source": "stale_cache", "sources": ["stale_cache"]}
+    chain_only = sum(1 for r in rows if str(r.get("source") or "").lower() == "chain_only")
+    if chain_only > len(rows) // 2:
+        return {"source": "chain_only", "sources": ["chain_only"]}
     tmc = sum(
         1
         for r in rows
-        if str(r.get("source") or "").lower() == "taomarketcap"
-        or (
-            isinstance(r.get("sources"), list) and "taomarketcap" in r["sources"]
+        if not r.get("stale")
+        and (
+            str(r.get("source") or "").lower() == "taomarketcap"
+            or (
+                isinstance(r.get("sources"), list) and "taomarketcap" in r["sources"]
+            )
         )
     )
     if tmc > len(rows) // 2:
@@ -300,7 +309,15 @@ def get_council_subnet_feed(timeout: float | None = None) -> Tuple[List[Dict[str
         snap = get_snapshot()
         if snap.status != "ok" or bool(snap.degraded) or not snap.rows:
             return [], "none"
-        rows = [dict(row) for row in snap.rows]
+        # Only rows with live market data are admitted to scoring: no carried, chain-only
+        # or registry-only rows.
+        rows = [
+            dict(row)
+            for row in snap.rows
+            if not row.get("stale") and str(row.get("source") or "").lower() not in ("registry", "none")
+        ]
+        if not rows:
+            return [], "none"
         meta = subnet_feed_meta(rows)
         return rows, str(meta.get("source") or "none")
     except Exception as exc:
@@ -308,8 +325,12 @@ def get_council_subnet_feed(timeout: float | None = None) -> Tuple[List[Dict[str
         return [], "none"
 
 
-def load_subnets_for_display(timeout: float = 4.0) -> List[Dict[str, Any]]:
-    """TMC/live enriched rows for pump desk + hydrate; registry fallback when feeds timeout."""
+def load_subnets_for_display(timeout: float | None = 4.0) -> List[Dict[str, Any]]:
+    """Live rows for every reader that scores, ranks or explains; registry fallback when feeds fail.
+
+    A stale row carries the last known price for /api/subnets only, so it never leaves
+    here (#1797). When every row is stale the answer is empty, not registry rows.
+    """
     from internal.subnet_names import enrich_subnet_rows
 
     try:
@@ -318,22 +339,13 @@ def load_subnets_for_display(timeout: float = 4.0) -> List[Dict[str, Any]]:
         logger.warning("display subnet load failed: %s; using registry fallback", exc)
         rows = []
     if rows:
-        return rows
+        return [r for r in rows if not r.get("stale")]
     return enrich_subnet_rows(registry_subnet_rows())
 
 
 def load_pick_subnets() -> List[Dict[str, Any]]:
-    """Display/learning rows: TMC/live then registry. Publish uses get_council_subnet_feed."""
-    from internal.subnet_names import enrich_subnet_rows
-
-    try:
-        rows = load_subnets_source()
-    except Exception as exc:
-        logger.warning("pick subnet load failed: %s; using registry fallback", exc)
-        rows = []
-    if rows:
-        return rows
-    return enrich_subnet_rows(registry_subnet_rows())
+    """Learning rows. Publish uses get_council_subnet_feed."""
+    return load_subnets_for_display(timeout=None)
 
 
 def warm_subnet_feed() -> None:

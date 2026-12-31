@@ -195,7 +195,7 @@ def build_caution_cells(
     call_nu = _call_netuid(daily_pick)
     fading_netuids = fading_netuids or set()
     cells: List[Dict[str, Any]] = []
-    for sn in _scan_pool(subnets, call_nu):
+    for sn in _scan_pool([s for s in subnets if not s.get("stale")], call_nu):
         try:
             nu = int(sn.get("netuid", sn.get("id")))
         except (TypeError, ValueError):

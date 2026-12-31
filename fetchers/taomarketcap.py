@@ -363,7 +363,11 @@ def get_all_subnets() -> List[Dict]:
 
 
 def _get_all_subnets_tao() -> List[Dict]:
-    """Original TaoMarketCap implementation (cache + fallback)."""
+    """TaoMarketCap rows from the cache or the API; empty when both fail (#1797).
+
+    Expired cache rows are never returned. The published universe keeps the last known
+    prices for display and marks them stale.
+    """
     init_db()
     cached = get_cached("all_subnets")
     if cached:
@@ -372,18 +376,7 @@ def _get_all_subnets_tao() -> List[Dict]:
     if raw:
         set_cache("all_subnets", {"subnets": raw})
         return raw
-    from fetchers._sqlite import db_conn
-
-    with db_conn(DB_PATH) as conn:
-        c = conn.cursor()
-        c.execute("SELECT data FROM subnets_cache WHERE key = ?", ("all_subnets",))
-        row = c.fetchone()
-    if row:
-        cached_data = json.loads(row[0]).get("subnets", [])
-        if cached_data:
-            logger.info("Returning %d subnets from stale cache", len(cached_data))
-            return cached_data
-    logger.warning("No cache available, returning empty list")
+    logger.warning("TaoMarketCap has no live rows, returning empty list")
     return []
 
 

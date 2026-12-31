@@ -212,8 +212,21 @@ def _merge_market_fields_onto_universe(
         if netuid not in by_netuid:
             continue
         merged = dict(by_netuid[netuid])
+        chain_priced = str(merged.get("price_source") or "").lower() in ("finney", "blockmachine")
+        _chain_authoritative = (
+            "price",
+            "price_source",
+            "total_tao",
+            "total_alpha",
+            "liquidity",
+            "tao_reserve_raw",
+            "alpha_reserve_raw",
+            "registered_at",
+        )
         for key, value in row.items():
             if value is not None and value != "":
+                if chain_priced and key in _chain_authoritative and merged.get(key) is not None:
+                    continue
                 merged[key] = value
         by_netuid[netuid] = merged
     return sorted(by_netuid.values(), key=lambda r: int(r.get("netuid") or 0))
@@ -287,47 +300,53 @@ def _union_pump_feed_netuids(subnets: List[Dict[str, Any]]) -> List[Dict[str, An
 
 def load_subnets_for_pump_signals() -> List[Dict[str, Any]]:
     """Merged feed when cached, else fast TMC — membership from shared universe (D5)."""
+    from fetchers.taomarketcap import get_all_subnets
     from internal.subnet_universe import get_pump_membership_rows
 
     universe_rows = get_pump_membership_rows()
     market_rows: List[Dict[str, Any]] = []
     try:
-        from fetchers.merged_data import _get_cached, get_merged_subnet_data
+        from fetchers.merged_data import MERGED_KEY, _get_cached
 
-        cached = _get_cached("all_merged")
+        cached = _get_cached(MERGED_KEY)
         if isinstance(cached, dict):
             market_rows = list(cached.get("subnets") or [])
-        if not market_rows:
-            try:
-                from fetchers.taomarketcap import get_all_subnets
-
-                market_rows = list(get_all_subnets() or [])
-            except Exception as exc:
-                logger.debug("TMC fast path for pump failed: %s", exc)
-        if not market_rows:
-            market_rows = list(get_merged_subnet_data() or [])
     except Exception as exc:
-        logger.debug("merged feed unavailable for pump: %s", exc)
-
+        logger.debug("merged cache unavailable for pump: %s", exc)
     if not market_rows:
         try:
-            from fetchers.taomarketcap import get_all_subnets
-
-            market_rows = list(get_all_subnets() or [])
+            market_rows = get_all_subnets()
         except Exception as exc:
-            logger.warning("TMC feed unavailable for pump: %s", exc)
-            if universe_rows:
-                subnets = list(universe_rows)
-            else:
-                return []
+            logger.warning("TMC fast path for pump failed: %s", exc)
+    if not market_rows:
+        try:
+            from fetchers.merged_data import get_merged_subnet_data
+
+            market_rows = list(get_merged_subnet_data() or [])
+        except Exception as exc:
+            logger.warning("merged feed unavailable for pump: %s", exc)
 
     if universe_rows:
         subnets = _merge_market_fields_onto_universe(universe_rows, market_rows)
     else:
         subnets = list(market_rows or [])
 
-    if _rows_lack_pump_flow_fields(subnets):
+    # #1797: a stale or non-market universe row has no live flow or change data, and a
+    # cached market row or TMC overlay must not bring it back. The ladder holds its phase.
+    excluded = {
+        str(r.get("netuid"))
+        for r in universe_rows
+        if r.get("stale") or str(r.get("source") or "").lower() in ("none", "registry")
+    }
+    allowed = {str(r.get("netuid")) for r in universe_rows} - excluded if universe_rows else None
+    subnets = [r for r in subnets if str(r.get("netuid")) not in excluded]
+    if universe_rows and not subnets:
+        return []
+
+    if subnets and _rows_lack_pump_flow_fields(subnets):
         subnets = _overlay_tmc_market_fields(subnets)
+        if allowed is not None:
+            subnets = [r for r in subnets if str(r.get("netuid")) in allowed]
         logger.info(
             "pump signals: overlaid TaoMarketCap market fields (flow/change were missing on feed)"
         )

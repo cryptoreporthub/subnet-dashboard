@@ -58,8 +58,8 @@ def _fetch_all_subnets_from_app_api() -> Optional[list]:
         with urllib.request.urlopen(req, timeout=15) as resp:
             data = json.loads(resp.read().decode())
             subnets = data.get("subnets") if isinstance(data, dict) else None
-            if subnets:
-                return subnets
+            # The dashboard keeps showing the last known price in an outage; never record it.
+            return [s for s in subnets or [] if not s.get("stale")]
     except Exception as e:
         logger.warning("App /api/subnets fallback fetch failed: %s", e)
     return None

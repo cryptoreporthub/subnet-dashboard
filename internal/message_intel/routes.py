@@ -436,9 +436,9 @@ async def api_message_intel_social(limit: int = Query(default=6, ge=1, le=24)):
     def _rows():
         subnets: List[Dict[str, Any]] = []
         try:
-            from server import _display_subnets
+            from internal.subnets.feed import load_subnets_source
 
-            subnets, _ = _display_subnets()
+            subnets = load_subnets_source(timeout=4.0)  # names only
         except Exception:
             pass
         return build_social_sentiment_rows(subnets, limit=limit)

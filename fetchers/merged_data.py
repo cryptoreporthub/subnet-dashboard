@@ -9,13 +9,15 @@ import logging
 import os
 import time
 from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict
 
 from fetchers._sqlite import db_conn
 
 logger = logging.getLogger(__name__)
 MERGED_DB_PATH = os.environ.get("MERGED_DB_PATH", "data/merged_cache.db")
 MERGED_CACHE_TTL = timedelta(minutes=2)
+# #1797: rows under the old "all_merged" key can hold expired TaoMarketCap values without a stale flag.
+MERGED_KEY = "all_merged_fresh"
 _merged_by_netuid: Dict[int, Dict[str, Any]] = {}
 _merged_index_at: float = 0.0
 
@@ -43,40 +45,6 @@ def _get_cached(key):
     return None
 
 
-def _get_stale_cached(key: str) -> Optional[Dict[str, Any]]:
-    """Read merged_cache row even past TTL — for fast Telegram replies."""
-    with db_conn(MERGED_DB_PATH) as conn:
-        c = conn.cursor()
-        c.execute("SELECT data FROM merged_cache WHERE key = ?", (key,))
-        row = c.fetchone()
-    if row:
-        return json.loads(row[0])
-    return None
-
-
-def get_merged_subnet_rows_quick() -> List[Dict[str, Any]]:
-    """Non-blocking price rows for bot commands — never runs the full merge path.
-
-    ponytail: get_merged_subnet_data() can wedge >90s on cold Blockmachine/TaoStats;
-    the summary bot poll loop is single-threaded.
-    """
-    cached = _get_cached("all_merged")
-    if cached:
-        return list(cached.get("subnets") or [])
-    stale = _get_stale_cached("all_merged")
-    if stale:
-        return list(stale.get("subnets") or [])
-    try:
-        from fetchers.taomarketcap import get_all_subnets
-
-        rows = get_all_subnets() or []
-        if rows:
-            return rows
-    except Exception as exc:
-        logger.warning("quick merged rows: TaoMarketCap fallback failed: %s", exc)
-    return []
-
-
 def _set_cache(key, data):
     global _merged_by_netuid, _merged_index_at
     with db_conn(MERGED_DB_PATH) as conn:
@@ -86,7 +54,7 @@ def _set_cache(key, data):
             (key, json.dumps(data), datetime.now().isoformat()),
         )
         conn.commit()
-    if key == "all_merged" and isinstance(data, dict):
+    if key == MERGED_KEY and isinstance(data, dict):
         subnets = data.get("subnets") or []
         _merged_by_netuid = {int(s["netuid"]): s for s in subnets if s.get("netuid") is not None}
         _merged_index_at = time.time()
@@ -94,7 +62,7 @@ def _set_cache(key, data):
 
 def _refresh_index_from_cache() -> None:
     global _merged_by_netuid, _merged_index_at
-    cached = _get_cached("all_merged")
+    cached = _get_cached(MERGED_KEY)
     if cached:
         subnets = cached.get("subnets") or []
         _merged_by_netuid = {int(s["netuid"]): s for s in subnets if s.get("netuid") is not None}
@@ -232,7 +200,7 @@ def _merge_subnet(bm, ts, tmc):
 
 
 def get_merged_subnet_data():
-    cached = _get_cached("all_merged")
+    cached = _get_cached(MERGED_KEY)
     if cached:
         return cached.get("subnets", [])
     # Layer 1: Blockmachine
@@ -303,7 +271,7 @@ def get_merged_subnet_data():
         tmc = tmc_by_netuid.get(netuid)
         merged.append(_merge_subnet(bm, ts, tmc))
     logger.info("Merged: %d total subnets", len(merged))
-    _set_cache("all_merged", {"subnets": merged})
+    _set_cache(MERGED_KEY, {"subnets": merged})
     return merged
 
 

@@ -1034,8 +1034,6 @@ def write_full_universe_snapshot(
             feed_subnets, source = _get_subnets_hydrate()
         else:
             feed_subnets, source = _get_subnets_with_source(timeout=20)
-            if not feed_subnets:
-                feed_subnets, source = _get_subnets_hydrate()
         write_stage_timing["subnet_load_seconds"] = round(time.monotonic() - load_started, 6)
 
         receipt = load_membership_receipt()

@@ -202,13 +202,9 @@ def build_help_text() -> str:
 
 def _format_gainers_reply(db=None) -> str:
     """Top 5 subnets by 24h price change — honest-empty when price data is down."""
-    from fetchers.merged_data import get_merged_subnet_rows_quick
+    from internal.subnets.feed import get_council_subnet_feed
 
-    try:
-        rows = get_merged_subnet_rows_quick() or []
-    except Exception as exc:
-        logger.warning("gainers fetch failed: %s", exc)
-        rows = []
+    rows, _ = get_council_subnet_feed()
     gainers = sorted(
         (
             r
@@ -222,7 +218,7 @@ def _format_gainers_reply(db=None) -> str:
         return _format_error("No 24h price-change data available right now — try again shortly.")
     lines = ["📈 <b>Top 5 gainers — last 24h</b>", ""]
     for i, r in enumerate(gainers, 1):
-        price = _local_float(r.get("price"))
+        price = round(_local_float(r.get("price")), 8)
         price_bit = f" · {price}τ" if price else ""
         lines.append(
             f"{i}. {_subnet_label(r.get('netuid'), r.get('name'))} · "

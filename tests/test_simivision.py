@@ -77,7 +77,8 @@ def _simivision_seed(tmp_path_factory, drain_simivision_refresh, redirect_path_d
         # get_registry() falls back to a live feed when config/registry.json is absent.
         mp.setattr(srv, "load_subnets_source", lambda timeout=None: [])
         rows = tradable_subnets(list(srv.get_registry().values())) or tradable_subnets(
-            [dict(s) for s in srv._STATIC_SUBNETS]
+            [{"netuid": n, "name": f"SN{n}", "emission": 3.0, "volume": 1250000, "price": 0.02,
+              "price_change_24h": 5.0, "price_change_7d": 9.0} for n in (12, 19, 29)]
         )
         mp.setattr(srv, "_get_subnets_with_source", lambda *, timeout=None: (copy.deepcopy(rows), "registry"))
         mp.setattr(srv, "_get_subnets_hydrate", lambda: (copy.deepcopy(rows), "registry-fallback"))

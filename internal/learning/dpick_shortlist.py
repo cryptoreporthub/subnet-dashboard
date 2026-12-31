@@ -116,7 +116,7 @@ def build_deliberation_shortlist(
     daily_payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Return V2 §4A deliberation payload; alternatives may be empty when data is thin."""
-    subnets = tradable_subnets(subnets)
+    subnets = tradable_subnets([s for s in subnets or [] if not s.get("stale")])
     empty: Dict[str, Any] = {
         "picked": None,
         "alternatives": [],
