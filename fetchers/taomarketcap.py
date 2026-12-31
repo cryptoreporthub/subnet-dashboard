@@ -279,7 +279,7 @@ def _overlay_market_fields(base: List[Dict], market: List[Dict]) -> List[Dict]:
     from internal.subnet_names import enrich_subnet_row
 
     by_netuid: Dict[int, Dict] = {}
-    for s in fresh_rows(market):
+    for s in market or []:
         try:
             n = int(s.get("netuid"))
         except (TypeError, ValueError):
@@ -362,13 +362,12 @@ def get_all_subnets() -> List[Dict]:
     return live
 
 
-def fresh_rows(rows) -> List[Dict]:
-    """Drop expired-cache rows: fit to display, never to score (#1797)."""
-    return [r for r in rows or [] if isinstance(r, dict) and not r.get("stale")]
-
-
 def _get_all_subnets_tao() -> List[Dict]:
-    """Original TaoMarketCap implementation (cache + fallback)."""
+    """TaoMarketCap rows from the cache or the API; empty when both fail (#1797).
+
+    Expired cache rows are never returned. The published universe keeps the last known
+    prices for display and marks them stale.
+    """
     init_db()
     cached = get_cached("all_subnets")
     if cached:
@@ -377,18 +376,7 @@ def _get_all_subnets_tao() -> List[Dict]:
     if raw:
         set_cache("all_subnets", {"subnets": raw})
         return raw
-    from fetchers._sqlite import db_conn
-
-    with db_conn(DB_PATH) as conn:
-        c = conn.cursor()
-        c.execute("SELECT data FROM subnets_cache WHERE key = ?", ("all_subnets",))
-        row = c.fetchone()
-    if row:
-        cached_data = json.loads(row[0]).get("subnets", [])
-        if cached_data:
-            logger.info("Returning %d subnets from stale cache", len(cached_data))
-            return [{**r, "stale": True} if isinstance(r, dict) else r for r in cached_data]
-    logger.warning("No cache available, returning empty list")
+    logger.warning("TaoMarketCap has no live rows, returning empty list")
     return []
 
 

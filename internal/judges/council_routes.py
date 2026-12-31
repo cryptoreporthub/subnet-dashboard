@@ -274,8 +274,8 @@ def _api_council_sync_inner():
         merged, source = _get_subnets_for_scoring()
         if not merged:
             # Fall back to TMC only
-            from fetchers.taomarketcap import fresh_rows, get_all_subnets
-            merged = fresh_rows(get_all_subnets())
+            from fetchers.taomarketcap import get_all_subnets
+            merged = get_all_subnets()
             merged = _deduplicate_subnets(merged)
             source = "taomarketcap-fallback"
 

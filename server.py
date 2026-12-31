@@ -2743,20 +2743,6 @@ async def api_pump_alerts():
 # Subnets come from the deduped taomarketcap source so picks never repeat a subnet.
 # ---------------------------------------------------------------------------
 
-# taomarketcap-shaped static fallback used when live/cached data is unavailable.
-_STATIC_SUBNETS = [
-    {"netuid": 29, "name": "Coldint", "emission": 3.0, "apy": 42.5, "volume": 1250000,
-     "market_cap": 45000000, "price": 28.50, "price_change_24h": 12.3,
-     "price_change_7d": 18.2, "price_change_30d": 24.9, "status": "active"},
-    {"netuid": 19, "name": "Inference", "emission": 2.1, "apy": 38.2, "volume": 980000,
-     "market_cap": 32000000, "price": 15.20, "price_change_24h": 8.7,
-     "price_change_7d": 12.1, "price_change_30d": 16.8, "status": "active"},
-    {"netuid": 12, "name": "Compute", "emission": 1.8, "apy": 35.1, "volume": 750000,
-     "market_cap": 28000000, "price": 12.40, "price_change_24h": 5.2,
-     "price_change_7d": 9.4, "price_change_30d": 13.0, "status": "active"},
-]
-
-
 def _get_subnets_with_source(*, timeout: float | None = None):
     """Return (subnets, source) for picks — tradable only (excludes Root)."""
     from internal.subnets.tradable import tradable_subnets
@@ -2792,8 +2778,7 @@ def _get_subnets_hydrate():
             for r in tradable
         ) else "registry-fallback"
         return tradable, meta_source
-    # Fixed example values: stale, so no pick, score or alert reads them as live.
-    return tradable_subnets([{**s, "stale": True} for s in _STATIC_SUBNETS]), "static-fallback"
+    return [], "none"
 
 
 def _display_subnets():
@@ -3589,12 +3574,8 @@ async def api_top_pick_hour():
     try:
         return await _to_thread_timeout(_build, PICK_HANDLER_TIMEOUT, label="top-pick-hour")
     except asyncio.TimeoutError:
-        # No cache serve and no feed read here: both would run on the event loop, so a
-        # timed-out request gets the HOLD fallback built from the in-memory static rows.
-        from internal.subnets.tradable import tradable_subnets
-
-        static_rows = tradable_subnets([dict(s) for s in _STATIC_SUBNETS])
-        return {"picks": [_highest_emission_pick(static_rows)], "status": "timeout"}
+        # No cache serve and no feed read here: both would run on the event loop.
+        return {"picks": [], "status": "timeout"}
     except Exception as exc:
         logger.error("top-pick/hour failed: %s", exc)
         return {"picks": [], "error": str(exc)}

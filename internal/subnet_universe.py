@@ -113,9 +113,6 @@ def _default_tmc_fetch() -> Tuple[Set[int], Dict[int, Dict[str, Any]], bool]:
         from fetchers.taomarketcap import _get_all_subnets_tao
 
         rows = _get_all_subnets_tao() or []
-        if rows and all(isinstance(r, dict) and r.get("stale") for r in rows):
-            logger.warning("subnet_universe TMC returned expired SQLite cache, treating as incomplete")
-            return set(), {}, False
         netuids: Set[int] = set()
         by_netuid: Dict[int, Dict[str, Any]] = {}
         for row in rows:
