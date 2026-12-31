@@ -306,9 +306,9 @@ def load_subnets_for_pump_signals() -> List[Dict[str, Any]]:
     universe_rows = get_pump_membership_rows()
     market_rows: List[Dict[str, Any]] = []
     try:
-        from fetchers.merged_data import _get_cached, get_merged_subnet_data
+        from fetchers.merged_data import MERGED_KEY, _get_cached, get_merged_subnet_data
 
-        cached = _get_cached("all_merged")
+        cached = _get_cached(MERGED_KEY)
         if isinstance(cached, dict):
             market_rows = fresh_rows(cached.get("subnets"))
         if not market_rows:
