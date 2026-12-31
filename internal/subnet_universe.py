@@ -509,12 +509,10 @@ def _parse_iso_utc(value: Optional[str]) -> Optional[datetime]:
 
 
 def _carry_expired(origin: Optional[str], max_age_seconds: Optional[float], now: datetime) -> bool:
-    if max_age_seconds is None or not origin:
+    if max_age_seconds is None:
         return False
     started = _parse_iso_utc(origin)
-    if started is None:
-        return False
-    return (now - started).total_seconds() > max_age_seconds
+    return started is None or (now - started).total_seconds() > max_age_seconds
 
 
 def _reregistered_without_prior_reg(
@@ -1021,8 +1019,9 @@ class SubnetUniverseProvider:
         try:
             if os.path.isfile(self._persist_file):
                 reason = "lkg_unusable"
-                self._disk_sig = _file_sig(self._persist_file)
+                sig = _file_sig(self._persist_file)
                 with open(self._persist_file, "r") as handle:
+                    self._disk_sig = sig  # after open, so a failed open is retried
                     payload = json.load(handle)
                 if isinstance(payload, dict) and payload.get("netuids"):
                     snap = UniverseSnapshot.from_dict(payload)

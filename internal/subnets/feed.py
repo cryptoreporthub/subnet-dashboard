@@ -325,8 +325,12 @@ def get_council_subnet_feed(timeout: float | None = None) -> Tuple[List[Dict[str
         return [], "none"
 
 
-def load_subnets_for_display(timeout: float = 4.0) -> List[Dict[str, Any]]:
-    """TMC/live enriched rows for pump desk + hydrate; registry fallback when feeds timeout."""
+def load_subnets_for_display(timeout: float | None = 4.0) -> List[Dict[str, Any]]:
+    """Live rows for every reader that scores, ranks or explains; registry fallback when feeds fail.
+
+    A stale row carries the last known price for /api/subnets only, so it never leaves
+    here (#1797). When every row is stale the answer is empty, not registry rows.
+    """
     from internal.subnet_names import enrich_subnet_rows
 
     try:
@@ -335,22 +339,13 @@ def load_subnets_for_display(timeout: float = 4.0) -> List[Dict[str, Any]]:
         logger.warning("display subnet load failed: %s; using registry fallback", exc)
         rows = []
     if rows:
-        return rows
+        return [r for r in rows if not r.get("stale")]
     return enrich_subnet_rows(registry_subnet_rows())
 
 
 def load_pick_subnets() -> List[Dict[str, Any]]:
-    """Display/learning rows: TMC/live then registry. Publish uses get_council_subnet_feed."""
-    from internal.subnet_names import enrich_subnet_rows
-
-    try:
-        rows = load_subnets_source()
-    except Exception as exc:
-        logger.warning("pick subnet load failed: %s; using registry fallback", exc)
-        rows = []
-    if rows:
-        return rows
-    return enrich_subnet_rows(registry_subnet_rows())
+    """Learning rows. Publish uses get_council_subnet_feed."""
+    return load_subnets_for_display(timeout=None)
 
 
 def warm_subnet_feed() -> None:

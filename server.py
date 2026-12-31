@@ -1219,7 +1219,8 @@ def _registry_shell_subnets() -> List[Dict[str, Any]]:
     rows = list(local_registry.values()) if isinstance(local_registry, dict) else []
     if not rows:
         try:
-            rows = load_subnets_source(timeout=2.0)
+            # The shell also builds the first picks, so no stale rows here either (#1797).
+            rows = [r for r in load_subnets_source(timeout=2.0) if not r.get("stale")]
         except Exception as exc:
             logger.debug("homepage shell live subnet fallback failed: %s", exc)
             rows = []
@@ -2770,11 +2771,8 @@ def _get_subnets_hydrate():
     tradable = tradable_subnets(rows)
     if tradable:
         meta_source = "taomarketcap" if any(
-            not r.get("stale")
-            and (
-                str(r.get("source") or "").lower() == "taomarketcap"
-                or (isinstance(r.get("sources"), list) and "taomarketcap" in r["sources"])
-            )
+            str(r.get("source") or "").lower() == "taomarketcap"
+            or (isinstance(r.get("sources"), list) and "taomarketcap" in r["sources"])
             for r in tradable
         ) else "registry-fallback"
         return tradable, meta_source
