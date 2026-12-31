@@ -406,9 +406,19 @@ def _shrink_allowed(prior: UniverseSnapshot, build: MembershipBuild) -> bool:
 
 
 def _hold_prior(prior: UniverseSnapshot, status: str, message: str) -> UniverseSnapshot:
+    """Keep the prior membership. Its rows are carried, so they follow the carry rules (#1797)."""
+    prior_rows = {n: row for row in prior.rows if (n := _netuid_of(row)) is not None}
     return UniverseSnapshot(
         netuids=prior.netuids,
-        rows=prior.rows,
+        rows=tuple(
+            _build_rows(
+                list(prior.netuids),
+                {},
+                prior_rows=prior_rows,
+                prior_resolved_at=prior.resolved_at,
+                prior_status=prior.status,
+            )
+        ),
         resolved_at=prior.resolved_at,
         status=status,
         degraded=True,
