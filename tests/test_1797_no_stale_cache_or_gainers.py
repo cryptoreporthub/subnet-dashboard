@@ -158,15 +158,26 @@ def test_council_feed_leaves_out_rows_without_market_data(monkeypatch):
     assert [r["netuid"] for r in get_council_subnet_feed()[0]] == [1]
 
 
-def test_weighed_shortlist_never_uses_expired_rows(monkeypatch):
+def test_weighed_shortlist_needs_the_live_feed(monkeypatch):
     import server
 
     monkeypatch.setattr(server, "_get_subnets_with_source", lambda timeout=None: ([], "none"))
-    monkeypatch.setattr(server, "_get_subnets_hydrate", lambda: ([{**EXPIRED, "stale": True}], "registry-fallback"))
+    monkeypatch.setattr(server, "_get_subnets_hydrate", lambda: ([{**EXPIRED, "source": "registry"}], "registry-fallback"))
     monkeypatch.setattr("internal.council.shortlist_cache.cached_shortlist", lambda pick, build: build())
     monkeypatch.setattr("internal.learning.dpick_shortlist.attach_shortlist_to_daily_pick",
                         lambda pick, subnets, context: {"shortlist": [s["netuid"] for s in subnets]})
     assert server._daily_pick_weighed_shortlist({"netuid": 1}) == []
+
+
+def test_built_in_example_rows_are_never_live(monkeypatch):
+    import server
+    from internal.council.snapshot_coverage import membership_scoring_candidate_rows
+
+    monkeypatch.setattr("internal.subnets.feed.load_subnets_for_display", lambda timeout=None: [])
+    rows, source = server._get_subnets_hydrate()
+    assert rows and source == "static-fallback"
+    assert membership_scoring_candidate_rows([12, 19, 29], rows)[0] == []
+    assert server._ordered_hour_picks(rows, {}, feed_source=source) == []
 
 
 def test_a_failed_read_of_the_published_list_is_tried_again(monkeypatch, tmp_path):
