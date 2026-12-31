@@ -132,8 +132,10 @@ def _default_tmc_fetch() -> Tuple[Set[int], Dict[int, Dict[str, Any]], bool]:
         return set(), {}, False
 
 
-def _read_chain(deadline: Optional[float] = None) -> Optional[ChainRead]:
-    """One pinned NetworksAdded read, or None when it did not succeed within ``deadline``.
+def _read_chain_with_reader(
+    deadline: Optional[float] = None,
+) -> Tuple[Optional[ChainRead], Optional[Any]]:
+    """One pinned NetworksAdded read plus its ``ChainReader``, or ``(None, None)``.
 
     The price call cannot tell a registered subnet from an unregistered one, because the
     chain answers 1.0 for both an unseeded pool and an unregistered netuid, so registration
@@ -141,7 +143,7 @@ def _read_chain(deadline: Optional[float] = None) -> Optional[ChainRead]:
     ``ChainReader``, and again before returning: a pass that finishes after expiry is None.
     """
     if deadline is not None and time.monotonic() >= deadline:
-        return None
+        return None, None
     try:
         from internal.chain_price.membership import read_chain_membership
         from internal.chain_price.reader import ChainReader
@@ -152,12 +154,103 @@ def _read_chain(deadline: Optional[float] = None) -> Optional[ChainRead]:
         chain, _ = read_chain_membership(reader)
     except Exception as exc:
         logger.warning("subnet_universe registration read failed: %s", exc)
-        return None
+        return None, None
     if chain is None:
-        return None
+        return None, None
     if deadline is not None and time.monotonic() >= deadline:
-        return None
+        return None, None
+    return chain, reader
+
+
+def _read_chain(deadline: Optional[float] = None) -> Optional[ChainRead]:
+    """One pinned NetworksAdded read, or None when it did not succeed within ``deadline``."""
+    chain, _ = _read_chain_with_reader(deadline)
     return chain
+
+
+def _read_chain_rows_at_block(
+    reader: Any,
+    chain: ChainRead,
+    netuids: List[int],
+    deadline: Optional[float] = None,
+    *,
+    need_block_number: bool = False,
+) -> Dict[int, Dict[str, Any]]:
+    """One pinned ``state_queryStorageAt`` batch for pool reserves and ``NetworkRegisteredAt``.
+
+    Reuses the exact ``ChainReader`` and ``chain.block_hash`` from membership so
+    prices and ``registered_at`` are atomic with membership and bounded by ``deadline``.
+    Never falls back to per-subnet RPC calls.
+    """
+    member_netuids = sorted({int(n) for n in netuids if int(n) != ROOT_NETUID})
+    if not member_netuids:
+        return {}
+    if deadline is not None and time.monotonic() >= deadline:
+        return {}
+    from internal.chain_price.sampler import _decode_u64_storage, _parse_block_number
+    from internal.chain_price.storage_keys import map_key_hex, reserve_query_keys
+    from internal.chain_rpc_errors import storage_block_matches
+
+    call = (
+        reader.pinned_call_fn()
+        if getattr(reader, "pin_finalized_head_strict", None) is not None
+        else reader.call_fn()
+    )
+    keys = reserve_query_keys(member_netuids)
+    raw, outcome = call("state_queryStorageAt", [keys, chain.block_hash])
+    if outcome != "ok" or not isinstance(raw, list) or not raw:
+        return {}
+    if deadline is not None and time.monotonic() >= deadline:
+        return {}
+    entry = raw[0]
+    if not storage_block_matches(entry, chain.block_hash):
+        return {}
+    changes = entry.get("changes") if isinstance(entry, dict) else None
+    if not isinstance(changes, list):
+        return {}
+
+    by_key: Dict[str, Optional[str]] = {
+        str(pair[0]).lower(): pair[1]
+        for pair in changes
+        if isinstance(pair, (list, tuple)) and len(pair) >= 2 and pair[0] is not None
+    }
+
+    block_number: Optional[int] = None
+    if need_block_number and (deadline is None or time.monotonic() < deadline):
+        header, hdr_outcome = call("chain_getHeader", [chain.block_hash])
+        if hdr_outcome == "ok" and isinstance(header, dict):
+            block_number = _parse_block_number(header)
+
+    provider = chain.rpc or "blockmachine"
+    rows: Dict[int, Dict[str, Any]] = {}
+    for netuid in member_netuids:
+        tao_raw = _decode_u64_storage(by_key.get(map_key_hex(b"SubnetTAO", netuid).lower()))
+        alpha_raw = _decode_u64_storage(by_key.get(map_key_hex(b"SubnetAlphaIn", netuid).lower()))
+        registered_at = _decode_u64_storage(
+            by_key.get(map_key_hex(b"NetworkRegisteredAt", netuid).lower())
+        )
+        row: Dict[str, Any] = {"rpc": provider}
+        if registered_at is not None:
+            row["registered_at"] = registered_at
+        if block_number is not None:
+            row["block_number"] = block_number
+        if tao_raw is not None and alpha_raw is not None and tao_raw > 0 and alpha_raw > 0:
+            tao_reserve = tao_raw / 1e9
+            alpha_reserve = alpha_raw / 1e9
+            price = tao_raw / alpha_raw
+            row.update(
+                {
+                    "price": price,
+                    "total_tao": round(tao_reserve, 6),
+                    "total_alpha": round(alpha_reserve, 6),
+                    "liquidity": round(tao_reserve + (alpha_reserve * price), 6),
+                    "tao_reserve_raw": int(tao_raw),
+                    "alpha_reserve_raw": int(alpha_raw),
+                }
+            )
+        if "price" in row or "registered_at" in row:
+            rows[netuid] = row
+    return rows
 
 
 def _observed_from_chain(netuids: List[int], chain: ChainRead) -> Dict[int, Optional[bool]]:
@@ -387,17 +480,146 @@ def _compute_membership(
     return netuids, validity_map, cap_reached, refresh_incomplete, dropped
 
 
-def _build_rows(netuids: List[int], tmc_rows: Dict[int, Dict[str, Any]]) -> List[Dict[str, Any]]:
+_CHAIN_OVERLAY_FIELDS = (
+    "price",
+    "total_tao",
+    "total_alpha",
+    "liquidity",
+    "tao_reserve_raw",
+    "alpha_reserve_raw",
+    "alpha_out",
+    "registered_at",
+)
+
+
+_MIN_BLOCK_SECONDS = 11.0
+_REREGISTRATION_SKEW_SECONDS = 60.0
+
+
+def _parse_iso_utc(value: Optional[str]) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+def _carry_expired(origin: Optional[str], max_age_seconds: Optional[float], now: datetime) -> bool:
+    if max_age_seconds is None or not origin:
+        return False
+    started = _parse_iso_utc(origin)
+    if started is None:
+        return False
+    return (now - started).total_seconds() > max_age_seconds
+
+
+def _reregistered_without_prior_reg(
+    chain_row: Dict[str, Any],
+    carry_origin: Optional[str],
+    now: datetime,
+) -> bool:
+    """First-outage guard when a pre-deploy prior row has no ``registered_at``.
+
+    Fails closed unless the pinned block age since ``NetworkRegisteredAt`` is
+    clearly older than the elapsed wall time since ``carry_origin``.
+    """
+    chain_reg = chain_row.get("registered_at")
+    if chain_reg is None:
+        return False
+    block_number = chain_row.get("block_number")
+    origin_dt = _parse_iso_utc(carry_origin)
+    if block_number is None or origin_dt is None:
+        return True
+    age_blocks = int(block_number) - int(chain_reg)
+    if age_blocks < 0:
+        return True
+    elapsed_s = max(0.0, (now - origin_dt).total_seconds())
+    return (age_blocks * _MIN_BLOCK_SECONDS) < (elapsed_s + _REREGISTRATION_SKEW_SECONDS)
+
+
+def _apply_chain_overlay(
+    row: Dict[str, Any],
+    chain_row: Optional[Dict[str, Any]],
+    *,
+    clear_stale_changes: bool = True,
+) -> Dict[str, Any]:
+    if not chain_row:
+        return row
+    provider = str(chain_row.get("rpc") or "blockmachine")
+    for field_name in _CHAIN_OVERLAY_FIELDS:
+        val = chain_row.get(field_name)
+        if val is not None:
+            row[field_name] = val
+    if chain_row.get("price") is not None:
+        row["price_source"] = provider
+        sources = list(row.get("sources") or [])
+        if provider not in sources:
+            sources.append(provider)
+        row["sources"] = sources
+        if clear_stale_changes:
+            # Never pair a fresh chain spot price with stale TMC deltas.
+            row["price_change_24h"] = None
+            row["price_change_7d"] = None
+            row["price_change_30d"] = None
+    return row
+
+
+def _build_rows(
+    netuids: List[int],
+    tmc_rows: Dict[int, Dict[str, Any]],
+    *,
+    prior_rows: Optional[Dict[int, Dict[str, Any]]] = None,
+    prior_resolved_at: Optional[str] = None,
+    prior_status: Optional[str] = None,
+    probe_map: Optional[Dict[int, Optional[bool]]] = None,
+    chain_rows: Optional[Dict[int, Dict[str, Any]]] = None,
+    max_carry_age_seconds: Optional[float] = STALE_GRACE_SECONDS,
+) -> List[Dict[str, Any]]:
     registry_by_netuid: Dict[int, Dict[str, Any]] = {}
     for rec in _read_registry_rows():
         netuid = _netuid_of(rec)
         if netuid is not None:
             registry_by_netuid[netuid] = dict(rec)
 
+    now = datetime.now(timezone.utc)
     rows: List[Dict[str, Any]] = []
     for netuid in netuids:
         tmc_row = tmc_rows.get(netuid)
         registry_row = registry_by_netuid.get(netuid)
+        prior_row = (prior_rows or {}).get(netuid)
+        chain_row = (chain_rows or {}).get(netuid)
+        deregistered = probe_map is not None and probe_map.get(netuid) is False
+        carry_origin = (
+            (prior_row.get("carried_from_resolved_at") or prior_resolved_at)
+            if prior_row
+            else None
+        )
+        prior_reg = prior_row.get("registered_at") if prior_row else None
+        chain_reg = chain_row.get("registered_at") if chain_row else None
+        reregistered = (
+            prior_reg is not None
+            and chain_reg is not None
+            and int(prior_reg) != int(chain_reg)
+        ) or (
+            prior_row is not None
+            and prior_reg is None
+            and chain_row is not None
+            and chain_reg is not None
+            and _reregistered_without_prior_reg(chain_row, carry_origin, now)
+        )
+        can_carry = (
+            prior_row is not None
+            and prior_status != "emergency_registry"
+            and prior_row.get("source") != "none"
+            and not deregistered
+            and not reregistered
+            and not _carry_expired(carry_origin, max_carry_age_seconds, now)
+        )
+
         if tmc_row is not None:
             row = dict(tmc_row)
             row.setdefault("netuid", netuid)
@@ -409,6 +631,27 @@ def _build_rows(netuids: List[int], tmc_rows: Dict[int, Dict[str, Any]]) -> List
             if registry_row is not None and "registry" not in sources:
                 sources.append("registry")
             row["sources"] = sources
+            if chain_row:
+                row = _apply_chain_overlay(row, chain_row, clear_stale_changes=False)
+        elif can_carry:
+            row = dict(prior_row)  # type: ignore[arg-type]
+            row.setdefault("netuid", netuid)
+            row.setdefault("id", netuid)
+            row["source"] = "stale_cache"
+            row["stale"] = True
+            if carry_origin:
+                row["carried_from_resolved_at"] = carry_origin
+            row = _apply_chain_overlay(row, chain_row)
+        elif chain_row and not deregistered:
+            provider = str(chain_row.get("rpc") or "blockmachine")
+            row = {
+                "netuid": netuid,
+                "id": netuid,
+                "source": "chain_only",
+                "sources": [provider],
+                "stale": True,
+            }
+            row = _apply_chain_overlay(row, chain_row)
         elif registry_row is not None:
             row = dict(registry_row)
             row.setdefault("netuid", netuid)
@@ -436,8 +679,27 @@ def universe_snapshot_feed_meta(snap: UniverseSnapshot) -> Dict[str, Any]:
     if snap.status == "emergency_registry":
         return {"source": "registry", "sources": ["registry"]}
     rows = list(snap.rows)
+    if rows:
+        stale_count = sum(1 for r in rows if r.get("source") == "stale_cache")
+        if stale_count > len(rows) // 2:
+            return {"source": "stale_cache", "sources": ["stale_cache", "taomarketcap"]}
+        chain_only_count = sum(1 for r in rows if r.get("source") == "chain_only")
+        if chain_only_count > len(rows) // 2:
+            providers = sorted(
+                {
+                    str(r.get("price_source"))
+                    for r in rows
+                    if r.get("source") == "chain_only" and r.get("price_source")
+                }
+            )
+            return {"source": "chain_only", "sources": ["chain_only", *providers]}
+        none_count = sum(1 for r in rows if r.get("source") == "none")
+        if none_count > len(rows) // 2:
+            return {"source": "none", "sources": ["none"]}
     meta = subnet_feed_meta(rows)
     if meta.get("source") != "registry":
+        return meta
+    if rows and all("source" in r for r in rows):
         return meta
     # Persisted rows may predate source tagging — infer from validity_map membership.
     validity = snap.validity_map or {}
@@ -567,10 +829,14 @@ class SnapshotBuilder:
         probe_fetch: Optional[
             Callable[[List[int], float], Tuple[Dict[int, Optional[bool]], bool]]
         ] = None,
+        chain_rows_fetch: Optional[
+            Callable[[List[int], float], Dict[int, Dict[str, Any]]]
+        ] = None,
         probe_budget_seconds: float = 30.0,
     ) -> None:
         self._tmc_fetch = tmc_fetch or _default_tmc_fetch
         self._probe_fetch = probe_fetch
+        self._chain_rows_fetch = chain_rows_fetch
         self._probe_budget_seconds = probe_budget_seconds
 
     def build(self, prior: Optional[UniverseSnapshot]) -> MembershipBuild:
@@ -586,6 +852,7 @@ class SnapshotBuilder:
             probe_candidates = sorted(candidates)
         deadline = time.monotonic() + self._probe_budget_seconds
         chain: Optional[ChainRead] = None
+        reader: Optional[Any] = None
         if self._probe_fetch is not None:
             probe_map, probe_complete = self._probe_fetch(probe_candidates, deadline)
             if probe_complete:
@@ -601,7 +868,7 @@ class SnapshotBuilder:
                     pinned=False,
                 )
         else:
-            chain = _read_chain(deadline)
+            chain, reader = _read_chain_with_reader(deadline)
             if chain is None:
                 probe_map, probe_complete = {}, False
             else:
@@ -660,7 +927,53 @@ class SnapshotBuilder:
                 dropped,
             )
 
-        rows = _build_rows(netuids, tmc_rows)
+        prior_rows: Dict[int, Dict[str, Any]] = {}
+        if prior and prior.rows:
+            for prow in prior.rows:
+                pnu = _netuid_of(prow)
+                if pnu is not None:
+                    prior_rows[pnu] = dict(prow)
+        chain_rows: Optional[Dict[int, Dict[str, Any]]] = None
+        if self._chain_rows_fetch is not None:
+            try:
+                chain_rows = self._chain_rows_fetch(netuids, deadline)
+            except Exception as exc:
+                logger.warning("subnet_universe chain rows fetch failed: %s", exc)
+                chain_rows = None
+        elif chain is not None and reader is not None:
+            member_set = set(chain.netuids)
+            member_netuids = [n for n in netuids if n != ROOT_NETUID and n in member_set]
+            needs_block_number = (
+                prior is not None
+                and prior.status != "emergency_registry"
+                and any(
+                    n not in tmc_rows
+                    and n in prior_rows
+                    and prior_rows[n].get("source") != "none"
+                    and prior_rows[n].get("registered_at") is None
+                    for n in member_netuids
+                )
+            )
+            try:
+                chain_rows = _read_chain_rows_at_block(
+                    reader,
+                    chain,
+                    member_netuids,
+                    deadline,
+                    need_block_number=needs_block_number,
+                )
+            except Exception as exc:
+                logger.warning("subnet_universe chain rows fetch failed: %s", exc)
+                chain_rows = None
+        rows = _build_rows(
+            netuids,
+            tmc_rows,
+            prior_rows=prior_rows,
+            prior_resolved_at=prior.resolved_at if prior else None,
+            prior_status=prior.status if prior else None,
+            probe_map=probe_map,
+            chain_rows=chain_rows,
+        )
         degraded = not (tmc_complete and probe_complete) or refresh_incomplete
         status = "degraded" if degraded else "ok"
         snapshot = UniverseSnapshot(
@@ -715,7 +1028,7 @@ class SubnetUniverseProvider:
             mtime = os.path.getmtime(self._persist_file)
         except OSError:
             return self._snapshot
-        if mtime <= self._disk_mtime:
+        if mtime <= self._disk_mtime and self._snapshot.status != "emergency_registry":
             return self._snapshot
         try:
             with open(self._persist_file, "r") as handle:

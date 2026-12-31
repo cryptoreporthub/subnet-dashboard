@@ -300,7 +300,10 @@ def get_council_subnet_feed(timeout: float | None = None) -> Tuple[List[Dict[str
         snap = get_snapshot()
         if snap.status != "ok" or bool(snap.degraded) or not snap.rows:
             return [], "none"
-        rows = [dict(row) for row in snap.rows]
+        # A carried or chain-only row is never admitted to scoring; the rest still are.
+        rows = [dict(row) for row in snap.rows if not row.get("stale")]
+        if not rows:
+            return [], "none"
         meta = subnet_feed_meta(rows)
         return rows, str(meta.get("source") or "none")
     except Exception as exc:

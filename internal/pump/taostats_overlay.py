@@ -326,6 +326,11 @@ def load_subnets_for_pump_signals() -> List[Dict[str, Any]]:
     else:
         subnets = list(market_rows or [])
 
+    # #1797: a stale universe row has no live flow or change data, and a cached
+    # market row must not bring it back. The ladder holds its phase until fresh.
+    stale = {str(r.get("netuid")) for r in universe_rows if r.get("stale")}
+    subnets = [r for r in subnets if str(r.get("netuid")) not in stale]
+
     if _rows_lack_pump_flow_fields(subnets):
         subnets = _overlay_tmc_market_fields(subnets)
         logger.info(
