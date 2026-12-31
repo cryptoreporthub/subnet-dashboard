@@ -2792,7 +2792,8 @@ def _get_subnets_hydrate():
             for r in tradable
         ) else "registry-fallback"
         return tradable, meta_source
-    return tradable_subnets([dict(s) for s in _STATIC_SUBNETS]), "static-fallback"
+    # Fixed example values: stale, so no pick, score or alert reads them as live.
+    return tradable_subnets([{**s, "stale": True} for s in _STATIC_SUBNETS]), "static-fallback"
 
 
 def _display_subnets():
@@ -3338,8 +3339,6 @@ def _daily_pick_weighed_shortlist(pick_payload: Optional[Dict[str, Any]]) -> Lis
         try:
             hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
             subnets, _ = _get_subnets_with_source(timeout=hydrate_timeout)
-            if not subnets:
-                subnets = [s for s in _get_subnets_hydrate()[0] if not s.get("stale")]
             if not subnets:
                 return []
             market_context = _market_context_with_weights(subnets)
