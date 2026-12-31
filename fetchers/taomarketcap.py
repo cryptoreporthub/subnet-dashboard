@@ -364,6 +364,11 @@ def get_all_subnets() -> List[Dict]:
     return live
 
 
+def fresh_rows(rows) -> List[Dict]:
+    """Drop expired-cache rows: fit to display, never to score (#1797)."""
+    return [r for r in rows or [] if isinstance(r, dict) and not r.get("stale")]
+
+
 def _get_all_subnets_tao() -> List[Dict]:
     """Original TaoMarketCap implementation (cache + fallback)."""
     init_db()

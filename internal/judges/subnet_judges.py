@@ -351,9 +351,9 @@ def score_all_subnets(
 
             subnets = get_merged_subnet_data()
             if not subnets:
-                from fetchers.taomarketcap import get_all_subnets
+                from fetchers.taomarketcap import fresh_rows, get_all_subnets
 
-                subnets = get_all_subnets()
+                subnets = fresh_rows(get_all_subnets())
         except Exception as exc:
             import logging
 

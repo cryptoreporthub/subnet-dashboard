@@ -199,11 +199,11 @@ def engine_available() -> bool:
 
 def _load_subnets() -> List[Dict[str, Any]]:
     try:
-        from fetchers.taomarketcap import get_all_subnets
+        from fetchers.taomarketcap import fresh_rows, get_all_subnets
 
-        rows = get_all_subnets() or []
+        rows = fresh_rows(get_all_subnets())
         if rows:
-            return [r for r in rows if isinstance(r, dict)]
+            return rows
     except Exception as exc:
         logger.warning("Subnet list for pump ladder failed: %s", exc)
     try:

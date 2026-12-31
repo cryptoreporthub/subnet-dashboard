@@ -300,6 +300,7 @@ def _union_pump_feed_netuids(subnets: List[Dict[str, Any]]) -> List[Dict[str, An
 
 def load_subnets_for_pump_signals() -> List[Dict[str, Any]]:
     """Merged feed when cached, else fast TMC — membership from shared universe (D5)."""
+    from fetchers.taomarketcap import fresh_rows
     from internal.subnet_universe import get_pump_membership_rows
 
     universe_rows = get_pump_membership_rows()
@@ -309,16 +310,16 @@ def load_subnets_for_pump_signals() -> List[Dict[str, Any]]:
 
         cached = _get_cached("all_merged")
         if isinstance(cached, dict):
-            market_rows = list(cached.get("subnets") or [])
+            market_rows = fresh_rows(cached.get("subnets"))
         if not market_rows:
             try:
                 from fetchers.taomarketcap import get_all_subnets
 
-                market_rows = list(get_all_subnets() or [])
+                market_rows = fresh_rows(get_all_subnets())
             except Exception as exc:
                 logger.debug("TMC fast path for pump failed: %s", exc)
         if not market_rows:
-            market_rows = list(get_merged_subnet_data() or [])
+            market_rows = fresh_rows(get_merged_subnet_data())
     except Exception as exc:
         logger.debug("merged feed unavailable for pump: %s", exc)
 
@@ -326,7 +327,7 @@ def load_subnets_for_pump_signals() -> List[Dict[str, Any]]:
         try:
             from fetchers.taomarketcap import get_all_subnets
 
-            market_rows = list(get_all_subnets() or [])
+            market_rows = fresh_rows(get_all_subnets())
         except Exception as exc:
             logger.warning("TMC feed unavailable for pump: %s", exc)
             if universe_rows:

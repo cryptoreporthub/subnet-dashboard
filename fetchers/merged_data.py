@@ -253,8 +253,8 @@ def get_merged_subnet_data():
     tmc_subnets = []
     tmc_by_netuid = {}
     try:
-        from fetchers.taomarketcap import get_all_subnets
-        tmc_subnets = get_all_subnets()
+        from fetchers.taomarketcap import fresh_rows, get_all_subnets
+        tmc_subnets = fresh_rows(get_all_subnets())
         tmc_by_netuid = {s.get("netuid"): s for s in tmc_subnets}
         logger.info("Merged: %d subnets from TaoMarketCap", len(tmc_subnets))
     except Exception as exc:
