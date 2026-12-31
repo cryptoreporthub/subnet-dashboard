@@ -95,6 +95,7 @@ jobs:
             tests/test_pump_ladder_scheduler.py \
             tests/test_web_never_scans_pump_ladder.py \
             tests/test_pump_state.py \
+            tests/test_pump_signals_skip_stale.py \
             tests/test_1538_pump_scan_io.py \
             tests/test_chain_subnet_names.py \
             tests/test_scoring_skips_telegram_rows.py \
@@ -137,6 +138,7 @@ jobs:
             tests/test_build_receipt.py \
             tests/test_pick_scheduler.py \
             tests/test_subnet_universe.py \
+            tests/test_subnet_universe_chain_wiring.py \
             tests/test_universe_stale_stamp.py \
             tests/test_owner_guard.py \
             tests/test_rate_limit.py \
