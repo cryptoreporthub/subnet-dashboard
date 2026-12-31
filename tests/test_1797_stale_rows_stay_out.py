@@ -1,5 +1,6 @@
 """#1797: carried, chain-only and expired-cache rows never count as live."""
 
+import dataclasses
 import json
 import os
 
@@ -9,7 +10,7 @@ import pytest
 import server
 from internal.council.snapshot_coverage import membership_scoring_candidate_rows
 from internal.pump import taostats_overlay
-from internal.subnets.feed import subnet_feed_meta
+from internal.subnets.feed import load_subnets_for_display, subnet_feed_meta
 
 
 def _row(netuid, **extra):
@@ -169,3 +170,36 @@ def test_a_failed_first_read_is_tried_again(monkeypatch, tmp_path):
         provider = universe.SubnetUniverseProvider(persist_file=path)
     monkeypatch.setattr(universe, "is_universe_refresh_writer", lambda: False)
     assert provider.get_snapshot().netuids == written.netuids
+
+
+def _refuse_refresh(monkeypatch, tmp_path, prior, reason):
+    """One real refresh_once() that is refused, so the provider keeps the prior snapshot."""
+    provider = universe.SubnetUniverseProvider(persist_file=str(tmp_path / "u.json"))
+    provider.replace_snapshot_for_tests(prior)
+    if reason == "nothing answered":
+        provider.set_builder(universe.SnapshotBuilder(
+            tmc_fetch=lambda: (set(), {}, False), probe_fetch=lambda netuids, deadline: ({}, False)))
+    else:
+        provider.set_builder(universe.SnapshotBuilder(tmc_fetch=_tmc({1: _row(1)}), probe_fetch=_probe))
+        monkeypatch.setattr(universe, "_shrink_allowed", lambda prior, build: False)
+    monkeypatch.setattr(universe, "_provider", provider)
+    return provider.refresh_once()
+
+
+@pytest.mark.parametrize("reason", ["nothing answered", "unsafe shrink"])
+def test_a_refused_refresh_keeps_prices_for_display_only(monkeypatch, tmp_path, reason):
+    prior = dataclasses.replace(_build([1, 2]), validity_map={})
+    held = _refuse_refresh(monkeypatch, tmp_path, prior, reason)
+
+    assert "retained" in held.message
+    by_netuid = {r["netuid"]: r for r in held.rows}
+    assert (by_netuid[1]["price"], by_netuid[1]["stale"], by_netuid[1]["source"]) == (1.0, True, "stale_cache")
+    assert not {1, 2} & {r["netuid"] for r in load_subnets_for_display()}
+    assert not {1, 2} & {r["netuid"] for r in taostats_overlay.load_subnets_for_pump_signals()}
+    assert _refuse_refresh(monkeypatch, tmp_path, held, reason).rows == held.rows
+
+
+def test_a_held_price_expires_like_any_carried_price(monkeypatch, tmp_path):
+    old = dataclasses.replace(_build([1]), validity_map={}, resolved_at="2020-01-01T00:00:00+00:00")
+    held = _refuse_refresh(monkeypatch, tmp_path, old, "nothing answered")
+    assert not any(r.get("price") for r in held.rows)
