@@ -28,7 +28,7 @@ class _Chain:
 
 
 @pytest.fixture
-def old_cache(monkeypatch, tmp_path):
+def old_cache(expired_tmc_cache, monkeypatch, tmp_path):
     """The row the previous release left on the volume: expired values, no stale flag."""
     monkeypatch.setattr(merged_data, "MERGED_DB_PATH", str(tmp_path / "merged.db"))
     merged_data._init_db()
@@ -36,8 +36,6 @@ def old_cache(monkeypatch, tmp_path):
         conn.execute("INSERT INTO merged_cache VALUES (?, ?, ?)",
                      ("all_merged", json.dumps({"subnets": [EXPIRED]}), datetime.now().isoformat()))
         conn.commit()
-    monkeypatch.setattr(tmc, "get_all_subnets", lambda: [{**EXPIRED, "stale": True}])
-    monkeypatch.setattr(tmc, "_get_all_subnets_tao", lambda: [{**EXPIRED, "stale": True}])
     monkeypatch.setattr(chain_client, "get_default_client", _Chain)
     monkeypatch.setattr("fetchers.taostats_client.is_available", lambda: False)
     monkeypatch.setattr("fetchers.taostats_client.get_cached_metrics", lambda netuid: None)
@@ -85,7 +83,7 @@ def test_gainers_is_empty_while_the_snapshot_is_held_back(old_cache, monkeypatch
     assert "50.00%" not in summary_bot.handle_command("/gainers")
 
 
-def test_a_live_chain_price_survives_an_expired_tmc_row(monkeypatch):
+def test_a_live_chain_price_survives_an_expired_tmc_row(expired_tmc_cache, monkeypatch):
     class _Down:
         def is_healthy(self):
             return False
@@ -97,15 +95,12 @@ def test_a_live_chain_price_survives_an_expired_tmc_row(monkeypatch):
     monkeypatch.setattr("fetchers.taostats_client.get_cached_metrics", lambda netuid: None)
     monkeypatch.setattr("internal.live_subnets.get_live_subnets",
                         lambda: [{"netuid": 1, "name": "SN1", "price": 0.02, "source": "blockmachine"}])
-    monkeypatch.setattr(tmc, "_get_all_subnets_tao", lambda: [{**EXPIRED, "stale": True}])
     rows = merged_data.get_merged_subnet_data()
     assert [(r["netuid"], r["price"], r["price_change_24h"]) for r in rows] == [(1, 0.02, None)]
 
 
 def test_pump_overlay_never_adds_expired_rows_without_a_universe(old_cache, monkeypatch):
     monkeypatch.setattr("internal.subnet_universe.get_pump_membership_rows", lambda: [])
-    monkeypatch.setattr(tmc, "_get_all_subnets_tao",
-                        lambda: [{**EXPIRED, "stale": True}, {**EXPIRED, "netuid": 2, "stale": True}])
     rows = taostats_overlay.load_subnets_for_pump_signals()
     assert [(r["netuid"], r["price"], bool(r.get("stale"))) for r in rows] == [(1, 0.02, False)]
 
@@ -169,15 +164,21 @@ def test_weighed_shortlist_needs_the_live_feed(monkeypatch):
     assert server._daily_pick_weighed_shortlist({"netuid": 1}) == []
 
 
-def test_built_in_example_rows_are_never_live(monkeypatch):
+def test_no_subnet_rows_means_no_rows(monkeypatch):
     import server
-    from internal.council.snapshot_coverage import membership_scoring_candidate_rows
 
     monkeypatch.setattr("internal.subnets.feed.load_subnets_for_display", lambda timeout=None: [])
-    rows, source = server._get_subnets_hydrate()
-    assert rows and source == "static-fallback"
-    assert membership_scoring_candidate_rows([12, 19, 29], rows)[0] == []
-    assert server._ordered_hour_picks(rows, {}, feed_source=source) == []
+    assert server._get_subnets_hydrate() == ([], "none")
+
+
+def test_shortlist_and_weighing_room_skip_expired_rows(monkeypatch):
+    from internal.learning import dpick_shortlist
+
+    seen = []
+    monkeypatch.setattr("internal.council.score_snapshots.day_scored_from_snapshot",
+                        lambda rows: seen.extend(r["netuid"] for r in rows))
+    dpick_shortlist.build_deliberation_shortlist([{**EXPIRED, "stale": True}, {**EXPIRED, "netuid": 2}], {}, None)
+    assert seen == [2]
 
 
 def test_a_failed_read_of_the_published_list_is_tried_again(monkeypatch, tmp_path):

@@ -172,10 +172,7 @@ def test_hour_route_timeout_branch_does_not_serve_expired_cached_long(hour_route
     monkeypatch.setattr(srv, "_to_thread_timeout", timed_out)
     resp = client.get("/api/top-pick/hour")
     assert resp.status_code == 200
-    picks = resp.json()["picks"]
-    assert isinstance(picks, list) and picks, "route must serve the HOLD fallback, not an empty list"
-    assert "action" in picks[0]
-    assert _longs(picks) == []
+    assert resp.json() == {"picks": [], "status": "timeout"}
 
 
 def test_hour_route_fresh_cache_not_served_after_live_feed_dies(hour_route, monkeypatch):
@@ -542,12 +539,7 @@ def test_hour_route_hydrate_timeout_does_not_serve_fresh_cached_long(hour_route,
     monkeypatch.setattr(srv, "_get_subnets_with_source", hydrate_timeout)
     resp = client.get("/api/top-pick/hour")
     assert resp.status_code == 200
-    body = resp.json()
-    picks = body["picks"]
-    assert isinstance(picks, list) and picks, "route must serve the HOLD fallback, not an empty list"
-    assert "action" in picks[0]
-    assert _longs(picks) == []
-    assert body.get("status") == "timeout", "the timeout branch must be the one that answered"
+    assert resp.json() == {"picks": [], "status": "timeout"}, "the timeout branch must be the one that answered"
 
 
 # ---- 16: hour route cache must follow the live rows, not only the TTL ----------------
@@ -709,10 +701,7 @@ def test_hour_route_timeout_branch_reads_no_feed_on_the_event_loop(hour_route, m
         raise asyncio.TimeoutError()
 
     monkeypatch.setattr(srv, "_to_thread_timeout", timed_out)
-    body = client.get("/api/top-pick/hour").json()
-    assert body.get("status") == "timeout"
-    assert isinstance(body["picks"], list) and body["picks"] and "action" in body["picks"][0]
-    assert _longs(body["picks"]) == []
+    assert client.get("/api/top-pick/hour").json() == {"picks": [], "status": "timeout"}
     assert feed_reads == []
 
 

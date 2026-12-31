@@ -400,3 +400,20 @@ def _isolate_tmc_sqlite_cache():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(tmc, "DB_PATH", os.path.join(_SCRATCH_DIR, "subnets.db"))
         yield
+
+
+@pytest.fixture
+def expired_tmc_cache(tmp_path, monkeypatch):
+    """TaoMarketCap is down and its own cache holds one expired row for netuid 1 (#1797)."""
+    import fetchers.taomarketcap as tmc
+    from fetchers._sqlite import db_conn
+
+    monkeypatch.setattr(tmc, "DB_PATH", str(tmp_path / "tmc.db"))
+    monkeypatch.setattr(tmc, "fetch_all_subnets_from_api", lambda: None)
+    monkeypatch.setattr("internal.live_subnets.get_live_subnets", lambda: [])
+    tmc.init_db()
+    tmc.set_cache("all_subnets", {"subnets": [
+        {"netuid": 1, "name": "SN1", "price": 0.99, "volume": 9.0, "emission": 5.0, "price_change_24h": 50.0}]})
+    with db_conn(tmc.DB_PATH) as conn:
+        conn.execute("UPDATE subnets_cache SET last_updated = '2026-01-01T00:00:00'")
+        conn.commit()
