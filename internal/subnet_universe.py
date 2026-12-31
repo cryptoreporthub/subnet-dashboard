@@ -1049,6 +1049,9 @@ class SubnetUniverseProvider:
                     self._disk_sig = sig
                 return self._snapshot
             snap = UniverseSnapshot.from_dict(payload)
+        except OSError as exc:
+            logger.warning("subnet_universe disk read failed, retrying on next read: %s", exc)
+            return self._snapshot
         except Exception as exc:
             logger.warning("subnet_universe disk reload failed: %s", exc)
             with self._write_lock:
@@ -1148,10 +1151,10 @@ class SubnetUniverseProvider:
         return self._snapshot
 
     def get_netuids(self) -> List[int]:
-        return list(self._snapshot.netuids)
+        return list(self.get_snapshot().netuids)
 
     def get_lkg_or_emergency(self) -> UniverseSnapshot:
-        snap = self._snapshot
+        snap = self.get_snapshot()
         if snap.status == "emergency_registry" or not snap.netuids:
             return UniverseSnapshot.emergency_registry(reason="no_usable_snapshot")
         return snap

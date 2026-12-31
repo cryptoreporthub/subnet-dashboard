@@ -309,8 +309,13 @@ def get_council_subnet_feed(timeout: float | None = None) -> Tuple[List[Dict[str
         snap = get_snapshot()
         if snap.status != "ok" or bool(snap.degraded) or not snap.rows:
             return [], "none"
-        # A carried or chain-only row is never admitted to scoring; the rest still are.
-        rows = [dict(row) for row in snap.rows if not row.get("stale")]
+        # Only rows with live market data are admitted to scoring: no carried, chain-only
+        # or registry-only rows.
+        rows = [
+            dict(row)
+            for row in snap.rows
+            if not row.get("stale") and str(row.get("source") or "").lower() not in ("registry", "none")
+        ]
         if not rows:
             return [], "none"
         meta = subnet_feed_meta(rows)

@@ -279,7 +279,7 @@ def _overlay_market_fields(base: List[Dict], market: List[Dict]) -> List[Dict]:
     from internal.subnet_names import enrich_subnet_row
 
     by_netuid: Dict[int, Dict] = {}
-    for s in market or []:
+    for s in fresh_rows(market):
         try:
             n = int(s.get("netuid"))
         except (TypeError, ValueError):
@@ -301,7 +301,7 @@ def _overlay_market_fields(base: List[Dict], market: List[Dict]) -> List[Dict]:
             merged["netuid"] = n
             seen.add(n)
             m = by_netuid.get(n)
-            if m and not m.get("stale"):
+            if m:
                 for f in (
                     "price", "volume", "market_cap",
                     "price_change_24h", "price_change_7d", "price_change_30d",
@@ -318,8 +318,6 @@ def _overlay_market_fields(base: List[Dict], market: List[Dict]) -> List[Dict]:
                 if not merged.get("source"):
                     merged["source"] = "taomarketcap"
                 merged["market_live"] = True
-            elif m and m.get("stale"):
-                merged["stale"] = True
         out.append(merged)
 
     for n, m in by_netuid.items():

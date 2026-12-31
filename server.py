@@ -2805,7 +2805,7 @@ def _market_mood_proxy(subnets: List[Dict[str, Any]]) -> float:
     changes = []
     for sn in subnets or []:
         raw = sn.get("price_change_24h")
-        if raw is None:
+        if raw is None or sn.get("stale"):
             continue
         try:
             changes.append(float(raw))
@@ -2820,6 +2820,8 @@ def _market_context_with_weights(subnets: List[Dict[str, Any]]) -> Dict[str, Any
     gainers = 0
     losers = 0
     for sn in subnets or []:
+        if sn.get("stale"):
+            continue
         try:
             chg = float(sn.get("price_change_24h", 0) or 0)
         except (TypeError, ValueError):
@@ -3337,7 +3339,7 @@ def _daily_pick_weighed_shortlist(pick_payload: Optional[Dict[str, Any]]) -> Lis
             hydrate_timeout = float(os.environ.get("HYDRATE_SUBNETS_TIMEOUT_SECONDS", "4"))
             subnets, _ = _get_subnets_with_source(timeout=hydrate_timeout)
             if not subnets:
-                subnets, _ = _get_subnets_hydrate()
+                subnets = [s for s in _get_subnets_hydrate()[0] if not s.get("stale")]
             if not subnets:
                 return []
             market_context = _market_context_with_weights(subnets)

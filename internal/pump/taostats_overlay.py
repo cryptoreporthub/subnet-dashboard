@@ -300,40 +300,31 @@ def _union_pump_feed_netuids(subnets: List[Dict[str, Any]]) -> List[Dict[str, An
 
 def load_subnets_for_pump_signals() -> List[Dict[str, Any]]:
     """Merged feed when cached, else fast TMC — membership from shared universe (D5)."""
-    from fetchers.taomarketcap import fresh_rows
+    from fetchers.taomarketcap import fresh_rows, get_all_subnets
     from internal.subnet_universe import get_pump_membership_rows
 
     universe_rows = get_pump_membership_rows()
     market_rows: List[Dict[str, Any]] = []
     try:
-        from fetchers.merged_data import MERGED_KEY, _get_cached, get_merged_subnet_data
+        from fetchers.merged_data import MERGED_KEY, _get_cached
 
         cached = _get_cached(MERGED_KEY)
         if isinstance(cached, dict):
-            market_rows = fresh_rows(cached.get("subnets"))
-        if not market_rows:
-            try:
-                from fetchers.taomarketcap import get_all_subnets
-
-                market_rows = fresh_rows(get_all_subnets())
-            except Exception as exc:
-                logger.debug("TMC fast path for pump failed: %s", exc)
-        if not market_rows:
-            market_rows = fresh_rows(get_merged_subnet_data())
+            market_rows = list(cached.get("subnets") or [])
     except Exception as exc:
-        logger.debug("merged feed unavailable for pump: %s", exc)
-
+        logger.debug("merged cache unavailable for pump: %s", exc)
     if not market_rows:
         try:
-            from fetchers.taomarketcap import get_all_subnets
-
             market_rows = fresh_rows(get_all_subnets())
         except Exception as exc:
-            logger.warning("TMC feed unavailable for pump: %s", exc)
-            if universe_rows:
-                subnets = list(universe_rows)
-            else:
-                return []
+            logger.warning("TMC fast path for pump failed: %s", exc)
+    if not market_rows:
+        try:
+            from fetchers.merged_data import get_merged_subnet_data
+
+            market_rows = list(get_merged_subnet_data() or [])
+        except Exception as exc:
+            logger.warning("merged feed unavailable for pump: %s", exc)
 
     if universe_rows:
         subnets = _merge_market_fields_onto_universe(universe_rows, market_rows)
