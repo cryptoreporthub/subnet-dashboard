@@ -382,7 +382,7 @@ def _get_all_subnets_tao() -> List[Dict]:
         cached_data = json.loads(row[0]).get("subnets", [])
         if cached_data:
             logger.info("Returning %d subnets from stale cache", len(cached_data))
-            return cached_data
+            return [{**r, "stale": True} if isinstance(r, dict) else r for r in cached_data]
     logger.warning("No cache available, returning empty list")
     return []
 

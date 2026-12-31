@@ -2784,8 +2784,11 @@ def _get_subnets_hydrate():
     tradable = tradable_subnets(rows)
     if tradable:
         meta_source = "taomarketcap" if any(
-            str(r.get("source") or "").lower() == "taomarketcap"
-            or (isinstance(r.get("sources"), list) and "taomarketcap" in r["sources"])
+            not r.get("stale")
+            and (
+                str(r.get("source") or "").lower() == "taomarketcap"
+                or (isinstance(r.get("sources"), list) and "taomarketcap" in r["sources"])
+            )
             for r in tradable
         ) else "registry-fallback"
         return tradable, meta_source
@@ -2895,7 +2898,8 @@ def _record_pick_in_learning_loop(
 
 def _highest_emission_pick(subnets: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Pick-shaped fallback using the highest-emission subnet."""
-    best = max(subnets, key=lambda s: s.get("emission", 0) or 0) if subnets else {}
+    fresh = [s for s in (subnets or []) if not s.get("stale")]
+    best = max(fresh, key=lambda s: s.get("emission", 0) or 0) if fresh else {}
     return {
         "subnet": {"netuid": best.get("netuid"), "name": best.get("name"), "symbol": best.get("symbol")},
         "score": 0.0,
@@ -2975,6 +2979,12 @@ def _safe_simivision_payload(
     return {"status": "success", "data": {"top": top, "meta": meta}}
 
 
+def _fallback_picks(subnets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Highest-emission fallback, or no pick when no fresh row exists."""
+    pick = _highest_emission_pick(subnets)
+    return [pick] if pick["subnet"].get("netuid") is not None else []
+
+
 def _ordered_hour_picks(
     subnets, market_context, limit: int = 3, feed_source: Optional[str] = None
 ) -> List[Dict[str, Any]]:
@@ -2983,6 +2993,7 @@ def _ordered_hour_picks(
     no subnet is served as a LONG without an approved audit. Excludes the #1 netuid
     so no subnet repeats. #1 is recorded into the learning loop (pick -> prediction)."""
     picks: List[Dict[str, Any]] = []
+    subnets = [s for s in (subnets or []) if not s.get("stale")]
     if not subnets:
         return picks
 
@@ -3520,7 +3531,7 @@ async def api_top_pick_day():
         subnets, _ = _get_subnets_with_source(timeout=hydrate_timeout)
         if not subnets:
             subnets, _ = _get_subnets_hydrate()
-        return {"picks": [_highest_emission_pick(subnets)]}
+        return {"picks": _fallback_picks(subnets)}
 
     try:
         return await _to_thread_timeout(_build, PICK_HANDLER_TIMEOUT, label="top-pick-day")
@@ -3555,7 +3566,7 @@ async def api_top_pick_hour():
             return cached
         if not _HOUR_PICK_LOCK.acquire(blocking=False):
             subnets, _ = _get_subnets_hydrate()
-            return {"picks": [_highest_emission_pick(subnets)], "status": "busy"}
+            return {"picks": _fallback_picks(subnets), "status": "busy"}
         try:
             # Re-check cache after winning the lock (another thread may have filled it).
             cached = _cached_for(fingerprint)
@@ -3567,7 +3578,7 @@ async def api_top_pick_hour():
             except Exception as e:
                 logger.error("Error fetching hour pick: %s", e)
             if not picks:
-                picks = [_highest_emission_pick(subnets)]
+                picks = _fallback_picks(subnets)
             payload = {"picks": picks}
             _hour_pick_cache_put(payload, fingerprint)
             return payload

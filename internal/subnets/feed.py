@@ -34,12 +34,21 @@ def subnet_feed_meta(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         ) or live_bm < len(rows):
             sources.append("taomarketcap")
         return {"source": "blockmachine", "sources": sources}
+    stale_cache = sum(1 for r in rows if str(r.get("source") or "").lower() == "stale_cache")
+    if stale_cache > len(rows) // 2:
+        return {"source": "stale_cache", "sources": ["stale_cache"]}
+    chain_only = sum(1 for r in rows if str(r.get("source") or "").lower() == "chain_only")
+    if chain_only > len(rows) // 2:
+        return {"source": "chain_only", "sources": ["chain_only"]}
     tmc = sum(
         1
         for r in rows
-        if str(r.get("source") or "").lower() == "taomarketcap"
-        or (
-            isinstance(r.get("sources"), list) and "taomarketcap" in r["sources"]
+        if not r.get("stale")
+        and (
+            str(r.get("source") or "").lower() == "taomarketcap"
+            or (
+                isinstance(r.get("sources"), list) and "taomarketcap" in r["sources"]
+            )
         )
     )
     if tmc > len(rows) // 2:

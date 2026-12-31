@@ -154,12 +154,12 @@ def membership_scoring_candidate_rows(
     by_netuid: Dict[int, Dict[str, Any]] = {}
     for sn in feed_rows or []:
         row = normalize_subnet_row(sn)
-        if not is_tradable_subnet(row):
+        if row.get("stale") or not is_tradable_subnet(row):
             continue
         by_netuid[int(row["netuid"])] = row
     for sn in membership_rows or []:
         row = normalize_subnet_row(sn)
-        if not is_tradable_subnet(row):
+        if row.get("stale") or not is_tradable_subnet(row):
             continue
         nu = int(row["netuid"])
         if nu not in by_netuid:

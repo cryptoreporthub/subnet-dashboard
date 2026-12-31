@@ -212,8 +212,21 @@ def _merge_market_fields_onto_universe(
         if netuid not in by_netuid:
             continue
         merged = dict(by_netuid[netuid])
+        chain_priced = str(merged.get("price_source") or "").lower() in ("finney", "blockmachine")
+        _chain_authoritative = (
+            "price",
+            "price_source",
+            "total_tao",
+            "total_alpha",
+            "liquidity",
+            "tao_reserve_raw",
+            "alpha_reserve_raw",
+            "registered_at",
+        )
         for key, value in row.items():
             if value is not None and value != "":
+                if chain_priced and key in _chain_authoritative and merged.get(key) is not None:
+                    continue
                 merged[key] = value
         by_netuid[netuid] = merged
     return sorted(by_netuid.values(), key=lambda r: int(r.get("netuid") or 0))
@@ -326,13 +339,22 @@ def load_subnets_for_pump_signals() -> List[Dict[str, Any]]:
     else:
         subnets = list(market_rows or [])
 
-    # #1797: a stale universe row has no live flow or change data, and a cached
-    # market row must not bring it back. The ladder holds its phase until fresh.
-    stale = {str(r.get("netuid")) for r in universe_rows if r.get("stale")}
-    subnets = [r for r in subnets if str(r.get("netuid")) not in stale]
+    # #1797: a stale or non-market universe row has no live flow or change data, and a
+    # cached market row or TMC overlay must not bring it back. The ladder holds its phase.
+    excluded = {
+        str(r.get("netuid"))
+        for r in universe_rows
+        if r.get("stale") or str(r.get("source") or "").lower() in ("none", "registry")
+    }
+    allowed = {str(r.get("netuid")) for r in universe_rows} - excluded if universe_rows else None
+    subnets = [r for r in subnets if str(r.get("netuid")) not in excluded]
+    if universe_rows and not subnets:
+        return []
 
-    if _rows_lack_pump_flow_fields(subnets):
+    if subnets and _rows_lack_pump_flow_fields(subnets):
         subnets = _overlay_tmc_market_fields(subnets)
+        if allowed is not None:
+            subnets = [r for r in subnets if str(r.get("netuid")) in allowed]
         logger.info(
             "pump signals: overlaid TaoMarketCap market fields (flow/change were missing on feed)"
         )

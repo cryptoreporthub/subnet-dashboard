@@ -113,6 +113,9 @@ def _default_tmc_fetch() -> Tuple[Set[int], Dict[int, Dict[str, Any]], bool]:
         from fetchers.taomarketcap import _get_all_subnets_tao
 
         rows = _get_all_subnets_tao() or []
+        if rows and all(isinstance(r, dict) and r.get("stale") for r in rows):
+            logger.warning("subnet_universe TMC returned expired SQLite cache, treating as incomplete")
+            return set(), {}, False
         netuids: Set[int] = set()
         by_netuid: Dict[int, Dict[str, Any]] = {}
         for row in rows:
@@ -614,7 +617,7 @@ def _build_rows(
         can_carry = (
             prior_row is not None
             and prior_status != "emergency_registry"
-            and prior_row.get("source") != "none"
+            and prior_row.get("source") in ("taomarketcap", "stale_cache")
             and not deregistered
             and not reregistered
             and not _carry_expired(carry_origin, max_carry_age_seconds, now)
@@ -974,7 +977,12 @@ class SnapshotBuilder:
             probe_map=probe_map,
             chain_rows=chain_rows,
         )
-        degraded = not (tmc_complete and probe_complete) or refresh_incomplete
+        fresh_tmc_count = sum(
+            1 for r in rows if r.get("source") == "taomarketcap" and not r.get("stale")
+        )
+        stale_count = sum(1 for r in rows if r.get("stale"))
+        majority_stale = bool(stale_count and stale_count > fresh_tmc_count)
+        degraded = not (tmc_complete and probe_complete) or refresh_incomplete or majority_stale
         status = "degraded" if degraded else "ok"
         snapshot = UniverseSnapshot(
             netuids=tuple(netuids),
@@ -991,11 +999,19 @@ class SnapshotBuilder:
         return MembershipBuild(snapshot, dropped)
 
 
+def _file_sig(path: str) -> Optional[Tuple[int, int, int]]:
+    try:
+        st = os.stat(path)
+        return (st.st_mtime_ns, st.st_ino, st.st_size)
+    except OSError:
+        return None
+
+
 class SubnetUniverseProvider:
     def __init__(self, *, persist_file: Optional[str] = None) -> None:
         self._persist_file = persist_file or persist_path()
         self._write_lock = threading.Lock()
-        self._disk_mtime: float = 0.0
+        self._disk_sig: Optional[Tuple[int, int, int]] = None
         self._snapshot: UniverseSnapshot = self._load_initial_snapshot()
         self._builder = SnapshotBuilder()
         self._refresh_lock = threading.Lock()
@@ -1008,7 +1024,7 @@ class SubnetUniverseProvider:
         try:
             if os.path.isfile(self._persist_file):
                 reason = "lkg_unusable"
-                self._disk_mtime = os.path.getmtime(self._persist_file)
+                self._disk_sig = _file_sig(self._persist_file)
                 with open(self._persist_file, "r") as handle:
                     payload = json.load(handle)
                 if isinstance(payload, dict) and payload.get("netuids"):
@@ -1022,25 +1038,24 @@ class SubnetUniverseProvider:
 
     def reload_from_disk_if_stale(self) -> UniverseSnapshot:
         """Reader path: pick up worker-published snapshot without refreshing."""
-        if not os.path.isfile(self._persist_file):
-            return self._snapshot
-        try:
-            mtime = os.path.getmtime(self._persist_file)
-        except OSError:
-            return self._snapshot
-        if mtime <= self._disk_mtime and self._snapshot.status != "emergency_registry":
+        sig = _file_sig(self._persist_file)
+        if sig is None or sig == self._disk_sig:
             return self._snapshot
         try:
             with open(self._persist_file, "r") as handle:
                 payload = json.load(handle)
             if not isinstance(payload, dict) or not payload.get("netuids"):
+                with self._write_lock:
+                    self._disk_sig = sig
                 return self._snapshot
             snap = UniverseSnapshot.from_dict(payload)
         except Exception as exc:
             logger.warning("subnet_universe disk reload failed: %s", exc)
+            with self._write_lock:
+                self._disk_sig = sig
             return self._snapshot
         with self._write_lock:
-            self._disk_mtime = mtime
+            self._disk_sig = sig
             self._snapshot = snap
         return snap
 
@@ -1053,7 +1068,7 @@ class SubnetUniverseProvider:
             with open(tmp, "w") as handle:
                 json.dump(snap.to_dict(), handle)
             os.replace(tmp, self._persist_file)
-            self._disk_mtime = os.path.getmtime(self._persist_file)
+            self._disk_sig = _file_sig(self._persist_file)
         except Exception as exc:
             logger.warning("subnet_universe persist failed: %s", exc)
 
@@ -1128,6 +1143,8 @@ class SubnetUniverseProvider:
         threading.Thread(target=_run, daemon=True, name="subnet-universe-kick").start()
 
     def get_snapshot(self) -> UniverseSnapshot:
+        if not is_universe_refresh_writer():
+            return self.reload_from_disk_if_stale()
         return self._snapshot
 
     def get_netuids(self) -> List[int]:
@@ -1141,6 +1158,8 @@ class SubnetUniverseProvider:
 
     def replace_snapshot_for_tests(self, snap: UniverseSnapshot, *, persist: bool = False) -> None:
         self._publish(snap, persist=persist)
+        if not persist:
+            self._disk_sig = _file_sig(self._persist_file)
 
     def set_builder(self, builder: SnapshotBuilder) -> None:
         self._builder = builder
