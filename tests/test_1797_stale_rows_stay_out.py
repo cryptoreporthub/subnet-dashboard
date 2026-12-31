@@ -42,6 +42,16 @@ def test_scoring_candidates_skip_stale_feed_and_membership_rows():
     assert [r["netuid"] for r in got] == [1]
 
 
+def test_overlay_skips_stale_tmc_market_fields_on_chain_rows():
+    live = [{"netuid": 1, "name": "SN1", "price": 0.02, "source": "finney"}]
+    stale_tmc = [{"netuid": 1, "price": 0.99, "volume": 1000, "price_change_24h": 50, "emission": 99, "stale": True}]
+    out = tmc._overlay_market_fields(live, stale_tmc)
+    assert out[0]["price"] == 0.02
+    assert out[0].get("volume") is None
+    assert out[0].get("price_change_24h") is None
+    assert out[0].get("market_live") is not True
+
+
 def test_expired_sqlite_fallback_is_marked_stale_and_not_treated_as_live(tmp_path, monkeypatch):
     monkeypatch.setattr(tmc, "DB_PATH", str(tmp_path / "subnets.db"))
     tmc.init_db()

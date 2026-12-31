@@ -301,7 +301,7 @@ def _overlay_market_fields(base: List[Dict], market: List[Dict]) -> List[Dict]:
             merged["netuid"] = n
             seen.add(n)
             m = by_netuid.get(n)
-            if m:
+            if m and not m.get("stale"):
                 for f in (
                     "price", "volume", "market_cap",
                     "price_change_24h", "price_change_7d", "price_change_30d",
@@ -318,6 +318,8 @@ def _overlay_market_fields(base: List[Dict], market: List[Dict]) -> List[Dict]:
                 if not merged.get("source"):
                     merged["source"] = "taomarketcap"
                 merged["market_live"] = True
+            elif m and m.get("stale"):
+                merged["stale"] = True
         out.append(merged)
 
     for n, m in by_netuid.items():
