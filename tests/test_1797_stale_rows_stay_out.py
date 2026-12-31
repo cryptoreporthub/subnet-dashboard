@@ -5,6 +5,7 @@ import os
 
 import fetchers.merged_data as merged_data
 import internal.subnet_universe as universe
+import pytest
 import server
 from internal.council.snapshot_coverage import membership_scoring_candidate_rows
 from internal.pump import taostats_overlay
@@ -128,7 +129,43 @@ def test_pick_fallbacks_never_use_a_stale_row():
     assert server._ordered_hour_picks([_stale(2)], {}, limit=3, feed_source="registry") == []
 
 
-def test_stale_rows_are_not_labelled_as_live_taomarketcap(monkeypatch):
+def test_stale_rows_are_not_labelled_as_live_taomarketcap():
     assert subnet_feed_meta([_stale(1), _stale(2)])["source"] == "stale_cache"
-    monkeypatch.setattr("internal.subnets.feed.load_subnets_for_display", lambda timeout=4.0: [_stale(1)])
-    assert server._get_subnets_hydrate()[1] == "registry-fallback"
+
+
+@pytest.mark.parametrize("live", [[], [_row(2), _row(3)]], ids=["full outage", "one subnet missing"])
+def test_a_carried_price_is_shown_but_never_scored_or_explained(monkeypatch, live):
+    from internal.analytics.report import build_subnet_report
+    from internal.council import rotation_tracker
+    from internal.simivision.weighing_room import _judge_long_rows
+    from internal.subnets import feed
+
+    old = _stale(1, price=0.99, volume=900000.0, emission=5.0, apy=40.0, price_change_24h=50.0, price_change_7d=60.0)
+    snap = universe.UniverseSnapshot(netuids=(1, 2, 3), rows=(old, *live), resolved_at="2026-12-31T00:00:00+00:00",
+                                     status="ok" if live else "degraded", degraded=not live)
+    monkeypatch.setattr(universe, "get_snapshot", lambda: snap)
+    monkeypatch.setattr("internal.judges.council_routes._load_judges_cache_file", lambda: None)
+    assert [r["price"] for r in feed.load_subnets_source() if r["netuid"] == 1] == [0.99]
+    rows = feed.load_pick_subnets()
+    assert [r["netuid"] for r in rows] == [r["netuid"] for r in live]
+    assert 1 not in [r["netuid"] for r in server._registry_shell_subnets()]
+    assert 1 not in [r["netuid"] for r in _judge_long_rows(server._get_subnets_hydrate()[0])]
+    assert 1 not in [n for p in rotation_tracker.get_rotation_summary(rows)["patterns"] for n in p["netuids"]]
+    assert server.api_pick_explain(1)["status"] == "not_found"
+    assert build_subnet_report(1)["status"] == "empty"
+
+
+@pytest.mark.parametrize("origin", [None, "not a date"])
+def test_a_carried_row_without_a_readable_start_time_is_dropped(origin):
+    rows = universe._build_rows([2], {}, prior_rows={2: _stale(2)}, prior_resolved_at=origin, prior_status="ok")
+    assert rows[0]["source"] != "stale_cache"
+
+
+def test_a_failed_first_read_is_tried_again(monkeypatch, tmp_path):
+    path = str(tmp_path / "u.json")
+    written = _write(path, [1, 2])
+    with monkeypatch.context() as broken:
+        broken.setattr("builtins.open", lambda *a, **k: (_ for _ in ()).throw(OSError("EIO")))
+        provider = universe.SubnetUniverseProvider(persist_file=path)
+    monkeypatch.setattr(universe, "is_universe_refresh_writer", lambda: False)
+    assert provider.get_snapshot().netuids == written.netuids
