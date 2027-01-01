@@ -21,6 +21,7 @@ from internal.analytics.report import build_subnet_report
 from internal.analytics.scenario_state import load_scenario_snapshot
 from internal.analytics.scenario_summary import summarize_scenario
 from internal.investigation.routes import require_netuid
+from internal.request_executor import shared_ledger_read
 
 logger = logging.getLogger(__name__)
 
@@ -127,7 +128,7 @@ async def api_price_tracking_outcomes():
 async def api_backtest(limit: int = Query(default=200, ge=1, le=500)):
     """Replay resolved predictions — Oracle / Echo / Pulse win-rate + calibration."""
     try:
-        return run_backtest(limit=limit)
+        return await shared_ledger_read(("backtest", limit), lambda: run_backtest(limit=limit))
     except Exception as exc:
         logger.warning("backtest failed: %s", exc)
         return {

@@ -19,6 +19,7 @@ from internal.calibration.pipeline import (
 )
 from internal.learning.freeze import learning_frozen
 from internal.rate_limit import limit_or_noop, strict_limit
+from internal.request_executor import shared_ledger_read
 from internal.run_mode import require_worker_or_bg_web
 
 calibration_router = APIRouter(tags=["calibration"])
@@ -41,7 +42,7 @@ def _check_admin(request: Request) -> None:
 
 @calibration_router.get("/api/calibration/status")
 async def api_calibration_status() -> Dict[str, Any]:
-    return get_calibration_status()
+    return await shared_ledger_read("calibration-status", get_calibration_status)
 
 
 @calibration_router.post(
