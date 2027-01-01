@@ -74,15 +74,9 @@ def _judge_long_rows(
         return []
     scored: List[Dict[str, Any]] = []
     try:
-        from internal.judges.council_routes import _load_judges_cache_file
         from internal.judges.subnet_judges import score_all_subnets
 
-        cached = _load_judges_cache_file()
-        judges = cached.get("judges") if isinstance(cached, dict) else None
-        if isinstance(judges, list) and judges:
-            scored = judges
-        else:
-            scored = score_all_subnets(list(subnets))
+        scored = score_all_subnets(list(subnets))
     except Exception:
         return []
 

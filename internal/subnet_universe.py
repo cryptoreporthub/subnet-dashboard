@@ -11,11 +11,12 @@ import logging
 import os
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from internal.chain_read import UNPINNED_BLOCK_HASH, ChainRead
+from internal.freshness import is_fresh
 from internal.process_memory import log_heavy_job_rss
 
 logger = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ MAX_NETUIDS = 200
 STALE_GRACE_SECONDS = 172800  # 48h
 ROOT_NETUID = 0  # NetworksAdded lists root but get_member_netuids drops it: membership adds it, the probe never reports on it
 REFRESH_INTERVAL_SECONDS = 300
+SNAPSHOT_MAX_AGE_SECONDS = 1800  # six missed refreshes: the rows are no longer live
 PERSIST_VERSION = 1
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -574,6 +576,21 @@ def _apply_chain_overlay(
             row["price_change_7d"] = None
             row["price_change_30d"] = None
     return row
+
+
+def _age_out(snap: UniverseSnapshot) -> UniverseSnapshot:
+    """A refresh that stopped leaves no stale stamps behind, so readers get them here."""
+    if snap.status == "emergency_registry" or is_fresh(snap.resolved_at, SNAPSHOT_MAX_AGE_SECONDS):
+        return snap
+    return replace(
+        snap,
+        rows=tuple(
+            {**row, "stale": True, "live": False} for row in snap.rows
+        ),
+        status="degraded",
+        degraded=True,
+        message=snap.message or "Universe refresh stopped: last-known-good rows are stale",
+    )
 
 
 def _build_rows(
@@ -1128,13 +1145,12 @@ class SubnetUniverseProvider:
         threading.Thread(target=self._refresh_loop, daemon=True, name="subnet-universe-refresh").start()
 
     def _refresh_loop(self) -> None:
-        self.refresh_once()
         while True:
-            time.sleep(REFRESH_INTERVAL_SECONDS)
             try:
                 self.refresh_once()
             except Exception as exc:
                 logger.warning("subnet_universe refresh loop error: %s", exc)
+            time.sleep(REFRESH_INTERVAL_SECONDS)
 
     def kick_refresh_async(self) -> None:
         if _ci_or_test():
@@ -1153,8 +1169,8 @@ class SubnetUniverseProvider:
 
     def get_snapshot(self) -> UniverseSnapshot:
         if not is_universe_refresh_writer():
-            return self.reload_from_disk_if_stale()
-        return self._snapshot
+            return _age_out(self.reload_from_disk_if_stale())
+        return _age_out(self._snapshot)
 
     def get_netuids(self) -> List[int]:
         return list(self.get_snapshot().netuids)

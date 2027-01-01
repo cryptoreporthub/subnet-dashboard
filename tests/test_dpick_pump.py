@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 import pytest
@@ -90,7 +91,7 @@ def test_pump_ladder_entry_parses_file_once(tmp_path, monkeypatch):
     """Scoring reads one subnet at a time. The file is parsed once per mtime."""
     path = tmp_path / "pump_ladder.json"
     path.write_text(
-        json.dumps({"subnets": {"7": {"netuid": 7, "phase": "STIRRING", "composite_score": 0.4}}}),
+        json.dumps({"subnets": {"7": {"netuid": 7, "phase": "STIRRING", "composite_score": 0.4, "updated_at": datetime.now(timezone.utc).isoformat()}}}),
         encoding="utf-8",
     )
     monkeypatch.setattr("internal.pump.constants.STATE_PATH", str(path))
@@ -108,7 +109,7 @@ def test_pump_ladder_entry_parses_file_once(tmp_path, monkeypatch):
     assert overlay.pump_ladder_entry(7)["phase"] == "STIRRING"
     assert calls["n"] == 1
     path.write_text(
-        json.dumps({"subnets": {"7": {"netuid": 7, "phase": "PUMPING", "composite_score": 0.9}}}),
+        json.dumps({"subnets": {"7": {"netuid": 7, "phase": "PUMPING", "composite_score": 0.9, "updated_at": datetime.now(timezone.utc).isoformat()}}}),
         encoding="utf-8",
     )
     assert overlay.pump_ladder_entry(7)["phase"] == "PUMPING"

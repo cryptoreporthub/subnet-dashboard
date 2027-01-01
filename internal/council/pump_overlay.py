@@ -6,6 +6,8 @@ import os
 import threading
 from typing import Any, Dict, Optional, Tuple
 
+from internal.freshness import is_fresh
+
 _EARLY_PHASES = frozenset({"STIRRING", "ACCUMULATING"})
 _CONFIRMED_PHASES = frozenset({"PUMPING"})
 # One parsed ladder per mtime. Pick loops call this once per subnet; re-parsing
@@ -46,6 +48,9 @@ def _readonly_ladder() -> Dict[str, Any]:
         return data
 
 
+PUMP_OVERLAY_MAX_AGE_SECONDS = 3600  # three missed ladder scans
+
+
 def pump_ladder_entry(
     netuid: int,
     pump_ladder_state: Optional[Dict[str, Any]] = None,
@@ -59,7 +64,12 @@ def pump_ladder_entry(
         if not isinstance(subnets, dict):
             return None
         entry = subnets.get(str(netuid)) or subnets.get(netuid)
-        return dict(entry) if isinstance(entry, dict) else None
+        if not isinstance(entry, dict):
+            return None
+        scanned_at = entry.get("updated_at") or entry.get("last_updated")
+        if not is_fresh(scanned_at, PUMP_OVERLAY_MAX_AGE_SECONDS):
+            return None
+        return dict(entry)
     except Exception:
         return None
 

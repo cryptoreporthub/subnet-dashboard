@@ -35,7 +35,6 @@ _ALL_SUBNET_PRICE_CACHE_TTL = 15  # seconds
 
 BASELINE_FILE = os.environ.get("PRICE_BASELINE_FILE", "data/price_baselines.json")
 BASELINE_RETENTION_DAYS = 7
-APP_BASE_URL = os.environ.get("APP_BASE_URL", "https://subnet-dashboard.fly.dev").rstrip("/")
 
 
 def _fetch_all_subnets_from_taomarketcap() -> Optional[list]:
@@ -47,21 +46,6 @@ def _fetch_all_subnets_from_taomarketcap() -> Optional[list]:
             return subnets
     except Exception as e:
         logger.warning("taomarketcap fetch failed: %s", e)
-    return None
-
-
-def _fetch_all_subnets_from_app_api() -> Optional[list]:
-    """Fallback: fetch subnets from the app's own /api/subnets endpoint."""
-    try:
-        url = f"{APP_BASE_URL}/api/subnets"
-        req = urllib.request.Request(url, headers={"User-Agent": "SubnetDashboard/1.0"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            data = json.loads(resp.read().decode())
-            subnets = data.get("subnets") if isinstance(data, dict) else None
-            # The dashboard keeps showing the last known price in an outage; never record it.
-            return [s for s in subnets or [] if not s.get("stale")]
-    except Exception as e:
-        logger.warning("App /api/subnets fallback fetch failed: %s", e)
     return None
 
 
@@ -102,7 +86,9 @@ def fetch_all_subnet_prices() -> Dict[int, Dict[str, Any]]:
 
     subnets = _fetch_all_subnets_from_taomarketcap()
     if not subnets:
-        subnets = _fetch_all_subnets_from_app_api()
+        from internal.subnets.feed import get_council_subnet_feed
+
+        subnets, _source = get_council_subnet_feed()
 
     result: Dict[int, Dict[str, Any]] = {}
     if subnets:
@@ -131,8 +117,8 @@ def fetch_subnet_price(netuid: int) -> Optional[Dict[str, Any]]:
     Fetch the current alpha token price for a specific subnet.
 
     Uses the same taomarketcap data source the app already uses, with a
-    60-second cache. Falls back to the app's own /api/subnets endpoint if
-    the direct taomarketcap call fails.
+    60-second cache. Falls back to the council subnet feed when that source
+    has none.
 
     Returns a dict with at least: ``price``, ``price_24h_change``,
     ``price_7d_change``, ``netuid`` and ``name`` — or None on failure.
@@ -269,8 +255,8 @@ class PriceTracker:
                 netuid, message_id,
             )
             return None
-        price = price_data.get("price")
-        if price is None:
+        price = price_data.get("price") or 0
+        if price <= 0:
             return None
         if self.db is not None:
             self.db.save_price_snapshot(message_id, price, netuid=netuid)
@@ -351,7 +337,7 @@ class PriceTracker:
                     tao_price = fetch_tao_usd()
                 current_price = tao_price
 
-            if current_price is None:
+            if current_price is None or current_price <= 0:
                 continue
 
             if snapshot_price == 0:

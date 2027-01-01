@@ -78,14 +78,15 @@ def test_grading_never_uses_expired_prices(monkeypatch, tmp_path):
 
 
 def test_message_prices_never_use_expired_rows(monkeypatch):
-    """The dashboard's own API still shows the last known price, marked stale."""
-    import io
-    import json
+    """The shared universe snapshot keeps the last known price for the dashboard, marked stale."""
+    from types import SimpleNamespace
 
-    shown = {"subnets": [{"netuid": 1, "price": 0.99, "stale": True}, {"netuid": 2, "price": 0.02}]}
+    rows = ({"netuid": 1, "price": 0.99, "stale": True}, {"netuid": 2, "price": 0.02, "source": "taomarketcap"})
+    monkeypatch.setattr(
+        "internal.subnet_universe.get_snapshot",
+        lambda: SimpleNamespace(status="ok", degraded=False, rows=rows),
+    )
     monkeypatch.setattr(price_tracker, "_SUBNET_PRICE_CACHE", {})
     monkeypatch.setattr(price_tracker, "_ALL_SUBNET_PRICE_CACHE", {"data": None, "cached_at": 0})
-    monkeypatch.setattr(price_tracker.urllib.request, "urlopen",
-                        lambda *a, **k: io.BytesIO(json.dumps(shown).encode()))
     assert {n: p["price"] for n, p in price_tracker.fetch_all_subnet_prices().items()} == {2: 0.02}
     assert price_tracker.fetch_subnet_price(1) is None

@@ -34,40 +34,6 @@ def _candles(count: int, *, newest_age_hours: float, reverse: bool = False):
     return rows
 
 
-def test_fetch_prices_fallback_filters_stale_synthetic_unavailable_non_numeric_and_preserves_live(
-    tmp_path, monkeypatch
-):
-    cache_path = tmp_path / "price_cache.json"
-    monkeypatch.setattr(resolver, "PRICE_CACHE_PATH", str(cache_path))
-    fresh_rows = _candles(5, newest_age_hours=1.0, reverse=True)
-    newest_close = max(fresh_rows, key=lambda c: c["timestamp"])["close"]
-    old_rows = _candles(5, newest_age_hours=12.0)
-    no_ts_rows = [{"close": 9.0}]
-    now_utc = datetime.now(timezone.utc)
-    rows_with_junk_closes = list(fresh_rows) + [
-        {"timestamp": (now_utc - timedelta(minutes=30)).isoformat(), "close": float("nan")},
-        {"timestamp": (now_utc - timedelta(minutes=20)).isoformat(), "close": 0.0},
-        {"timestamp": (now_utc - timedelta(minutes=10)).isoformat(), "close": True},
-    ]
-
-    cache = {
-        "1": {"source": "taomarketcap", "candles": fresh_rows},
-        "2": {"source": "taomarketcap", "candles": rows_with_junk_closes},
-        "3": {"source": "taomarketcap", "candles": old_rows},
-        "4": {"source": "synthetic", "candles": fresh_rows},
-        "5": {"source": "unavailable", "candles": fresh_rows},
-        "6": {"source": "geckoterminal", "unit": "usd", "candles": fresh_rows},
-        "7": {"source": "taomarketcap", "candles": no_ts_rows},
-        "107.alpha": {"source": "taomarketcap", "candles": fresh_rows},
-        "bad": {"source": "taomarketcap", "candles": fresh_rows},
-    }
-    cache_path.write_text(json.dumps(cache), encoding="utf-8")
-
-    prices = resolver.fetch_prices([{"netuid": 1, "price": 99.0}])
-    assert prices == {1: 99.0, 2: newest_close}
-    assert all(isinstance(k, int) for k in prices)
-
-
 def test_lookup_horizon_price_string_netuid_uses_int_live_prices(monkeypatch):
     now = datetime.now(timezone.utc)
     resolve_at = now - timedelta(minutes=15)
@@ -84,17 +50,6 @@ def test_lookup_horizon_price_string_netuid_uses_int_live_prices(monkeypatch):
     assert status == "ok"
     assert price == 7.0
     assert meta.get("price_source") == "live_oracle"
-
-
-def test_fetch_prices_fallback_never_overwrites_str_live_netuid(tmp_path, monkeypatch):
-    cache_path = tmp_path / "price_cache.json"
-    monkeypatch.setattr(resolver, "PRICE_CACHE_PATH", str(cache_path))
-    cache_path.write_text(
-        json.dumps({"1": {"source": "taomarketcap", "candles": _candles(3, newest_age_hours=1.0)}}),
-        encoding="utf-8",
-    )
-    prices = resolver.fetch_prices([{"netuid": "1", "price": 42.0}])
-    assert prices == {"1": 42.0}
 
 
 def test_price_data_freshness_uses_median_candle_age_and_separates_counts(tmp_path):

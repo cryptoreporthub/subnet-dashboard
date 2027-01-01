@@ -179,6 +179,25 @@ def signal_timeline_freshness(signal_timeline_path: str = SIGNAL_TIMELINE_PATH) 
 PRICE_HISTORY_STALE_HOURS = float(os.environ.get("PRICE_HISTORY_STALE_HOURS", "6"))
 
 
+def timestamp_age_seconds(raw: Any) -> Optional[float]:
+    """Seconds since an ISO string (naive means UTC) or epoch seconds, or None when unreadable."""
+    try:
+        if isinstance(raw, (int, float)):
+            return time.time() - float(raw)
+        then = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - then).total_seconds()
+
+
+def is_fresh(raw: Any, max_age_seconds: float) -> bool:
+    """The one rule for "saved recently enough to count as live". Undated or future (over a minute) is not."""
+    age = timestamp_age_seconds(raw)
+    return age is not None and -60 <= age <= max_age_seconds
+
+
 def newest_valid_candle(candles: Any) -> Optional[Tuple[datetime, float]]:
     if not isinstance(candles, list):
         return None
