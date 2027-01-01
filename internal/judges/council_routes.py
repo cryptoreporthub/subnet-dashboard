@@ -198,9 +198,6 @@ def _cached_or_build(
             meta = dict(out.get("meta") or {})
             meta["source"] = "volume_stale"
             out["meta"] = meta
-            # Hydrate memory so subsequent hits skip the file read.
-            cache["payload"] = out
-            cache["at"] = float(time.time()) - max(ttl, 1.0)  # keep stale so bg still refreshes
             return out
     return busy_fallback
 
