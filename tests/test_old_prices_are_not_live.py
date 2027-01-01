@@ -1,5 +1,6 @@
 """A saved price counts as live only while the job that saves it is still running."""
 
+import asyncio
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -254,3 +255,16 @@ def test_a_registry_fallback_row_carries_no_price(chain_cache, monkeypatch, sync
     assert rows == [{"netuid": 1, "name": "one"}]
     assert resolver.fetch_prices(rows) == {}
     assert registry[0]["price"] == 12.34
+
+
+@pytest.mark.parametrize("age, served", [(86400, False), (60, True)], ids=["day old", "recent"])
+@pytest.mark.parametrize("name", ["council", "judges"])
+def test_a_timed_out_handler_serves_only_a_fresh_saved_payload(monkeypatch, name, age, served):
+    saved = {"judges": [{"netuid": 99}]}
+    monkeypatch.setattr(council_routes, f"_{name.upper()}_CACHE", {"at": time.time() - age, "payload": saved})
+    monkeypatch.setattr(council_routes, f"_api_{name}_sync", lambda: time.sleep(0.3))
+    monkeypatch.setattr(council_routes, "JUDGES_HANDLER_TIMEOUT", 0.01)
+    got = asyncio.run(getattr(council_routes, f"api_{name}")())
+    assert (got == saved) is served
+    if not served:
+        assert got["judges"] == []
