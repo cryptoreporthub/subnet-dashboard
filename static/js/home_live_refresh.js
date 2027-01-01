@@ -328,7 +328,7 @@
       }
       var fetches = [
         picksFresh ? Promise.resolve({ status: "skipped" }) : fetchJson("/api/daily-pick"),
-        fetchJson("/api/predictions/resolved"),
+        fetchJson("/api/predictions/resolved?limit=200"),
         fetchJson("/api/subnets?fields=id,netuid,name,price_change_24h,apy,staking_data,total_stake,stake,emission,source,live,sources"),
       ];
       var results = await Promise.allSettled(fetches);

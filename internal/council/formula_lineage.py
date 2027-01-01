@@ -206,14 +206,22 @@ def _utcnow_z() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
-def _expert_stats(lane_id: str) -> Dict[str, Any]:
+def _resolved_rows() -> List[Dict[str, Any]]:
+    try:
+        from internal.learning.predictions_store import load_predictions
+
+        return load_predictions().get("resolved") or []
+    except Exception:
+        return []
+
+
+def _expert_stats(lane_id: str, resolved: List[Dict[str, Any]]) -> Dict[str, Any]:
     """Live accuracy + weight from predictions ledger for council experts."""
     out: Dict[str, Any] = {"graded_n": 0, "accuracy": None, "correct": 0, "wrong": 0}
     try:
         from internal.council.resolver import _normalize_expert
-        from internal.learning.predictions_store import load_predictions
 
-        for row in load_predictions().get("resolved") or []:
+        for row in resolved:
             if row.get("correct") is None or row.get("outcome") in (
                 "duplicate",
                 "expired",
@@ -235,7 +243,11 @@ def _expert_stats(lane_id: str) -> Dict[str, Any]:
     return out
 
 
-def _learning_loop_state(lane_id: str, soul_map_path: str = SOUL_MAP_PATH) -> Dict[str, Any]:
+def _learning_loop_state(
+    lane_id: str,
+    soul_map_path: str = SOUL_MAP_PATH,
+    resolved: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
     """How soul_map + calibration currently adapt this lane."""
     weights = load_weights(soul_map_path)
     data = _load_raw(soul_map_path)
@@ -264,7 +276,7 @@ def _learning_loop_state(lane_id: str, soul_map_path: str = SOUL_MAP_PATH) -> Di
     if lane_id == "dark_horse":
         loop["scoring_version"] = dh_versions.get("current") or DARK_HORSE_FORMULA_VERSION
     if lane_id in DEFAULT_WEIGHTS:
-        loop.update(_expert_stats(lane_id))
+        loop.update(_expert_stats(lane_id, _resolved_rows() if resolved is None else resolved))
     return loop
 
 
@@ -272,6 +284,7 @@ def build_lane_lineage(
     lane_id: str,
     *,
     soul_map_path: str = SOUL_MAP_PATH,
+    resolved: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """Full lineage card for one council expert or judge."""
     base = _REGISTRY.get(lane_id)
@@ -285,14 +298,15 @@ def build_lane_lineage(
         "current_formula": base["current_formula"],
         "inspiration": base.get("inspiration", []),
         "adaptations": base.get("adaptations", []),
-        "learning_loop": _learning_loop_state(lane_id, soul_map_path=soul_map_path),
+        "learning_loop": _learning_loop_state(lane_id, soul_map_path=soul_map_path, resolved=resolved),
         "updated_at": _utcnow_z(),
     }
 
 
 def build_all_lineage(*, soul_map_path: str = SOUL_MAP_PATH) -> Dict[str, Any]:
     """Catalog of all lanes with live learning state."""
-    lanes = [build_lane_lineage(lid, soul_map_path=soul_map_path) for lid in LANE_IDS]
+    resolved = _resolved_rows()
+    lanes = [build_lane_lineage(lid, soul_map_path=soul_map_path, resolved=resolved) for lid in LANE_IDS]
     return {
         "status": "ok",
         "summary": lineage_catalog_summary(),
