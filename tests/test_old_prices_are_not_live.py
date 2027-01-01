@@ -362,3 +362,54 @@ def test_a_subnet_with_no_price_is_not_graded_and_a_priced_subnet_still_is(monke
     conn.close()
     assert msg_ids[2] not in graded, f"netuid 2 has no price but was graded at {graded.get(msg_ids[2])}"
     assert graded.get(msg_ids[3]) == 0.10
+
+
+def _ingest_then_grade_on_a_tao_drop(monkeypatch, tmp_path, netuids):
+    import sqlite3
+    from types import SimpleNamespace
+
+    from internal.message_intel import engine
+    from message_intel import price_tracker
+    from message_intel.models import Database
+
+    cache = tmp_path / "live_subnets.json"
+    cache.write_text(json.dumps({"synced_at": _ago(5 * 3600), "count": 1, "subnets": [{"netuid": 7, "price": 0.05, "live": True}]}))
+    monkeypatch.setattr(live_subnets, "_cache_path", lambda: str(cache))
+    monkeypatch.setattr(live_subnets, "_registry_list", lambda: [])
+    monkeypatch.setattr(taomarketcap, "_get_all_subnets_tao", lambda: [])
+    monkeypatch.setattr(price_tracker, "_fetch_all_subnets_from_app_api", lambda: None)
+    monkeypatch.setattr(price_tracker, "_SUBNET_PRICE_CACHE", {})
+    monkeypatch.setattr(price_tracker, "_ALL_SUBNET_PRICE_CACHE", {"data": None, "cached_at": 0})
+    monkeypatch.setattr(price_tracker, "BASELINE_FILE", str(tmp_path / "price_baselines.json"))
+
+    db = Database(str(tmp_path / "message_intel.db"))
+    monkeypatch.setattr(engine, "get_db", lambda: db)
+    tao = {"price": 100.0}
+    monkeypatch.setattr(price_tracker, "fetch_tao_usd", lambda: tao["price"])
+    monkeypatch.setattr(engine, "_load_pipeline", lambda: (SimpleNamespace(analyze=lambda _c: {}), price_tracker.PriceTracker()))
+    monkeypatch.setattr("internal.message_intel.soul_sync._extract_netuids", lambda _a: netuids)
+    monkeypatch.setattr("internal.message_intel.jury.evaluate_message", lambda *_a, **_k: {"verdict": "bullish", "predicted_direction": "up", "conviction": 0.9})
+    monkeypatch.setattr(engine, "apply_batch_to_soul_map", lambda **_k: {})
+    monkeypatch.setattr("internal.message_intel.signals_bridge.emit_social_alert_if_needed", lambda *_a, **_k: None)
+
+    result = engine.ingest_message({"source": "telegram", "content": "SN7 about to pump", "timestamp": _ago(7300)})
+    message_id = result["message_id"]
+    conn = sqlite3.connect(db.db_path)
+    conn.execute("UPDATE price_snapshots SET snapshot_timestamp = ? WHERE message_id = ?", (_ago(7200), message_id))
+    conn.commit()
+    conn.close()
+
+    tao["price"] = 90.0
+    price_tracker.PriceTracker(db=db).check_outcomes()
+    return message_id, [o for o in db.list_price_outcomes() if o["message_id"] == message_id]
+
+
+def test_a_message_on_a_subnet_with_no_price_is_never_graded_on_tao(monkeypatch, tmp_path):
+    _, outcomes = _ingest_then_grade_on_a_tao_drop(monkeypatch, tmp_path, [7])
+    assert outcomes == []
+
+
+def test_a_message_with_no_netuid_is_still_graded_on_tao(monkeypatch, tmp_path):
+    _, outcomes = _ingest_then_grade_on_a_tao_drop(monkeypatch, tmp_path, [])
+    assert len(outcomes) == 1
+    assert outcomes[0]["outcome_1h"] == "dump"
