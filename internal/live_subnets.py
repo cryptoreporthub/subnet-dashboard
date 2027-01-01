@@ -38,6 +38,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, TypedDict, Union
 
+from internal.freshness import is_fresh, timestamp_age_seconds
 from internal.process_memory import log_heavy_job_rss
 
 
@@ -98,6 +99,10 @@ def resolve_live_row_count_from_remote(remote: Dict[str, Any]) -> int:
     return 0
 
 
+def _cache_is_stale(data: Dict[str, Any]) -> bool:
+    return not is_fresh(data.get("synced_at"), MAX_STALE_SECONDS)
+
+
 def read_live_cache_probe() -> Dict[str, Any]:
     """Read live_subnets.json for feed/sentinel probes (no network)."""
     probe: Dict[str, Any] = {
@@ -121,11 +126,7 @@ def read_live_cache_probe() -> Dict[str, Any]:
         probe["live_row_count"] = resolve_live_row_count_from_cache(data)
         probe["synced_at"] = data.get("synced_at")
         probe["refresh_complete"] = data.get("refresh_complete")
-        synced = data.get("synced_at")
-        if synced:
-            parsed = datetime.fromisoformat(str(synced).replace("Z", "+00:00"))
-            age = (datetime.now(timezone.utc) - parsed.astimezone(timezone.utc)).total_seconds()
-            probe["stale"] = age > MAX_STALE_SECONDS
+        probe["stale"] = _cache_is_stale(data)
     except Exception as exc:
         logger.debug("live cache probe read failed: %s", exc)
     return probe
@@ -491,6 +492,9 @@ def _sync_once() -> bool:
             _record_boot_status(phase="sync_done", ok=False, reason=empty_reason, rows=0)
             return False
         merged = _merge_into_registry(rows)
+        gap = timestamp_age_seconds(read_live_cache_probe()["synced_at"])
+        if gap is not None and gap > MAX_STALE_SECONDS:
+            logger.warning("live_subnets had no chain prices: last sync was %.0f minutes ago", gap / 60)
         refresh_complete = bool(fetch.get("refresh_complete", True))
         payload = {
             "synced_at": _now_iso(),
@@ -589,12 +593,13 @@ def bootstrap_live_subnets_cache() -> bool:
 
 
 def get_live_subnets() -> List[Dict[str, Any]]:
+    """Chain rows from the last sync. A sync past MAX_STALE_SECONDS is not a live price."""
     try:
         if os.path.exists(_cache_path()):
             with open(_cache_path(), "r") as f:
                 data = json.load(f)
             subnets = data.get("subnets", [])
-            if subnets:
+            if subnets and not _cache_is_stale(data):
                 return subnets
     except Exception:
         pass
@@ -676,11 +681,10 @@ def live_data_freshness() -> Dict[str, Any]:
             info["netuid_outcomes"] = {
                 int(k): str(v) for k, v in raw_outcomes.items() if str(k).isdigit() or isinstance(k, int)
             }
-            if data.get("synced_at"):
-                age = (datetime.now(timezone.utc) - datetime.fromisoformat(data["synced_at"])).total_seconds()
-                info["age_seconds"] = int(age)
-                # Age-only stale: partial lite fetch is surfaced via refresh_complete / degraded_reason.
-                info["stale"] = age > MAX_STALE_SECONDS
+            age = timestamp_age_seconds(data.get("synced_at"))
+            info["age_seconds"] = None if age is None else int(age)
+            # Age-only stale: partial lite fetch is surfaced via refresh_complete / degraded_reason.
+            info["stale"] = _cache_is_stale(data)
     except Exception as exc:
         logger.debug("freshness read failed: %s", exc)
     try:

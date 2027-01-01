@@ -22,6 +22,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
+from internal.freshness import is_fresh
 from internal.judges.postmortems import (
     PostmortemFileCorrupt,
     all_postmortems_with_status,
@@ -62,13 +63,18 @@ def _persist_judges_cache(payload: Dict[str, Any]) -> None:
         logger.warning("judges cache persist failed: %s", exc)
 
 
+_MAX_STALE_SECONDS = 1800  # past this a saved rating is no longer live
+
+
 def _load_judges_cache_file() -> Optional[Dict[str, Any]]:
     try:
         import json
 
         with open(_JUDGES_CACHE_PATH, "r", encoding="utf-8") as handle:
             data = json.load(handle)
-        payload = data.get("payload") if isinstance(data, dict) else None
+        if not isinstance(data, dict) or not is_fresh(data.get("at"), _MAX_STALE_SECONDS):
+            return None
+        payload = data.get("payload")
         return payload if isinstance(payload, dict) else None
     except Exception:
         return None
@@ -183,7 +189,7 @@ def _cached_or_build(
     if isinstance(cached, dict) and now - float(cache.get("at") or 0) < ttl:
         return cached
     _kick_background_refresh(cache, lock, build)
-    if isinstance(cached, dict):
+    if isinstance(cached, dict) and is_fresh(cache.get("at"), _MAX_STALE_SECONDS):
         return cached
     if cache is _JUDGES_CACHE:
         file_cached = _load_judges_cache_file()

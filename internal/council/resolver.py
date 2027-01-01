@@ -54,8 +54,6 @@ from internal.council.weights import (
     nudge_signal_weight,
     save_weights,
 )
-from internal.freshness import PRICE_HISTORY_STALE_HOURS, newest_valid_candle
-from internal.indicators.price_fetcher import gecko_cache_entry_usable
 from internal.learning.freeze import learning_frozen, log_skip
 
 try:
@@ -920,8 +918,8 @@ def _parse_numeric_netuid(raw_uid: Any) -> Optional[int]:
 
 
 def fetch_prices(subnets: Optional[List[Dict[str, Any]]] = None) -> Dict[Any, float]:
+    """Prices as of now. Saved candles are not one: horizon grading reads those by time."""
     prices: Dict[Any, float] = {}
-    live_uids: set[int] = set()
 
     if subnets is None:
         try:
@@ -936,32 +934,6 @@ def fetch_prices(subnets: Optional[List[Dict[str, Any]]] = None) -> Dict[Any, fl
             price = float(sn.get("price", 0) or 0)
             if uid is not None and price > 0:
                 prices[uid] = price
-                parsed_uid = _parse_numeric_netuid(uid)
-                if parsed_uid is not None:
-                    live_uids.add(parsed_uid)
-
-    if len(prices) < 2:
-        cache = _load_json(PRICE_CACHE_PATH, {})
-        now = datetime.now(timezone.utc)
-        if isinstance(cache, dict):
-            for raw_uid, raw in cache.items():
-                uid = _parse_numeric_netuid(raw_uid)
-                if uid is None or uid in live_uids:
-                    continue
-                if not isinstance(raw, dict):
-                    continue
-                if raw.get("source") in ("synthetic", "unavailable"):
-                    continue
-                if not gecko_cache_entry_usable(raw):
-                    continue
-                picked = newest_valid_candle(raw.get("candles"))
-                if picked is None:
-                    continue
-                newest_dt, close = picked
-                age_hours = (now - newest_dt).total_seconds() / 3600.0
-                if age_hours > PRICE_HISTORY_STALE_HOURS:
-                    continue
-                prices[uid] = close
 
     return prices
 
@@ -2328,7 +2300,7 @@ def _resolve_due_predictions_body(
 
     prices = fetch_prices(subnets)
     # Regrade owns its own learning queue and flushes it after its save.
-    regraded_expired = regrade_expired_predictions(live_prices=prices)
+    regraded_expired = regrade_expired_predictions()
     # Re-sync the in-memory resolved list whenever regrade_expired_predictions wrote
     # anything to disk — not only on successful regrades.  Without this, stamp-only
     # mutations (historical_hydration_attempted, horizon_too_old_for_history) are
@@ -2527,16 +2499,17 @@ def _resolve_due_predictions_body(
 
 def regrade_expired_predictions(
     *,
-    live_prices: Optional[Dict[Any, float]] = None,
     limit: int = 50,
 ) -> Dict[str, Any]:
     """Retry grading expired rows when price cache now has horizon candles (RF-3).
+
+    Horizon candles only: today's price says nothing about a horizon that passed long ago.
 
     Learning for each regraded row runs only after the regrade save succeeds.
     """
     token = _learning_deferral.set(_LearningDeferral())
     try:
-        return _regrade_expired_predictions_body(live_prices=live_prices, limit=limit)
+        return _regrade_expired_predictions_body(limit=limit)
     finally:
         # Anything still queued belongs to a save that never ran, so it is dropped, not run.
         _learning_deferral.reset(token)
@@ -2544,7 +2517,6 @@ def regrade_expired_predictions(
 
 def _regrade_expired_predictions_body(
     *,
-    live_prices: Optional[Dict[Any, float]] = None,
     limit: int = 50,
 ) -> Dict[str, Any]:
     """Body of regrade_expired_predictions. Runs inside its own learning deferral."""
@@ -2565,6 +2537,8 @@ def _regrade_expired_predictions_body(
             break
         if not isinstance(pred, dict) or pred.get("outcome") != "expired":
             continue
+        if pred.get("retirement_reason") == "horizon_too_old_for_history":
+            continue  # final: retrying would use up the limit for newer rows
         resolve_at = _parse_resolve_at(pred)
         if resolve_at is None:
             continue
@@ -2620,7 +2594,6 @@ def _regrade_expired_predictions_body(
         result = resolve_prediction_at_horizon(
             copy,
             now=attempt_now,
-            live_prices=live_prices,
             apply_judge_nudge=False,
             cache=cache,
         )

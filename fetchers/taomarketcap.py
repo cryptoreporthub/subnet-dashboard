@@ -302,11 +302,14 @@ def _overlay_market_fields(base: List[Dict], market: List[Dict]) -> List[Dict]:
             seen.add(n)
             m = by_netuid.get(n)
             if m:
+                chain_priced = merged.get("live") is True and float(merged.get("price") or 0) > 0
                 for f in (
                     "price", "volume", "market_cap",
                     "price_change_24h", "price_change_7d", "price_change_30d",
                     "marketcap_rank", "symbol", "emission",
                 ):
+                    if f == "price" and chain_priced:
+                        continue
                     if m.get(f) is not None:
                         merged[f] = m[f]
                 # Names: canonical resolver (the chain name beats TMC)
