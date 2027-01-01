@@ -232,3 +232,13 @@ def test_a_rating_loaded_from_the_volume_expires_with_its_saved_age(monkeypatch,
     assert read()["judges"] == [{"netuid": 1}]
     clock["now"] += 20
     assert read() == fallback
+
+
+def test_the_resolver_skips_rows_marked_stale_or_not_live():
+    rows = [
+        {"netuid": 1, "price": 5.0, "stale": True},
+        {"netuid": 2, "price": 4.0, "live": False},
+        {"netuid": 3, "price": 9.0, "live": True},
+        {"netuid": 4, "price": 7.0},
+    ]
+    assert resolver.fetch_prices(rows) == {3: 9.0, 4: 7.0}
