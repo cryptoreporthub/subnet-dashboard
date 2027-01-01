@@ -930,6 +930,8 @@ def fetch_prices(subnets: Optional[List[Dict[str, Any]]] = None) -> Dict[Any, fl
 
     if subnets:
         for sn in subnets:
+            if sn.get("stale") is True or sn.get("live") is False:
+                continue
             uid = sn.get("netuid")
             price = float(sn.get("price", 0) or 0)
             if uid is not None and price > 0:
