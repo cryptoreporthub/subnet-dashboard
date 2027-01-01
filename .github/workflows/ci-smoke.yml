@@ -95,6 +95,7 @@ jobs:
             tests/test_pump_ladder_scheduler.py \
             tests/test_web_never_scans_pump_ladder.py \
             tests/test_dev_radar_does_not_freeze_the_site.py \
+            tests/test_homepage_ledger_calls_do_not_freeze_the_site.py \
             tests/test_pump_state.py \
             tests/test_pump_signals_skip_stale.py \
             tests/test_1538_pump_scan_io.py \

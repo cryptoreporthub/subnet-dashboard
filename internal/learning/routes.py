@@ -20,7 +20,7 @@ from starlette.concurrency import run_in_threadpool
 from internal.api_errors import public_error
 from internal.rate_limit import limit_or_noop, strict_limit
 from internal.run_mode import require_worker_or_bg_web
-from internal.request_executor import to_thread_timeout as _to_thread_timeout
+from internal.request_executor import shared_ledger_read, to_thread_timeout as _to_thread_timeout
 
 from datastore.learning_engine import LearningEngine, create_feedback_router
 from internal.council import pick_history, resolver, rotation_tracker, scenario_memory
@@ -1299,8 +1299,8 @@ _RESOLVED_READ_ONLY_FALSE = frozenset({"false", "0", "no", "off", "f", "n", ""})
 
 
 @learning_router.get("/api/predictions/resolved")
-async def api_predictions_resolved(request: Request):
-    """Return resolved predictions (read-only). Use POST /api/predictions/resolver/run to resolve."""
+async def api_predictions_resolved(request: Request, limit: Optional[int] = Query(None, ge=1)):
+    """Return resolved predictions (read-only), the newest ``limit`` when given. Use POST /api/predictions/resolver/run to resolve."""
     for raw in request.query_params.getlist("resolve"):
         if str(raw).strip().lower() not in _RESOLVED_READ_ONLY_FALSE:
             raise HTTPException(
@@ -1311,10 +1311,11 @@ async def api_predictions_resolved(request: Request):
                 ),
             )
     try:
-        result = resolver.get_resolved_predictions()
+        result = await shared_ledger_read("predictions-resolved", resolver.get_resolved_predictions)
+        resolved = result.get("resolved", [])
         return {
             "status": "ok",
-            "resolved": result.get("resolved", []),
+            "resolved": resolved if limit is None else resolved[-limit:],
             "stats": result.get("stats", {}),
             "triggered_resolution": False,
         }
@@ -1855,7 +1856,7 @@ async def api_formula_lineage_catalog():
     try:
         from internal.council.formula_lineage import build_all_lineage
 
-        return build_all_lineage()
+        return await shared_ledger_read("formula-lineage", build_all_lineage)
     except Exception as exc:
         logger.warning("formula-lineage catalog failed: %s", exc)
         return {"status": "error", "error": str(exc), "lanes": []}
@@ -1867,7 +1868,8 @@ async def api_formula_lineage_lane(lane_id: str):
     try:
         from internal.council.formula_lineage import build_lane_lineage
 
-        lane = build_lane_lineage(lane_id.lower().strip())
+        lane_id = lane_id.lower().strip()
+        lane = await shared_ledger_read(("formula-lineage", lane_id), lambda: build_lane_lineage(lane_id))
         if lane is None:
             raise HTTPException(status_code=404, detail="unknown lane")
         return {"status": "ok", "lane": lane}
@@ -1884,7 +1886,8 @@ async def api_formula_evolution_trail(lane_id: str):
     try:
         from internal.council.formula_evolution import build_evolution_trail
 
-        trail = build_evolution_trail(lane_id.lower().strip())
+        lane_id = lane_id.lower().strip()
+        trail = await shared_ledger_read(("formula-evolution", lane_id), lambda: build_evolution_trail(lane_id))
         if trail is None:
             raise HTTPException(status_code=404, detail="unknown lane")
         return {"status": "ok", **trail}
