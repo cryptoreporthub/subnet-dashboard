@@ -184,9 +184,8 @@ def _cached_or_build(
     busy_fallback: Dict[str, Any],
 ):
     """Request path never builds — cold miss kicks bg; prefer stale/volume over naked busy."""
-    now = time.time()
     cached = cache.get("payload")
-    if isinstance(cached, dict) and now - float(cache.get("at") or 0) < ttl:
+    if isinstance(cached, dict) and is_fresh(cache.get("at"), ttl):
         return cached
     _kick_background_refresh(cache, lock, build)
     if isinstance(cached, dict) and is_fresh(cache.get("at"), _MAX_STALE_SECONDS):
