@@ -239,7 +239,7 @@ async def api_council():
         return await _to_thread_timeout(_api_council_sync, JUDGES_HANDLER_TIMEOUT, label="council")
     except asyncio.TimeoutError:
         cached = _COUNCIL_CACHE.get("payload")
-        if isinstance(cached, dict):
+        if isinstance(cached, dict) and is_fresh(_COUNCIL_CACHE.get("at"), _MAX_STALE_SECONDS):
             return cached
         return {
             "status": "degraded",
@@ -320,7 +320,7 @@ async def api_judges():
         return await _to_thread_timeout(_api_judges_sync, JUDGES_HANDLER_TIMEOUT, label="judges")
     except asyncio.TimeoutError:
         cached = _JUDGES_CACHE.get("payload")
-        if isinstance(cached, dict):
+        if isinstance(cached, dict) and is_fresh(_JUDGES_CACHE.get("at"), _MAX_STALE_SECONDS):
             return cached
         return {
             "success": False,
