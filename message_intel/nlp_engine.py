@@ -57,7 +57,7 @@ CTA_PHRASES: List[str] = [
 
 # ── TAO / Subnet entities ────────────────────────────────────────────
 ENTITY_PATTERNS: Dict[str, str] = {
-    "subnet_number": r"\b((?:subnet[/\s#:]*|sn\s*#?\s*)\d{1,4})\b",
+    "subnet_number": r"\b((?:subnet[/\s#]*|sn\s*#?\s*)\d{1,4})\b",
     "tao_amount": r"\b(\d+\.?\d*\s*TAO)\b",
     "dtao_amount": r"\b(\d+\.?\d*\s*dTAO)\b",
     "price_usd": r"\b(\$?\d+\.?\d*)\b",

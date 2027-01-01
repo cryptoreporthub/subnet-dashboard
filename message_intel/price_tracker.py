@@ -49,20 +49,6 @@ def _fetch_all_subnets_from_taomarketcap() -> Optional[list]:
     return None
 
 
-def _live_subnets_from_universe() -> list:
-    """Fallback: the live rows of the shared universe snapshot, which ages its own rows out."""
-    try:
-        from internal.subnet_universe import get_snapshot
-
-        snap = get_snapshot()
-        if snap.status == "emergency_registry":
-            return []
-        return [sn for sn in snap.rows if not sn.get("stale")]
-    except Exception as e:
-        logger.warning("universe snapshot fallback failed: %s", e)
-        return []
-
-
 def _subnet_to_price_dict(sn: Dict[str, Any]) -> Dict[str, Any]:
     """Normalise a taomarketcap subnet row into a price-tracking dict."""
     return {
@@ -100,7 +86,9 @@ def fetch_all_subnet_prices() -> Dict[int, Dict[str, Any]]:
 
     subnets = _fetch_all_subnets_from_taomarketcap()
     if not subnets:
-        subnets = _live_subnets_from_universe()
+        from internal.subnets.feed import get_council_subnet_feed
+
+        subnets, _source = get_council_subnet_feed()
 
     result: Dict[int, Dict[str, Any]] = {}
     if subnets:
@@ -129,8 +117,8 @@ def fetch_subnet_price(netuid: int) -> Optional[Dict[str, Any]]:
     Fetch the current alpha token price for a specific subnet.
 
     Uses the same taomarketcap data source the app already uses, with a
-    60-second cache. Falls back to the live rows of the shared universe
-    snapshot when that source has none.
+    60-second cache. Falls back to the council subnet feed when that source
+    has none.
 
     Returns a dict with at least: ``price``, ``price_24h_change``,
     ``price_7d_change``, ``netuid`` and ``name`` — or None on failure.
