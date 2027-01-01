@@ -406,3 +406,14 @@ def test_a_message_on_a_subnet_with_no_price_is_never_graded_on_tao(monkeypatch,
     price_tracker.PriceTracker(db=db).check_outcomes()
 
     assert [o for o in db.list_price_outcomes() if o["message_id"] == message_id] == []
+
+
+def test_a_pump_signal_for_a_subnet_with_no_price_is_not_built(monkeypatch, tmp_path):
+    from internal.pump import signals
+
+    cache = tmp_path / "live_subnets.json"
+    cache.write_text(json.dumps({"synced_at": _ago(7200), "count": 1, "subnets": [{"netuid": 2, "price": 0.05, "live": True}]}))
+    monkeypatch.setattr(live_subnets, "_cache_path", lambda: str(cache))
+    monkeypatch.setattr(live_subnets, "_registry_list", lambda: [{"netuid": 2, "name": "two"}])
+    monkeypatch.setattr(taomarketcap, "_get_all_subnets_tao", lambda: [])
+    assert 2 not in [row["netuid"] for row in signals.fetch_all_subnet_signals()]
