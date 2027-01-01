@@ -377,7 +377,7 @@ def _ingest_then_grade_on_a_tao_drop(monkeypatch, tmp_path, netuids):
     monkeypatch.setattr(live_subnets, "_cache_path", lambda: str(cache))
     monkeypatch.setattr(live_subnets, "_registry_list", lambda: [])
     monkeypatch.setattr(taomarketcap, "_get_all_subnets_tao", lambda: [])
-    monkeypatch.setattr(price_tracker, "_fetch_all_subnets_from_app_api", lambda: None)
+    monkeypatch.setattr(price_tracker, "_live_subnets_from_universe", lambda: [])
     monkeypatch.setattr(price_tracker, "_SUBNET_PRICE_CACHE", {})
     monkeypatch.setattr(price_tracker, "_ALL_SUBNET_PRICE_CACHE", {"data": None, "cached_at": 0})
     monkeypatch.setattr(price_tracker, "BASELINE_FILE", str(tmp_path / "price_baselines.json"))
@@ -413,3 +413,29 @@ def test_a_message_with_no_netuid_is_still_graded_on_tao(monkeypatch, tmp_path):
     _, outcomes = _ingest_then_grade_on_a_tao_drop(monkeypatch, tmp_path, [])
     assert len(outcomes) == 1
     assert outcomes[0]["outcome_1h"] == "dump"
+
+
+@pytest.mark.parametrize("text", ["SN7", "SN #7", "SN#7", "subnet 7", "Subnet #7", "subnet:7", "taostats.io/subnet/7"])
+def test_every_spelling_of_a_subnet_is_read_as_that_subnet(text):
+    from internal.message_intel.soul_sync import _extract_netuids
+    from message_intel.nlp_engine import NLPAnalyzer
+
+    assert _extract_netuids(NLPAnalyzer().analyze(f"{text} to the moon")) == [7]
+
+
+@pytest.mark.parametrize("status, price", [("ok", None), ("emergency_registry", 0.5)])
+def test_a_subnet_with_no_live_price_gets_no_snapshot(monkeypatch, status, price):
+    from types import SimpleNamespace
+
+    from message_intel import price_tracker
+
+    saved = []
+    db = SimpleNamespace(save_price_snapshot=lambda *args, **_kw: saved.append(args))
+    monkeypatch.setattr(subnet_universe, "get_snapshot", lambda: SimpleNamespace(status=status, rows=({"netuid": 7, "price": price},)))
+    monkeypatch.setattr(taomarketcap, "get_all_subnets", lambda: [])
+    monkeypatch.setattr(taomarketcap, "get_subnet_data", lambda _n: None)
+    monkeypatch.setattr(price_tracker, "_SUBNET_PRICE_CACHE", {})
+    monkeypatch.setattr(price_tracker, "_ALL_SUBNET_PRICE_CACHE", {"data": None, "cached_at": 0})
+
+    assert price_tracker.PriceTracker(db=db).snapshot_subnet(1, 7) is None
+    assert saved == []
