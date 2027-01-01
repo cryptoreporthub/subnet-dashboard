@@ -337,7 +337,7 @@ def subnet_graded_snippet(netuid: Any) -> str:
     try:
         from internal.learning.predictions_store import load_predictions
 
-        data = load_predictions()
+        data = load_predictions(where="netuid = ?", args=(nu,))
     except Exception:
         return "No graded call on this SN yet."
 
