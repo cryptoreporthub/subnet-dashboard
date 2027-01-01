@@ -284,3 +284,44 @@ def test_a_payload_stamped_in_the_future_is_not_served(monkeypatch):
 def test_an_undated_ladder_entry_does_not_move_the_score(stamp):
     state = {"subnets": {"1": {"phase": "PUMPING", "composite_score": 0.95, **stamp}}}
     assert pump_overlay.apply_pump_score_overlay(50.0, {"netuid": 1}, pump_ladder_state=state, alpha=0.15) == (50.0, None)
+
+
+@pytest.mark.parametrize("tmc_rows", [[], [{"netuid": 2, "price": 9.0, "volume": 1000.0}]], ids=["no tmc", "tmc priced"])
+def test_a_partial_sync_does_not_carry_an_old_price_for_a_missed_netuid(monkeypatch, tmp_path, tmc_rows):
+    from unittest.mock import patch
+
+    from fetchers import taomarketcap
+    from internal.bots import market_desk
+    from internal.learning import ledger_heal
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    registry = [{"netuid": 1, "name": "one"}, {"netuid": 2, "name": "two", "price": 12.34}]
+    monkeypatch.setattr(live_subnets, "_registry_list", lambda: registry)
+    partial = {
+        "rows": [{"netuid": 1, "price": 1.0}],
+        "requested_netuids": [1, 2],
+        "completed_netuids": [1],
+        "missing_netuids": [2],
+        "refresh_complete": False,
+        "degraded_reason": "fetch_errors",
+        "batch_expired": False,
+        "netuid_outcomes": {1: "ok", 2: "rpc_error"},
+    }
+    with (
+        patch.object(live_subnets, "registry_ready", return_value=True),
+        patch.object(live_subnets, "_fetch_chain_data", return_value=partial),
+    ):
+        live_subnets._sync_once()
+
+    rows = live_subnets.get_live_subnets()
+    missed = next(r for r in rows if r["netuid"] == 2)
+    assert missed["live"] is False
+    assert "price" not in missed
+    assert ledger_heal._subnet_row_for_heal({}, 2) is None
+    assert market_desk._read_live_cache(2, {})["subnet"] is None
+    assert resolver.fetch_prices(rows) == {1: 1.0}
+
+    monkeypatch.setattr(taomarketcap, "_get_all_subnets_tao", lambda: tmc_rows)
+    all_rows = taomarketcap.get_all_subnets()
+    assert all(r.get("price") != 12.34 for r in all_rows)
+    assert 2 not in resolver.fetch_prices(all_rows)
