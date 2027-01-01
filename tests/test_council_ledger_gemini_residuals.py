@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from datetime import datetime, timezone
 
 import pytest
 
@@ -159,7 +160,7 @@ def test_pump_pure_matches_for_day_total_and_confidence(monkeypatch):
     from internal.council_ledger.scorer import score_subnet_pure
     from internal.council_ledger.types import ScoringSnapshot
 
-    ladder = {"subnets": {"1": {"phase": "STIRRING", "composite_score": 0.95}}}
+    ladder = {"subnets": {"1": {"phase": "STIRRING", "composite_score": 0.95, "updated_at": datetime.now(timezone.utc).isoformat()}}}
     weights = {"quant": 0.25, "hype": 0.25, "dark_horse": 0.25, "technical": 0.25}
     mc = {
         "weights": weights,

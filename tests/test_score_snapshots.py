@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from internal.council import score_snapshots as snaps
 from tests.score_snapshot_testutil import complete_snapshot_payload, receipt_provenance
 
 pytestmark = pytest.mark.usefixtures("usable_soul_map")
+_NOW = datetime.now(timezone.utc).isoformat()
 
 
 def test_save_load_and_rank(tmp_path, monkeypatch):
@@ -624,8 +626,8 @@ def test_build_snapshot_loads_pump_state_once(monkeypatch, tmp_path):
     load_calls = {"n": 0}
     pump_state = {
         "subnets": {
-            "3": {"netuid": 3, "phase": "PUMPING", "composite_score": 0.8},
-            "8": {"netuid": 8, "phase": "DORMANT", "composite_score": 0.1},
+            "3": {"netuid": 3, "phase": "PUMPING", "composite_score": 0.8, "updated_at": _NOW},
+            "8": {"netuid": 8, "phase": "DORMANT", "composite_score": 0.1, "updated_at": _NOW},
         }
     }
 
@@ -664,7 +666,7 @@ def test_build_snapshot_pump_overlay_matches_per_subnet_load(monkeypatch, tmp_pa
     """Run-scoped state must not change overlay scores vs per-subnet load_state."""
     pump_state = {
         "subnets": {
-            "5": {"netuid": 5, "phase": "STIRRING", "composite_score": 0.6},
+            "5": {"netuid": 5, "phase": "STIRRING", "composite_score": 0.6, "updated_at": _NOW},
         }
     }
     monkeypatch.setattr("internal.pump.state.load_state", lambda path=None: pump_state)
@@ -698,8 +700,8 @@ def test_build_snapshot_pump_overlay_matches_per_subnet_load(monkeypatch, tmp_pa
 def test_build_snapshot_refreshes_pump_state_on_next_build(monkeypatch):
     """Separate builds must re-read ladder state (no cross-build cache)."""
     versions = [
-        {"subnets": {"7": {"netuid": 7, "phase": "PUMPING", "composite_score": 0.9}}},
-        {"subnets": {"7": {"netuid": 7, "phase": "DORMANT", "composite_score": 0.1}}},
+        {"subnets": {"7": {"netuid": 7, "phase": "PUMPING", "composite_score": 0.9, "updated_at": _NOW}}},
+        {"subnets": {"7": {"netuid": 7, "phase": "DORMANT", "composite_score": 0.1, "updated_at": _NOW}}},
     ]
     load_calls = {"n": 0}
 
