@@ -367,3 +367,42 @@ def test_a_netuid_with_no_price_is_never_recorded_as_zero(monkeypatch, tmp_path)
     assert zero_snapshots == 0
     entries = json.loads(baseline.read_text()) if baseline.exists() else []
     assert not [e for e in entries if e.get("netuid") == 2 and e.get("price") == 0.0]
+
+
+def test_a_message_on_a_subnet_with_no_price_is_never_graded_on_tao(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from internal.message_intel import engine
+    from message_intel import price_tracker
+    from message_intel.models import Database
+
+    cache = tmp_path / "live_subnets.json"
+    cache.write_text(json.dumps({"synced_at": _ago(7200), "count": 1, "subnets": [{"netuid": 2, "price": 0.05, "live": True}]}))
+    monkeypatch.setattr(live_subnets, "_cache_path", lambda: str(cache))
+    monkeypatch.setattr(live_subnets, "_registry_list", lambda: [{"netuid": 2, "name": "two"}])
+    monkeypatch.setattr(taomarketcap, "_get_all_subnets_tao", lambda: [])
+    monkeypatch.setattr(price_tracker, "_SUBNET_PRICE_CACHE", {})
+    monkeypatch.setattr(price_tracker, "_ALL_SUBNET_PRICE_CACHE", {"data": None, "cached_at": 0})
+    monkeypatch.setattr(price_tracker, "BASELINE_FILE", str(tmp_path / "price_baselines.json"))
+
+    db = Database(str(tmp_path / "message_intel.db"))
+    monkeypatch.setattr(engine, "get_db", lambda: db)
+    tao = {"price": 100.0}
+    monkeypatch.setattr(price_tracker, "fetch_tao_usd", lambda: tao["price"])
+    monkeypatch.setattr(engine, "_load_pipeline", lambda: (SimpleNamespace(analyze=lambda _c: {}), price_tracker.PriceTracker()))
+    monkeypatch.setattr("internal.message_intel.soul_sync._extract_netuids", lambda _a: [2])
+    monkeypatch.setattr("internal.message_intel.jury.evaluate_message", lambda *_a, **_k: {"verdict": "bullish", "predicted_direction": "up", "conviction": 0.9})
+    monkeypatch.setattr(engine, "apply_batch_to_soul_map", lambda **_k: {})
+    monkeypatch.setattr("internal.message_intel.signals_bridge.emit_social_alert_if_needed", lambda *_a, **_k: None)
+
+    result = engine.ingest_message({"source": "telegram", "content": "SN2 about to pump", "timestamp": _ago(7300)})
+    message_id = result["message_id"]
+    conn = sqlite3.connect(db.db_path)
+    conn.execute("UPDATE price_snapshots SET snapshot_timestamp = ? WHERE message_id = ?", (_ago(7200), message_id))
+    conn.commit()
+    conn.close()
+
+    tao["price"] = 90.0
+    price_tracker.PriceTracker(db=db).check_outcomes()
+
+    assert [o for o in db.list_price_outcomes() if o["message_id"] == message_id] == []
