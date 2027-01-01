@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -325,3 +326,44 @@ def test_a_partial_sync_does_not_carry_an_old_price_for_a_missed_netuid(monkeypa
     all_rows = taomarketcap.get_all_subnets()
     assert all(r.get("price") != 12.34 for r in all_rows)
     assert 2 not in resolver.fetch_prices(all_rows)
+
+
+def test_a_netuid_with_no_price_is_never_recorded_as_zero(monkeypatch, tmp_path):
+    from message_intel import price_tracker
+    from message_intel.models import Database
+
+    cache = tmp_path / "live_subnets.json"
+    cache.write_text(json.dumps({"synced_at": _ago(7200), "count": 1, "subnets": [{"netuid": 2, "price": 0.05, "live": True}]}))
+    monkeypatch.setattr(live_subnets, "_cache_path", lambda: str(cache))
+    monkeypatch.setattr(live_subnets, "_registry_list", lambda: [{"netuid": 2, "name": "two"}])
+    monkeypatch.setattr(taomarketcap, "_get_all_subnets_tao", lambda: [])
+    monkeypatch.setattr(price_tracker, "_SUBNET_PRICE_CACHE", {})
+    monkeypatch.setattr(price_tracker, "_ALL_SUBNET_PRICE_CACHE", {"data": None, "cached_at": 0})
+    baseline = tmp_path / "price_baselines.json"
+    monkeypatch.setattr(price_tracker, "BASELINE_FILE", str(baseline))
+
+    db = Database(str(tmp_path / "message_intel.db"))
+    tracker = price_tracker.PriceTracker(db=db)
+    msg_id, _ = db.save_message({"source": "telegram", "content": "SN2 to the moon", "timestamp": _ago(7300)})
+    db.save_price_snapshot(msg_id, 0.05, netuid=2)
+    conn = sqlite3.connect(db.db_path)
+    conn.execute("UPDATE price_snapshots SET snapshot_timestamp = ? WHERE message_id = ?", (_ago(7200), msg_id))
+    conn.commit()
+    conn.close()
+
+    tracker.check_outcomes()
+    tracker.snapshot_subnet(msg_id, 2)
+    tracker.record_baseline_prices()
+
+    conn = sqlite3.connect(db.db_path)
+    zero_outcomes = conn.execute(
+        "SELECT COUNT(*) FROM price_outcomes WHERE price_1h = 0 OR price_4h = 0 OR price_24h = 0"
+    ).fetchone()[0]
+    zero_snapshots = conn.execute(
+        "SELECT COUNT(*) FROM price_snapshots WHERE netuid = 2 AND tao_usd_price = 0"
+    ).fetchone()[0]
+    conn.close()
+    assert zero_outcomes == 0
+    assert zero_snapshots == 0
+    entries = json.loads(baseline.read_text()) if baseline.exists() else []
+    assert not [e for e in entries if e.get("netuid") == 2 and e.get("price") == 0.0]
