@@ -351,7 +351,7 @@ class PriceTracker:
                     tao_price = fetch_tao_usd()
                 current_price = tao_price
 
-            if current_price is None:
+            if current_price is None or current_price <= 0:
                 continue
 
             if snapshot_price == 0:
