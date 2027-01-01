@@ -28,7 +28,7 @@ def test_fetch_all_subnet_signals_loads_intel_maps_once(monkeypatch):
     monkeypatch.setattr(sig, "scenario_tags_by_netuid", scenario)
     monkeypatch.setattr(
         "internal.pump.taostats_overlay.load_subnets_for_pump_signals",
-        lambda: [{"netuid": 1, "name": "A", "price": 1.0}, {"netuid": 2, "name": "B", "price": 2.0}],
+        lambda: [{"netuid": 1, "name": "A"}, {"netuid": 2, "name": "B"}],
     )
 
     rows = sig.fetch_all_subnet_signals()

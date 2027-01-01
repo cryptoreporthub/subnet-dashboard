@@ -177,7 +177,7 @@ def fetch_all_subnet_signals() -> List[Dict[str, Any]]:
                 scenario_map=scenario_map,
             )
             for s in subnets
-            if s.get("netuid") is not None and float(s.get("price") or 0) > 0
+            if s.get("netuid") is not None
         ]
     except Exception as exc:
         logger.warning("subnet signal fetch failed: %s", exc)
