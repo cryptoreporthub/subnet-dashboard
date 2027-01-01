@@ -66,13 +66,14 @@ def test_get_live_subnets_is_pure_read_on_web(monkeypatch, tmp_path):
     from internal import live_subnets
 
     monkeypatch.setattr(live_subnets, "_in_ci_or_test", False)
+    monkeypatch.setattr(live_subnets, "_registry_list", lambda: [{"netuid": 1, "price": 12.34}])
     with (
         patch.object(live_subnets, "_sync_loop", lambda: None),
         patch.object(live_subnets, "_sync_once") as sync,
         patch.object(live_subnets, "start_live_subnets_sync") as start,
     ):
         rows = live_subnets.get_live_subnets()
-    assert not any(row.get("live") for row in rows)  # an old sync is not live, and a read starts no sync
+    assert rows == [{"netuid": 1}]  # an old sync serves no chain row or price, and a read starts no sync
     sync.assert_not_called()
     start.assert_not_called()
     assert live_subnets._sync_loop_running is False

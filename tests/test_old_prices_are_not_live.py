@@ -242,3 +242,15 @@ def test_the_resolver_skips_rows_marked_stale_or_not_live():
         {"netuid": 4, "price": 7.0},
     ]
     assert resolver.fetch_prices(rows) == {3: 9.0, 4: 7.0}
+
+
+@pytest.mark.parametrize("synced_at", [_ago(7200), None], ids=["old sync", "no cache file"])
+def test_a_registry_fallback_row_carries_no_price(chain_cache, monkeypatch, synced_at):
+    if synced_at:
+        chain_cache(synced_at)
+    registry = [{"netuid": 1, "name": "one", "price": 12.34}]
+    monkeypatch.setattr(live_subnets, "_registry_list", lambda: registry)
+    rows = live_subnets.get_live_subnets()
+    assert rows == [{"netuid": 1, "name": "one"}]
+    assert resolver.fetch_prices(rows) == {}
+    assert registry[0]["price"] == 12.34
