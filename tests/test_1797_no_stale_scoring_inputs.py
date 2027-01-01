@@ -81,8 +81,11 @@ def test_message_prices_never_use_expired_rows(monkeypatch):
     """The shared universe snapshot keeps the last known price for the dashboard, marked stale."""
     from types import SimpleNamespace
 
-    rows = ({"netuid": 1, "price": 0.99, "stale": True}, {"netuid": 2, "price": 0.02})
-    monkeypatch.setattr("internal.subnet_universe.get_snapshot", lambda: SimpleNamespace(status="ok", rows=rows))
+    rows = ({"netuid": 1, "price": 0.99, "stale": True}, {"netuid": 2, "price": 0.02, "source": "taomarketcap"})
+    monkeypatch.setattr(
+        "internal.subnet_universe.get_snapshot",
+        lambda: SimpleNamespace(status="ok", degraded=False, rows=rows),
+    )
     monkeypatch.setattr(price_tracker, "_SUBNET_PRICE_CACHE", {})
     monkeypatch.setattr(price_tracker, "_ALL_SUBNET_PRICE_CACHE", {"data": None, "cached_at": 0})
     assert {n: p["price"] for n, p in price_tracker.fetch_all_subnet_prices().items()} == {2: 0.02}
