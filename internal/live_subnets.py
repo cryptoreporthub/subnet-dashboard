@@ -603,7 +603,7 @@ def get_live_subnets() -> List[Dict[str, Any]]:
                 return subnets
     except Exception:
         pass
-    return _registry_list()
+    return [{k: v for k, v in row.items() if k != "price"} for row in _registry_list()]
 
 
 def start_live_subnets_sync() -> None:
