@@ -361,3 +361,10 @@
 - **Bot reviews @ 966b682f:** Cursor Auto-Review PASS-WITH-NITS; Replit PASS-WITH-NITS (prior signal dilution fixed).
 - **GitHub:** `@ditto review` + `@claude review` posted; worker mirrored STATUS to Ditto. No merge/deploy without Joshua GO.
 - **Evidence (Project store):** `internal/1796-fullsuite-delta-966b682f.md`, `internal/1796-null-24h-gate-report.md`.
+
+## 2026-12-31 — #1798 squash-merge + prod deploy (Joshua GO)
+
+- **Merge:** [#1798](https://github.com/cryptoreporthub/subnet-dashboard/pull/1798) squash → `main` `6e35f2040bd0c26a2f212d0c45ba27612a9b4dfe`; tree `351c8d08f3854b2c11466402d519adbd039e6012` (pin OK). PR body wording + 17 bot threads resolved.
+- **Deploy (one):** `fly.yml` workflow_dispatch run [53055425875](https://github.com/cryptoreporthub/subnet-dashboard/actions/runs/53055425875); prod `/version` → `6e35f204…`; image `deployment-01MB76ZBA0TNSHE59JV6MRM6KX`. Pre image `deployment-01MB4PDKVNBGZRAMA31MMJE3D8`; volume `subnet_universe.before-1798.json`.
+- **Rollback step 5:** not used (+15 min: health/version OK, 147 priced, stale=0).
+- **30m monitor:** 7×5min samples rows/priced/stale 147/147/0 except one `universe_status=degraded` blip (stale still 0). Ditto REPORTs steps 3+6; artifacts `/opt/cursor/artifacts/1798-step6-*`. **#1797** open for Joshua close after step 6 ack.
