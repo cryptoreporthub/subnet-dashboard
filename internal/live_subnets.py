@@ -266,6 +266,7 @@ def _merge_into_registry(live: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
             merged["live"] = True
         else:
             merged["live"] = False
+            merged.pop("price", None)
         if merged.get("netuid") is None and n is not None:
             merged["netuid"] = n
         merged = enrich_subnet_row(merged)
