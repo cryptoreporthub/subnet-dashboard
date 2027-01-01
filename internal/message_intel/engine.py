@@ -73,7 +73,7 @@ def ingest_message(payload: Dict[str, Any], *, snapshot_price: bool = True) -> D
                         "subnet_netuid": netuids[0],
                         "subnet_price": subnet_snap,
                     }
-            if not netuids and price_result is None:
+            if price_result is None:
                 snap = price_tracker.snapshot(message_id)
                 if snap is not None:
                     price_result = {"tao_usd_price": snap}
