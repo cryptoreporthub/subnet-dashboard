@@ -325,3 +325,40 @@ def test_a_partial_sync_does_not_carry_an_old_price_for_a_missed_netuid(monkeypa
     all_rows = taomarketcap.get_all_subnets()
     assert all(r.get("price") != 12.34 for r in all_rows)
     assert 2 not in resolver.fetch_prices(all_rows)
+
+
+def test_a_subnet_with_no_price_is_not_graded_and_a_priced_subnet_still_is(monkeypatch, tmp_path):
+    import sqlite3
+
+    from fetchers import taomarketcap as tmc
+    from message_intel import price_tracker
+    from message_intel.models import Database
+
+    tmc_rows = [
+        {"netuid": 2, "name": "two"},
+        {"netuid": 3, "name": "three", "price": 0.10},
+    ]
+    monkeypatch.setattr(tmc, "_get_all_subnets_tao", lambda: tmc_rows)
+    monkeypatch.setattr(live_subnets, "_cache_path", lambda: str(tmp_path / "no_live_cache.json"))
+    monkeypatch.setattr(live_subnets, "_registry_list", lambda: [])
+    monkeypatch.setattr(price_tracker, "_SUBNET_PRICE_CACHE", {})
+    monkeypatch.setattr(price_tracker, "_ALL_SUBNET_PRICE_CACHE", {"data": None, "cached_at": 0})
+
+    db = Database(str(tmp_path / "message_intel.db"))
+    msg_ids = {}
+    for netuid in (2, 3):
+        msg_id, _ = db.save_message({"source": "telegram", "content": f"SN{netuid} to the moon", "timestamp": _ago(7300)})
+        db.save_price_snapshot(msg_id, 0.05, netuid=netuid)
+        msg_ids[netuid] = msg_id
+    conn = sqlite3.connect(db.db_path)
+    conn.execute("UPDATE price_snapshots SET snapshot_timestamp = ?", (_ago(7200),))
+    conn.commit()
+    conn.close()
+
+    price_tracker.PriceTracker(db=db).check_outcomes()
+
+    conn = sqlite3.connect(db.db_path)
+    graded = dict(conn.execute("SELECT message_id, price_1h FROM price_outcomes").fetchall())
+    conn.close()
+    assert msg_ids[2] not in graded, f"netuid 2 has no price but was graded at {graded.get(msg_ids[2])}"
+    assert graded.get(msg_ids[3]) == 0.10
