@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from fetchers import taomarketcap
-from internal import live_subnets, subnet_universe
+from internal import freshness, live_subnets, subnet_universe
 from internal.council import pump_overlay, resolver, resolver_scheduler, weights
 from internal.judges import council_routes
 from internal.learning import predictions_store
@@ -209,3 +209,26 @@ def test_tmc_overlay_preserves_live_chain_price():
     assert overlaid[0]["price"] == 5.0
     assert overlaid[0]["volume"] == 1000.0
     assert overlaid[0]["price_change_24h"] == 4.2
+
+
+def test_a_rating_loaded_from_the_volume_expires_with_its_saved_age(monkeypatch, tmp_path):
+    saved_at = time.time() - 1790
+    jc = tmp_path / "judges_cache.json"
+    jc.write_text(json.dumps({"at": saved_at, "payload": {"judges": [{"netuid": 1}]}}))
+    monkeypatch.setattr(council_routes, "_JUDGES_CACHE_PATH", str(jc))
+    monkeypatch.setattr(council_routes, "_JUDGES_CACHE", {"at": 0.0, "payload": None})
+    monkeypatch.setattr(council_routes, "_kick_background_refresh", lambda *a, **k: None)
+    clock = {"now": time.time()}
+    fake_time = type("FakeClock", (), {"time": staticmethod(lambda: clock["now"])})
+    monkeypatch.setattr(council_routes, "time", fake_time)
+    monkeypatch.setattr(freshness, "time", fake_time)
+    fallback = {"judges": [], "meta": {"source": "busy"}}
+
+    def read():
+        return council_routes._cached_or_build(
+            council_routes._JUDGES_CACHE, council_routes._JUDGES_LOCK, 60.0, lambda: {}, busy_fallback=fallback
+        )
+
+    assert read()["judges"] == [{"netuid": 1}]
+    clock["now"] += 20
+    assert read() == fallback
