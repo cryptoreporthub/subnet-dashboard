@@ -66,17 +66,11 @@ def _fetch_all_subnets_from_app_api() -> Optional[list]:
 
 
 def _subnet_to_price_dict(sn: Dict[str, Any]) -> Dict[str, Any]:
-    """Normalise a taomarketcap subnet row into a price-tracking dict.
-
-    Raises ValueError when the row has no positive price, so a missing price is never recorded as 0.0.
-    """
-    price = float(sn.get("price") or 0)
-    if not price > 0:
-        raise ValueError(f"netuid {sn.get('netuid')} has no positive price")
+    """Normalise a taomarketcap subnet row into a price-tracking dict."""
     return {
         "netuid": int(sn.get("netuid", 0) or 0),
         "name": sn.get("name") or f"SN{sn.get('netuid', 0)}",
-        "price": price,
+        "price": float(sn.get("price", 0) or 0),
         "price_24h_change": float(sn.get("price_change_24h", 0) or 0),
         "price_7d_change": float(sn.get("price_change_7d", 0) or 0),
         "price_30d_change": float(sn.get("price_change_30d", 0) or 0),
