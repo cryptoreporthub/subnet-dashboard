@@ -67,7 +67,7 @@ def pump_ladder_entry(
         if not isinstance(entry, dict):
             return None
         scanned_at = entry.get("updated_at") or entry.get("last_updated")
-        if scanned_at and not is_fresh(scanned_at, PUMP_OVERLAY_MAX_AGE_SECONDS):
+        if not is_fresh(scanned_at, PUMP_OVERLAY_MAX_AGE_SECONDS):
             return None
         return dict(entry)
     except Exception:
