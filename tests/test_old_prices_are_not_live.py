@@ -268,3 +268,13 @@ def test_a_timed_out_handler_serves_only_a_fresh_saved_payload(monkeypatch, name
     assert (got == saved) is served
     if not served:
         assert got["judges"] == []
+
+
+def test_a_payload_stamped_in_the_future_is_not_served(monkeypatch):
+    monkeypatch.setattr(council_routes, "_kick_background_refresh", lambda *a, **k: None)
+    cache = {"at": time.time() + 3600, "payload": {"judges": [{"netuid": 1}]}}
+    fallback = {"judges": [], "meta": {"source": "busy"}}
+    got = council_routes._cached_or_build(
+        cache, council_routes._COUNCIL_LOCK, 60.0, lambda: {}, busy_fallback=fallback
+    )
+    assert got == fallback
