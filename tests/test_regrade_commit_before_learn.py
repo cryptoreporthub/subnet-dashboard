@@ -112,7 +112,7 @@ def test_refused_regrade_save_runs_no_learning(regrade_setup, sinks, monkeypatch
 
     monkeypatch.setattr(os, "replace", refuse)
     try:
-        resolver.regrade_expired_predictions(live_prices={})
+        resolver.regrade_expired_predictions()
     except Exception:
         pass
 
@@ -121,7 +121,7 @@ def test_refused_regrade_save_runs_no_learning(regrade_setup, sinks, monkeypatch
 
 
 def test_successful_regrade_runs_each_sink_once(regrade_setup, sinks):
-    resolver.regrade_expired_predictions(live_prices={})
+    resolver.regrade_expired_predictions()
 
     counts = {name: sinks.count(name) for name in SINKS}
     assert counts == {name: 1 for name in SINKS}, counts
@@ -145,6 +145,6 @@ def test_conflicted_regrade_row_is_not_reported_as_regraded(regrade_setup, sinks
         return real_commit(before, after, **kwargs)
 
     monkeypatch.setattr(resolver, "_commit_ledger_changes", other_writer_then_commit)
-    out = resolver.regrade_expired_predictions(live_prices={})
+    out = resolver.regrade_expired_predictions()
 
     assert out["regraded"] == 1, f"conflicted regrade counted as regraded: {out}"

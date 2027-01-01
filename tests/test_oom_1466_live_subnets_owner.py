@@ -72,7 +72,7 @@ def test_get_live_subnets_is_pure_read_on_web(monkeypatch, tmp_path):
         patch.object(live_subnets, "start_live_subnets_sync") as start,
     ):
         rows = live_subnets.get_live_subnets()
-    assert rows
+    assert not any(row.get("live") for row in rows)  # an old sync is not live, and a read starts no sync
     sync.assert_not_called()
     start.assert_not_called()
     assert live_subnets._sync_loop_running is False

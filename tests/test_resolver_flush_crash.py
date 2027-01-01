@@ -313,7 +313,7 @@ def regrade_ledger(tmp_path, monkeypatch, ledger):
 def test_regraded_row_learning_survives_a_crash_between_commit_and_flush(regrade_ledger, sinks, monkeypatch):
     _crash_at_flush(monkeypatch)
     with pytest.raises(ProcessDied):
-        resolver.regrade_expired_predictions(live_prices={})
+        resolver.regrade_expired_predictions()
 
     disk = json.loads(regrade_ledger.read_text())
     assert disk["resolved"][0]["outcome"] != "expired", "the regrade commit must have landed"
@@ -718,7 +718,7 @@ def test_a_clean_cycle_nudges_each_judge_once_and_the_sweep_adds_none(judges):
 def test_a_regrade_crash_replays_without_a_judge_nudge(regrade_ledger, judges, monkeypatch):
     _crash_at_flush(monkeypatch)
     with pytest.raises(ProcessDied):
-        resolver.regrade_expired_predictions(live_prices={})
+        resolver.regrade_expired_predictions()
 
     expired_recovery.recover_expired_predictions()
 
@@ -867,7 +867,7 @@ def test_a_regrade_crash_replays_pump_calibration_with_the_regraded_row(regrade_
     seen = _spy_pump(monkeypatch)
     _crash_at_flush(monkeypatch)
     with pytest.raises(ProcessDied):
-        resolver.regrade_expired_predictions(live_prices={})
+        resolver.regrade_expired_predictions()
     assert seen == []
 
     expired_recovery.recover_expired_predictions()
@@ -1021,7 +1021,7 @@ def test_a_regrade_trace_failure_is_stamped_on_the_saved_row_too(regrade_ledger,
     monkeypatch.setattr(
         prediction_trace, "record_prediction_resolved", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("trace"))
     )
-    resolver.regrade_expired_predictions(live_prices={})
+    resolver.regrade_expired_predictions()
 
     row = _row_on_disk(regrade_ledger, "regrade-1")
     assert row.get("side_effect_warnings") == ["record_prediction_resolved"], row.get("side_effect_warnings")

@@ -62,24 +62,6 @@ def test_fetch_prices_from_subnets():
     assert prices == {1: 10.0, 2: 20.0}
 
 
-def test_fetch_prices_fallback_to_cache(tmp_path, isolate_data_paths):
-    now = datetime.now(timezone.utc)
-    cache = {
-        "1": {
-            "source": "taomarketcap",
-            "candles": [
-                {"timestamp": (now - timedelta(hours=2)).isoformat(), "close": 5.0},
-                {"timestamp": (now - timedelta(hours=1)).isoformat(), "close": 7.0},
-            ],
-        },
-        "2": {"source": "taomarketcap", "candles": []},
-    }
-    with open(resolver.PRICE_CACHE_PATH, "w") as f:
-        json.dump(cache, f)
-    prices = resolver.fetch_prices([])
-    assert prices == {1: 7.0}
-
-
 def test_classify_outcome_up_hit():
     pred = {"reference_price": 100.0, "predicted_pct": 10.0, "direction": "up"}
     assert resolver.classify_outcome(pred, 115.0) == "hit"

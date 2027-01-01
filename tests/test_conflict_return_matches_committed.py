@@ -77,6 +77,6 @@ def test_regrade_conflict_stats_ignore_a_later_disk_fault(tmp_path, monkeypatch)
         return result
 
     monkeypatch.setattr(resolver, "_commit_ledger_changes", commit_then_corrupt)
-    out = resolver.regrade_expired_predictions(live_prices={})
+    out = resolver.regrade_expired_predictions()
     assert snapshots, "regrade did not commit"
     assert out["stats"] == snapshots[0]
