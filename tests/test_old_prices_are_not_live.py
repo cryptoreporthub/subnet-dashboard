@@ -278,3 +278,9 @@ def test_a_payload_stamped_in_the_future_is_not_served(monkeypatch):
         cache, council_routes._COUNCIL_LOCK, 60.0, lambda: {}, busy_fallback=fallback
     )
     assert got == fallback
+
+
+@pytest.mark.parametrize("stamp", [{}, {"updated_at": ""}], ids=["undated", "empty"])
+def test_an_undated_ladder_entry_does_not_move_the_score(stamp):
+    state = {"subnets": {"1": {"phase": "PUMPING", "composite_score": 0.95, **stamp}}}
+    assert pump_overlay.apply_pump_score_overlay(50.0, {"netuid": 1}, pump_ladder_state=state, alpha=0.15) == (50.0, None)
