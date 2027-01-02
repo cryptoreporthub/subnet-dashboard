@@ -397,13 +397,12 @@ def _shadow_ledger_parity(
 def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
     """Best-effort reconcile; a lock timeout must not drop the pick."""
     try:
-        from internal.judges.portfolios import PortfolioLockTimeout
         from internal.learning.prediction_loop import reconcile_judge_positions
 
         reconcile_judge_positions()
         result["reconcile_ok"] = True
     except Exception as exc:
-        kind = "timed out" if isinstance(exc, PortfolioLockTimeout) else "failed"
+        kind = "timed out" if type(exc).__name__ == "PortfolioLockTimeout" else "failed"
         logger.warning("judge position reconcile %s: %s", kind, exc)
         result["reconcile_ok"] = False
         result["reconcile_error"] = str(exc)
@@ -616,6 +615,7 @@ class DailyPickScheduler:
         timeout = max(5, min(DAILY_PICK_TICK_TIMEOUT_SECONDS, 600))
         work_output: Optional[Dict[str, Any]] = None
         tick_started = time.monotonic()
+        timed_out = False
         with self._work_lock:
             self._work_generation += 1
             tick_gen = self._work_generation
@@ -704,6 +704,7 @@ class DailyPickScheduler:
         try:
             work_output = fut.result(timeout=timeout)
         except FuturesTimeoutError:
+            timed_out = True
             with self._work_lock:
                 self._work_generation += 1
             from internal.heavy_job_gate import register_abandoned_work
@@ -729,7 +730,7 @@ class DailyPickScheduler:
         logger.info(
             "daily_pick.tick elapsed_ms=%.0f timed_out=%s",
             (time.monotonic() - tick_started) * 1000,
-            "timed out" in str(result.get("error") or ""),
+            timed_out,
         )
         return {
             "return_now": None,
