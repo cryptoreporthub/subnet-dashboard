@@ -424,7 +424,15 @@ _JUDGE_RECONCILE_LAST_LOCK = threading.Lock()
 _JUDGE_SWEEP_PENDING = threading.Event()
 # When the current sweep started (monotonic), for the "may be stuck" report.
 _JUDGE_SWEEP_STARTED_AT: Optional[float] = None
-JUDGE_SWEEP_STUCK_SECONDS = float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
+def _stuck_seconds_from_env() -> float:
+    try:
+        return float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
+    except ValueError:
+        logger.warning("JUDGE_SWEEP_STUCK_SECONDS is not a number; using 600")
+        return 600.0
+
+
+JUDGE_SWEEP_STUCK_SECONDS = _stuck_seconds_from_env()
 
 
 @contextlib.contextmanager
@@ -442,12 +450,30 @@ def _timed_step(name: str) -> Iterator[None]:
             )
 
 
+def _flag_if_still_stuck(started: float) -> None:
+    """Runs once the sweep has passed JUDGE_SWEEP_STUCK_SECONDS. Publishes the alert now,
+    rather than waiting for the next skip to report it."""
+    if _JUDGE_SWEEP_STARTED_AT != started or not _JUDGE_RECONCILE_LOCK.locked():
+        return
+    logger.warning("judge sweep has run past %.0fs and may be stuck", JUDGE_SWEEP_STUCK_SECONDS)
+    try:
+        _write_scheduler_state(
+            {"last_judge_sweep": {"reconcile_stuck": True, "started_at": _now_iso()}},
+            trigger="judge_sweep",
+        )
+    except Exception as exc:
+        logger.warning("judge sweep stuck alert not published: %s", exc)
+
+
 def _run_judge_reconcile_once() -> None:
     """Judge bookkeeping body. Never raises: a failure is logged, not a failed pick."""
     # Logs its own timing: it runs after the tick, so it must not write into the tick's stage trace.
     global _JUDGE_SWEEP_STARTED_AT
     started = time.monotonic()
     _JUDGE_SWEEP_STARTED_AT = started
+    stuck_timer = threading.Timer(JUDGE_SWEEP_STUCK_SECONDS, _flag_if_still_stuck, args=(started,))
+    stuck_timer.daemon = True
+    stuck_timer.start()
     outcome: Dict[str, Any] = {}
     try:
         _reconcile_judge_positions_for_tick(outcome)
@@ -455,6 +481,7 @@ def _run_judge_reconcile_once() -> None:
         logger.warning("judge reconcile crashed: %s", exc)
         outcome = {"reconcile_ok": False, "reconcile_error": str(exc)}
     finally:
+        stuck_timer.cancel()
         try:
             _publish_judge_sweep_outcome(outcome, started)
         finally:
@@ -561,6 +588,17 @@ def _start_judge_reconcile_off_clock() -> None:
     except Exception as exc:
         _JUDGE_RECONCILE_LOCK.release()
         logger.warning("judge reconcile could not start: %s", exc)
+        # Record it, without a catch-up: a start failure would just fail again.
+        try:
+            _write_scheduler_state(
+                {"last_judge_sweep": {
+                    "reconcile_skipped": f"could not start sweep: {exc}",
+                    "finished_at": _now_iso(),
+                }},
+                trigger="judge_sweep",
+            )
+        except Exception as state_exc:
+            logger.warning("judge sweep start failure not published: %s", state_exc)
 
 
 class DailyPickScheduler:
@@ -710,7 +748,6 @@ class DailyPickScheduler:
         work_output: Optional[Dict[str, Any]] = None
         tick_started = time.monotonic()
         timed_out = False
-        previous_sweep: Dict[str, Any] = {}
         with self._work_lock:
             self._work_generation += 1
             tick_gen = self._work_generation
