@@ -198,7 +198,7 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
     (no decision yet, or it could not be read).
     """
     try:
-        from internal.council.daily_pick_engine import pick_for_day
+        from internal.council.daily_pick_engine import LedgerUnreadable, pick_for_day
 
         row, netuid = pick_for_day(day, strict_ledger=True)
         if not isinstance(row, dict) or row.get("scheduler_hold") or row.get("hold_kind") == "data":
@@ -209,7 +209,9 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
         if not isinstance(row.get("pick"), dict):
             return "no_pick", None
         return ("unknown", None) if netuid is None else ("picked", netuid)
-    except Exception as exc:
+    except (LedgerUnreadable, OSError, sqlite3.Error) as exc:
+        # A ledger fault is retried until the wait ends. Any other error is a bug: it propagates, so
+        # the tick fails loudly and the day is not sealed as unknown by mistake.
         logger.warning("daily record: today's pick unreadable: %s", exc)
         return "unknown", None
 
@@ -472,11 +474,14 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
                 _JUDGE_PASS_STATE.update(status="skipped_heavy_slot", at=_now_iso(), priced=None, failed=None)
             return False
         subnets = _listed(live_universe())
+    if not subnets:
+        logger.warning("daily record: the universe is empty or degraded, nothing saved this tick")
+        return False
     pick_status, pick_netuid = pick
     if pick_status == "picked" and pick_netuid not in {
         int(s["netuid"]) for s in subnets if s.get("netuid") is not None
     }:
-        # One tick's universe can be partial or momentarily filtered. Until the last ticks, the
+        # One tick's universe can be partial or momentarily filtered. Until PICK_WAIT_UNTIL, the
         # pick waits; after them, a pick still outside it cannot be graded, so seal without it.
         if now.time() < PICK_WAIT_UNTIL:
             return False

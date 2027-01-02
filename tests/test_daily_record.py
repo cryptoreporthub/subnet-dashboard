@@ -423,3 +423,25 @@ def test_a_judge_thread_that_cannot_start_still_seals_the_prices(db, monkeypatch
     assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
     assert rec.rows("SELECT judge_pass_status FROM days") == [{"judge_pass_status": "error"}]
     assert sealed_pick() == [{"pick_netuid": None, "pick_status": "no_pick"}]
+
+
+def test_a_bug_in_the_pick_engine_raises_instead_of_sealing_the_day_unknown(db, monkeypatch):
+    from internal.council import daily_pick_engine
+
+    def bug(*_a, **_k):
+        raise TypeError("a programming error, not a ledger fault")
+
+    monkeypatch.setattr(daily_pick_engine, "pick_for_day", bug)
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    with pytest.raises(TypeError):
+        rec.run_once(now=DAY1.replace(hour=3, minute=30))
+    assert rec.rows("SELECT * FROM days") == []
+
+
+def test_an_empty_universe_saves_nothing_and_says_so(db, monkeypatch, caplog):
+    monkeypatch.setattr(rec, "live_universe", lambda: [])
+    todays_row(monkeypatch, PICKED)
+    when = DAY1.replace(hour=3, minute=30)
+    assert rec.run_once(now=when)["saved"] is False
+    assert rec.rows("SELECT * FROM days") == []
+    assert "not in today's universe" not in caplog.text
