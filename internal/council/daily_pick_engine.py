@@ -262,6 +262,7 @@ def _is_real_row(row: Dict[str, Any]) -> bool:
 
 
 _LEDGER_PASSTHROUGH = object()
+_LEDGER_UNREADABLE = object()
 
 
 def read_ledger_for_serve(
@@ -286,7 +287,13 @@ def _unpersisted_hold(pick_date: str, reason: str, hold_kind: str, *, pending: b
     )
 
 
-def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Optional[Dict[str, Any]]:
+class LedgerUnreadable(RuntimeError):
+    """The enabled council ledger could not be read, so no served pick is trustworthy."""
+
+
+def resolve_today_pick_row(
+    row: Optional[Dict[str, Any]], pick_date: str, *, strict_ledger: bool = False
+) -> Optional[Dict[str, Any]]:
     """Resolve ``pick_date``'s served row: council ledger wins over ``daily_picks.json``."""
     def _read(reader: Any) -> Any:
         snapshot = reader.get_day_snapshot(pick_date)
@@ -304,8 +311,14 @@ def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Opt
         return view, view is not None and view["is_servable"] and _row_is_servable(view)
 
     result = read_ledger_for_serve(
-        _read, _LEDGER_PASSTHROUGH, "ledger pick read failed (%s), serving daily_picks.json: %s"
+        _read, _LEDGER_UNREADABLE, "ledger pick read failed (%s), serving daily_picks.json: %s"
     )
+    if result is _LEDGER_UNREADABLE:
+        from internal.council_ledger.paths import council_ledger_enabled
+
+        if strict_ledger and council_ledger_enabled():
+            raise LedgerUnreadable(f"ledger unreadable for {pick_date}; refusing the daily_picks mirror")
+        return row
     if result is _LEDGER_PASSTHROUGH:
         return row
     view, servable = result
@@ -342,9 +355,15 @@ def _served_pick_netuid(pick: Dict[str, Any]) -> Optional[int]:
     return n
 
 
-def pick_for_day(day: str) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
-    """``day``'s row as served, and the netuid it picked (None when it picked none)."""
-    row = resolve_today_pick_row(_find_today(_load(), day), day)
+def pick_for_day(
+    day: str, *, strict_ledger: bool = False
+) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
+    """``day``'s row as served, and the netuid it picked (None when it picked none).
+
+    ``strict_ledger``: raise LedgerUnreadable instead of serving the mirror when the
+    enabled ledger cannot be read.
+    """
+    row = resolve_today_pick_row(_find_today(_load(), day), day, strict_ledger=strict_ledger)
     pick = row.get("pick") if isinstance(row, dict) else None
     return row, _served_pick_netuid(pick) if isinstance(pick, dict) else None
 
