@@ -341,16 +341,16 @@ def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
     global _JUDGE_PASS_THREAD
     from internal.judges.scorecard import judge_calls
 
-    outcome: Dict[str, Any] = {}
+    outcome: Dict[str, Any] = {}  # one key, written once: the worker's (calls, error, stats)
     stats: Dict[str, Any] = {}
 
     def _score() -> None:
         try:
-            outcome["calls"] = judge_calls(subnets, stats=stats)
+            calls = judge_calls(subnets, stats=stats)
+            outcome["result"] = (calls, False)
         except Exception:
             logger.exception("daily record: judge calls failed, saving prices only")
-            outcome["calls"] = []
-            outcome["error"] = True
+            outcome["result"] = ([], True)
 
     with _JUDGE_PASS_LOCK:
         previous = _JUDGE_PASS_THREAD
@@ -364,22 +364,25 @@ def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
         worker.start()
     worker.join(JUDGE_CALLS_STUCK_SECONDS)
     # Read the outcome once, so the decision and the returned calls cannot disagree.
-    finished = outcome.get("calls")
+    finished = outcome.get("result")
+    with _JUDGE_PASS_LOCK:
+        if finished is None:
+            _JUDGE_PASS_STATE.update(status="timeout", at=_now_iso(), priced=None, failed=None)
+        else:
+            calls, errored = finished
+            _JUDGE_PASS_STATE.update(
+                status="error" if errored else "ok",
+                at=_now_iso(),
+                priced=stats.get("priced"),
+                failed=stats.get("failed"),
+            )
     if finished is None:
-        _JUDGE_PASS_STATE.update(status="timeout", at=_now_iso())
         logger.warning(
             "daily record: judge calls gave no result within %.0fs, saving prices only",
             JUDGE_CALLS_STUCK_SECONDS,
         )
         return []
-    with _JUDGE_PASS_LOCK:
-        _JUDGE_PASS_STATE.update(
-            status="error" if outcome.get("error") else "ok",
-            at=_now_iso(),
-            priced=stats.get("priced"),
-            failed=stats.get("failed"),
-        )
-    return finished
+    return finished[0]
 
 
 def _now_iso() -> str:
@@ -392,6 +395,8 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
 
     with heavy_job_slot("daily_record") as acquired:
         if not acquired:
+            with _JUDGE_PASS_LOCK:
+                _JUDGE_PASS_STATE.update(status="skipped_heavy_slot", at=_now_iso())
             return False
         subnets = _listed(live_universe())
     # Judged outside the slot, so a hung judge cannot refuse the pick or other heavy jobs.

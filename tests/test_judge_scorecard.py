@@ -17,6 +17,15 @@ DAY2 = datetime(2027, 1, 3, 0, 45, tzinfo=timezone.utc)
 DAY3 = datetime(2027, 1, 4, 0, 45, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_judge_pass_state():
+    # Module-level pass state: a hung pass from one test must not refuse the next.
+    rec._JUDGE_PASS_THREAD = None
+    rec._JUDGE_PASS_STATE.update(status="none", at=None, priced=None, failed=None)
+    yield
+    rec._JUDGE_PASS_THREAD = None
+
+
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     path = str(tmp_path / "daily_record.db")
@@ -139,7 +148,7 @@ def test_capture_asks_the_real_judges_and_writes_no_portfolio(db, tmp_path, monk
 
 def test_failed_judge_calls_still_save_the_price_day(db, monkeypatch):
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
-    def boom(_subnets):
+    def boom(_subnets, **_kw):
         raise RuntimeError("scorer down")
 
     monkeypatch.setattr(scorecard, "judge_calls", boom)
@@ -443,3 +452,21 @@ def test_report_says_unavailable_when_no_record_is_here(tmp_path):
     assert report["status"] == "unavailable"
     assert report["judges"] == {}
     assert "last_judge_pass" in report
+
+
+def test_a_tick_that_could_not_take_the_heavy_slot_reports_its_own_outcome(db, monkeypatch):
+    # The tick's result must describe this tick. A stale status from an earlier pass
+    # would say the judges ran when they did not.
+    from contextlib import contextmanager
+
+    @contextmanager
+    def busy_slot(_name):
+        yield False
+
+    monkeypatch.setattr(heavy_job_gate, "heavy_job_slot", busy_slot)
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    rec._JUDGE_PASS_STATE.update(status="ok")
+    result = rec.run_once(now=DAY1)
+    assert result["saved"] is False
+    assert result["judge_pass"] == "skipped_heavy_slot"
