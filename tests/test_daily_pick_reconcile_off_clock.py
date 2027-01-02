@@ -2,7 +2,17 @@
 import threading
 import time
 
+import pytest
+
 from internal.council import pick_scheduler
+
+
+@pytest.fixture(autouse=True)
+def _isolate_sweep_state():
+    """Each test starts and ends with no sweep running and no shared catch-up pending."""
+    _reset_sweep_state()
+    yield
+    _reset_sweep_state()
 
 
 def _wait_until(pred, timeout=10.0):
@@ -19,6 +29,7 @@ def _reset_sweep_state():
     _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked())
     pick_scheduler._JUDGE_SWEEP_PENDING.clear()
     pick_scheduler._JUDGE_RECONCILE_LAST.clear()
+    pick_scheduler._JUDGE_RECONCILE_LAST_REAL.clear()
 
 
 def _sched_with_pick(monkeypatch, pick_body):
@@ -212,8 +223,8 @@ def test_a_skip_keeps_the_last_real_outcome_and_flags_a_stuck_sweep(monkeypatch)
     import internal.learning.prediction_loop as prediction_loop
 
     monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_STUCK_SECONDS", 0.0)
-    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
-    pick_scheduler._JUDGE_RECONCILE_LAST.update({"reconcile_ok": True, "finished_at": "earlier"})
+    pick_scheduler._JUDGE_RECONCILE_LAST_REAL.clear()
+    pick_scheduler._JUDGE_RECONCILE_LAST_REAL.update({"reconcile_ok": True, "finished_at": "earlier"})
     release = threading.Event()
     started = threading.Event()
 
@@ -229,3 +240,39 @@ def test_a_skip_keeps_the_last_real_outcome_and_flags_a_stuck_sweep(monkeypatch)
     assert "may be stuck" in record["reconcile_skipped"]
     assert record["last_real_sweep"] == {"reconcile_ok": True, "finished_at": "earlier"}
     release.set()
+
+
+def test_repeated_skips_keep_the_same_real_outcome_without_nesting(monkeypatch):
+    import internal.learning.prediction_loop as prediction_loop
+
+    pick_scheduler._JUDGE_RECONCILE_LAST_REAL.clear()
+    pick_scheduler._JUDGE_RECONCILE_LAST_REAL.update({"reconcile_ok": True, "finished_at": "real-1"})
+    release = threading.Event()
+    started = threading.Event()
+
+    def _hung(**_kw):
+        started.set()
+        release.wait(20)
+
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", _hung)
+    pick_scheduler._start_judge_reconcile_off_clock()
+    assert _wait_until(lambda: started.is_set())
+    pick_scheduler._start_judge_reconcile_off_clock()
+    pick_scheduler._start_judge_reconcile_off_clock()
+    record = pick_scheduler._JUDGE_RECONCILE_LAST
+    assert record["last_real_sweep"] == {"reconcile_ok": True, "finished_at": "real-1"}
+    assert "last_real_sweep" not in record["last_real_sweep"]
+    release.set()
+
+
+def test_hour_tick_reports_a_skipped_daily_sweep(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda r: calls.append(1))
+    assert pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)
+    try:
+        result = {}
+        pick_scheduler._reconcile_inline_single_flight(result)
+    finally:
+        pick_scheduler._JUDGE_RECONCILE_LOCK.release()
+    assert result["reconcile_skipped"] == "daily judge sweep still running"
+    pick_scheduler._JUDGE_SWEEP_PENDING.clear()

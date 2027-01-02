@@ -417,6 +417,8 @@ def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
 _JUDGE_RECONCILE_LOCK = threading.Lock()
 # Outcome of the most recent completed sweep (also published as last_judge_sweep).
 _JUDGE_RECONCILE_LAST: Dict[str, Any] = {}
+# The most recent REAL sweep outcome. Skips never write here, so a skip can show it.
+_JUDGE_RECONCILE_LAST_REAL: Dict[str, Any] = {}
 _JUDGE_RECONCILE_LAST_LOCK = threading.Lock()
 # Set when a sweep was skipped because the lock was busy. The holder runs one more sweep after release.
 _JUDGE_SWEEP_PENDING = threading.Event()
@@ -483,8 +485,11 @@ def _record_skipped_sweep(reason: str) -> None:
         reason = f"{reason}; running {running_for:.0f}s, may be stuck"
         logger.warning("judge sweep has run %.0fs and may be stuck", running_for)
     with _JUDGE_RECONCILE_LAST_LOCK:
-        last_real = {k: v for k, v in _JUDGE_RECONCILE_LAST.items() if k != "reconcile_skipped"}
-        skipped = {"reconcile_skipped": reason, "finished_at": _now_iso(), "last_real_sweep": last_real}
+        skipped = {
+            "reconcile_skipped": reason,
+            "finished_at": _now_iso(),
+            "last_real_sweep": dict(_JUDGE_RECONCILE_LAST_REAL),
+        }
         _JUDGE_RECONCILE_LAST.clear()
         _JUDGE_RECONCILE_LAST.update(skipped)
     try:
@@ -503,6 +508,8 @@ def _publish_judge_sweep_outcome(outcome: Dict[str, Any], started: float) -> Non
         with _JUDGE_RECONCILE_LAST_LOCK:
             _JUDGE_RECONCILE_LAST.clear()
             _JUDGE_RECONCILE_LAST.update(outcome)
+            _JUDGE_RECONCILE_LAST_REAL.clear()
+            _JUDGE_RECONCILE_LAST_REAL.update(outcome)
         _write_scheduler_state({"last_judge_sweep": dict(outcome)}, trigger="judge_sweep")
     except Exception as exc:
         logger.warning("judge sweep status not published: %s", exc)
@@ -1151,7 +1158,7 @@ class HourPickScheduler:
         work_out = exec_state["work_out"]
         try:
             if isinstance(work_out, dict):
-                for k in ("ab_benchmark", "pick_record_outcome", "reconcile_ok", "reconcile_error"):
+                for k in ("ab_benchmark", "pick_record_outcome", "reconcile_ok", "reconcile_error", "reconcile_skipped"):
                     if k in work_out:
                         result[k] = work_out[k]
                 pick_outcome = work_out.get("pick_record_outcome")
