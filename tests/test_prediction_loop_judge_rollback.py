@@ -24,6 +24,18 @@ from internal.judges import portfolios
 from internal.learning import prediction_loop
 
 
+def _wait_for_sweep_outcome(pick_scheduler, timeout=10.0):
+    """The daily sweep runs in a background thread; wait until its outcome is recorded."""
+    import time as _time
+
+    end = _time.monotonic() + timeout
+    while _time.monotonic() < end:
+        if pick_scheduler._JUDGE_RECONCILE_LAST and not pick_scheduler._JUDGE_RECONCILE_LOCK.locked():
+            return
+        _time.sleep(0.02)
+    raise AssertionError("judge sweep outcome was not recorded in time")
+
+
 def test_record_pick_prediction_discards_judge_positions_on_append_failure(
     tmp_path, monkeypatch
 ):
@@ -488,11 +500,13 @@ def test_hour_tick_records_pick_when_reconcile_times_out(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
     monkeypatch.setattr(hourly_pick, "select_hourly_pick", lambda *_a, **_kw: {"action": "long", "subnet": {"netuid": 7, "price": 12}})
     monkeypatch.setattr(pick_scheduler, "_record_hour_pick", lambda *_a, **_kw: "applied")
+    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
     result = pick_scheduler.HourPickScheduler(refresh_minutes=15).run_once()
     assert result["ok"] is True
-    assert result.get("reconcile_ok") is False
-    assert "reconcile_error" in result
     assert result.get("pick_record_outcome") == "applied"
+    _wait_for_sweep_outcome(pick_scheduler)
+    assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_ok") is False
+    assert "reconcile_error" in pick_scheduler._JUDGE_RECONCILE_LAST
 
 
 def test_daily_tick_still_picks_when_reconcile_times_out(monkeypatch):
@@ -510,10 +524,13 @@ def test_daily_tick_still_picks_when_reconcile_times_out(monkeypatch):
     monkeypatch.setattr(daily_pick_engine, "get_or_create_today_pick", lambda *_a, **_kw: {
         "action": "HOLD", "date": "2026-01-01",
     })
+    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
     result = pick_scheduler.DailyPickScheduler().run_once()
     assert result["ok"] is True
-    assert result.get("reconcile_ok") is False
     assert not result.get("scheduler_hold")
+    # The sweep runs off the pick's clock; its outcome is read once it has finished.
+    _wait_for_sweep_outcome(pick_scheduler)
+    assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_ok") is False
 
 
 def test_postmortem_retries_after_durable_close(tmp_path, monkeypatch):
@@ -667,11 +684,13 @@ def test_hour_tick_continues_when_reconcile_raises_non_timeout(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
     monkeypatch.setattr(hourly_pick, "select_hourly_pick", lambda *_a, **_kw: {"action": "long", "subnet": {"netuid": 7, "price": 12}})
     monkeypatch.setattr(pick_scheduler, "_record_hour_pick", lambda *_a, **_kw: "applied")
+    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
     result = pick_scheduler.HourPickScheduler(refresh_minutes=15).run_once()
     assert result["ok"] is True
-    assert result.get("reconcile_ok") is False
-    assert "invalid judge portfolio" in str(result.get("reconcile_error") or "")
     assert result.get("pick_record_outcome") == "applied"
+    _wait_for_sweep_outcome(pick_scheduler)
+    assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_ok") is False
+    assert "invalid judge portfolio" in str(pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_error") or "")
 
 
 def test_daily_tick_does_not_hold_when_reconcile_raises_non_timeout(monkeypatch):
@@ -689,10 +708,13 @@ def test_daily_tick_does_not_hold_when_reconcile_raises_non_timeout(monkeypatch)
     monkeypatch.setattr(daily_pick_engine, "get_or_create_today_pick", lambda *_a, **_kw: {
         "action": "HOLD", "date": "2026-01-01",
     })
+    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
     result = pick_scheduler.DailyPickScheduler().run_once()
     assert result["ok"] is True
-    assert result.get("reconcile_ok") is False
     assert not result.get("scheduler_hold")
+    _wait_for_sweep_outcome(pick_scheduler)
+    assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_ok") is False
+    assert "could not convert" in str(pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_error") or "")
 
 
 def test_portfolio_lock_timeout_still_fails_the_reconcile(tmp_path, monkeypatch):

@@ -18,6 +18,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from internal.api_errors import public_error
+from internal.learning.trust_stats import public_accuracy, public_banner
 from internal.rate_limit import limit_or_noop, strict_limit
 from internal.run_mode import require_worker_or_bg_web
 from internal.request_executor import shared_ledger_read, to_thread_timeout as _to_thread_timeout
@@ -431,7 +432,7 @@ def _learning_snapshot() -> Dict[str, Any]:
             "pending_rows": pending_rows,
             "predictions_data": data,
             "watchdog": watchdog,
-            "trust_banner": trust_banner,
+            "trust_banner": public_banner(trust_banner),
             "pump_desk_trust": pump_desk_trust,
             "pump_evaluation": pump_evaluation,
             "resolver_state": resolver_state,
@@ -494,7 +495,7 @@ def _learning_stats_payload(
             "judge_last5": snap.get("judge_last5", {}),
             "council_last5": snap.get("council_last5", []),
             "total_records": resolver_stats.get("total", stats.get("total_records", 0)),
-            "accuracy": resolver_stats.get("accuracy", stats.get("accuracy", 0.0)),
+            "accuracy": public_accuracy(resolver_stats.get("accuracy", stats.get("accuracy", 0.0)), trust_banner),
             "correct": resolver_stats.get("correct", 0),
             "wrong": resolver_stats.get("wrong", 0),
             "expired": resolver_stats.get("expired", 0),
@@ -518,7 +519,7 @@ def _learning_stats_payload(
             "last_updated": stats.get("last_updated") or _utcnow_z(),
             "scenario_memory": snap.get("scenario"),
             "watchdog": watchdog,
-            "trust_banner": trust_banner,
+            "trust_banner": public_banner(trust_banner),
             "pump_desk_trust": snap.get("pump_desk_trust"),
             "pump_evaluation": snap.get("pump_evaluation"),
             "resolver_state": snap.get("resolver_state"),
@@ -586,7 +587,7 @@ def _learning_stats_degraded(*, source: str = "timeout") -> Dict[str, Any]:
             "last_updated": _utcnow_z(),
             "scenario_memory": {},
             "watchdog": {},
-            "trust_banner": trust_banner,
+            "trust_banner": public_banner(trust_banner),
             "pump_desk_trust": {
                 "ready": False,
                 "line": "Pump early hit-rate warming up",
@@ -693,11 +694,11 @@ def _compute_learning_metrics(snap: Optional[Dict[str, Any]] = None) -> Dict[str
         "predictions_resolved": stats.get("resolved", 0),
         "correct": resolver_stats.get("correct", 0),
         "wrong": resolver_stats.get("wrong", 0),
-        "accuracy": resolver_stats.get("accuracy", stats.get("accuracy", 0.0)),
+        "accuracy": public_accuracy(resolver_stats.get("accuracy", stats.get("accuracy", 0.0)), trust_banner),
         "expired": resolver_stats.get("expired", 0),
         "expired_rate": trust_banner.get("expired_rate"),
         "graded": trust_banner.get("graded"),
-        "trust_banner": trust_banner,
+        "trust_banner": public_banner(trust_banner),
         "pump_desk_trust": snap.get("pump_desk_trust"),
         "pump_evaluation": snap.get("pump_evaluation"),
         "resolver_state": snap.get("resolver_state"),

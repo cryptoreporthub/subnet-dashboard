@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -831,8 +832,13 @@ def test_hour_pick_prior_row_still_reconciles_judge_positions(monkeypatch, tmp_p
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
     result = sched._tick()
     assert records == []
+    assert result["ok"] is True
+    # The sweep runs off the pick's clock, on its own thread.
+    deadline = time.monotonic() + 10
+    while not (reconcile_calls and not pick_scheduler._JUDGE_RECONCILE_LOCK.locked()):
+        assert time.monotonic() < deadline, "judge sweep did not run"
+        time.sleep(0.02)
     assert reconcile_calls == [1]
-    assert result["ok"] is True and result.get("reconcile_ok") is True
 
 
 def test_hour_tick_fails_instead_of_picking_when_the_ledger_is_unreadable(monkeypatch):
