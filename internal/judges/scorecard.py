@@ -140,11 +140,12 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
             "FROM judge_grades j "
             "JOIN judge_calls c ON c.day = j.day AND c.netuid = j.netuid AND c.judge = j.judge "
             "JOIN grades g ON g.day = j.day AND g.netuid = j.netuid "
-            "WHERE j.grader_version = ?",
-            (daily_record.JUDGE_GRADER_VERSION,),
+            "WHERE j.grader_version = ? AND j.day <= ?",
+            (daily_record.JUDGE_GRADER_VERSION, today.isoformat()),
             path=path,
         )
-    days = sorted({r["day"] for r in graded})
+    first_row_day = min((r["day"] for r in graded), default=None)
+    graded_days = sorted({r["day"] for r in graded if r["status"] == "graded"})
     judges = {}
     for judge in JUDGES:
         rows = [r for r in graded if r["judge"] == judge]
@@ -154,7 +155,7 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
             if length:
                 start = (today - timedelta(days=length - 1)).isoformat()
             else:
-                start = days[0] if days else None
+                start = first_row_day
             inside = [r for r in rows if start is None or r["day"] >= start]
             windows[name] = {
                 "start_day": start,
@@ -167,8 +168,8 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
         "grader_version": daily_record.JUDGE_GRADER_VERSION,
         "first_clean_day": first_day,
         "days_saved": days_saved,
-        "days_graded": len(days),
-        "last_graded_day": days[-1] if days else None,
+        "days_graded": len(graded_days),
+        "last_graded_day": graded_days[-1] if graded_days else None,
         "bad_day_excess_pct": BAD_DAY_EXCESS_PCT,
         "judges": judges,
     }

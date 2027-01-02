@@ -14,6 +14,7 @@ from internal.subnet_universe import UniverseSnapshot
 
 DAY1 = datetime(2027, 1, 2, 0, 45, tzinfo=timezone.utc)
 DAY2 = datetime(2027, 1, 3, 0, 45, tzinfo=timezone.utc)
+DAY3 = datetime(2027, 1, 4, 0, 45, tzinfo=timezone.utc)
 
 
 @pytest.fixture
@@ -168,6 +169,61 @@ def test_a_call_with_no_move_is_recorded_as_skipped_and_counted(db):
     window = oracle["windows"]["all"]
     assert (window["calls"], window["hits"], window["calls_ungraded"]) == (1, 1, 1)
     assert oracle["daily"] == [{"day": "2027-01-02", "calls": 1, "hits": 1}]
+
+
+def test_windows_stop_at_today(db):
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
+    rec.grade_due(now=DAY2)
+    report = scorecard.report(today=date(2027, 1, 1))
+    oracle = report["judges"]["oracle"]
+    assert {n: w["calls"] for n, w in oracle["windows"].items()} == {"7d": 0, "30d": 0, "all": 0}
+    assert (report["days_graded"], report["last_graded_day"], oracle["daily"]) == (0, None, [])
+
+
+def test_a_day_of_only_skipped_calls_is_not_a_graded_day(db):
+    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_calls=[call(2, "oracle", True)])
+    rec.save_day(universe(1.1), now=DAY2, pick_status="no_pick")
+    rec.grade_due(now=DAY2)
+    report = scorecard.report()
+    assert (report["days_graded"], report["last_graded_day"]) == (0, None)
+    assert report["judges"]["oracle"]["windows"]["all"]["calls_ungraded"] == 1
+
+
+def test_a_rerun_after_a_third_day_leaves_judge_grades_unchanged(db):
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
+    rec.grade_due(now=DAY2)
+    before = rec.rows("SELECT * FROM judge_grades")
+    assert len(before) == 1
+    rec.save_day(universe(0.5), now=DAY3, pick_status="no_pick")
+    assert rec.grade_due(now=DAY3) == 1
+    assert rec.grade_due(now=DAY3) == 0
+    assert rec.rows("SELECT * FROM judge_grades") == before
+
+
+def test_the_route_returns_the_report_of_the_record(db, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from internal.judges import council_routes
+
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
+    rec.grade_due(now=DAY2)
+    monkeypatch.setattr(council_routes, "_SCORECARD_CACHE", {"at": 0.0, "payload": None})
+    app = FastAPI()
+    app.include_router(council_routes.council_router)
+    client = TestClient(app)
+    end = time.monotonic() + 10
+    while (response := client.get("/api/judge-scorecard")).json().get("status") == "degraded":
+        assert time.monotonic() < end
+        time.sleep(0.02)
+    body = response.json()
+    assert response.status_code == 200
+    assert body == scorecard.report()
+    assert (body["days_saved"], body["days_graded"]) == (2, 1)
+    assert body["judges"]["oracle"]["windows"]["all"]["hits"] == 1
 
 
 def capture_with_verdicts(monkeypatch, verdicts_for):
