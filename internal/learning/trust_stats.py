@@ -14,10 +14,7 @@ MAX_EXPIRED_RATE = 0.10
 # recomputed. The record mixes USD and TAO prices and has rows priced days late.
 # Display-only: ready/accuracy stay as computed so gates and learning are unchanged.
 HEADLINE_ACCURACY_UNDER_REVIEW = True
-HEADLINE_UNDER_REVIEW_TEXT = (
-    "Accuracy under review: the graded record mixes USD and TAO prices "
-    "and includes rows priced days late"
-)
+HEADLINE_UNDER_REVIEW_TEXT = "Accuracy under review while the graded record is checked"
 UNDER_REVIEW_DISPLAY = "Under review"
 _SKIP = frozenset({"duplicate", "expired", "ungradeable"})
 
