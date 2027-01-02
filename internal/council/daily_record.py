@@ -149,7 +149,7 @@ def current_price(row: Dict[str, Any]) -> Optional[float]:
         price = float(row.get("price") or 0)
     except (TypeError, ValueError):
         return None
-    return price if price > 0 else None
+    return price if math.isfinite(price) and price > 0 else None
 
 
 def live_universe() -> List[Dict[str, Any]]:
@@ -179,6 +179,9 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
 
         row, netuid = pick_for_day(day)
         if not isinstance(row, dict) or row.get("scheduler_hold") or row.get("hold_kind") == "data":
+            return "unknown", None
+        if row.get("retracted"):
+            # A retraction is not a finished decision to pick nothing, and a sealed day cannot be refilled.
             return "unknown", None
         if not isinstance(row.get("pick"), dict):
             return "no_pick", None
