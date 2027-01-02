@@ -112,7 +112,7 @@ def daily_pick_sweep(monkeypatch):
 
     swept = threading.Event()
     monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda _r: swept.set())
-    # The real prewarm does I/O before the stubbed pick starts, inside the tick's timeout.
+    # The real prewarm does I/O inside the tick timeout. It is stubbed here so the test waits only on the gate.
     monkeypatch.setattr(pick_scheduler, "_prewarm_tmc_before_daily_snapshot", lambda: None)
 
     def _wait() -> None:
@@ -455,8 +455,10 @@ def expired_tmc_cache(tmp_path, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _cancel_judge_gate_retry():
-    """A sweep deferred by the heavy-job gate leaves a retry timer. Cancel it after each test,
-    so it cannot start a sweep inside a later test."""
+    """A sweep deferred by the heavy-job gate leaves a retry timer, and a sweep thread can still
+    be running. After each test, cancel the timer, wait for any sweep to finish, then reset the
+    module-level sweep state. A left-over pending flag would start a catch-up sweep in the next
+    test, and left-over outcomes would show up in its reports, so neither may carry over."""
     yield
     try:
         from internal.council import pick_scheduler
@@ -466,3 +468,10 @@ def _cancel_judge_gate_retry():
     if retry is not None:
         retry.cancel()
         pick_scheduler._JUDGE_GATE_RETRY = None
+    deadline = time.monotonic() + 20.0
+    while pick_scheduler._JUDGE_RECONCILE_LOCK.locked() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    pick_scheduler._JUDGE_SWEEP_PENDING.clear()
+    with pick_scheduler._JUDGE_RECONCILE_LAST_LOCK:
+        pick_scheduler._JUDGE_RECONCILE_LAST.clear()
+        pick_scheduler._JUDGE_RECONCILE_LAST_REAL.clear()
