@@ -91,7 +91,8 @@ def test_brain_letter_shows_real_accuracy_when_ready(monkeypatch):
 
     out = build_brain_letter()
     assert banner["ready"] is True
-    assert "75%" in out["markdown"] or "Last 75" in out["markdown"]
+    assert "75%" not in out["markdown"]
+    assert "under review" in out["markdown"].lower()
     assert "Taoshi" in out["markdown"]
     assert "delegation" in out["markdown"].lower()
     assert out["outlook"]

@@ -1081,7 +1081,7 @@
 
     if (section) section.setAttribute('data-brain-state', ready ? 'live' : 'building');
 
-    if (ready && accPct != null && graded > 0) {
+    if (ready && accPct != null && graded > 0 && !(tb && tb.accuracy_under_review)) {
       if (!pctEl) {
         pctEl = document.createElement('div');
         pctEl.className = 'proof-band__pct';
@@ -1107,16 +1107,17 @@
         pctEl.classList.remove('proof-band__pct--ice');
       }
       if (metaEl) metaEl.hidden = true;
-      var body =
-        (tb && tb.message) ? tb.message : 'Graded history appears after calls resolve.';
+      var underReview = !!(tb && tb.accuracy_under_review);
+      var body = underReview && tb.headline ? tb.headline
+        : (tb && tb.message) ? tb.message : 'Graded history appears after calls resolve.';
       if (typeof window.buildDeskEmptyState === 'function') {
         var wrap = document.createElement('div');
         wrap.innerHTML = window.buildDeskEmptyState({
           kind: 'warming',
-          title: 'Track record building',
+          title: underReview ? 'Accuracy under review' : 'Track record building',
           body: body,
-          progressN: graded > 0 ? graded : null,
-          progressMax: graded > 0 ? minG : null,
+          progressN: graded > 0 && !underReview ? graded : null,
+          progressMax: graded > 0 && !underReview ? minG : null,
           classExtra: 'proof-band__quiet',
           id: 'proof-band-quiet',
         });
@@ -1132,11 +1133,11 @@
         hero.appendChild(quietEl);
         quietEl.hidden = false;
         quietEl.textContent =
-          graded > 0 ? 'Building trust gate — ' + graded + '/' + minG + ' graded' : body;
+          !underReview && graded > 0 ? 'Building trust gate — ' + graded + '/' + minG + ' graded' : body;
       } else {
         quietEl.hidden = false;
         quietEl.textContent =
-          graded > 0 ? 'Building trust gate — ' + graded + '/' + minG + ' graded' : body;
+          !underReview && graded > 0 ? 'Building trust gate — ' + graded + '/' + minG + ' graded' : body;
       }
     }
   }
@@ -1167,17 +1168,17 @@
     var graded = tb.graded != null ? Number(tb.graded) : 0;
     var accRaw = tb.accuracy != null ? Number(tb.accuracy) : null;
     var accPct = accRaw != null ? Math.round(accRaw * 100) : null;
-    if (ready && accPct != null && graded > 0) {
+    if (ready && accPct != null && graded > 0 && !tb.accuracy_under_review) {
       councilVal.textContent = accPct + '%';
       if (councilMeta) {
         councilMeta.textContent = graded + ' graded picks';
         councilMeta.classList.remove('desk-empty');
       }
     } else {
-      councilVal.textContent = '—';
+      councilVal.textContent = tb.accuracy_under_review ? 'Under review' : '—';
       if (councilMeta) {
-        councilMeta.textContent =
-          tb.message || (graded > 0 ? 'Building trust gate' : 'Building graded history');
+        councilMeta.textContent = tb.accuracy_under_review && tb.headline ? tb.headline
+          : tb.message || (graded > 0 ? 'Building trust gate' : 'Building graded history');
         councilMeta.classList.add('desk-empty');
       }
     }
@@ -3813,7 +3814,7 @@
 
     var tb = stats.trust_banner;
     var hasTrust = tb && typeof tb === 'object';
-    var accRaw = hasTrust && tb.accuracy != null ? tb.accuracy : null;
+    var accRaw = hasTrust && !tb.accuracy_under_review && tb.accuracy != null ? tb.accuracy : null;
     var acc = accRaw != null ? Math.round(Number(accRaw) * 1000) / 10 : null;
     var graded = hasTrust && tb.graded != null ? Number(tb.graded) : 0;
     var correct = hasTrust ? Number(tb.correct || 0) : 0;
@@ -5559,7 +5560,10 @@
     var acc = null;
     if (tb.ready && tb.accuracy != null && !isNaN(Number(tb.accuracy))) acc = Number(tb.accuracy) * 100;
     else if (graded > 0 && correct + wrong > 0) acc = (correct / (correct + wrong)) * 100;
-    if (acc != null) {
+    if (tb.accuracy_under_review) {
+      setTribunalInstrumentMetric(hero, 'avg-acc', 'Under review', '', null);
+      setTribunalInstrumentMetric(hero, 'win-rate', 'Under review', '', null);
+    } else if (acc != null) {
       var accTxt =
         Math.abs(acc - Math.round(acc)) < 0.05
           ? Math.round(acc) + '%'
@@ -5853,7 +5857,8 @@
     var correct = Number(tb.correct) || 0;
     var wrong = Number(tb.wrong) || 0;
     var winRate = '—';
-    if (tb.ready && tb.accuracy != null) winRate = (Math.round(Number(tb.accuracy) * 1000) / 10).toFixed(1) + '%';
+    if (tb.accuracy_under_review) winRate = 'Under review';
+    else if (tb.ready && tb.accuracy != null) winRate = (Math.round(Number(tb.accuracy) * 1000) / 10).toFixed(1) + '%';
     else if (graded > 0 && correct + wrong > 0) {
       winRate = (Math.round((correct / (correct + wrong)) * 1000) / 10).toFixed(1) + '%';
     }

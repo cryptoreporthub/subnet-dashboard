@@ -196,12 +196,12 @@
     <div class="tribunal-hero__cell tribunal-hero__cell--primary">
       <span class="tribunal-hero__cell-label">AVG ACC</span>
       <span class="tribunal-hero__cell-value" data-metric="avg-acc"{% if inst.avg_acc_arrow %} data-arrow="{{ inst.avg_acc_arrow }}"{% endif %}>{{ inst.avg_acc if inst.avg_acc is defined else '—' }}</span>
-      <span class="tribunal-hero__cell-meter" aria-hidden="true"><i style="width:{{ inst.avg_acc_pct if inst.avg_acc_pct is defined else 0 }}%"></i></span>
+      <span class="tribunal-hero__cell-meter" aria-hidden="true"><i style="width:{{ inst.avg_acc_pct or 0 }}%"></i></span>
     </div>
     <div class="tribunal-hero__cell tribunal-hero__cell--primary">
       <span class="tribunal-hero__cell-label">WIN RATE</span>
       <span class="tribunal-hero__cell-value" data-metric="win-rate"{% if inst.win_rate_arrow %} data-arrow="{{ inst.win_rate_arrow }}"{% endif %}>{{ inst.win_rate if inst.win_rate is defined else '—' }}</span>
-      <span class="tribunal-hero__cell-meter" aria-hidden="true"><i style="width:{{ inst.win_rate_pct if inst.win_rate_pct is defined else 0 }}%"></i></span>
+      <span class="tribunal-hero__cell-meter" aria-hidden="true"><i style="width:{{ inst.win_rate_pct or 0 }}%"></i></span>
     </div>
     <div class="tribunal-hero__instrument-main">
       <div class="tribunal-hero__cell"><span class="tribunal-hero__cell-label">SIGNAL</span><span class="tribunal-hero__cell-value" data-metric="signal"{% if inst.signal_arrow %} data-arrow="{{ inst.signal_arrow }}"{% endif %}>{{ inst.signal if inst.signal is defined else '—' }}</span></div>
@@ -364,9 +364,12 @@
     var correct = Number(tb.correct != null ? tb.correct : stats.correct) || 0;
     var wrong = Number(tb.wrong != null ? tb.wrong : stats.wrong) || 0;
     var acc = null;
-    if (tb.ready && tb.accuracy != null && !isNaN(Number(tb.accuracy))) acc = Number(tb.accuracy) * 100;
+    if (tb.accuracy_under_review) {
+      setM('avg-acc', 'Under review', '');
+      setM('win-rate', 'Under review', '');
+    } else if (tb.ready && tb.accuracy != null && !isNaN(Number(tb.accuracy))) acc = Number(tb.accuracy) * 100;
     else if (graded > 0 && correct + wrong > 0) acc = (correct / (correct + wrong)) * 100;
-    if (acc != null) {
+    if (acc != null && !tb.accuracy_under_review) {
       var accTxt = Math.abs(acc - Math.round(acc)) < 0.05 ? Math.round(acc) + '%' : (Math.round(acc * 10) / 10) + '%';
       setM('avg-acc', accTxt, acc >= 50 ? 'up' : 'down');
       setM('win-rate', accTxt, acc >= 50 ? 'up' : 'down');

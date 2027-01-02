@@ -53,8 +53,29 @@ def test_trust_banner_ready_when_gates_pass():
         watchdog={"warning": False},
     )
     assert banner["ready"] is True
+    assert banner["accuracy_under_review"] is True
     assert banner["headline"] is not None
-    assert "58" in banner["headline"]
+    assert "under review" in banner["headline"]
+    assert "58" not in banner["headline"]
+
+
+def test_under_review_display_has_no_fake_zero():
+    from internal.preview.tribunal_hero import _acc_display
+
+    banner = build_trust_banner(
+        {"correct": 35, "wrong": 25, "expired": 5, "total": 70},
+        watchdog={"warning": False},
+    )
+    text, pct = _acc_display(banner)
+    assert text == "Under review"
+    assert pct is None
+
+
+def test_cold_banner_is_not_marked_under_review():
+    banner = build_trust_banner({"correct": 5, "wrong": 4, "expired": 0, "total": 9})
+    assert banner["ready"] is False
+    assert banner["accuracy_under_review"] is False
+    assert "under review" not in (banner["message"] or "")
 
 
 def test_trust_banner_exposes_missing_price_retirements_separately():
