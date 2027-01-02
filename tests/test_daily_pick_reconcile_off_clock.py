@@ -24,6 +24,7 @@ def _sched_with_pick(monkeypatch, pick_body):
     import internal.learning.prediction_loop as prediction_loop
 
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
     state = {"finished": False}
 
     def _pick(subnets, market_context=None, force=False, is_cancelled=None, feed_source=None):
@@ -67,6 +68,14 @@ def test_sweep_runs_on_its_own_thread_after_the_pick_finished(monkeypatch):
     assert result["ok"] is True
     assert _wait_until(lambda: sweeps)
     assert sweeps == [("judge-reconcile", True)]
+    assert _wait_until(lambda: pick_scheduler._JUDGE_RECONCILE_LAST)
+    # The first tick cannot report an outcome it had not produced yet.
+    assert "judge_sweep_previous" not in result
+    # The next tick reports the previous sweep, clearly labelled, with its own timestamp.
+    second = sched._tick(reschedule=False)
+    assert second["judge_sweep_previous"]["reconcile_ok"] is True
+    assert second["judge_sweep_previous"]["ran_at"]
+    assert "reconcile_ok" not in second
 
 
 def test_sweep_waits_for_a_timed_out_pick_and_reports_its_outcome(monkeypatch):
