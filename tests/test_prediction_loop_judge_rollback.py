@@ -24,7 +24,6 @@ from internal.judges import portfolios
 from internal.learning import prediction_loop
 
 
-
 def _wait_for_sweep_outcome(pick_scheduler, timeout=10.0):
     """The daily sweep runs in a background thread; wait until its outcome is recorded."""
     import time as _time
@@ -35,6 +34,7 @@ def _wait_for_sweep_outcome(pick_scheduler, timeout=10.0):
             return
         _time.sleep(0.02)
     raise AssertionError("judge sweep outcome was not recorded in time")
+
 
 def test_record_pick_prediction_discards_judge_positions_on_append_failure(
     tmp_path, monkeypatch

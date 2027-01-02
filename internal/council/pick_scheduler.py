@@ -418,6 +418,7 @@ _JUDGE_RECONCILE_LOCK = threading.Lock()
 # Outcome of the most recent completed sweep. Reported in later daily tick results
 # under "judge_sweep_previous", since a sweep finishes after the tick that started it.
 _JUDGE_RECONCILE_LAST: Dict[str, Any] = {}
+_JUDGE_RECONCILE_LAST_LOCK = threading.Lock()
 
 
 @contextlib.contextmanager
@@ -446,18 +447,27 @@ def _run_judge_reconcile_once() -> None:
         logger.warning("judge reconcile crashed: %s", exc)
         outcome = {"reconcile_ok": False, "reconcile_error": str(exc)}
     finally:
-        outcome["ran_at"] = _now_iso()
-        _JUDGE_RECONCILE_LAST.clear()
-        _JUDGE_RECONCILE_LAST.update(outcome)
         try:
-            _write_scheduler_state({"last_judge_sweep": dict(outcome)}, trigger="judge_sweep")
-        except Exception as exc:
-            logger.warning("judge sweep status not published: %s", exc)
-        logger.info(
-            "daily_pick.step name=judge_reconcile elapsed_ms=%.0f",
-            (time.monotonic() - started) * 1000,
-        )
-        _JUDGE_RECONCILE_LOCK.release()
+            _publish_judge_sweep_outcome(outcome, started)
+        finally:
+            # Always released, even if publishing raised above.
+            _JUDGE_RECONCILE_LOCK.release()
+
+
+def _publish_judge_sweep_outcome(outcome: Dict[str, Any], started: float) -> None:
+    """Record the sweep outcome for later ticks and health state. Never raises."""
+    try:
+        outcome["ran_at"] = _now_iso()
+        with _JUDGE_RECONCILE_LAST_LOCK:
+            _JUDGE_RECONCILE_LAST.clear()
+            _JUDGE_RECONCILE_LAST.update(outcome)
+        _write_scheduler_state({"last_judge_sweep": dict(outcome)}, trigger="judge_sweep")
+    except Exception as exc:
+        logger.warning("judge sweep status not published: %s", exc)
+    logger.info(
+        "daily_pick.step name=judge_reconcile elapsed_ms=%.0f",
+        (time.monotonic() - started) * 1000,
+    )
 
 
 def _reconcile_inline_single_flight(result: Dict[str, Any]) -> None:
@@ -486,9 +496,11 @@ def _start_judge_reconcile_off_clock() -> None:
         logger.info("judge reconcile skipped: another sweep is still running")
         return
     try:
+        # Non-daemon: interpreter exit waits for an in-flight sweep, as it did when
+        # the sweep ran on the pick's worker pool, so a portfolio write is not cut off.
         threading.Thread(
             target=_run_judge_reconcile_once,
-            daemon=True,
+            daemon=False,
             name="judge-reconcile",
         ).start()
     except Exception as exc:
@@ -754,7 +766,8 @@ class DailyPickScheduler:
             # On a timeout the abandoned pick may still run; the sweep waits for it.
             # Snapshot the previous sweep before starting this tick's, so this tick
             # never reports a sweep it started.
-            previous_sweep = dict(_JUDGE_RECONCILE_LAST)
+            with _JUDGE_RECONCILE_LAST_LOCK:
+                previous_sweep = dict(_JUDGE_RECONCILE_LAST)
             fut.add_done_callback(lambda _f: _start_judge_reconcile_off_clock())
         if previous_sweep:
             result["judge_sweep_previous"] = previous_sweep
