@@ -467,3 +467,11 @@ def test_a_picked_day_waits_for_the_wait_time_because_the_pick_can_still_change(
 
 def test_a_boolean_price_is_not_a_price():
     assert rec.current_price({"price": True, "source": "chain"}) is None
+
+
+def test_an_empty_universe_tick_reports_no_judge_pass(db, monkeypatch):
+    # An empty universe saves nothing and runs no judge pass, so it must not repeat an earlier status.
+    monkeypatch.setitem(rec._JUDGE_PASS_STATE, "status", "ok")
+    monkeypatch.setattr(rec, "live_universe", lambda: [])
+    todays_row(monkeypatch, PICKED)
+    assert "judge_pass" not in rec.run_once(now=DAY1.replace(hour=3, minute=30))
