@@ -623,3 +623,58 @@ def test_a_day_never_captured_is_missing_once_its_capture_window_has_closed(db):
     window = scorecard.report(today=date(2027, 1, 3), now=open_at)["judges"]["oracle"]["windows"]["all"]
     assert window["end_day"] == "2027-01-02"
     assert window["missing_days"] == []
+
+
+def test_a_dropped_non_finite_call_makes_the_pass_partial(db):
+    dropped = rec.JudgeCall(1, "oracle", float("nan"), 0.55, 0, "up")
+    rec.save_day(universe(1.0, 2.0), now=DAY1, pick_status="no_pick",
+                 judge_calls=[call(1, "oracle", True), dropped], judge_status="ok", judge_priced=2, judge_failed=0)
+    assert rec.rows("SELECT judge_pass_status FROM days") == [{"judge_pass_status": "partial"}]
+    assert rec.rows("SELECT COUNT(*) AS n FROM judge_calls") == [{"n": 1}]
+
+
+def test_a_window_with_a_partial_day_withholds_hit_rate_and_is_incomplete(db):
+    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)],
+                 judge_status="partial", judge_priced=2, judge_failed=1)
+    rec.save_day(universe(1, 1), now=DAY2, pick_status="no_pick", judge_calls=[call(1, "oracle", True)],
+                 judge_status="ok", judge_priced=2, judge_failed=0)
+    rec.save_day(universe(1, 1), now=DAY3, pick_status="no_pick", judge_calls=[call(1, "oracle", False)],
+                 judge_status="ok", judge_priced=2, judge_failed=0)
+    rec.grade_due(now=datetime(2027, 1, 5, 5, 0, tzinfo=timezone.utc))
+    window = scorecard.report(today=date(2027, 1, 4), now=datetime(2027, 1, 4, 5, 0, tzinfo=timezone.utc))[
+        "judges"]["oracle"]["windows"]["all"]
+    assert window["partial_coverage"] is True
+    assert window["missing_days"] == []
+    assert window["hit_rate"] is None
+    assert window["hit_rate_withheld"] == "partial days"
+    assert window["complete"] is False
+
+
+def test_a_day_whose_only_calls_are_from_another_grader_version_is_missing(db):
+    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)],
+                 judge_status="ok", judge_priced=2, judge_failed=0)
+    conn = sqlite3.connect(db)
+    conn.execute("INSERT INTO judge_calls (day, netuid, judge, score, threshold, passed, direction, grader_version) "
+                 "VALUES ('2027-01-03', 1, 'oracle', 0.6, 0.55, 1, 'up', 'judge-v0')")
+    conn.commit()
+    conn.close()
+    window = scorecard.report(today=date(2027, 1, 3), now=datetime(2027, 1, 3, 5, 0, tzinfo=timezone.utc))[
+        "judges"]["oracle"]["windows"]["all"]
+    assert "2027-01-03" in window["missing_days"]
+    assert window["complete"] is False
+
+
+def test_a_skipped_pass_saves_no_counts_from_the_pass_before_it(db, monkeypatch):
+    class StillRunning:
+        def is_alive(self):
+            return True
+
+    monkeypatch.setitem(rec._JUDGE_PASS_STATE, "priced", 99)
+    monkeypatch.setitem(rec._JUDGE_PASS_STATE, "failed", 3)
+    monkeypatch.setattr(rec, "_JUDGE_PASS_THREAD", StillRunning())
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("no_pick", None))
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    monkeypatch.setattr(rec, "_clean", lambda _subnets: True)
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["judge_pass"] == "skipped_previous_running"
+    assert rec.rows("SELECT judge_pass_status, judge_priced, judge_failed FROM days") == [
+        {"judge_pass_status": "skipped_previous_running", "judge_priced": None, "judge_failed": None}]

@@ -2826,7 +2826,7 @@ def _market_context_with_weights(
         "losers": losers,
     }
     if read_only:
-        from internal.council.weights import effective_weights_readonly
+        from internal.council.weights_readonly import effective_weights_readonly
 
         weights = effective_weights_readonly(market_data)
     else:

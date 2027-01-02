@@ -2254,3 +2254,20 @@ def test_a_degraded_scorecard_proxy_says_unavailable_not_empty(monkeypatch):
     body = json.loads(response.body)
     assert body["status"] == "unavailable"
     assert body["judges"] == {}
+
+
+def test_a_scorecard_200_that_is_not_json_is_a_failed_worker_call(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    import internal.worker_proxy as wp
+
+    async def _html_200(target, **_kwargs):
+        return httpx.Response(200, content=b"<html>not json</html>", request=httpx.Request("GET", target))
+
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: ["http://worker.test"])
+    monkeypatch.setattr(wp, "_httpx_get", _html_200)
+    monkeypatch.setattr(wp, "_LAST_GOOD_BASE", None)
+    with pytest.raises(Exception):
+        asyncio.run(wp._fetch_worker_http("/api/judge-scorecard"))

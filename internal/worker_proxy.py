@@ -910,6 +910,15 @@ async def _fetch_worker_http(
                         _drop_payload_cache_key(norm_path, query)
             except Exception:
                 pass
+            if norm_path == "/api/judge-scorecard" and small_body and not isinstance(data, dict):
+                # The scorecard is a JSON object. Anything else is a bad worker answer, not a success.
+                last_exc = httpx.HTTPStatusError(
+                    "scorecard body is not a JSON object",
+                    request=resp.request,
+                    response=resp,
+                )
+                _record_probe_error(last_exc)
+                continue
             if 200 <= resp.status_code < 300:
                 _record_good_base(base)
                 _mark_proxy_success()

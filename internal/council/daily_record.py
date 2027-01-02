@@ -262,6 +262,9 @@ def save_day(
     finite = [c for c in calls if math.isfinite(c["score"])]
     if len(finite) < len(calls):
         logger.warning("daily record: skipped %d judge calls with a non-finite score", len(calls) - len(finite))
+        # A dropped call is a gap in the pass, so the day is not recorded as a clean pass.
+        if judge_status == "ok":
+            judge_status = "partial"
     with write_conn(_ready(path)) as conn:
         conn.executemany("INSERT INTO subnets VALUES (?,?,?,?,?,?,?)", records)
         conn.executemany(
@@ -392,6 +395,8 @@ def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
             _JUDGE_PASS_STATE.update(
                 status="skipped_previous_running",
                 at=_now_iso(),
+                priced=None,
+                failed=None,
                 consecutive_skipped=_JUDGE_PASS_STATE["consecutive_skipped"] + 1,
             )
             logger.warning("daily record: previous judge pass still running, skipping this one")
@@ -442,7 +447,7 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
     with heavy_job_slot("daily_record") as acquired:
         if not acquired:
             with _JUDGE_PASS_LOCK:
-                _JUDGE_PASS_STATE.update(status="skipped_heavy_slot", at=_now_iso())
+                _JUDGE_PASS_STATE.update(status="skipped_heavy_slot", at=_now_iso(), priced=None, failed=None)
             return False
         subnets = _listed(live_universe())
     # Judged outside the slot, so a hung judge cannot refuse the pick or other heavy jobs.
@@ -452,7 +457,7 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
     else:
         calls = []
         with _JUDGE_PASS_LOCK:
-            _JUDGE_PASS_STATE.update(status="not_run", at=_now_iso())
+            _JUDGE_PASS_STATE.update(status="not_run", at=_now_iso(), priced=None, failed=None)
     state = judge_pass_state()
     return save_day(
         subnets, now=now, pick_status=pick[0], pick_netuid=pick[1], judge_calls=calls,

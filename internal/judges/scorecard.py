@@ -41,7 +41,7 @@ def judge_calls(
         score_subnet_for_day,
         unpack_score_learning_fields,
     )
-    from internal.council.weights import load_weights_readonly
+    from internal.council.weights_readonly import load_weights_readonly
     from internal.judges.tracker import evaluate_prediction
     from internal.learning.pick_horizon import day_horizon_hours
 
@@ -179,7 +179,9 @@ def report(
     # the status column still counts when its calls exist.
     call_days = {
         r["day"] for r in daily_record.rows(
-            "SELECT DISTINCT day FROM judge_calls WHERE day <= ?", (today.isoformat(),), path=path
+            "SELECT DISTINCT day FROM judge_calls WHERE day <= ? AND grader_version = ?",
+            (today.isoformat(), daily_record.JUDGE_GRADER_VERSION),
+            path=path,
         )
     } if os.path.exists(path) else set()
     captured_today = any(d["day"] == today.isoformat() for d in day_rows)
@@ -209,9 +211,11 @@ def report(
             calendar = _calendar(start, end.isoformat()) if start and start <= end.isoformat() else []
             missing = [day for day in calendar if day not in call_days]
             stats = _stats([r for r in inside if r["status"] == "graded"])
-            if missing:
+            # A partial day has some calls missing, so the window is not complete and its hit
+            # rate is withheld, the same as a window with missing days.
+            if missing or partial:
                 stats["hit_rate"] = None
-                stats["hit_rate_withheld"] = "missing days"
+                stats["hit_rate_withheld"] = "missing days" if missing else "partial days"
             windows[name] = {
                 "start_day": start,
                 "end_day": end.isoformat(),
@@ -230,7 +234,7 @@ def report(
                     "partial_days": len(partial),
                 },
                 "missing_days": missing,
-                "complete": not missing,
+                "complete": not missing and not partial,
                 "partial_coverage": bool(partial),
             }
         judges[judge] = {"windows": windows, "daily": _by_day(scored)}
