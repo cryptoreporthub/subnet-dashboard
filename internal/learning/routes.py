@@ -694,7 +694,7 @@ def _compute_learning_metrics(snap: Optional[Dict[str, Any]] = None) -> Dict[str
         "predictions_resolved": stats.get("resolved", 0),
         "correct": resolver_stats.get("correct", 0),
         "wrong": resolver_stats.get("wrong", 0),
-        "accuracy": resolver_stats.get("accuracy", stats.get("accuracy", 0.0)),
+        "accuracy": public_accuracy(resolver_stats.get("accuracy", stats.get("accuracy", 0.0)), trust_banner),
         "expired": resolver_stats.get("expired", 0),
         "expired_rate": trust_banner.get("expired_rate"),
         "graded": trust_banner.get("graded"),
