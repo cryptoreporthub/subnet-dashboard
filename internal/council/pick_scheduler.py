@@ -402,7 +402,13 @@ def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
         reconcile_judge_positions()
         result["reconcile_ok"] = True
     except Exception as exc:
-        kind = "timed out" if type(exc).__name__ == "PortfolioLockTimeout" else "failed"
+        try:
+            from internal.judges.portfolios import PortfolioLockTimeout
+
+            timed_out = isinstance(exc, PortfolioLockTimeout)
+        except ImportError:
+            timed_out = False
+        kind = "timed out" if timed_out else "failed"
         logger.warning("judge position reconcile %s: %s", kind, exc)
         result["reconcile_ok"] = False
         result["reconcile_error"] = str(exc)
@@ -443,10 +449,26 @@ def _run_judge_reconcile_once() -> None:
         outcome["ran_at"] = _now_iso()
         _JUDGE_RECONCILE_LAST.clear()
         _JUDGE_RECONCILE_LAST.update(outcome)
+        try:
+            _write_scheduler_state({"last_judge_sweep": dict(outcome)}, trigger="judge_sweep")
+        except Exception as exc:
+            logger.warning("judge sweep status not published: %s", exc)
         logger.info(
             "daily_pick.step name=judge_reconcile elapsed_ms=%.0f",
             (time.monotonic() - started) * 1000,
         )
+        _JUDGE_RECONCILE_LOCK.release()
+
+
+def _reconcile_inline_single_flight(result: Dict[str, Any]) -> None:
+    """Hour path: run the sweep inline, but never alongside a daily sweep."""
+    if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
+        result["reconcile_skipped"] = "daily judge sweep still running"
+        logger.info("hour judge reconcile skipped: daily sweep still running")
+        return
+    try:
+        _reconcile_judge_positions_for_tick(result)
+    finally:
         _JUDGE_RECONCILE_LOCK.release()
 
 
@@ -461,7 +483,7 @@ def _start_judge_reconcile_off_clock() -> None:
     that race skips its judge-position writes, as it already does on a lock timeout.
     """
     if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
-        logger.info("judge reconcile skipped: previous run still in progress")
+        logger.info("judge reconcile skipped: another sweep is still running")
         return
     try:
         threading.Thread(
@@ -980,7 +1002,7 @@ class HourPickScheduler:
                 prior = _hour_pick_already_stored()
                 if prior is not None:
                     work_out = _repair_stored_hour_pick(prior)
-                    _reconcile_judge_positions_for_tick(work_out)
+                    _reconcile_inline_single_flight(work_out)
                     return work_out
                 with stage_trace.stage("feed_load"):
                     subnets, feed_source = _load_subnets_with_source()
@@ -989,7 +1011,7 @@ class HourPickScheduler:
                 with stage_trace.stage("select_pick"):
                     pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
                 with stage_trace.stage("reconcile_judges"):
-                    _reconcile_judge_positions_for_tick(work_out)
+                    _reconcile_inline_single_flight(work_out)
                 with self._work_lock:
                     cancelled = self._work_generation != tick_gen
                 if cancelled:

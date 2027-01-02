@@ -95,6 +95,44 @@ def test_sweep_waits_for_a_timed_out_pick_and_reports_its_outcome(monkeypatch):
     release.set()
     assert _wait_until(lambda: sweeps)
     assert sweeps == [("judge-reconcile", True)]
-    assert _wait_until(lambda: pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)
-                       and not pick_scheduler._JUDGE_RECONCILE_LOCK.release())
+    assert _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked())
     assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_ok") is True
+
+
+def test_pick_returns_without_waiting_for_a_slow_sweep(monkeypatch):
+    """Scheduler-level: a sweep that blocks must not hold up the pick's result."""
+    import internal.learning.prediction_loop as prediction_loop
+
+    release = threading.Event()
+    started = threading.Event()
+
+    def _quick(state):
+        state["finished"] = True
+        return {"action": "HOLD", "date": "2027-01-02", "pick": None}
+
+    sched, _sweeps, _state = _sched_with_pick(monkeypatch, _quick)
+
+    def _blocking_sweep(**_kw):
+        started.set()
+        release.wait(20)
+
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", _blocking_sweep)
+    began = time.monotonic()
+    result = sched._tick(reschedule=False)
+    assert result["ok"] is True
+    assert time.monotonic() - began < 5.0
+    assert _wait_until(lambda: started.is_set())
+    release.set()
+
+
+def test_hour_reconcile_skips_while_a_daily_sweep_holds_the_lock(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda r: calls.append(1))
+    assert pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)
+    try:
+        result = {}
+        pick_scheduler._reconcile_inline_single_flight(result)
+    finally:
+        pick_scheduler._JUDGE_RECONCILE_LOCK.release()
+    assert calls == []
+    assert result["reconcile_skipped"] == "daily judge sweep still running"
