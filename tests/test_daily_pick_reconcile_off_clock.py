@@ -422,3 +422,23 @@ def test_a_hung_sweep_releases_the_heavy_job_slot_after_its_limit(monkeypatch):
         release.set()
     assert _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked(), timeout=5)
     reset_for_tests()
+
+
+def test_a_sweep_that_starts_by_another_route_cancels_the_pending_gate_retry(monkeypatch):
+    """A pending gate retry must not start a second full sweep after a sweep already ran."""
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_GATE_RETRY_SECONDS", 30.0)
+    ran = []
+    monkeypatch.setattr(
+        pick_scheduler, "_reconcile_judge_positions_for_tick", lambda outcome: ran.append(1) or outcome.update(reconcile_ok=True)
+    )
+    pending = threading.Timer(30.0, lambda: None)
+    pending.daemon = True
+    pending.start()
+    pick_scheduler._JUDGE_GATE_RETRY = pending
+
+    assert pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)
+    pick_scheduler._run_judge_reconcile_body()
+
+    assert pending.finished.is_set()
+    assert pick_scheduler._JUDGE_GATE_RETRY is None
+    assert ran == [1]

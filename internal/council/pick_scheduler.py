@@ -556,11 +556,15 @@ def _run_judge_reconcile_once() -> None:
 def _run_judge_reconcile_body() -> None:
     """Judge bookkeeping body. Never raises: a failure is logged, not a failed pick."""
     # Logs its own timing: it runs after the tick, so it must not write into the tick's stage trace.
-    global _JUDGE_SWEEP_STARTED_AT, _JUDGE_SWEEP_STARTED_ISO
+    global _JUDGE_SWEEP_STARTED_AT, _JUDGE_SWEEP_STARTED_ISO, _JUDGE_GATE_RETRY
     started = time.monotonic()
     with _JUDGE_RECONCILE_LAST_LOCK:
         _JUDGE_SWEEP_STARTED_AT = started
         _JUDGE_SWEEP_STARTED_ISO = _now_iso()
+        # A sweep that starts by another route makes any pending gate retry redundant.
+        if _JUDGE_GATE_RETRY is not None:
+            _JUDGE_GATE_RETRY.cancel()
+            _JUDGE_GATE_RETRY = None
     stuck_timer = None
     outcome: Dict[str, Any] = {}
     try:
