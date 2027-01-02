@@ -34,7 +34,7 @@ CAPTURE_ANCHOR = time(2, 45)
 # (the scheduler ticks every TICK_SECONDS). A day is sealed once, with whatever pick is known.
 CAPTURE_UNTIL = time(4, 0)
 # Every day waits (no judge pass either) until this time: a pick can be retracted or replaced
-# until then, and a transient read error is retried first. From here to CAPTURE_UNTIL is 30 minutes, and ticks are TICK_SECONDS (15 min)
+# until then. A ledger fault is retried longer, until PICK_FINAL_TICK. From here to CAPTURE_UNTIL is 30 minutes, and ticks are TICK_SECONDS (15 min)
 # apart, so at least two ticks fall in it: one a busy heavy slot refuses still leaves another.
 PICK_WAIT_UNTIL = time(3, 30)
 # A pick missing from the universe seals as unknown only at the final tick of the window. The first
@@ -201,8 +201,9 @@ def _require_utc(now: datetime) -> None:
 def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
     """``(pick_status, netuid)``.
 
-    ``picked``, ``no_pick`` (a finished decision to pick nothing), or ``unknown``
-    (no decision yet, or it could not be read).
+    ``picked``, ``no_pick`` (a finished decision to pick nothing), ``unknown``
+    (no decision), or ``unreadable`` (a ledger fault, never stored: it seals as
+    ``unknown`` only from PICK_FINAL_TICK).
     """
     try:
         from internal.council.daily_pick_engine import LedgerUnreadable, pick_for_day
@@ -217,10 +218,10 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
             return "no_pick", None
         return ("unknown", None) if netuid is None else ("picked", netuid)
     except (LedgerUnreadable, OSError, sqlite3.Error) as exc:
-        # A ledger fault is retried until the wait ends. Any other error is a bug: it propagates, so
+        # A ledger fault is retried until PICK_FINAL_TICK. Any other error is a bug: it propagates, so
         # the tick fails loudly and the day is not sealed as unknown by mistake.
         logger.warning("daily record: today's pick unreadable: %s", exc)
-        return "unknown", None
+        return "unreadable", None
 
 
 def _listed(subnets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -463,6 +464,11 @@ def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
     return finished[0]
 
 
+def _record_no_judge_pass() -> None:
+    with _JUDGE_PASS_LOCK:
+        _JUDGE_PASS_STATE.update(status="not_run", at=_now_iso(), priced=None, failed=None)
+
+
 def _anchor_at(now: datetime) -> datetime:
     return datetime.combine(now.date(), CAPTURE_ANCHOR, tzinfo=timezone.utc)
 
@@ -476,6 +482,9 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
     reached the judge pass or recorded a skipped one. Skips this tick while another heavy job runs."""
     from internal.heavy_job_gate import heavy_job_slot
 
+    # A fault says nothing about the pick, so it waits for the final tick.
+    if pick[0] == "unreadable" and now.time() < PICK_FINAL_TICK:
+        return False, False
     with heavy_job_slot("daily_record") as acquired:
         if not acquired:
             with _JUDGE_PASS_LOCK:
@@ -486,6 +495,8 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
         logger.warning("daily record: the universe is empty or degraded, nothing saved this tick")
         return False, False
     pick_status, pick_netuid = pick
+    if pick_status == "unreadable":
+        pick_status = "unknown"
     if pick_status == "picked" and pick_netuid not in {
         int(s["netuid"]) for s in subnets if s.get("netuid") is not None
     }:
@@ -501,8 +512,7 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
         calls = _judge_calls_bounded(subnets)
     else:
         calls = []
-        with _JUDGE_PASS_LOCK:
-            _JUDGE_PASS_STATE.update(status="not_run", at=_now_iso(), priced=None, failed=None)
+        _record_no_judge_pass()
     state = judge_pass_state()
     saved = save_day(
         subnets, now=now, pick_status=pick_status, pick_netuid=pick_netuid, judge_calls=calls,
@@ -524,6 +534,9 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
         # Every status waits (no judge pass either): a pick can be retracted or replaced until then.
         if now.time() >= PICK_WAIT_UNTIL:
             saved, judged = _capture(now, pick, path)
+            if not judged:
+                # A deferred capture ran no judge pass, so the state must not repeat an older one.
+                _record_no_judge_pass()
     result: Dict[str, Any] = {"saved": saved, "graded": grade_due(now=now, path=path)}
     if judged:
         # Reported on the tick, so a skipped pass (or a timed-out one) is visible there too.

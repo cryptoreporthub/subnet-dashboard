@@ -1,5 +1,6 @@
 """Clean daily price record: frozen snapshot, append-only rows, one grade per key."""
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -426,17 +427,50 @@ def test_a_judge_thread_that_cannot_start_still_seals_the_prices(db, monkeypatch
     assert sealed_pick() == [{"pick_netuid": None, "pick_status": "no_pick"}]
 
 
-def test_a_bug_in_the_pick_engine_raises_instead_of_sealing_the_day_unknown(db, monkeypatch):
-    from internal.council import daily_pick_engine
+def ledger_read_raising(monkeypatch, error):
+    """An enabled ledger whose read raises ``error`` inside read_ledger_for_serve."""
 
-    def bug(*_a, **_k):
-        raise TypeError("a programming error, not a ledger fault")
+    class Reader:
+        def __init__(self, *_a, **_k):
+            pass
 
-    monkeypatch.setattr(daily_pick_engine, "pick_for_day", bug)
+        def get_day_snapshot(self, _day):
+            raise error
+
+    monkeypatch.setattr(daily_pick_engine, "_load", lambda *_a: [])
+    monkeypatch.setattr("internal.council_ledger.paths.council_ledger_enabled", lambda: True)
+    monkeypatch.setattr("internal.council_ledger.store.CouncilLedgerReader", Reader)
+
+
+LEDGER_FAULTS = [sqlite3.OperationalError("database is locked"), OSError("ledger busy"), OverflowError("huge blob")]
+
+
+@pytest.mark.parametrize("fault", LEDGER_FAULTS, ids=lambda e: type(e).__name__)
+def test_a_ledger_fault_before_the_final_tick_does_not_seal_the_day(db, monkeypatch, fault):
+    monkeypatch.setattr(rec, "live_universe", lambda: [subnet(7, 1.0), subnet(2, 2.0)])
+    ledger_read_raising(monkeypatch, fault)
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is False
+    assert sealed_pick() == []
+    todays_row(monkeypatch, PICKED)
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=45))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": 7, "pick_status": "picked"}]
+
+
+@pytest.mark.parametrize("fault", LEDGER_FAULTS, ids=lambda e: type(e).__name__)
+def test_a_ledger_fault_at_the_final_tick_seals_the_day_as_unknown(db, monkeypatch, fault):
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
-    with pytest.raises(TypeError):
-        rec.run_once(now=DAY1.replace(hour=3, minute=30))
-    assert rec.rows("SELECT * FROM days") == []
+    ledger_read_raising(monkeypatch, fault)
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=45))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
+
+
+@pytest.mark.parametrize("bug", [KeyError("decision"), TypeError("bad call")], ids=lambda e: type(e).__name__)
+def test_a_bug_inside_the_ledger_read_raises_instead_of_sealing_the_day(db, monkeypatch, bug):
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    ledger_read_raising(monkeypatch, bug)
+    with pytest.raises(type(bug)):
+        rec.run_once(now=DAY1.replace(hour=3, minute=45))
+    assert sealed_pick() == []
 
 
 def test_an_empty_universe_saves_nothing_and_says_so(db, monkeypatch, caplog):
@@ -445,6 +479,7 @@ def test_an_empty_universe_saves_nothing_and_says_so(db, monkeypatch, caplog):
     when = DAY1.replace(hour=3, minute=30)
     assert rec.run_once(now=when)["saved"] is False
     assert rec.rows("SELECT * FROM days") == []
+    assert "the universe is empty or degraded, nothing saved this tick" in caplog.text
     assert "not in today's universe" not in caplog.text
 
 
@@ -475,3 +510,22 @@ def test_an_empty_universe_tick_reports_no_judge_pass(db, monkeypatch):
     monkeypatch.setattr(rec, "live_universe", lambda: [])
     todays_row(monkeypatch, PICKED)
     assert "judge_pass" not in rec.run_once(now=DAY1.replace(hour=3, minute=30))
+
+
+@pytest.mark.parametrize("subnets,when", [
+    ([], DAY1.replace(hour=3, minute=30)),
+    ([(1, 1.0), (2, 2.0)], DAY1.replace(hour=3, minute=30)),
+], ids=["empty_universe", "pick_outside_universe"])
+def test_a_deferred_capture_does_not_keep_an_older_judge_pass_status(db, monkeypatch, subnets, when):
+    monkeypatch.setitem(rec._JUDGE_PASS_STATE, "status", "ok")
+    monkeypatch.setattr(rec, "live_universe", lambda: [subnet(n, p) for n, p in subnets])
+    todays_row(monkeypatch, PICKED)
+    assert rec.run_once(now=when)["saved"] is False
+    assert rec.judge_pass_state()["status"] == "not_run"
+
+
+def test_a_ledger_fault_defer_does_not_keep_an_older_judge_pass_status(db, monkeypatch):
+    monkeypatch.setitem(rec._JUDGE_PASS_STATE, "status", "ok")
+    ledger_read_raising(monkeypatch, OSError("ledger busy"))
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is False
+    assert rec.judge_pass_state()["status"] == "not_run"

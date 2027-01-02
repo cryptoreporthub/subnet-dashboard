@@ -141,10 +141,10 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   the day with prices only.
   Every day waits for the pick decision until the first tick at or after 03:30 UTC (a 30-minute span, so
   two ticks), whatever its status, since a pick can be retracted or replaced until then. Then it seals with
-  `pick_status` `unknown` (no decision, or it cannot be read), `no_pick` (a finished decision to pick
-  nothing), or `picked`. A picked netuid missing from the universe waits until the first tick at or after
-  03:45 UTC (the last tick before the 04:00 close), then seals as `unknown`. If no tick lands between 03:30
-  and 04:00 (scheduler down), the day is never sealed and stays missing. A sealed row is never filled in later.
+  `pick_status` `unknown` (no decision), `no_pick` (a finished decision to pick
+  nothing), or `picked`. A ledger fault, or a picked netuid missing from the universe, waits until the first
+  tick at or after 03:45 UTC (the last tick before the 04:00 close), then seals as `unknown`. If no tick lands between 03:30
+  and 04:00 (scheduler down), or between 03:45 and 04:00 for those two cases, the day is never sealed and stays missing. A sealed row is never filled in later.
   The record starts only while the pick scheduler is on. The judges weigh
   experts with the pick's effective weights, regime-adjusted like the pick's (an earlier head used the
   unadjusted ones). A legacy contrarian key can still make them differ: the pick path repairs it, the

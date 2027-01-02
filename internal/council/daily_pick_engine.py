@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -263,10 +264,17 @@ def _is_real_row(row: Dict[str, Any]) -> bool:
 
 _LEDGER_PASSTHROUGH = object()
 _LEDGER_UNREADABLE = object()
+# What a strict read reports as unreadable. OverflowError: a ledger blob with a huge number.
+_LEDGER_FAULTS = (sqlite3.Error, OSError, OverflowError)
 
 
 def read_ledger_for_serve(
-    op: Callable[[Any], Any], default: Any, warning: str, *, log: logging.Logger = logger
+    op: Callable[[Any], Any],
+    default: Any,
+    warning: str,
+    *,
+    log: logging.Logger = logger,
+    faults: Tuple[type, ...] = (Exception,),
 ) -> Any:
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 
@@ -276,7 +284,7 @@ def read_ledger_for_serve(
         from internal.council_ledger.store import CouncilLedgerReader
 
         return op(CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S))
-    except Exception as exc:
+    except faults as exc:
         log.warning(warning, type(exc).__name__, exc)
         return default
 
@@ -311,7 +319,11 @@ def resolve_today_pick_row(
         return view, view is not None and view["is_servable"] and _row_is_servable(view)
 
     result = read_ledger_for_serve(
-        _read, _LEDGER_UNREADABLE, "ledger pick read failed (%s), serving daily_picks.json: %s"
+        _read,
+        _LEDGER_UNREADABLE,
+        "ledger pick read failed (%s), serving daily_picks.json: %s",
+        # A strict caller writes permanent records, so a bug must reach it as itself.
+        faults=_LEDGER_FAULTS if strict_ledger else (Exception,),
     )
     if result is _LEDGER_UNREADABLE:
         from internal.council_ledger.paths import council_ledger_enabled
