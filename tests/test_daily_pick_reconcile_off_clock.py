@@ -399,6 +399,7 @@ def test_a_gate_deferral_after_restart_keeps_the_saved_real_outcome(tmp_path, mo
 
 def test_a_hung_sweep_releases_the_heavy_job_slot_after_its_limit(monkeypatch):
     import internal.learning.prediction_loop as prediction_loop
+    from internal.heavy_job_gate import current_holder as heavy_job_gate_current_holder
     from internal.heavy_job_gate import heavy_job_slot, reset_for_tests
 
     reset_for_tests()
@@ -409,14 +410,19 @@ def test_a_hung_sweep_releases_the_heavy_job_slot_after_its_limit(monkeypatch):
         release.wait(10)
 
     monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", hung_reconcile, raising=False)
-    pick_scheduler._start_judge_reconcile_off_clock()
-
     def probe_admitted():
         with heavy_job_slot("score_snapshot_probe") as got:
             return got
 
+    pick_scheduler._start_judge_reconcile_off_clock()
     try:
+        # The sweep must hold the slot first, and other heavy jobs must be refused while it does.
+        assert _wait_until(lambda: heavy_job_gate_current_holder() == "judge_sweep", timeout=5)
+        assert probe_admitted() is False, "a running sweep must refuse other heavy jobs"
+        started = time.monotonic()
         assert _wait_until(probe_admitted, timeout=5), "a hung sweep must not hold the heavy-job slot forever"
+        elapsed = time.monotonic() - started
+        assert elapsed < 5, "the slot must be released near the limit, not at the wait timeout"
         assert pick_scheduler._JUDGE_RECONCILE_LOCK.locked(), "the hung body still owns the sweep lock"
     finally:
         release.set()
