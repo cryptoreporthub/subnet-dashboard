@@ -446,6 +446,8 @@ JUDGE_SWEEP_MAX_FAILED_RETRIES = 5
 _JUDGE_SWEEP_FAILED_RETRIES = 0
 # Set while the schedulers are stopping, so no retry is armed after shutdown has begun.
 _STOPPING = threading.Event()
+# Orders the stop fence against sweep admission: a sweep is admitted before the fence or refused after it.
+_LIFECYCLE = threading.Lock()
 # Why the sweep is waiting for the heavy-job slot, or None.
 _JUDGE_SWEEP_DEFERRED: Optional[str] = None
 
@@ -579,7 +581,9 @@ def _defer_judge_sweep(reason: str) -> None:
             _JUDGE_SWEEP_DEFERRED = None
             _JUDGE_SWEEP_PENDING.clear()
     except Exception as exc:
-        _JUDGE_SWEEP_DEFERRED = None  # nothing will retry it; the next trigger sweeps
+        # Nothing will retry it, so it is no longer owed. The next trigger sweeps.
+        _JUDGE_SWEEP_DEFERRED = None
+        _JUDGE_SWEEP_PENDING.clear()
         logger.warning("judge sweep retry not scheduled: %s", exc)
 
 
@@ -692,7 +696,11 @@ def _start_judge_reconcile_off_clock() -> None:
     the slot is already taken it retries later (see _defer_judge_sweep).
     """
     global _JUDGE_SWEEP_DEFERRED
-    if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
+    with _LIFECYCLE:
+        if _STOPPING.is_set():
+            return
+        admitted = _JUDGE_RECONCILE_LOCK.acquire(blocking=False)
+    if not admitted:
         logger.info("judge reconcile skipped: another sweep is still running")
         _record_skipped_sweep("another judge sweep still running")
         return
@@ -1391,13 +1399,17 @@ def start_pick_schedulers(immediate: bool = False) -> Dict[str, Any]:
 
 
 def stop_pick_schedulers() -> Dict[str, Any]:
-    global _daily, _hour
+    global _daily, _hour, _JUDGE_SWEEP_FAILED_RETRIES
     with _lock:
         daily, hour = _daily, _hour
         _daily = None
         _hour = None
     # Fence first, then cancel: a retry already running sees _STOPPING and arms nothing.
-    _STOPPING.set()
+    with _LIFECYCLE:
+        _STOPPING.set()
+        # The budget belongs to one run of the schedulers. An owed sweep stays owed across
+        # the stop, so the next run catches it up.
+        _JUDGE_SWEEP_FAILED_RETRIES = 0
     cancel_job(JUDGE_SWEEP_RETRY_JOB_ID)
     out: Dict[str, Any] = {}
     if daily is not None:

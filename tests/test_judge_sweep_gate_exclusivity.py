@@ -211,10 +211,31 @@ def test_a_deferred_sweep_whose_retry_cannot_be_scheduled_is_no_longer_reported(
     with heavy_job_slot("prediction_resolver") as acquired:
         assert acquired
         pick_scheduler._start_judge_reconcile_off_clock()
-        assert _wait_until(lambda: _idle() and pick_scheduler._JUDGE_SWEEP_PENDING.is_set())
+        assert _wait_until(_idle)
         time.sleep(0.2)
         skipped = pick_scheduler.HourPickScheduler()._tick(reschedule=False)
     assert "judge_sweep_deferred" not in skipped
+    # Nothing will retry the owed sweep, so it must not be left pending for a later sweep to run.
+    assert not pick_scheduler._JUDGE_SWEEP_PENDING.is_set()
+
+
+def test_a_sweep_admitted_after_the_stop_fence_starts_no_thread(monkeypatch, events):
+    started = []
+    real_start = threading.Thread.start
+    monkeypatch.setattr(threading.Thread, "start", lambda t: started.append(t.name) or real_start(t))
+    monkeypatch.setattr(pick_scheduler, "cancel_job", lambda _job_id: None)
+    pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._start_judge_reconcile_off_clock()
+    assert not [n for n in started if n.startswith("judge-reconcile")]
+    assert not pick_scheduler._JUDGE_SWEEP_PENDING.is_set()
+
+
+def test_stopping_resets_the_retry_budget_for_the_next_run(monkeypatch, events):
+    monkeypatch.setattr(pick_scheduler, "cancel_job", lambda _job_id: None)
+    monkeypatch.setattr(pick_scheduler, "_JUDGE_SWEEP_FAILED_RETRIES", 3)
+    pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
+    assert pick_scheduler._JUDGE_SWEEP_FAILED_RETRIES == 0
 
 
 def test_a_deferred_sweep_dropped_because_it_cannot_start_is_no_longer_reported(monkeypatch, events):
@@ -277,6 +298,7 @@ def test_stopping_the_schedulers_cancels_a_pending_sweep_retry(monkeypatch, even
     cancelled = []
     monkeypatch.setattr(pick_scheduler, "cancel_job", lambda job_id: cancelled.append(job_id))
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     assert pick_scheduler.JUDGE_SWEEP_RETRY_JOB_ID in cancelled
 
 

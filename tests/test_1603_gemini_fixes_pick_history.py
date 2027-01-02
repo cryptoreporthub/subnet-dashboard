@@ -127,6 +127,7 @@ def test_positions_incomplete_tick_stays_ok_without_liveness_failure(
 ):
     _positions_incomplete(monkeypatch, history)
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     pick = {"action": "long", "subnet": {"netuid": 7, "price": 12}, "final_confidence": 0.5}
     monkeypatch.setattr("internal.council.hourly_pick.select_hourly_pick", lambda subnets, ctx, **_kw: pick)
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 7, "price": 12}], "taomarketcap"))

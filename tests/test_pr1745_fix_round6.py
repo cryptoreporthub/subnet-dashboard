@@ -37,6 +37,7 @@ def test_empty_subnets_respects_is_cancelled_before_save(tmp_path, monkeypatch):
 
 def test_slot_release_after_abandon_peer_sees_abandoned_not_busy(monkeypatch):
   pick_scheduler.stop_pick_schedulers()
+  pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
   heavy_job_gate.reset_for_tests()
   gate_ev = threading.Event()
   release = threading.Event()
@@ -90,6 +91,7 @@ def test_slot_release_after_abandon_peer_sees_abandoned_not_busy(monkeypatch):
 
 def test_daily_run_once_failure_does_not_rearm_when_singleton(monkeypatch):
   pick_scheduler.stop_pick_schedulers()
+  pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
   scheduled = []
   monkeypatch.setattr(
     pick_scheduler,
@@ -117,6 +119,7 @@ def test_daily_run_once_failure_does_not_rearm_when_singleton(monkeypatch):
 
 def test_hour_pick_timeout_bumps_work_generation_and_cancels_late_record(monkeypatch):
   pick_scheduler.stop_pick_schedulers()
+  pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
   heavy_job_gate.reset_for_tests()
   release = threading.Event()
   record_calls = {"n": 0}
@@ -171,6 +174,7 @@ def test_hour_pick_timeout_bumps_work_generation_and_cancels_late_record(monkeyp
 
 def test_hour_pick_single_record_failure_on_failed_write(liveness_real_soul_map, monkeypatch):
   pick_scheduler.stop_pick_schedulers()
+  pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
   monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
   sched = pick_scheduler.HourPickScheduler(refresh_minutes=60)
   exec_state = {
@@ -185,6 +189,7 @@ def test_hour_pick_single_record_failure_on_failed_write(liveness_real_soul_map,
 def test_hour_pick_single_record_failure_on_after_slot_exception(monkeypatch):
   """Exception in _hour_tick_after_slot must record failure exactly once (tail only)."""
   pick_scheduler.stop_pick_schedulers()
+  pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
   monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
   sched = pick_scheduler.HourPickScheduler(refresh_minutes=60)
   record_calls = []

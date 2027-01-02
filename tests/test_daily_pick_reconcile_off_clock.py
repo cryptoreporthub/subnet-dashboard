@@ -42,6 +42,7 @@ def _sched_with_pick(monkeypatch, pick_body):
     import internal.learning.prediction_loop as prediction_loop
 
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     _reset_sweep_state()
     state = {"finished": False}
 
