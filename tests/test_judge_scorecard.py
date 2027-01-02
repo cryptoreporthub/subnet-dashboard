@@ -69,7 +69,16 @@ def test_calls_and_grades_are_frozen(db):
     conn.close()
 
 
+def test_report_counts_only_the_current_grader_version(db, monkeypatch):
+    rec.save_day(universe(1), now=DAY1, judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(2), now=DAY2)
+    rec.grade_due(now=DAY2)
+    monkeypatch.setattr(rec, "JUDGE_GRADER_VERSION", "judge-v2")
+    assert scorecard.report()["judges"]["oracle"]["windows"]["all"]["calls"] == 0
+
+
 def test_capture_asks_the_real_judges_and_writes_no_portfolio(db, tmp_path, monkeypatch):
+    monkeypatch.setattr("internal.council.pick_scheduler._today_pick_ready", lambda: True)
     book = tmp_path / "judge_portfolios.json"
     monkeypatch.setattr(portfolios, "PORTFOLIOS_PATH", str(book))
     monkeypatch.setattr(
@@ -86,6 +95,7 @@ def test_capture_asks_the_real_judges_and_writes_no_portfolio(db, tmp_path, monk
 
 
 def test_failed_judge_calls_still_save_the_price_day(db, monkeypatch):
+    monkeypatch.setattr("internal.council.pick_scheduler._today_pick_ready", lambda: True)
     def boom(_subnets):
         raise RuntimeError("scorer down")
 

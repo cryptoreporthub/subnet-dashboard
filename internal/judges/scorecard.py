@@ -124,7 +124,9 @@ def report(*, path: Optional[str] = None) -> Dict[str, Any]:
             "SELECT j.day, j.judge, j.hit, c.passed, g.move_pct, g.excess_pct "
             "FROM judge_grades j "
             "JOIN judge_calls c ON c.day = j.day AND c.netuid = j.netuid AND c.judge = j.judge "
-            "JOIN grades g ON g.day = j.day AND g.netuid = j.netuid",
+            "JOIN grades g ON g.day = j.day AND g.netuid = j.netuid "
+            "WHERE j.grader_version = ?",
+            (daily_record.JUDGE_GRADER_VERSION,),
             path=path,
         )
     days = sorted({r["day"] for r in graded})

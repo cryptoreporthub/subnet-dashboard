@@ -25,6 +25,8 @@ JUDGE_GRADER_VERSION = "judge-v1"
 # Captures happen only in this UTC window, so consecutive days sit about 24h apart.
 CAPTURE_FROM = time(0, 30)
 CAPTURE_UNTIL = time(3, 0)
+# A day is sealed once, so the capture waits this long for the day's pick.
+PICK_WAIT_UNTIL = time(2, 0)
 MIN_PRICED_SHARE = 0.9
 TICK_SECONDS = 900
 
@@ -146,6 +148,10 @@ def _todays_pick_netuid(day: str) -> Optional[int]:
         return None
 
 
+def _clean(priced: int, listed: int) -> bool:
+    return listed > 0 and priced >= MIN_PRICED_SHARE * listed
+
+
 def save_day(
     subnets: List[Dict[str, Any]],
     *,
@@ -157,7 +163,7 @@ def save_day(
     """Freeze ``now``'s day. False when the rows are not clean or the day already exists."""
     priced = [(r, _price(r)) for r in subnets if r.get("netuid") is not None]
     priced_count = sum(1 for _, price in priced if price is not None)
-    if not priced or priced_count < MIN_PRICED_SHARE * len(priced):
+    if not _clean(priced_count, len(priced)):
         logger.warning("daily record: %d of %d subnets priced, not clean", priced_count, len(priced))
         return False
     day = now.date().isoformat()
@@ -245,7 +251,7 @@ def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
 
 
 def _capture(now: datetime, day: str, path: Optional[str]) -> bool:
-    """Save today with the judges' calls. Waits its turn behind other heavy jobs."""
+    """Save today with the judges' calls. Skips this tick while another heavy job runs."""
     from internal.heavy_job_gate import heavy_job_slot
     from internal.judges.scorecard import judge_calls
 
@@ -253,8 +259,10 @@ def _capture(now: datetime, day: str, path: Optional[str]) -> bool:
         if not acquired:
             return False
         subnets = live_universe()
+        priced = [r for r in subnets if _price(r) is not None]
         try:
-            calls = judge_calls([r for r in subnets if _price(r) is not None])
+            # Scoring is wasted work on a snapshot that save_day will refuse.
+            calls = judge_calls(priced) if _clean(len(priced), len(subnets)) else []
         except Exception:
             # The price day is the record that cannot be recovered later; keep it.
             logger.exception("daily record: judge calls failed, saving prices only")
@@ -271,5 +279,8 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
     if CAPTURE_FROM <= now.time() < CAPTURE_UNTIL and not rows(
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
-        saved = _capture(now, day, path)
+        from internal.council.pick_scheduler import _today_pick_ready
+
+        if now.time() >= PICK_WAIT_UNTIL or _today_pick_ready():
+            saved = _capture(now, day, path)
     return {"saved": saved, "graded": grade_due(now=now, path=path)}

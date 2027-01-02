@@ -123,6 +123,7 @@ def test_exam_start_is_the_first_clean_day(db):
 
 def test_run_once_reads_the_universe_only_inside_the_window(db, monkeypatch):
     status = {"value": "degraded"}
+    monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
     monkeypatch.setattr(
         "internal.subnet_universe.get_snapshot",
         lambda: UniverseSnapshot(netuids=(1, 2), resolved_at=None, rows=tuple(universe(1.0, 2.0)),
@@ -133,6 +134,13 @@ def test_run_once_reads_the_universe_only_inside_the_window(db, monkeypatch):
     status["value"] = "ok"
     assert rec.run_once(now=DAY1.replace(hour=12))["saved"] is False
     assert rec.run_once(now=DAY1)["saved"] is True
+
+
+def test_capture_waits_for_the_days_pick_then_saves_without_it(db, monkeypatch):
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
+    monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
+    assert rec.run_once(now=DAY1)["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=0))["saved"] is True
 
 
 def test_job_starts_only_when_switched_on(monkeypatch):
