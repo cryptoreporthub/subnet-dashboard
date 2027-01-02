@@ -5559,7 +5559,10 @@
     var acc = null;
     if (tb.ready && tb.accuracy != null && !isNaN(Number(tb.accuracy))) acc = Number(tb.accuracy) * 100;
     else if (graded > 0 && correct + wrong > 0) acc = (correct / (correct + wrong)) * 100;
-    if (acc != null) {
+    if (tb.accuracy_under_review) {
+      setTribunalInstrumentMetric(hero, 'avg-acc', 'Under review', '', null);
+      setTribunalInstrumentMetric(hero, 'win-rate', 'Under review', '', null);
+    } else if (acc != null) {
       var accTxt =
         Math.abs(acc - Math.round(acc)) < 0.05
           ? Math.round(acc) + '%'
