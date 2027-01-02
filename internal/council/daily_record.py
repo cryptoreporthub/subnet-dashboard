@@ -137,7 +137,7 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
     (no decision yet, or it could not be read).
     """
     try:
-        from internal.council.daily_pick_engine import pick_for_day
+        from internal.council.daily_pick_engine import LedgerUnreadable, pick_for_day
 
         row, netuid = pick_for_day(day, strict_ledger=True)
         if not isinstance(row, dict) or row.get("scheduler_hold") or row.get("hold_kind") == "data":
@@ -148,7 +148,9 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
         if not isinstance(row.get("pick"), dict):
             return "no_pick", None
         return ("unknown", None) if netuid is None else ("picked", netuid)
-    except Exception as exc:
+    except (LedgerUnreadable, OSError, sqlite3.Error) as exc:
+        # A ledger fault is retried until the wait ends. Any other error is a bug: it propagates, so
+        # the tick fails loudly and the day is not sealed as unknown by mistake.
         logger.warning("daily record: today's pick unreadable: %s", exc)
         return "unknown", None
 
@@ -270,6 +272,9 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
         pick_status, pick_netuid = _todays_pick(day)
         if pick_status not in ("unknown", "no_pick") or now.time() >= PICK_WAIT_UNTIL:
             subnets = live_universe()
+            if not subnets:
+                logger.warning("daily record: the universe is empty or degraded, nothing saved this tick")
+                return {"saved": False, "graded": grade_due(now=now, path=path)}
             if pick_status == "picked" and pick_netuid not in {
                 int(r["netuid"]) for r in subnets if r.get("netuid") is not None
             }:
