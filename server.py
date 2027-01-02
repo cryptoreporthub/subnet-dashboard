@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from internal.rate_limit import limit_or_noop, mount_rate_limit, strict_limit
+from internal.learning.trust_stats import public_accuracy, public_banner
 from internal.whales.routes import whales_router
 from internal.watchlist.routes import watchlist_router
 from internal.portfolio.routes import portfolio_router
@@ -1315,11 +1316,11 @@ def _fast_home_hero_context(
             "ready": bool(tb.get("ready")),
             "n": tb.get("graded") or 0,
             "min_sample": 30,
-            "accuracy": tb.get("accuracy"),
+            "accuracy": public_accuracy(tb.get("accuracy"), tb),
             "correct": tb.get("correct"),
             "wrong": tb.get("wrong"),
         },
-        "trust_banner": tb,
+        "trust_banner": public_banner(tb),
         "tribunal": build_tribunal_view(
             pick_payload if isinstance(pick_payload, dict) else {},
             {
@@ -1489,7 +1490,7 @@ def _home_hero_context(subnets: List[Dict[str, Any]]) -> Dict[str, Any]:
         "habit_watchlist": watchlist_snapshot(),
         "habit_alerts": conviction_alerts_snapshot(),
         "hybrid_trust": hybrid_trust_snapshot(),
-        "trust_banner": _safe_trust_banner(),
+        "trust_banner": public_banner(_safe_trust_banner()),
         "story_path": story_path,
     }
     hero.update(_safe_brain_letter_context())

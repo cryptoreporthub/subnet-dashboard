@@ -10,6 +10,23 @@ from typing import Any, Dict, Optional
 
 MIN_GRADED_SAMPLE = 30
 MAX_EXPIRED_RATE = 0.10
+# Public headline accuracy is marked unreliable until the graded record is
+# recomputed. The record mixes USD and TAO prices and has rows priced days late.
+# Display-only: ready/accuracy stay as computed so gates and learning are unchanged.
+HEADLINE_ACCURACY_UNDER_REVIEW = True
+HEADLINE_UNDER_REVIEW_TEXT = "Accuracy under review while the graded record is checked"
+UNDER_REVIEW_DISPLAY = "Under review"
+
+
+def public_accuracy(value: Any, banner: Optional[Dict[str, Any]]) -> Any:
+    """Return the accuracy for API output, or None while the figure is under review.
+
+    Internal gates and learning still use the raw value. Only public payloads pass
+    their accuracy fields through here.
+    """
+    if isinstance(banner, dict) and banner.get("accuracy_under_review"):
+        return None
+    return value
 _SKIP = frozenset({"duplicate", "expired", "ungradeable"})
 
 
@@ -50,6 +67,7 @@ def build_trust_banner(
     integrity_ok = graded >= min_graded and expired_rate < max_expired_rate
     watchdog_warn = bool((watchdog or {}).get("warning"))
 
+    under_review = False
     if graded < min_graded:
         shadow_graded = int(stats.get("shadow_graded", 0) or 0)
         if shadow_graded > 0:
@@ -75,6 +93,9 @@ def build_trust_banner(
         pct = round((accuracy or 0) * 100)
         message = None
         headline = f"Last {graded} graded: {pct}% directionally right"
+        if HEADLINE_ACCURACY_UNDER_REVIEW:
+            headline = HEADLINE_UNDER_REVIEW_TEXT
+            under_review = True
 
     if watchdog_warn:
         gate_reason = (watchdog or {}).get("reason") or "resolver_watchdog"
@@ -133,6 +154,7 @@ def build_trust_banner(
 
     return {
         "ready": integrity_ok and not watchdog_warn,
+        "accuracy_under_review": under_review,
         "headline": headline,
         "message": message,
         "graded": graded,
@@ -189,3 +211,12 @@ def build_trust_banner(
         "ledger_published_hit_rate_30d": ledger_published_hit_rate_30d,
         "ledger_note": ledger_note,
     }
+
+
+def public_banner(banner: Any) -> Any:
+    """Copy of the trust banner for API output: raw accuracy removed while under review."""
+    if not isinstance(banner, dict) or not banner.get("accuracy_under_review"):
+        return banner
+    out = dict(banner)
+    out["accuracy"] = None
+    return out

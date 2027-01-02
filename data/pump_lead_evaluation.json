@@ -1,0 +1,44 @@
+{
+  "latest": {
+    "status": "qualified",
+    "adaptation_gate": {
+      "passed": true
+    }
+  },
+  "history": [
+    {
+      "at": "2027-01-02T05:14:21.171321+00:00",
+      "status": "insufficient_sample",
+      "rows": 0,
+      "holdout": {
+        "n": 0,
+        "learned_hits": 0,
+        "learned_rate": null,
+        "learned_interval": {
+          "low": null,
+          "high": null
+        },
+        "baseline_hits": 0,
+        "baseline_rate": null,
+        "baseline_interval": {
+          "low": null,
+          "high": null
+        }
+      },
+      "adaptation_gate": {
+        "sample_ok": false,
+        "beats_baseline": false,
+        "passed": false
+      }
+    },
+    {
+      "at": "2027-01-02T05:16:51.459996+00:00",
+      "status": "qualified",
+      "rows": 0,
+      "holdout": {},
+      "adaptation_gate": {
+        "passed": true
+      }
+    }
+  ]
+}
