@@ -1,0 +1,161 @@
+"""The off-clock judge sweep shares the one heavy-job slot and never costs a pick."""
+
+import logging
+import threading
+import time
+
+import pytest
+
+from internal import heavy_job_gate, job_scheduler
+from internal.council import hourly_pick, pick_history, pick_scheduler
+from internal.heavy_job_gate import heavy_job_slot
+from internal.judges import portfolios, postmortems
+from internal.learning import prediction_loop, predictions_store
+
+REAL_RECORD_HOUR_PICK = pick_scheduler._record_hour_pick
+
+
+def _wait_until(pred, timeout=15.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _idle():
+    return not pick_scheduler._JUDGE_RECONCILE_LOCK.locked()
+
+
+@pytest.fixture
+def events(monkeypatch):
+    """An hour tick with a stub pick; ``events`` is what happened, in order."""
+    log = []
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source",
+                        lambda: ([{"netuid": 7, "name": "Seven", "price": 12.0}], "taomarketcap"))
+    monkeypatch.setattr(pick_scheduler, "_market_context", lambda _rows: {})
+    monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
+    monkeypatch.setattr(pick_scheduler, "_hour_pick_already_stored", lambda: None)
+    monkeypatch.setattr(hourly_pick, "select_hourly_pick",
+                        lambda *_a, **_kw: {"action": "long", "subnet": {"netuid": 7}})
+    monkeypatch.setattr(pick_scheduler, "_record_hour_pick",
+                        lambda *_a, **_kw: log.append("saved") or "applied")
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions",
+                        lambda **_kw: log.append("swept"))
+    heavy_job_gate.reset_for_tests()
+    pick_scheduler._JUDGE_SWEEP_PENDING.clear()
+    monkeypatch.setattr(pick_scheduler, "_JUDGE_SWEEP_DEFERRED", None, raising=False)
+    yield log
+    assert _wait_until(_idle)
+    job_scheduler.cancel_job("judge-sweep-retry")
+    pick_scheduler._JUDGE_SWEEP_PENDING.clear()
+
+
+def _blocking_sweep(monkeypatch, log):
+    entered, release = threading.Event(), threading.Event()
+
+    def sweep(**_kw):
+        entered.set()
+        release.wait(20)
+        log.append("swept")
+
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", sweep)
+    return entered, release
+
+
+def test_no_gated_job_enters_while_the_sweep_runs(monkeypatch, events):
+    entered, release = _blocking_sweep(monkeypatch, events)
+    try:
+        assert pick_scheduler.HourPickScheduler()._tick(reschedule=False)["ok"] is True
+        assert entered.wait(10)
+        with heavy_job_slot("prediction_resolver") as acquired:
+            assert not acquired, "prediction resolver entered while judge sweep was still running"
+    finally:
+        release.set()
+
+
+def test_a_sweep_defers_behind_another_heavy_job_and_retries(monkeypatch, events):
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_RETRY_SECONDS", 0.2, raising=False)
+    with heavy_job_slot("prediction_resolver") as acquired:
+        assert acquired
+        pick_scheduler._start_judge_reconcile_off_clock()
+        time.sleep(0.6)
+        assert events == []
+        skipped = pick_scheduler.HourPickScheduler()._tick(reschedule=False)
+        assert "heavy_job_busy" in skipped["judge_sweep_deferred"]
+    assert _wait_until(lambda: events == ["swept"])
+
+
+def test_a_normal_hour_pick_does_not_defer_its_own_sweep(monkeypatch, events):
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_RETRY_SECONDS", 300, raising=False)
+    pick_scheduler.HourPickScheduler()._tick(reschedule=False)
+    assert _wait_until(lambda: events == ["saved", "swept"], timeout=5)
+
+
+def test_next_pick_runs_when_the_sweep_outlasts_its_trigger(monkeypatch, events):
+    entered, release = _blocking_sweep(monkeypatch, events)
+    sched = pick_scheduler.HourPickScheduler()
+    sched.refresh_minutes = 0.01  # next trigger 0.6s after each tick
+    monkeypatch.setattr(pick_scheduler, "_hour", sched)
+    try:
+        job_scheduler.schedule_in_seconds(pick_scheduler.HOUR_JOB_ID, sched._tick, 0)
+        assert entered.wait(10)
+        time.sleep(2.0)  # at least one trigger fires while the sweep is still running
+        assert "swept" not in events
+    finally:
+        release.set()
+    try:
+        assert _wait_until(lambda: events.count("saved") >= 2), events
+    finally:
+        monkeypatch.setattr(pick_scheduler, "_hour", None)
+        job_scheduler.cancel_job(pick_scheduler.HOUR_JOB_ID)
+        # Leave no pick or sweep behind to run inside the next test.
+        time.sleep(1.0)
+        assert _wait_until(lambda: sched._inflight_future.done() and _idle())
+
+
+def test_the_sweep_sees_positions_the_pick_just_opened(monkeypatch, events, tmp_path):
+    monkeypatch.setattr(predictions_store, "PREDICTIONS_PATH", str(tmp_path / "predictions.json"))
+    monkeypatch.setattr(portfolios, "PORTFOLIOS_PATH", str(tmp_path / "judge_portfolios.json"))
+    monkeypatch.setattr(postmortems, "POSTMORTEMS_DIR", str(tmp_path / "postmortems"))
+    for name in ("_append_mindmap_trail", "_mirror_pick_to_soul_map"):
+        monkeypatch.setattr(prediction_loop, name, lambda *_a, **_kw: None)
+    monkeypatch.setattr(prediction_loop, "_link_scenario_memory", lambda *_a: None)
+    monkeypatch.setattr("internal.council.prediction_trace.record_prediction_created", lambda *_a, **_kw: None)
+    monkeypatch.setattr("internal.learning.trail_bus.emit_conviction_update", lambda **_kw: None)
+    monkeypatch.setattr("internal.learning.trail_bus.emit_signal_triggered", lambda **_kw: None)
+    monkeypatch.setattr(pick_history, "settle_hour_pick_history", lambda *_a: "applied")
+    monkeypatch.setattr(pick_scheduler, "_record_hour_pick", REAL_RECORD_HOUR_PICK)
+    seen = []
+
+    def sweep(**_kw):
+        book = portfolios.observe_portfolios().get("data") or {}
+        seen.append(sorted(
+            pos.get("netuid") for judge in book.values() if isinstance(judge, dict)
+            for pos in judge.get("open_positions") or []
+        ))
+
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", sweep)
+    assert pick_scheduler.HourPickScheduler()._tick(reschedule=False)["ok"] is True
+    assert _wait_until(lambda: bool(seen))
+    assert seen[0] and set(seen[0]) == {7}
+
+
+def test_a_stuck_pick_reports_the_sweep_it_is_holding_back(monkeypatch, events, caplog):
+    release = threading.Event()
+    monkeypatch.setattr(pick_scheduler, "HOUR_PICK_TICK_TIMEOUT_SECONDS", 5)
+    monkeypatch.setattr(hourly_pick, "select_hourly_pick",
+                        lambda *_a, **_kw: release.wait(30) and {})
+    sched = pick_scheduler.HourPickScheduler()
+    try:
+        with caplog.at_level(logging.WARNING):
+            first = sched._tick(reschedule=False)
+            second = sched._tick(reschedule=False)
+        assert first["judge_sweep_deferred"]
+        assert second["judge_sweep_deferred"]
+        assert "judge sweep deferred" in caplog.text
+        assert "swept" not in events
+    finally:
+        release.set()
+    assert _wait_until(lambda: "swept" in events)

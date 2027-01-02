@@ -15,6 +15,15 @@ import internal.council.pick_scheduler as pick_scheduler
 from tests.liveness_conformance import assert_liveness_compliant
 
 
+REAL_SWEEP = pick_scheduler._start_judge_reconcile_off_clock
+
+
+@pytest.fixture(autouse=True)
+def _no_judge_sweep(monkeypatch):
+    """These tests are about pick timing. A real sweep holds the heavy-job slot."""
+    monkeypatch.setattr(pick_scheduler, "_start_judge_reconcile_off_clock", lambda: None)
+
+
 @pytest.fixture(autouse=True)
 def isolate_liveness_persistence(liveness_real_soul_map):
     """Point internal.liveness soul-map IO at the real primitive (per-test file)."""
@@ -829,6 +838,7 @@ def test_hour_pick_prior_row_still_reconciles_judge_positions(monkeypatch, tmp_p
     records = []
     sched, _ = _hour_tick_fixture(monkeypatch, lambda *_a: records.append(1) or "recorded")
     monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", _reconcile)
+    monkeypatch.setattr(pick_scheduler, "_start_judge_reconcile_off_clock", REAL_SWEEP)
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
     result = sched._tick()
     assert records == []
