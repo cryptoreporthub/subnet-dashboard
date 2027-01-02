@@ -176,7 +176,7 @@ def test_run_once_reads_the_universe_only_inside_the_window(db, monkeypatch):
     todays_row(monkeypatch, PICKED)
     monkeypatch.setattr(
         "internal.subnet_universe.get_snapshot",
-        lambda: UniverseSnapshot(netuids=(1, 2), resolved_at=None, rows=tuple(universe(1.0, 2.0)),
+        lambda: UniverseSnapshot(netuids=tuple(range(1, 8)), resolved_at=None, rows=tuple(universe(*[1.0] * 7)),
                                  status=status["value"],
                                  degraded=status["value"] != "ok"),
     )
@@ -191,7 +191,8 @@ def test_capture_waits_for_the_days_pick_then_saves_without_it(db, monkeypatch):
     todays_row(monkeypatch, None)
     assert rec.run_once(now=DAY1)["saved"] is False
     assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
     assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
 
 
@@ -217,7 +218,7 @@ def test_a_transient_ledger_read_failure_does_not_seal_the_day(db, monkeypatch):
         reads.append(True)
         raise OSError("ledger busy")
 
-    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(*[1.0] * 7))
     monkeypatch.setattr("internal.council_ledger.paths.council_ledger_enabled", lambda: True)
     monkeypatch.setattr("internal.council_ledger.store.CouncilLedgerReader", ledger_busy)
     assert rec.run_once(now=DAY1.replace(hour=2, minute=0))["saved"] is False
@@ -275,14 +276,15 @@ def test_only_utc_times_are_accepted(db, now):
     assert rec.first_clean_day() is None
 
 
-def test_job_starts_with_the_pick_scheduler_switched_off(monkeypatch):
+def test_the_record_does_not_start_while_the_pick_scheduler_is_off(monkeypatch):
+    # Without the scheduler there is no pick, so every day would seal as unknown.
     started = []
     monkeypatch.setattr(pick_scheduler, "schedule_interval_seconds",
                         lambda job_id, *a, **k: started.append(job_id))
     monkeypatch.setenv("PICK_SCHEDULER_ENABLED", "off")
     monkeypatch.setenv("DAILY_RECORD_ENABLED", "on")
     assert pick_scheduler.start_pick_schedulers()["reason"] == "disabled"
-    assert started == ["daily-record"]
+    assert started == []
 
 
 def test_job_starts_only_when_switched_on(monkeypatch):
@@ -293,6 +295,10 @@ def test_job_starts_only_when_switched_on(monkeypatch):
     pick_scheduler._start_daily_record()
     assert started == []
     monkeypatch.setenv("DAILY_RECORD_ENABLED", "on")
+    monkeypatch.setenv("PICK_SCHEDULER_ENABLED", "off")
+    pick_scheduler._start_daily_record()
+    assert started == []
+    monkeypatch.setenv("PICK_SCHEDULER_ENABLED", "on")
     pick_scheduler._start_daily_record()
     assert started == ["daily-record"]
 
@@ -312,3 +318,48 @@ def test_a_json_boolean_pick_from_the_mirror_is_not_a_netuid(monkeypatch):
     assert daily_pick_engine._served_pick_netuid({"netuid": True}) is None
     assert daily_pick_engine._served_pick_netuid({"subnet": {"netuid": False}}) is None
     assert daily_pick_engine._served_pick_netuid({"netuid": 7}) == 7
+
+
+def test_an_unknown_pick_waits_for_the_last_tick_of_the_window(db, monkeypatch):
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    todays_row(monkeypatch, None)
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
+
+
+def test_a_picked_netuid_must_be_one_of_the_saved_subnets(db):
+    with pytest.raises(ValueError):
+        rec.save_day(universe(1.0, 2.0), now=DAY1, pick_status="picked", pick_netuid=9)
+    assert rec.rows("SELECT * FROM days") == []
+
+
+def test_a_duplicate_netuid_is_refused_before_any_write(db):
+    with pytest.raises(ValueError):
+        rec.save_day([subnet(1, 1.0), subnet(1, 2.0)], now=DAY1, pick_status="no_pick")
+    assert rec.rows("SELECT * FROM subnets") == []
+    assert rec.rows("SELECT * FROM days") == []
+
+
+def test_a_bool_netuid_is_not_a_netuid_anywhere(monkeypatch):
+    from internal.subnets.tradable import subnet_netuid
+
+    assert subnet_netuid({"netuid": True}) is None
+    assert subnet_netuid({"netuid": 7}) == 7
+
+
+def test_a_pick_outside_todays_universe_seals_the_day_as_unknown(db, monkeypatch):
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    todays_row(monkeypatch, PICKED)
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
+
+
+def test_a_boolean_netuid_inside_a_served_pick_is_refused_in_every_position():
+    from internal.council.daily_pick_engine import _served_pick_netuid
+
+    assert _served_pick_netuid({"netuid": 7, "subnet": {"netuid": True}}) is None
+    assert _served_pick_netuid({"netuid": True, "subnet": {"netuid": 7}}) is None
+    assert _served_pick_netuid({"subnet": {"id": False}, "netuid": 7}) is None
+    assert _served_pick_netuid({"netuid": 7}) == 7

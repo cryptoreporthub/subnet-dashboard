@@ -135,10 +135,10 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
 - **Custom domain + CDN:** see `DEPLOY.md` (O4). Env-gated optional flags:
   `CALIBRATION_AUTO_RETRAIN` (N3 post-resolver hook),
   `CONVICTION_ALERTS_ENABLED` (O1 `/api/conviction-alerts/*`),
-  `DAILY_RECORD_ENABLED` (append-only daily price record, `data/daily_record.db`, off by default; independent of `PICK_SCHEDULER_ENABLED`).
-  The capture waits for the day's pick decision until 02:30 UTC. At or after that it seals the day
-  anyway, with `pick_status` `unknown` when there is no decision or it cannot be read (`no_pick` is a
-  finished decision to pick nothing). A sealed row is never filled in later.
+  `DAILY_RECORD_ENABLED` (append-only daily price record, `data/daily_record.db`, off by default; needs `PICK_SCHEDULER_ENABLED` on, since the pick comes from the scheduler).
+  The capture waits for the day's pick decision until the last tick in the window, 02:45 UTC. At or
+  after that it seals the day anyway, with `pick_status` `unknown` when there is no decision or it
+  cannot be read (`no_pick` is a finished decision to pick nothing). A sealed row is never filled in later.
 
 ### Background jobs and optional integrations
 - Background schedulers (`internal/job_scheduler.py`,

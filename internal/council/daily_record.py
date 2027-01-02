@@ -27,9 +27,9 @@ GRADER_VERSION = "price-v1"
 # Captures happen only in this UTC window, so consecutive days sit about 24h apart.
 CAPTURE_FROM = time(0, 30)
 CAPTURE_UNTIL = time(3, 0)
-# A day is sealed once, so the capture waits for the day's pick decision. From this
-# time it seals without one, which still leaves one more tick before the window ends.
-PICK_WAIT_UNTIL = time(2, 30)
+# A day is sealed once, so the capture waits for the day's pick decision. An unknown pick
+# seals only at the last tick inside the window, so a transient read error is retried.
+PICK_WAIT_UNTIL = time(2, 45)
 MIN_PRICED_SHARE = 0.9
 PICK_STATUSES = ("picked", "no_pick", "unknown")
 TICK_SECONDS = 900
@@ -165,6 +165,9 @@ def save_day(
         raise ValueError(f"pick_status must be one of {PICK_STATUSES}, got {pick_status!r}")
     if (pick_status == "picked") != (pick_netuid is not None):
         raise ValueError("pick_netuid must be set exactly when pick_status is picked")
+    netuids = [int(r["netuid"]) for r in subnets if r.get("netuid") is not None]
+    if len(set(netuids)) != len(netuids):
+        raise ValueError("subnets must not repeat a netuid")
     if pick_netuid is not None and (isinstance(pick_netuid, bool) or not isinstance(pick_netuid, int) or pick_netuid <= 0):
         raise ValueError(f"pick_netuid must be a positive int, got {pick_netuid!r}")
     # bool is an int subclass, so True would otherwise be stored as netuid 1.
@@ -184,6 +187,8 @@ def save_day(
             (day, int(row["netuid"]), row.get("name"), price, source, row.get("registered_at"), GRADER_VERSION)
         )
     day_source = ",".join(sorted({r[4] for r in records if r[4]}))
+    if pick_netuid is not None and pick_netuid not in {r[1] for r in records}:
+        raise ValueError(f"pick_netuid {pick_netuid} is not one of the day's subnets")
     with write_conn(_ready(path)) as conn:
         conn.executemany("INSERT INTO subnets VALUES (?,?,?,?,?,?,?)", records)
         sealed = conn.execute(
@@ -262,7 +267,13 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
     ):
         pick_status, pick_netuid = _todays_pick(day)
         if pick_status != "unknown" or now.time() >= PICK_WAIT_UNTIL:
-            saved = save_day(
-                live_universe(), now=now, pick_netuid=pick_netuid, pick_status=pick_status, path=path
-            )
+            subnets = live_universe()
+            if pick_status == "picked" and pick_netuid not in {
+                int(r["netuid"]) for r in subnets if r.get("netuid") is not None
+            }:
+                # A pick outside today's universe cannot be graded. Seal without it, rather
+                # than refuse every tick and leave the day unsealed.
+                logger.warning("daily record: pick %s is not in today's universe, sealing as unknown", pick_netuid)
+                pick_status, pick_netuid = "unknown", None
+            saved = save_day(subnets, now=now, pick_netuid=pick_netuid, pick_status=pick_status, path=path)
     return {"saved": saved, "graded": grade_due(now=now, path=path)}

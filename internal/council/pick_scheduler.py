@@ -1275,7 +1275,8 @@ def _start_daily_record() -> None:
     """Off unless DAILY_RECORD_ENABLED=on. Its own job, so it never spends a pick's timeout."""
     from internal.council import daily_record
 
-    if daily_record.enabled():
+    # The record needs the daily pick, which only the pick scheduler produces.
+    if daily_record.enabled() and _enabled():
         schedule_interval_seconds(
             DAILY_RECORD_JOB_ID,
             _daily_record_tick,
@@ -1285,7 +1286,7 @@ def _start_daily_record() -> None:
 
 
 def start_pick_schedulers(immediate: bool = False) -> Dict[str, Any]:
-    _start_daily_record()  # its own switch, so PICK_SCHEDULER_ENABLED does not gate it
+    _start_daily_record()
     if not _enabled():
         return {"started": False, "reason": "disabled"}
     global _daily, _hour
