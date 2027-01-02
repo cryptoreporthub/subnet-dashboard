@@ -321,6 +321,14 @@ def test_a_json_boolean_pick_from_the_mirror_is_not_a_netuid(monkeypatch):
     assert daily_pick_engine._served_pick_netuid({"netuid": 7}) == 7
 
 
+def test_a_non_finite_netuid_is_not_a_netuid():
+    from internal.subnets.tradable import subnet_netuid
+
+    assert subnet_netuid({"netuid": float("inf")}) is None
+    assert subnet_netuid({"netuid": float("nan")}) is None
+    assert subnet_netuid({"netuid": 7.0}) == 7
+
+
 def test_an_unknown_pick_waits_for_the_last_tick_of_the_window(db, monkeypatch):
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     todays_row(monkeypatch, None)
