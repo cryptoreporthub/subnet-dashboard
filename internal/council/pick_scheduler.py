@@ -832,6 +832,8 @@ class DailyPickScheduler:
         return result
 
     def _tick(self, reschedule: bool = True) -> Dict[str, Any]:
+        # A flag left over from an earlier tick must not start a sweep during this one.
+        _SWEEP_AFTER_DAILY_SLOT.clear()
         try:
             return self._tick_body(reschedule)
         finally:
