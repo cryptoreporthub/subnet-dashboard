@@ -268,7 +268,8 @@ def grade_due(*, now: datetime, path: Optional[str] = None) -> int:
 
 
 def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
-    """The judges' exam, not built yet, may not start before this day. None: nothing saved yet."""
+    """The earliest sealed day. This branch has no judge pass, so it is not the exam start: the
+    scorecard branch narrows it to days whose judge pass ran clean. None: nothing saved yet."""
     return rows("SELECT MIN(day) AS day FROM days", path=path)[0]["day"]
 
 
