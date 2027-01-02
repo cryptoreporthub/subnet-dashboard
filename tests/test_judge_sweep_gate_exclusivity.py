@@ -225,3 +225,48 @@ def test_a_deferred_sweep_dropped_because_it_cannot_start_is_no_longer_reported(
     monkeypatch.setattr(threading.Thread, "start", start)
     pick_scheduler._start_judge_reconcile_off_clock()
     assert pick_scheduler._JUDGE_SWEEP_DEFERRED is None
+
+
+def test_a_sweep_triggered_while_another_defers_does_not_re_arm_a_stale_deferral(monkeypatch, events):
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_RETRY_SECONDS", 0.3, raising=False)
+    real_defer = pick_scheduler._defer_judge_sweep
+    slot = heavy_job_slot("prediction_resolver")
+    assert slot.__enter__()
+
+    def defer(reason):
+        # The other job ends and a second trigger arrives just as this sweep defers.
+        monkeypatch.setattr(pick_scheduler, "_defer_judge_sweep", real_defer)
+        slot.__exit__(None, None, None)
+        pick_scheduler._start_judge_reconcile_off_clock()
+        time.sleep(0.5)
+        real_defer(reason)
+
+    monkeypatch.setattr(pick_scheduler, "_defer_judge_sweep", defer)
+    pick_scheduler._start_judge_reconcile_off_clock()
+    assert _wait_until(lambda: bool(events))
+    time.sleep(1.0)  # room for a second, redundant sweep to run
+    assert events == ["swept"]
+    assert pick_scheduler._JUDGE_SWEEP_DEFERRED is None
+    assert not pick_scheduler._JUDGE_SWEEP_PENDING.is_set()
+
+
+def test_a_hung_sweep_refuses_gated_jobs_for_one_stuck_window_at_most(monkeypatch, events):
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_STUCK_SECONDS", 2.0)
+    entered, release = _blocking_sweep(monkeypatch, events)
+
+    def slot_is_free():
+        with heavy_job_slot("daily_pick") as acquired:
+            return acquired
+
+    try:
+        started = time.monotonic()
+        pick_scheduler._start_judge_reconcile_off_clock()
+        assert entered.wait(10)
+        assert not slot_is_free()
+        assert _wait_until(slot_is_free, timeout=5)
+        refused_for = time.monotonic() - started
+        assert 2.0 <= refused_for < 3.0, refused_for
+        assert "swept" not in events
+    finally:
+        release.set()
+    assert _wait_until(_idle)
