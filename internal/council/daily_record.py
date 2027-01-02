@@ -339,12 +339,15 @@ def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
     worker = threading.Thread(target=_score, daemon=True, name="daily-record-judges")
     worker.start()
     worker.join(JUDGE_CALLS_STUCK_SECONDS)
-    if "calls" not in outcome:
+    # Read the outcome once, so the decision and the returned calls cannot disagree.
+    finished = outcome.get("calls")
+    if finished is None:
         logger.warning(
             "daily record: judge calls gave no result within %.0fs, saving prices only",
             JUDGE_CALLS_STUCK_SECONDS,
         )
-    return outcome.get("calls", [])
+        return []
+    return finished
 
 
 def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]) -> bool:

@@ -316,6 +316,24 @@ def test_judge_time_limit_comes_from_env_and_is_capped(monkeypatch, raw, seconds
     assert rec._judge_calls_seconds_from_env() == seconds
 
 
+def test_a_judge_pass_that_misses_the_bound_saves_no_calls(db, monkeypatch):
+    # Pins that a pass which misses the bound saves no calls. It does not reproduce the
+    # narrow race between the join and the read, so it passes on the old code too.
+    import threading as _threading
+    release = _threading.Event()
+
+    def late_judges(subnets):
+        release.wait(2)
+        return [call(1, "oracle", True)]
+
+    monkeypatch.setattr(scorecard, "judge_calls", late_judges)
+    monkeypatch.setattr(rec, "JUDGE_CALLS_STUCK_SECONDS", 0.05)
+    from internal.council import daily_record as _rec
+    calls = _rec._judge_calls_bounded(universe(1))
+    release.set()
+    assert calls == []
+
+
 def test_a_hung_judge_pass_frees_the_slot_and_keeps_the_price_day(db, monkeypatch, caplog):
     heavy_job_gate.reset_for_tests()
     hung, release = threading.Event(), threading.Event()
