@@ -442,7 +442,12 @@ def ledger_read_raising(monkeypatch, error):
     monkeypatch.setattr("internal.council_ledger.store.CouncilLedgerReader", Reader)
 
 
-LEDGER_FAULTS = [sqlite3.OperationalError("database is locked"), OSError("ledger busy"), OverflowError("huge blob")]
+LEDGER_FAULTS = [
+    sqlite3.OperationalError("database is locked"),
+    sqlite3.DatabaseError("file is not a database"),
+    OSError("ledger busy"),
+    OverflowError("huge blob"),
+]
 
 
 @pytest.mark.parametrize("fault", LEDGER_FAULTS, ids=lambda e: type(e).__name__)
