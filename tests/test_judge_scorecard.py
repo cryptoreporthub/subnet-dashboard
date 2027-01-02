@@ -690,3 +690,22 @@ def test_the_read_only_weights_follow_a_patched_soul_map_path(tmp_path, monkeypa
     soul.write_text(json.dumps({"expert_weights": {"quant": 2.0, "hype": 1.0, "dark_horse": 1.0, "technical": 1.0}}))
     monkeypatch.setattr(weights, "SOUL_MAP_PATH", str(soul))
     assert weights_readonly.load_weights_readonly()["quant"] == 2.0
+
+
+def test_the_judges_weigh_experts_as_the_pick_does(monkeypatch):
+    from internal.judges import tracker
+
+    seen = []
+    pick_weights = {"quant": 3.0, "hype": 1.0, "dark_horse": 1.0, "technical": 1.0}
+    from internal.council import pick_scheduler
+    monkeypatch.setattr(pick_scheduler, "_market_context", lambda *_a, **_k: {"weights": pick_weights})
+    real = tracker.evaluate_prediction
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("expert_weights"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(tracker, "evaluate_prediction", spy)
+    scorecard.judge_calls(universe(1.0, 2.0))
+    assert seen, "the judges must run for the test to prove anything"
+    assert all(w == pick_weights for w in seen)

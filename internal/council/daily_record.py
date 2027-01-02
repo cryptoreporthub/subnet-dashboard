@@ -33,6 +33,10 @@ CAPTURE_ANCHOR = time(2, 45)
 # The window runs from the anchor to here, so a tick skipped for a busy heavy slot is retried
 # (the scheduler ticks every TICK_SECONDS). A day is sealed once, with whatever pick is known.
 CAPTURE_UNTIL = time(4, 0)
+# An unknown pick waits (no judge pass either) until this time, so a transient read error is
+# retried first. From here to CAPTURE_UNTIL is 30 minutes, and ticks are TICK_SECONDS (15 min)
+# apart, so at least two ticks fall in it: one a busy heavy slot refuses still leaves another.
+PICK_WAIT_UNTIL = time(3, 30)
 MIN_PRICED_SHARE = 0.9
 PICK_STATUSES = ("picked", "no_pick", "unknown")
 TICK_SECONDS = 900
@@ -239,6 +243,9 @@ def save_day(
         raise ValueError(f"pick_status must be one of {PICK_STATUSES}, got {pick_status!r}")
     if (pick_status == "picked") != (pick_netuid is not None):
         raise ValueError("pick_netuid must be set exactly when pick_status is picked")
+    netuids = [int(r["netuid"]) for r in subnets if r.get("netuid") is not None]
+    if len(set(netuids)) != len(netuids):
+        raise ValueError("subnets must not repeat a netuid")
     if pick_netuid is not None and (isinstance(pick_netuid, bool) or not isinstance(pick_netuid, int) or pick_netuid <= 0):
         raise ValueError(f"pick_netuid must be a positive int, got {pick_netuid!r}")
     # bool is an int subclass, so True would otherwise be stored as netuid 1.
@@ -270,6 +277,8 @@ def save_day(
         # A dropped call is a gap in the pass, so the day is not recorded as a clean pass.
         if judge_status == "ok":
             judge_status = "partial"
+    if pick_netuid is not None and pick_netuid not in {r[1] for r in records}:
+        raise ValueError(f"pick_netuid {pick_netuid} is not one of the day's subnets")
     with write_conn(_ready(path)) as conn:
         conn.executemany("INSERT INTO subnets VALUES (?,?,?,?,?,?,?)", records)
         conn.executemany(
@@ -464,8 +473,16 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
         with _JUDGE_PASS_LOCK:
             _JUDGE_PASS_STATE.update(status="not_run", at=_now_iso(), priced=None, failed=None)
     state = judge_pass_state()
+    pick_status, pick_netuid = pick
+    if pick_status == "picked" and pick_netuid not in {
+        int(s["netuid"]) for s in subnets if s.get("netuid") is not None
+    }:
+        # A pick outside today's universe cannot be graded. Seal the day without it, rather
+        # than refuse every tick and leave it unsealed.
+        logger.warning("daily record: pick %s is not in today's universe, sealing as unknown", pick_netuid)
+        pick_status, pick_netuid = "unknown", None
     return save_day(
-        subnets, now=now, pick_status=pick[0], pick_netuid=pick[1], judge_calls=calls,
+        subnets, now=now, pick_status=pick_status, pick_netuid=pick_netuid, judge_calls=calls,
         judge_status=state["status"], judge_priced=state["priced"], judge_failed=state["failed"],
         path=path,
     )
@@ -481,8 +498,10 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
         pick = _todays_pick(day)
-        judged = True
-        saved = _capture(now, pick, path)
+        # An unknown pick waits (no judge pass either) until the last tick of the window.
+        if pick[0] != "unknown" or now.time() >= PICK_WAIT_UNTIL:
+            judged = True
+            saved = _capture(now, pick, path)
     result: Dict[str, Any] = {"saved": saved, "graded": grade_due(now=now, path=path)}
     if judged:
         # Reported on the tick, so a skipped pass (or a timed-out one) is visible there too.

@@ -41,18 +41,21 @@ def judge_calls(
         score_subnet_for_day,
         unpack_score_learning_fields,
     )
-    from internal.council.weights_readonly import load_weights_readonly
     from internal.judges.tracker import evaluate_prediction
     from internal.learning.pick_horizon import day_horizon_hours
 
     # Read-only: the context carries the weights, and nothing here may repair or save them.
+    # The judges weigh experts with the pick's effective weights, regime-adjusted as the pick
+    # applies them. Before this change they used the unadjusted weights, so judge-v1 rows from
+    # the earlier head are not comparable to these. The pick path also repairs a legacy
+    # contrarian key, which this read-only path never does, so the two can differ while it is set.
     ctx = _market_context(subnets, read_only=True)
     if not ctx:
         raise RuntimeError("market context unavailable")
     if "weights" not in ctx:
         raise RuntimeError("market context has no weights")
     ctx = enrich_scoring_market_context(ctx)
-    expert_weights = load_weights_readonly()
+    expert_weights = ctx["weights"]
     hours = day_horizon_hours()
     calls: List[daily_record.JudgeCall] = []
     failed = 0

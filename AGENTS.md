@@ -136,12 +136,16 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   `CALIBRATION_AUTO_RETRAIN` (N3 post-resolver hook),
   `CONVICTION_ALERTS_ENABLED` (O1 `/api/conviction-alerts/*`),
   `DAILY_RECORD_ENABLED` (append-only daily price record and judge scorecard, `data/daily_record.db`,
-  off by default; independent of `PICK_SCHEDULER_ENABLED`; read at `GET /api/judge-scorecard`).
+  off by default; needs `PICK_SCHEDULER_ENABLED` on, since the pick comes from the scheduler; read at `GET /api/judge-scorecard`).
   The capture waits `JUDGE_CALLS_STUCK_SECONDS` (default 600, at most 3600) for the judges, then saves
   the day with prices only.
-  The capture waits for the day's pick decision until 02:30 UTC. At or after that it seals the day
-  anyway, with `pick_status` `unknown` when there is no decision or it cannot be read (`no_pick` is a
-  finished decision to pick nothing). A sealed row is never filled in later.
+  The capture waits for the day's pick decision. An `unknown` pick (no decision yet, or it cannot be
+  read) is retried on each tick until the first tick at or after 03:30 UTC (a 30-minute span, so two ticks), then the day seals with
+  `pick_status` `unknown`. A finished decision to pick nothing (`no_pick`) seals at once. A sealed row
+  is never filled in later. The record starts only while the pick scheduler is on. The judges weigh
+  experts with the pick's effective weights, regime-adjusted like the pick's (an earlier head used the
+  unadjusted ones). A legacy contrarian key can still make them differ: the pick path repairs it, the
+  read-only scorecard never does.
 
 ### Background jobs and optional integrations
 - Background schedulers (`internal/job_scheduler.py`,
