@@ -458,3 +458,28 @@ def test_a_retry_that_cannot_start_keeps_the_sweep_pending_and_frees_the_lock(mo
 
     assert not pick_scheduler._JUDGE_RECONCILE_LOCK.locked()
     assert pick_scheduler._JUDGE_SWEEP_PENDING.is_set()
+
+
+def test_a_non_finite_stuck_limit_from_env_falls_back_to_the_default(monkeypatch):
+    """An infinite or NaN limit would hold heavy jobs forever, so it must fall back."""
+    for raw in ("inf", "nan", "-5", "0"):
+        monkeypatch.setenv("JUDGE_SWEEP_STUCK_SECONDS", raw)
+        assert pick_scheduler._stuck_seconds_from_env() == 600.0
+
+
+def test_a_failing_retry_arm_still_frees_the_lock_and_keeps_the_sweep_owed(monkeypatch):
+    """If arming the retry raises while the sweep lock is held, the lock is still released."""
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_GATE_RETRY_SECONDS", 30.0)
+
+    class _Broken:
+        def cancel(self):
+            raise RuntimeError("cancel failed")
+
+    pick_scheduler._JUDGE_GATE_RETRY = _Broken()
+    pick_scheduler._JUDGE_RECONCILE_LOCK.acquire()
+
+    pick_scheduler._defer_sweep_for_heavy_gate("daily_pick")
+
+    assert not pick_scheduler._JUDGE_RECONCILE_LOCK.locked()
+    assert pick_scheduler._JUDGE_SWEEP_PENDING.is_set()
+    pick_scheduler._JUDGE_GATE_RETRY = None

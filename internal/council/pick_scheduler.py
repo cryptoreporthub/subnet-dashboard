@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import threading
 import time
@@ -427,10 +428,14 @@ _JUDGE_SWEEP_STARTED_AT: Optional[float] = None
 _JUDGE_SWEEP_STARTED_ISO: Optional[str] = None
 def _stuck_seconds_from_env() -> float:
     try:
-        return float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
+        value = float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
     except ValueError:
         logger.warning("JUDGE_SWEEP_STUCK_SECONDS is not a number; using 600")
         return 600.0
+    if not math.isfinite(value) or value <= 0:
+        logger.warning("JUDGE_SWEEP_STUCK_SECONDS must be a positive finite number; using 600")
+        return 600.0
+    return value
 
 
 JUDGE_SWEEP_STUCK_SECONDS = _stuck_seconds_from_env()
@@ -498,18 +503,26 @@ def _defer_sweep_for_heavy_gate(reason: str) -> None:
             _write_scheduler_state({"last_judge_sweep": dict(skipped)}, trigger="judge_sweep")
         except Exception as exc:
             logger.warning("judge sweep deferral not published: %s", exc)
-    _JUDGE_SWEEP_PENDING.clear()
-    retry = threading.Timer(JUDGE_SWEEP_GATE_RETRY_SECONDS, _start_judge_reconcile_off_clock)
-    retry.daemon = True
+    retry = None
     try:
+        _JUDGE_SWEEP_PENDING.clear()
+        retry = threading.Timer(JUDGE_SWEEP_GATE_RETRY_SECONDS, _start_judge_reconcile_off_clock)
+        retry.daemon = True
         # Swap the pending retry under the lock, and set it before the sweep lock is released.
         with _JUDGE_RECONCILE_LAST_LOCK:
             if _JUDGE_GATE_RETRY is not None:
                 _JUDGE_GATE_RETRY.cancel()
             _JUDGE_GATE_RETRY = retry
+    except Exception as exc:
+        # Any failure above still leaves the sweep owed, so the next sweep trigger runs it.
+        logger.warning("judge sweep retry not armed: %s", exc)
+        _JUDGE_SWEEP_PENDING.set()
+        retry = None
     finally:
-        # Always released, even if the swap above raised, so later sweeps are never blocked.
+        # Always released, whatever happened above, so later sweeps are never blocked.
         _JUDGE_RECONCILE_LOCK.release()
+    if retry is None:
+        return
     # A timer for a sweep that was cancelled meanwhile never fires, so starting it is safe.
     # If the thread cannot start, keep the sweep pending so the next sweep trigger still runs it.
     try:
@@ -565,16 +578,17 @@ def _run_judge_reconcile_body() -> None:
     # Logs its own timing: it runs after the tick, so it must not write into the tick's stage trace.
     global _JUDGE_SWEEP_STARTED_AT, _JUDGE_SWEEP_STARTED_ISO, _JUDGE_GATE_RETRY
     started = time.monotonic()
-    with _JUDGE_RECONCILE_LAST_LOCK:
-        _JUDGE_SWEEP_STARTED_AT = started
-        _JUDGE_SWEEP_STARTED_ISO = _now_iso()
-        # A sweep that starts by another route makes any pending gate retry redundant.
-        if _JUDGE_GATE_RETRY is not None:
-            _JUDGE_GATE_RETRY.cancel()
-            _JUDGE_GATE_RETRY = None
     stuck_timer = None
     outcome: Dict[str, Any] = {}
     try:
+        # Inside the try, so the sweep lock is released on every path below.
+        with _JUDGE_RECONCILE_LAST_LOCK:
+            _JUDGE_SWEEP_STARTED_AT = started
+            _JUDGE_SWEEP_STARTED_ISO = _now_iso()
+            # A sweep that starts by another route makes any pending gate retry redundant.
+            if _JUDGE_GATE_RETRY is not None:
+                _JUDGE_GATE_RETRY.cancel()
+                _JUDGE_GATE_RETRY = None
         try:
             stuck_timer = threading.Timer(JUDGE_SWEEP_STUCK_SECONDS, _flag_if_still_stuck, args=(started,))
             stuck_timer.daemon = True
@@ -589,9 +603,9 @@ def _run_judge_reconcile_body() -> None:
     finally:
         if stuck_timer is not None:
             stuck_timer.cancel()
-        with _JUDGE_RECONCILE_LAST_LOCK:
-            _JUDGE_SWEEP_STARTED_AT = None
         try:
+            with _JUDGE_RECONCILE_LAST_LOCK:
+                _JUDGE_SWEEP_STARTED_AT = None
             _publish_judge_sweep_outcome(outcome, started)
         finally:
             # Always released, even if publishing raised above.
