@@ -264,8 +264,11 @@ def _is_real_row(row: Dict[str, Any]) -> bool:
 
 _LEDGER_PASSTHROUGH = object()
 _LEDGER_UNREADABLE = object()
-# What a strict read reports as unreadable. OverflowError: a ledger blob with a huge number.
-_LEDGER_FAULTS = (sqlite3.OperationalError, OSError, OverflowError)
+# What a strict read reports as unreadable: a locked, busy or corrupt ledger (DatabaseError covers
+# corruption), an OS error, or a ledger blob with a huge number (OverflowError).
+_LEDGER_FAULTS = (sqlite3.DatabaseError, OSError, OverflowError)
+# Inside _LEDGER_FAULTS's parent class, but a bug in our own SQL use, not a ledger fault.
+_LEDGER_BUGS = (sqlite3.ProgrammingError,)
 
 
 def read_ledger_for_serve(
@@ -275,6 +278,7 @@ def read_ledger_for_serve(
     *,
     log: logging.Logger = logger,
     faults: Tuple[type, ...] = (Exception,),
+    bugs: Tuple[type, ...] = (),
 ) -> Any:
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 
@@ -285,6 +289,8 @@ def read_ledger_for_serve(
 
         return op(CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S))
     except faults as exc:
+        if isinstance(exc, bugs):
+            raise
         log.warning(warning, type(exc).__name__, exc)
         return default
 
@@ -324,6 +330,7 @@ def resolve_today_pick_row(
         "ledger pick read failed (%s), serving daily_picks.json: %s",
         # A strict caller writes permanent records, so a bug must reach it as itself.
         faults=_LEDGER_FAULTS if strict_ledger else (Exception,),
+        bugs=_LEDGER_BUGS if strict_ledger else (),
     )
     if result is _LEDGER_UNREADABLE:
         from internal.council_ledger.paths import council_ledger_enabled

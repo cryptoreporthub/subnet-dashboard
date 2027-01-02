@@ -156,7 +156,10 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
         if not isinstance(row.get("pick"), dict):
             return "no_pick", None
         return ("unknown", None) if netuid is None else ("picked", netuid)
-    except (LedgerUnreadable, OSError, sqlite3.OperationalError) as exc:
+    except sqlite3.ProgrammingError:
+        # DatabaseError covers ProgrammingError, so a bug must be let through before the fault clause.
+        raise
+    except (LedgerUnreadable, OSError, sqlite3.DatabaseError) as exc:
         # A ledger fault is retried until PICK_FINAL_TICK. Any other error is a bug: it propagates, so
         # the tick fails loudly and the day is not sealed as unknown by mistake.
         logger.warning("daily record: today's pick unreadable: %s", exc)
