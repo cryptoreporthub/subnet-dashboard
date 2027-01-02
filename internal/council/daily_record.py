@@ -165,6 +165,11 @@ def save_day(
         raise ValueError(f"pick_status must be one of {PICK_STATUSES}, got {pick_status!r}")
     if (pick_status == "picked") != (pick_netuid is not None):
         raise ValueError("pick_netuid must be set exactly when pick_status is picked")
+    if pick_netuid is not None and (isinstance(pick_netuid, bool) or not isinstance(pick_netuid, int) or pick_netuid <= 0):
+        raise ValueError(f"pick_netuid must be a positive int, got {pick_netuid!r}")
+    # bool is an int subclass, so True would otherwise be stored as netuid 1.
+    if any(isinstance(r.get("netuid"), bool) for r in subnets):
+        raise ValueError("subnet netuid must not be a bool")
     _require_utc(now)
     priced = [(r, _price(r)) for r in subnets if r.get("netuid") is not None]
     priced_count = sum(1 for _, price in priced if price is not None)
