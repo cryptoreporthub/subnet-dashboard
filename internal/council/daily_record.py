@@ -27,13 +27,13 @@ GRADER_VERSION = "price-v1"
 # Captures happen only in this UTC window, so consecutive days sit about 24h apart.
 CAPTURE_FROM = time(0, 30)
 CAPTURE_UNTIL = time(3, 0)
-# A day is sealed once, so the capture waits for the pick decision. Every status seals at the first
+# A day is sealed once, so the capture waits for the pick decision. A readable pick seals at the first
 # tick at or after this time, since a pick can still be retracted or replaced until then. From here
 # to CAPTURE_UNTIL is 30 minutes, so two ticks fall in it, and one skipped or failed tick still leaves another.
 PICK_WAIT_UNTIL = time(2, 30)
-# A pick missing from the universe seals as unknown only at the final tick of the window. The first
-# tick at or after it falls in the last 15 minutes before CAPTURE_UNTIL, so a partial snapshot on an
-# earlier tick can recover.
+# An unreadable pick, or one missing from the universe, seals as unknown only at the final tick of the
+# window. The first tick at or after it falls in the last 15 minutes before CAPTURE_UNTIL, so a ledger
+# fault or a partial snapshot on an earlier tick can recover.
 PICK_FINAL_TICK = time(2, 45)
 MIN_PRICED_SHARE = 0.9
 PICK_STATUSES = ("picked", "no_pick", "unknown")
@@ -140,8 +140,9 @@ def _require_utc(now: datetime) -> None:
 def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
     """``(pick_status, netuid)``.
 
-    ``picked``, ``no_pick`` (a finished decision to pick nothing), or ``unknown``
-    (no decision yet, or it could not be read).
+    ``picked``, ``no_pick`` (a finished decision to pick nothing), ``unknown``
+    (no decision), or ``unreadable`` (a ledger fault, never stored: it seals as
+    ``unknown`` only from PICK_FINAL_TICK).
     """
     try:
         from internal.council.daily_pick_engine import LedgerUnreadable, pick_for_day
@@ -156,10 +157,10 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
             return "no_pick", None
         return ("unknown", None) if netuid is None else ("picked", netuid)
     except (LedgerUnreadable, OSError, sqlite3.Error) as exc:
-        # A ledger fault is retried until the wait ends. Any other error is a bug: it propagates, so
+        # A ledger fault is retried until PICK_FINAL_TICK. Any other error is a bug: it propagates, so
         # the tick fails loudly and the day is not sealed as unknown by mistake.
         logger.warning("daily record: today's pick unreadable: %s", exc)
-        return "unknown", None
+        return "unreadable", None
 
 
 def save_day(
@@ -278,7 +279,10 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
     ):
         pick_status, pick_netuid = _todays_pick(day)
         # Every status waits: a pick can still be retracted or replaced until the wait ends.
-        if now.time() >= PICK_WAIT_UNTIL:
+        # A fault says nothing about the pick, so it waits for the final tick.
+        if now.time() >= (PICK_FINAL_TICK if pick_status == "unreadable" else PICK_WAIT_UNTIL):
+            if pick_status == "unreadable":
+                pick_status = "unknown"
             subnets = live_universe()
             if not subnets:
                 logger.warning("daily record: the universe is empty or degraded, nothing saved this tick")
