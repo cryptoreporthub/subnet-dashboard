@@ -243,6 +243,8 @@ def save_day(
         raise ValueError(f"pick_status must be one of {PICK_STATUSES}, got {pick_status!r}")
     if (pick_status == "picked") != (pick_netuid is not None):
         raise ValueError("pick_netuid must be set exactly when pick_status is picked")
+    if any(isinstance(r.get("netuid"), bool) for r in subnets):
+        raise ValueError("subnet netuids must not be booleans")
     netuids = [int(r["netuid"]) for r in subnets if r.get("netuid") is not None]
     if len(set(netuids)) != len(netuids):
         raise ValueError("subnets must not repeat a netuid")

@@ -384,3 +384,10 @@ def test_a_boolean_netuid_inside_a_served_pick_is_refused_in_every_position():
     assert _served_pick_netuid({"netuid": True, "subnet": {"netuid": 7}}) is None
     assert _served_pick_netuid({"subnet": {"id": False}, "netuid": 7}) is None
     assert _served_pick_netuid({"netuid": 7}) == 7
+
+
+def test_a_bool_netuid_is_named_as_a_bool_not_a_repeat(db):
+    # int(True) == 1, so a bool beside netuid 1 must be refused as a bool, before the repeat check.
+    with pytest.raises(ValueError, match="boolean"):
+        rec.save_day([{**subnet(1, 1.0), "netuid": True}, subnet(1, 2.0)], now=DAY1, pick_status="no_pick")
+    assert rec.rows("SELECT * FROM subnets") == []
