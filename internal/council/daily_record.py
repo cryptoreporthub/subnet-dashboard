@@ -33,8 +33,8 @@ CAPTURE_ANCHOR = time(2, 45)
 # The window runs from the anchor to here, so a tick skipped for a busy heavy slot is retried
 # (the scheduler ticks every TICK_SECONDS). A day is sealed once, with whatever pick is known.
 CAPTURE_UNTIL = time(4, 0)
-# An unknown pick waits (no judge pass either) until this time, so a transient read error is
-# retried first. From here to CAPTURE_UNTIL is 30 minutes, and ticks are TICK_SECONDS (15 min)
+# An unknown or no_pick day waits (no judge pass either) until this time, so a transient read
+# error is retried first. From here to CAPTURE_UNTIL is 30 minutes, and ticks are TICK_SECONDS (15 min)
 # apart, so at least two ticks fall in it: one a busy heavy slot refuses still leaves another.
 PICK_WAIT_UNTIL = time(3, 30)
 MIN_PRICED_SHARE = 0.9
@@ -243,6 +243,8 @@ def save_day(
         raise ValueError(f"pick_status must be one of {PICK_STATUSES}, got {pick_status!r}")
     if (pick_status == "picked") != (pick_netuid is not None):
         raise ValueError("pick_netuid must be set exactly when pick_status is picked")
+    # bool is an int subclass, so True would otherwise be stored as netuid 1. Refused first, so
+    # a bool is named as a bool, not reported as a repeat of netuid 1.
     if any(isinstance(r.get("netuid"), bool) for r in subnets):
         raise ValueError("subnet netuids must not be booleans")
     netuids = [int(r["netuid"]) for r in subnets if r.get("netuid") is not None]
@@ -250,9 +252,6 @@ def save_day(
         raise ValueError("subnets must not repeat a netuid")
     if pick_netuid is not None and (isinstance(pick_netuid, bool) or not isinstance(pick_netuid, int) or pick_netuid <= 0):
         raise ValueError(f"pick_netuid must be a positive int, got {pick_netuid!r}")
-    # bool is an int subclass, so True would otherwise be stored as netuid 1.
-    if any(isinstance(r.get("netuid"), bool) for r in subnets):
-        raise ValueError("subnet netuid must not be a bool")
     _require_utc(now)
     listed = _listed(subnets)
     priced = [(r, current_price(r)) for r in listed]
@@ -421,7 +420,14 @@ def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
         worker = threading.Thread(target=_score, daemon=True, name="daily-record-judges")
         _JUDGE_PASS_THREAD = worker
         _JUDGE_PASS_STATE["consecutive_skipped"] = 0
-        worker.start()
+        try:
+            worker.start()
+        except Exception:
+            # The judges never ran: the day saves its prices without them, and the pass says why.
+            logger.exception("daily record: judge thread could not start, saving prices only")
+            _JUDGE_PASS_THREAD = None
+            _JUDGE_PASS_STATE.update(status="error", at=_now_iso(), priced=None, failed=None)
+            return []
     worker.join(JUDGE_CALLS_STUCK_SECONDS)
     # Read the outcome once, so the decision and the returned calls cannot disagree.
     finished = outcome.get("result")
@@ -502,7 +508,7 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
         pick = _todays_pick(day)
-        # An unknown pick waits (no judge pass either) until the last tick of the window.
+        # An unknown or no_pick day waits (no judge pass either) until PICK_WAIT_UNTIL.
         if pick[0] not in ("unknown", "no_pick") or now.time() >= PICK_WAIT_UNTIL:
             judged = True
             saved = _capture(now, pick, path)

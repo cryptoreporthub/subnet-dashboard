@@ -408,3 +408,18 @@ def test_a_no_pick_waits_for_the_last_ticks_before_it_seals(db, monkeypatch):
     assert rec.run_once(now=DAY1.replace(hour=3, minute=15))["saved"] is False
     assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
     assert sealed_pick() == [{"pick_netuid": None, "pick_status": "no_pick"}]
+
+
+def test_a_judge_thread_that_cannot_start_still_seals_the_prices(db, monkeypatch):
+    import threading
+
+    def cannot_start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", cannot_start)
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("no_pick", None))
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    monkeypatch.setattr(rec, "_clean", lambda _subnets: True)
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
+    assert rec.rows("SELECT judge_pass_status FROM days") == [{"judge_pass_status": "error"}]
+    assert sealed_pick() == [{"pick_netuid": None, "pick_status": "no_pick"}]
