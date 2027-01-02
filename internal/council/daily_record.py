@@ -217,9 +217,11 @@ def save_day(
 
 
 def _grade(start: Dict[str, Any], end: Optional[Dict[str, Any]]) -> tuple:
-    """(status, move_pct) for one subnet. Only "ok" carries a move."""
+    """(status, move_pct) for one subnet. Only "ok" carries a move. A subnet absent from the
+    end-day snapshot is "missing_at_end": one snapshot can drop a live subnet, so absence is not
+    proof of a delisting. It is never retried and carries no move."""
     if end is None:
-        return "delisted", None
+        return "missing_at_end", None
     if start["registered_at"] is None or end["registered_at"] is None:
         return "unknown_registration", None
     if start["registered_at"] != end["registered_at"]:

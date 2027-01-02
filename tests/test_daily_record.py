@@ -108,7 +108,19 @@ def test_unpriced_delisted_reregistered_and_unit_mismatch_carry_no_move(db):
     got = {g["netuid"]: (g["status"], g["move_pct"]) for g in rec.rows("SELECT * FROM grades")}
     assert [got[n] for n in (1, 2, 3, 4, 5)] == [
         ("unpriced", None), ("reregistered", None), ("unit_mismatch", None),
-        ("delisted", None), ("ok", 0.0)]
+        ("missing_at_end", None), ("ok", 0.0)]
+
+
+def test_a_subnet_missing_at_the_end_is_labelled_missing_at_end_and_carries_no_move(db):
+    # One end-day snapshot can drop a live subnet. That is not a delisting: it is labelled
+    # missing_at_end, kept out of the graded sample, and never retried.
+    start = universe(*[1.0] * 20)
+    end = universe(*[1.0] * 20)
+    del end[3]
+    assert rec.save_day(start, now=DAY1, pick_status="no_pick") and rec.save_day(end, now=DAY2, pick_status="no_pick")
+    rec.grade_due(now=DAY2)
+    got = {g["netuid"]: (g["status"], g["move_pct"]) for g in rec.rows("SELECT * FROM grades")}
+    assert got[4] == ("missing_at_end", None)
 
 
 def test_a_missed_day_stays_ungraded(db):
