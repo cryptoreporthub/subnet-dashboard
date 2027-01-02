@@ -131,6 +131,31 @@ def test_learning_stats_proxy_middleware(monkeypatch):
     assert r.json()["data"]["graded"] == 12
 
 
+def test_judge_scorecard_is_served_from_the_worker_on_split_web(monkeypatch):
+    # The daily record lives on the worker's volume. A web process with no
+    # volume must proxy the scorecard to the worker, not answer from its own
+    # empty DATA_DIR.
+    monkeypatch.setenv("RUN_MODE", "web")
+    monkeypatch.setenv("WORKER_SPLIT_V2", "on")
+    monkeypatch.setenv("DATA_DIR", "/nonexistent")
+    from internal.worker_proxy import should_proxy_path
+
+    assert should_proxy_path("/api/judge-scorecard") is True
+
+    from starlette.responses import JSONResponse
+
+    async def _fake_proxy(_request):
+        return JSONResponse({"status": "success", "data": {"days_saved": 7}})
+
+    with patch("internal.worker_proxy.proxy_get_to_worker", _fake_proxy):
+        from server import app
+
+        client = TestClient(app)
+        r = client.get("/api/judge-scorecard")
+    assert r.status_code == 200
+    assert r.json()["data"]["days_saved"] == 7
+
+
 def test_listener_status_proxies_to_worker(monkeypatch):
     monkeypatch.setenv("RUN_MODE", "web")
     monkeypatch.setenv("WORKER_SPLIT_V2", "on")
