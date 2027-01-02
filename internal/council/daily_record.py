@@ -10,11 +10,12 @@ rows. Every ``now`` is timezone-aware UTC.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import sqlite3
 import statistics
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 from fetchers._sqlite import db_conn, ensure_schema, write_conn
 from internal.council.grading import compute_actual_pct, direction_correct, is_price_unit_mismatch
@@ -68,6 +69,17 @@ _APPEND_ONLY = {
     "judge_calls": ("day = NEW.day AND netuid = NEW.netuid AND judge = NEW.judge", True),
     "judge_grades": ("day = NEW.day AND netuid = NEW.netuid AND judge = NEW.judge", False),
 }
+
+
+class JudgeCall(NamedTuple):
+    """One judge's frozen verdict on one subnet."""
+
+    netuid: int
+    judge: str
+    score: float
+    threshold: float
+    passed: int
+    direction: str
 
 
 def db_path() -> str:
@@ -176,7 +188,7 @@ def save_day(
     now: datetime,
     pick_status: str,
     pick_netuid: Optional[int] = None,
-    judge_calls: Iterable[tuple] = (),
+    judge_calls: Iterable[JudgeCall] = (),
     path: Optional[str] = None,
 ) -> bool:
     """Freeze ``now``'s day. False when the rows are not clean or the day already exists."""
@@ -195,11 +207,20 @@ def save_day(
             (day, int(row["netuid"]), row.get("name"), price, source, row.get("registered_at"), GRADER_VERSION)
         )
     day_source = ",".join(sorted({r[4] for r in records if r[4]}))
+    # SQLite stores NaN as NULL, which the table refuses, and that would roll back the prices too.
+    calls = [
+        {**call._asdict(), "day": day, "grader_version": JUDGE_GRADER_VERSION}
+        for call in judge_calls
+    ]
+    finite = [c for c in calls if math.isfinite(c["score"])]
+    if len(finite) < len(calls):
+        logger.warning("daily record: skipped %d judge calls with a non-finite score", len(calls) - len(finite))
     with write_conn(_ready(path)) as conn:
         conn.executemany("INSERT INTO subnets VALUES (?,?,?,?,?,?,?)", records)
         conn.executemany(
-            "INSERT INTO judge_calls VALUES (?,?,?,?,?,?,?,?)",
-            [(day, *call, JUDGE_GRADER_VERSION) for call in judge_calls],
+            "INSERT INTO judge_calls (day, netuid, judge, score, threshold, passed, direction, grader_version) "
+            "VALUES (:day, :netuid, :judge, :score, :threshold, :passed, :direction, :grader_version)",
+            finite,
         )
         sealed = conn.execute(
             "INSERT INTO days VALUES (?,?,?,?,?,?,?,?)",

@@ -44,6 +44,8 @@ _JUDGES_CACHE_PATH = os.environ.get(
 _COUNCIL_TTL = float(os.environ.get("COUNCIL_CACHE_SECONDS", "60"))
 _COUNCIL_LOCK = threading.Lock()
 _COUNCIL_CACHE: Dict[str, Any] = {"at": 0.0, "payload": None}
+_SCORECARD_LOCK = threading.Lock()
+_SCORECARD_CACHE: Dict[str, Any] = {"at": 0.0, "payload": None}
 _HEAVY_SEM = threading.Semaphore(int(os.environ.get("JUDGES_HEAVY_CONCURRENCY", "2")))
 _BG_LOCK = threading.Lock()
 _BG_REFRESHING: set[int] = set()
@@ -512,7 +514,13 @@ def api_judge_scorecard():
     """Per-judge daily scorecard over the clean price record. Read-only."""
     from internal.judges.scorecard import report
 
-    return report()
+    return _cached_or_build(
+        _SCORECARD_CACHE,
+        _SCORECARD_LOCK,
+        _JUDGES_TTL,
+        report,
+        busy_fallback={"status": "degraded", "error": "busy", "judges": {}},
+    )
 
 
 @council_router.get("/api/postmortems")

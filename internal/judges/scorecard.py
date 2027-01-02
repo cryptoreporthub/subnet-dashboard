@@ -24,8 +24,8 @@ WINDOWS: Tuple[Tuple[str, Optional[int]], ...] = (("7d", 7), ("30d", 30), ("all"
 SERIES_DAYS = 60
 
 
-def judge_calls(subnets: List[Dict[str, Any]]) -> List[tuple]:
-    """``(netuid, judge, score, threshold, passed, direction)`` for each subnet.
+def judge_calls(subnets: List[Dict[str, Any]]) -> List[daily_record.JudgeCall]:
+    """One call per judge for each subnet; a subnet a judge fails on gets none.
 
     Each judge sees what it would see if the subnet were the day's pick: context
     and audit come from all of ``subnets``, and only priced ones get a call.
@@ -51,7 +51,7 @@ def judge_calls(subnets: List[Dict[str, Any]]) -> List[tuple]:
     ctx = enrich_scoring_market_context(ctx)
     expert_weights = load_weights()
     hours = day_horizon_hours()
-    calls: List[tuple] = []
+    calls: List[daily_record.JudgeCall] = []
     failed = 0
     priced = [sn for sn in subnets if daily_record.current_price(sn) is not None]
     for sn in priced:
@@ -67,14 +67,20 @@ def judge_calls(subnets: List[Dict[str, Any]]) -> List[tuple]:
                 subnet=sn,
                 expert_weights=expert_weights,
             )
+            mine = []
             for judge in JUDGES:
                 value = float(verdicts[judge]["score"])
-                calls.append(
-                    (
-                        int(sn["netuid"]), judge, value, judge_threshold(judge),
-                        int(judge_endorsed(value, judge)), prediction["direction"],
+                mine.append(
+                    daily_record.JudgeCall(
+                        netuid=int(sn["netuid"]),
+                        judge=judge,
+                        score=value,
+                        threshold=judge_threshold(judge),
+                        passed=int(judge_endorsed(value, judge)),
+                        direction=prediction["direction"],
                     )
                 )
+            calls.extend(mine)
         except Exception:
             failed += 1
             logger.debug("scorecard: no call for netuid=%s", sn.get("netuid"), exc_info=True)

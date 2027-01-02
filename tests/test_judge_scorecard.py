@@ -1,6 +1,7 @@
 """Per-judge daily scorecard: frozen calls, one grade per call, read-only."""
 
 import sqlite3
+import time
 from datetime import date, datetime, timezone
 
 import pytest
@@ -30,7 +31,7 @@ def universe(*prices):
 
 
 def call(netuid, judge, passed, direction="up"):
-    return (netuid, judge, 0.6 if passed else 0.4, 0.55, int(passed), direction)
+    return rec.JudgeCall(netuid, judge, 0.6 if passed else 0.4, 0.55, int(passed), direction)
 
 
 def test_hits_and_passed_versus_flagged(db):
@@ -165,3 +166,59 @@ def test_a_call_with_no_move_is_recorded_as_skipped_and_counted(db):
     window = oracle["windows"]["all"]
     assert (window["calls"], window["hits"], window["calls_ungraded"]) == (1, 1, 1)
     assert oracle["daily"] == [{"day": "2027-01-02", "calls": 1, "hits": 1}]
+
+
+def capture_with_verdicts(monkeypatch, verdicts_for):
+    """One real capture of two subnets, with the judges' verdicts chosen by netuid."""
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    monkeypatch.setattr("internal.judges.tracker.evaluate_prediction",
+                        lambda _p, **kw: verdicts_for(kw["subnet"]["netuid"]))
+    assert rec.run_once(now=DAY1)["saved"] is True
+    return [(c["netuid"], c["judge"]) for c in
+            rec.rows("SELECT netuid, judge FROM judge_calls ORDER BY netuid, judge")]
+
+
+def verdicts(**scores):
+    return {judge: {"score": scores.get(judge, 0.6)} for judge in scorecard.JUDGES}
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_a_score_that_is_not_a_number_is_skipped_and_the_day_is_kept(db, monkeypatch, caplog, bad):
+    saved = capture_with_verdicts(
+        monkeypatch, lambda netuid: verdicts(echo=bad) if netuid == 2 else verdicts())
+    assert saved == [(1, "echo"), (1, "oracle"), (1, "pulse"), (2, "oracle"), (2, "pulse")]
+    assert rec.rows("SELECT subnet_count FROM days") == [{"subnet_count": 2}]
+    assert "skipped" in caplog.text
+
+
+def test_a_judge_failing_midway_leaves_no_calls_for_that_subnet(db, monkeypatch):
+    def partial(netuid):
+        out = verdicts()
+        if netuid == 2:
+            del out["pulse"]
+        return out
+
+    saved = capture_with_verdicts(monkeypatch, partial)
+    assert saved == [(1, "echo"), (1, "oracle"), (1, "pulse")]
+
+
+def test_the_route_builds_the_report_once_per_ttl(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from internal.judges import council_routes
+
+    built = []
+    monkeypatch.setattr(scorecard, "report", lambda: built.append(1) or {"days_saved": len(built)})
+    monkeypatch.setattr(council_routes, "_SCORECARD_CACHE", {"at": 0.0, "payload": None},
+                        raising=False)
+    app = FastAPI()
+    app.include_router(council_routes.council_router)
+    client = TestClient(app)
+    end = time.monotonic() + 10
+    while (body := client.get("/api/judge-scorecard").json()).get("status") == "degraded":
+        assert time.monotonic() < end
+        time.sleep(0.02)
+    assert body == client.get("/api/judge-scorecard").json() == {"days_saved": 1}
+    assert built == [1]
