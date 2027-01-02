@@ -1062,6 +1062,7 @@ def _start_daily_record() -> None:
 
 
 def start_pick_schedulers(immediate: bool = False) -> Dict[str, Any]:
+    _start_daily_record()  # its own switch, so PICK_SCHEDULER_ENABLED does not gate it
     if not _enabled():
         return {"started": False, "reason": "disabled"}
     global _daily, _hour
@@ -1071,7 +1072,6 @@ def start_pick_schedulers(immediate: bool = False) -> Dict[str, Any]:
         if _hour is None:
             _hour = HourPickScheduler()
         daily, hour = _daily, _hour
-    _start_daily_record()
     return {
         "started": True,
         "daily": daily.start(immediate=immediate),
