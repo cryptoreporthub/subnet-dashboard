@@ -445,3 +445,12 @@ def test_an_empty_universe_saves_nothing_and_says_so(db, monkeypatch, caplog):
     assert rec.run_once(now=when)["saved"] is False
     assert rec.rows("SELECT * FROM days") == []
     assert "not in today's universe" not in caplog.text
+
+
+def test_a_tick_that_defers_the_pick_reports_no_judge_pass(db, monkeypatch):
+    # The pick (netuid 7) is not in this tick's universe and the wait has not ended, so the tick
+    # defers. It must not repeat the previous pass's status.
+    monkeypatch.setitem(rec._JUDGE_PASS_STATE, "status", "ok")
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    todays_row(monkeypatch, PICKED)
+    assert "judge_pass" not in rec.run_once(now=DAY1.replace(hour=3, minute=15))

@@ -464,19 +464,20 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]) -> bool:
-    """Save today with the judges' calls. Skips this tick while another heavy job runs."""
+def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]) -> Tuple[bool, bool]:
+    """Save today with the judges' calls. Returns (saved, judged): judged is True when this tick
+    reached the judge pass or recorded a skipped one. Skips this tick while another heavy job runs."""
     from internal.heavy_job_gate import heavy_job_slot
 
     with heavy_job_slot("daily_record") as acquired:
         if not acquired:
             with _JUDGE_PASS_LOCK:
                 _JUDGE_PASS_STATE.update(status="skipped_heavy_slot", at=_now_iso(), priced=None, failed=None)
-            return False
+            return False, True
         subnets = _listed(live_universe())
     if not subnets:
         logger.warning("daily record: the universe is empty or degraded, nothing saved this tick")
-        return False
+        return False, False
     pick_status, pick_netuid = pick
     if pick_status == "picked" and pick_netuid not in {
         int(s["netuid"]) for s in subnets if s.get("netuid") is not None
@@ -484,7 +485,7 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
         # One tick's universe can be partial or momentarily filtered. Until PICK_WAIT_UNTIL, the
         # pick waits; after them, a pick still outside it cannot be graded, so seal without it.
         if now.time() < PICK_WAIT_UNTIL:
-            return False
+            return False, False
         logger.warning("daily record: pick %s is not in today's universe, sealing as unknown", pick_netuid)
         pick_status, pick_netuid = "unknown", None
     # Judged outside the slot, so a hung judge cannot refuse the pick or other heavy jobs.
@@ -496,27 +497,26 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
         with _JUDGE_PASS_LOCK:
             _JUDGE_PASS_STATE.update(status="not_run", at=_now_iso(), priced=None, failed=None)
     state = judge_pass_state()
-    return save_day(
+    saved = save_day(
         subnets, now=now, pick_status=pick_status, pick_netuid=pick_netuid, judge_calls=calls,
         judge_status=state["status"], judge_priced=state["priced"], judge_failed=state["failed"],
         path=path,
     )
+    return saved, True
 
 
 def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> Dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     _require_utc(now)
     day = now.date().isoformat()
-    saved = False
-    judged = False
+    saved = judged = False
     if CAPTURE_ANCHOR <= now.time() < CAPTURE_UNTIL and not rows(
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
         pick = _todays_pick(day)
         # An unknown or no_pick day waits (no judge pass either) until PICK_WAIT_UNTIL.
         if pick[0] not in ("unknown", "no_pick") or now.time() >= PICK_WAIT_UNTIL:
-            judged = True
-            saved = _capture(now, pick, path)
+            saved, judged = _capture(now, pick, path)
     result: Dict[str, Any] = {"saved": saved, "graded": grade_due(now=now, path=path)}
     if judged:
         # Reported on the tick, so a skipped pass (or a timed-out one) is visible there too.
