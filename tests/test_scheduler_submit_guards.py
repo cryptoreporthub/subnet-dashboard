@@ -28,7 +28,7 @@ def test_hung_daily_pick_refuses_second_submit(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda *_a, **_kw: None)
     monkeypatch.setattr(pick_scheduler, "DAILY_PICK_TICK_TIMEOUT_SECONDS", 5)
     monkeypatch.setattr(
         "internal.council.daily_pick_engine.write_scheduler_hold",

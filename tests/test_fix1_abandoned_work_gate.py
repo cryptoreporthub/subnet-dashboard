@@ -370,7 +370,7 @@ def test_daily_pick_skips_when_abandoned_work_running(monkeypatch, isolated_path
     )
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda *_a, **_kw: None)
 
     heavy_job_gate.register_abandoned_work(
         "prediction_resolver", is_alive=lambda: True, lease_seconds=60.0
@@ -407,7 +407,7 @@ def test_daily_pick_timeout_registers_abandoned_work_and_blocks_other_heavy_jobs
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *a, **k: None)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda *_a, **_kw: None)
     monkeypatch.setattr(pick_scheduler, "DAILY_PICK_TICK_TIMEOUT_SECONDS", 5)
 
     # Speed up the test by patching the computed timeout via a tiny wrapper? DailyPickScheduler
@@ -647,7 +647,7 @@ def test_daily_pick_preflight_stall_does_not_hold_slot_unboundedly(
     monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda _r: None)
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *a, **k: None)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda *_a, **_kw: None)
     monkeypatch.setattr(
         "internal.council.daily_pick_engine.get_or_create_today_pick",
         lambda *a, **k: {"action": "HOLD", "date": "2026-12-17", "pick": None},
