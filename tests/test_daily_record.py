@@ -135,6 +135,10 @@ def test_unclean_prices_save_nothing_and_start_no_exam(db, rows):
     assert rec.rows("SELECT * FROM subnets") == []
 
 
+def test_the_judges_exam_checks_at_day_14():
+    assert rec.JUDGE_EXAM_DAYS == 14
+
+
 def test_exam_start_is_the_first_clean_day(db):
     rec.save_day(universe(1.0), now=DAY2)
     assert rec.first_clean_day() == "2027-01-03"
