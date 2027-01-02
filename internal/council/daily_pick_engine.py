@@ -339,7 +339,14 @@ def _find_today(records: Any, target_date: Optional[str] = None) -> Optional[Dic
     return next((r for r in reversed(records) if isinstance(r, dict) and r.get("date") == today), None)
 
 
+def _bool_netuid(entry: Any) -> bool:
+    # bool is an int subclass, so int(True) would quietly become netuid 1.
+    return isinstance(entry, dict) and any(isinstance(entry.get(k), bool) for k in ("netuid", "id"))
+
+
 def _served_pick_netuid(pick: Dict[str, Any]) -> Optional[int]:
+    if _bool_netuid(pick) or _bool_netuid(pick.get("subnet")):
+        return None
     n = subnet_netuid(pick)
     if n is None:
         nested = pick.get("subnet") if isinstance(pick.get("subnet"), dict) else {}
