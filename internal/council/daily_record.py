@@ -177,7 +177,7 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
     try:
         from internal.council.daily_pick_engine import pick_for_day
 
-        row, netuid = pick_for_day(day)
+        row, netuid = pick_for_day(day, strict_ledger=True)
         if not isinstance(row, dict) or row.get("scheduler_hold") or row.get("hold_kind") == "data":
             return "unknown", None
         if row.get("retracted"):
@@ -213,6 +213,8 @@ def save_day(
     """Freeze ``now``'s day. False when the rows are not clean or the day already exists."""
     if pick_status not in PICK_STATUSES:
         raise ValueError(f"pick_status must be one of {PICK_STATUSES}, got {pick_status!r}")
+    if (pick_status == "picked") != (pick_netuid is not None):
+        raise ValueError("pick_netuid must be set exactly when pick_status is picked")
     _require_utc(now)
     listed = _listed(subnets)
     priced = [(r, current_price(r)) for r in listed]

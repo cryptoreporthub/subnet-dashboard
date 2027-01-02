@@ -33,7 +33,7 @@ def todays_row(monkeypatch, row):
     """The day's pick as the engine would serve it; ``row`` may raise."""
     monkeypatch.setattr(daily_pick_engine, "_load", lambda *_a: [])
     monkeypatch.setattr(daily_pick_engine, "resolve_today_pick_row",
-                        lambda *_a: row() if callable(row) else row)
+                        lambda *_a, **_k: row() if callable(row) else row)
 
 
 def sealed_pick():
@@ -135,6 +135,27 @@ def test_a_day_cannot_be_sealed_without_saying_what_the_pick_was(db):
     with pytest.raises(TypeError, match="pick_status"):
         rec.save_day(universe(1.0), now=DAY1)
     assert rec.first_clean_day() is None
+
+
+@pytest.mark.parametrize("status, netuid", [("picked", None), ("no_pick", 7), ("unknown", 7)])
+def test_a_pick_netuid_must_agree_with_pick_status(db, status, netuid):
+    with pytest.raises(ValueError, match="pick_netuid"):
+        rec.save_day(universe(1.0), now=DAY1, pick_status=status, pick_netuid=netuid)
+    assert rec.rows("SELECT * FROM subnets") == []
+
+
+def test_an_unreadable_ledger_never_seals_the_daily_picks_mirror_as_a_pick(db, monkeypatch):
+    # The mirror still shows a pick for today, but the ledger that could retract it is unreadable.
+    def ledger_busy(*_a, **_k):
+        raise OSError("ledger busy")
+
+    mirror = {"date": "2027-01-02", "action": "LONG", "pick": {"netuid": 7}}
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
+    monkeypatch.setattr(daily_pick_engine, "_load", lambda *_a: [mirror])
+    monkeypatch.setattr("internal.council_ledger.paths.council_ledger_enabled", lambda: True)
+    monkeypatch.setattr("internal.council_ledger.store.CouncilLedgerReader", ledger_busy)
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
+    assert sealed_pick() == []
 
 
 @pytest.mark.parametrize("bad", ["", " ", "bogus", "Picked", "NO_PICK", "Unknown", 123, None, ["picked"]])
