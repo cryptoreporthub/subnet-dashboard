@@ -14,6 +14,7 @@ import math
 import os
 import sqlite3
 import statistics
+import threading
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
@@ -33,6 +34,8 @@ CAPTURE_UNTIL = time(3, 0)
 PICK_WAIT_UNTIL = time(2, 30)
 MIN_PRICED_SHARE = 0.9
 TICK_SECONDS = 900
+# How long a capture waits for the judges before it saves prices only.
+JUDGE_CALLS_STUCK_SECONDS = 120.0
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS days (
@@ -301,25 +304,45 @@ def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
     return rows("SELECT MIN(day) AS day FROM days", path=path)[0]["day"]
 
 
+def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
+    """The judges' calls, or none when they raise or outlast JUDGE_CALLS_STUCK_SECONDS."""
+    from internal.judges.scorecard import judge_calls
+
+    outcome: Dict[str, List[JudgeCall]] = {}
+
+    def _score() -> None:
+        try:
+            outcome["calls"] = judge_calls(subnets)
+        except Exception:
+            logger.exception("daily record: judge calls failed, saving prices only")
+            outcome["calls"] = []
+
+    # A thread cannot be killed: a hung pass lives on, and its result is dropped.
+    worker = threading.Thread(target=_score, daemon=True, name="daily-record-judges")
+    worker.start()
+    worker.join(JUDGE_CALLS_STUCK_SECONDS)
+    if "calls" not in outcome:
+        logger.warning(
+            "daily record: judge calls gave no result within %.0fs, saving prices only",
+            JUDGE_CALLS_STUCK_SECONDS,
+        )
+    return outcome.get("calls", [])
+
+
 def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]) -> bool:
     """Save today with the judges' calls. Skips this tick while another heavy job runs."""
     from internal.heavy_job_gate import heavy_job_slot
-    from internal.judges.scorecard import judge_calls
 
     with heavy_job_slot("daily_record") as acquired:
         if not acquired:
             return False
         subnets = _listed(live_universe())
-        try:
-            # Scoring is wasted work on a snapshot that save_day will refuse.
-            calls = judge_calls(subnets) if _clean(subnets) else []
-        except Exception:
-            # The price day is the record that cannot be recovered later; keep it.
-            logger.exception("daily record: judge calls failed, saving prices only")
-            calls = []
-        return save_day(
-            subnets, now=now, pick_status=pick[0], pick_netuid=pick[1], judge_calls=calls, path=path
-        )
+    # Judged outside the slot, so a hung judge cannot refuse the pick or other heavy jobs.
+    # Scoring is wasted work on a snapshot that save_day will refuse.
+    calls = _judge_calls_bounded(subnets) if _clean(subnets) else []
+    return save_day(
+        subnets, now=now, pick_status=pick[0], pick_netuid=pick[1], judge_calls=calls, path=path
+    )
 
 
 def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> Dict[str, Any]:

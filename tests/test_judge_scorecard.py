@@ -1,11 +1,13 @@
 """Per-judge daily scorecard: frozen calls, one grade per call, read-only."""
 
 import sqlite3
+import threading
 import time
 from datetime import date, datetime, timezone
 
 import pytest
 
+from internal import heavy_job_gate
 from internal.council import daily_record as rec
 from internal.judges import portfolios, scorecard
 from internal.subnet_universe import UniverseSnapshot
@@ -222,3 +224,34 @@ def test_the_route_builds_the_report_once_per_ttl(monkeypatch):
         time.sleep(0.02)
     assert body == client.get("/api/judge-scorecard").json() == {"days_saved": 1}
     assert built == [1]
+
+
+def test_a_hung_judge_pass_frees_the_slot_and_keeps_the_price_day(db, monkeypatch, caplog):
+    heavy_job_gate.reset_for_tests()
+    hung, release = threading.Event(), threading.Event()
+
+    def hang(_subnets):
+        hung.set()
+        release.wait(30)
+        return [call(1, "oracle", True)]
+
+    monkeypatch.setattr(scorecard, "judge_calls", hang)
+    monkeypatch.setattr(rec, "JUDGE_CALLS_STUCK_SECONDS", 1.0, raising=False)
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    result = {}
+    capture = threading.Thread(target=lambda: result.update(rec.run_once(now=DAY1)), daemon=True)
+    capture.start()
+    try:
+        assert hung.wait(5)
+        with heavy_job_gate.heavy_job_slot("daily_pick") as acquired:
+            assert acquired
+        capture.join(5)
+        assert result.get("saved") is True
+        assert rec.rows("SELECT subnet_count, priced_count FROM days") == [
+            {"subnet_count": 2, "priced_count": 2}]
+        assert rec.rows("SELECT * FROM judge_calls") == []
+        assert "saving prices only" in caplog.text
+    finally:
+        release.set()
+        capture.join(5)
