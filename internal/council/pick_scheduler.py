@@ -499,12 +499,15 @@ def _defer_sweep_for_heavy_gate(reason: str) -> None:
     _JUDGE_SWEEP_PENDING.clear()
     retry = threading.Timer(JUDGE_SWEEP_GATE_RETRY_SECONDS, _start_judge_reconcile_off_clock)
     retry.daemon = True
-    # Swap the pending retry under the lock, and set it before the sweep lock is released.
-    with _JUDGE_RECONCILE_LAST_LOCK:
-        if _JUDGE_GATE_RETRY is not None:
-            _JUDGE_GATE_RETRY.cancel()
-        _JUDGE_GATE_RETRY = retry
-    _JUDGE_RECONCILE_LOCK.release()
+    try:
+        # Swap the pending retry under the lock, and set it before the sweep lock is released.
+        with _JUDGE_RECONCILE_LAST_LOCK:
+            if _JUDGE_GATE_RETRY is not None:
+                _JUDGE_GATE_RETRY.cancel()
+            _JUDGE_GATE_RETRY = retry
+    finally:
+        # Always released, even if the swap above raised, so later sweeps are never blocked.
+        _JUDGE_RECONCILE_LOCK.release()
     # A timer for a sweep that was cancelled meanwhile never fires, so starting it is safe.
     retry.start()
 
