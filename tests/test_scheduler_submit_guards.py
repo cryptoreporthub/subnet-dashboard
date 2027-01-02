@@ -10,7 +10,7 @@ def _named(prefix: str):
     return [th for th in threading.enumerate() if th.name.startswith(prefix)]
 
 
-def test_hung_daily_pick_refuses_second_submit(monkeypatch):
+def test_hung_daily_pick_refuses_second_submit(monkeypatch, daily_pick_sweep):
     started = threading.Event()
     release = threading.Event()
     calls = []
@@ -28,7 +28,7 @@ def test_hung_daily_pick_refuses_second_submit(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda *_a, **_kw: None)
     monkeypatch.setattr(pick_scheduler, "DAILY_PICK_TICK_TIMEOUT_SECONDS", 5)
     monkeypatch.setattr(
         "internal.council.daily_pick_engine.write_scheduler_hold",
@@ -43,7 +43,7 @@ def test_hung_daily_pick_refuses_second_submit(monkeypatch):
 
     worker = threading.Thread(target=first, name="daily-pick-test-driver")
     worker.start()
-    assert started.wait(timeout=2)
+    assert started.wait(timeout=10)
     second = sched._tick(reschedule=False)
     third = sched._tick(reschedule=False)
     assert second["skipped"] == "previous_cycle_inflight"
@@ -60,10 +60,13 @@ def test_hung_daily_pick_refuses_second_submit(monkeypatch):
     assert calls == [1]
     release.set()
     sched._inflight_future.result(timeout=5)
+    # The judge sweep takes the heavy-job slot next; a tick during it skips as heavy_job_busy.
+    daily_pick_sweep()
     recovered = sched._tick(reschedule=False)
     assert recovered.get("skipped") != "previous_cycle_inflight"
     assert calls == [1, 1]
     assert recovered["ok"] is True
+    daily_pick_sweep()
 
 
 def test_hung_resolver_refuses_second_submit(monkeypatch):

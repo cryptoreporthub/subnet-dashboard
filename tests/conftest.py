@@ -98,6 +98,40 @@ def drain_simivision_refresh():
 
 
 @pytest.fixture
+def daily_pick_sweep(monkeypatch):
+    """Make the judge sweep that follows a daily pick something a test can wait for.
+
+    The sweep takes the heavy-job slot on its own thread once the pick future is done, so a test
+    that needs the slot (or ticks again) right after ``future.result()`` races it. Returns a
+    callable that blocks until the sweep has run and the gate is free again.
+    """
+    import threading
+
+    from internal import heavy_job_gate
+    from internal.council import pick_scheduler
+
+    swept = threading.Event()
+    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda _r: swept.set())
+    # The real prewarm does I/O inside the tick timeout. It is stubbed here so the test waits only on the gate.
+    monkeypatch.setattr(pick_scheduler, "_prewarm_tmc_before_daily_snapshot", lambda: None)
+
+    def _wait() -> None:
+        # Longer than JUDGE_SWEEP_GATE_RETRY_SECONDS, in case the sweep was deferred once.
+        assert swept.wait(timeout=45.0), "judge sweep never ran"
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline and (
+            heavy_job_gate.current_holder() is not None
+            or pick_scheduler._JUDGE_RECONCILE_LOCK.locked()
+        ):
+            time.sleep(0.01)
+        assert heavy_job_gate.current_holder() is None, "judge sweep still holds the heavy-job slot"
+        assert not pick_scheduler._JUDGE_RECONCILE_LOCK.locked(), "judge sweep still running"
+        swept.clear()
+
+    return _wait
+
+
+@pytest.fixture
 def _private_simivision_cache(drain_simivision_refresh):
     """Give a test its own SimiVision cache so stubs never leak into other modules.
 
@@ -417,3 +451,27 @@ def expired_tmc_cache(tmp_path, monkeypatch):
     with db_conn(tmc.DB_PATH) as conn:
         conn.execute("UPDATE subnets_cache SET last_updated = '2026-01-01T00:00:00'")
         conn.commit()
+
+
+@pytest.fixture(autouse=True)
+def _cancel_judge_gate_retry():
+    """A sweep deferred by the heavy-job gate leaves a retry timer, and a sweep thread can still
+    be running. After each test, cancel the timer, wait for any sweep to finish, then reset the
+    module-level sweep state. A left-over pending flag would start a catch-up sweep in the next
+    test, and left-over outcomes would show up in its reports, so neither may carry over."""
+    yield
+    try:
+        from internal.council import pick_scheduler
+    except Exception:
+        return
+    retry = getattr(pick_scheduler, "_JUDGE_GATE_RETRY", None)
+    if retry is not None:
+        retry.cancel()
+        pick_scheduler._JUDGE_GATE_RETRY = None
+    deadline = time.monotonic() + 20.0
+    while pick_scheduler._JUDGE_RECONCILE_LOCK.locked() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    pick_scheduler._JUDGE_SWEEP_PENDING.clear()
+    with pick_scheduler._JUDGE_RECONCILE_LAST_LOCK:
+        pick_scheduler._JUDGE_RECONCILE_LAST.clear()
+        pick_scheduler._JUDGE_RECONCILE_LAST_REAL.clear()

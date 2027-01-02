@@ -370,7 +370,7 @@ def test_daily_pick_skips_when_abandoned_work_running(monkeypatch, isolated_path
     )
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda *_a, **_kw: None)
 
     heavy_job_gate.register_abandoned_work(
         "prediction_resolver", is_alive=lambda: True, lease_seconds=60.0
@@ -385,7 +385,7 @@ def test_daily_pick_skips_when_abandoned_work_running(monkeypatch, isolated_path
 
 
 def test_daily_pick_timeout_registers_abandoned_work_and_blocks_other_heavy_jobs(
-    monkeypatch, isolated_paths
+    monkeypatch, isolated_paths, daily_pick_sweep
 ):
     """Timed-out DailyPickScheduler worker must register abandoned work so other heavy jobs skip until it finishes."""
     started = threading.Event()
@@ -407,7 +407,7 @@ def test_daily_pick_timeout_registers_abandoned_work_and_blocks_other_heavy_jobs
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *a, **k: None)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda *_a, **_kw: None)
     monkeypatch.setattr(pick_scheduler, "DAILY_PICK_TICK_TIMEOUT_SECONDS", 5)
 
     # Speed up the test by patching the computed timeout via a tiny wrapper? DailyPickScheduler
@@ -437,6 +437,8 @@ def test_daily_pick_timeout_registers_abandoned_work_and_blocks_other_heavy_jobs
 
     # Once the abandoned daily-pick worker finishes, the gate unblocks immediately.
     assert heavy_job_gate.has_active_abandoned_work() is False
+    # The finished worker hands the slot to the judge sweep; other jobs run after it.
+    daily_pick_sweep()
     with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
         assert acquired is True
 
@@ -472,6 +474,12 @@ def test_hour_pick_skips_when_abandoned_work_running_and_holds_gate(
     assert started.is_set() is False
 
     # 2) Holds heavy_job_slot while running so concurrent heavy jobs skip with heavy_job_busy.
+    # Earlier tests can leave a judge sweep or abandoned pick still finishing; let it end first.
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline and (
+        heavy_job_gate.current_holder() is not None or heavy_job_gate.has_active_abandoned_work()
+    ):
+        time.sleep(0.02)
     heavy_job_gate.reset_for_tests()
     box: Dict[str, Any] = {}
 
@@ -482,6 +490,7 @@ def test_hour_pick_skips_when_abandoned_work_running_and_holds_gate(
     t.start()
     try:
         assert started.wait(timeout=2.0)
+        assert heavy_job_gate.current_holder() == "hour_pick"
         with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
             assert acquired is False
             assert heavy_job_gate.last_reject_reason() == "heavy_job_busy"
@@ -647,7 +656,7 @@ def test_daily_pick_preflight_stall_does_not_hold_slot_unboundedly(
     monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda _r: None)
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *a, **k: None)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda _p: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda *_a, **_kw: None)
     monkeypatch.setattr(
         "internal.council.daily_pick_engine.get_or_create_today_pick",
         lambda *a, **k: {"action": "HOLD", "date": "2026-12-17", "pick": None},
