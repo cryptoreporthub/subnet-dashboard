@@ -472,7 +472,46 @@ def _flag_if_still_stuck(started: float) -> None:
             logger.warning("judge sweep stuck alert not published: %s", exc)
 
 
+JUDGE_SWEEP_GATE_RETRY_SECONDS = 30.0
+
+
+def _defer_sweep_for_heavy_gate(reason: str) -> None:
+    """The shared heavy-job gate is held, so the sweep waits for it instead of running beside it.
+
+    Releases the sweep lock and retries in a short timer. It does not catch up at once,
+    because the gate would refuse again straight away.
+    """
+    global _JUDGE_SWEEP_STARTED_AT
+    logger.info("judge sweep deferred: %s", reason)
+    with _JUDGE_RECONCILE_LAST_LOCK:
+        _JUDGE_SWEEP_STARTED_AT = None
+        skipped = {"reconcile_skipped": f"waiting for heavy job: {reason}", "finished_at": _now_iso(),
+                   "last_real_sweep": dict(_JUDGE_RECONCILE_LAST_REAL)}
+        _JUDGE_RECONCILE_LAST.clear()
+        _JUDGE_RECONCILE_LAST.update(skipped)
+        try:
+            _write_scheduler_state({"last_judge_sweep": dict(skipped)}, trigger="judge_sweep")
+        except Exception as exc:
+            logger.warning("judge sweep deferral not published: %s", exc)
+    _JUDGE_SWEEP_PENDING.clear()
+    _JUDGE_RECONCILE_LOCK.release()
+    retry = threading.Timer(JUDGE_SWEEP_GATE_RETRY_SECONDS, _start_judge_reconcile_off_clock)
+    retry.daemon = True
+    retry.start()
+
+
 def _run_judge_reconcile_once() -> None:
+    """Take the shared heavy-job slot, then run the sweep. Defers if the slot is busy."""
+    from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
+
+    with heavy_job_slot("judge_sweep") as acquired:
+        if not acquired:
+            _defer_sweep_for_heavy_gate(last_reject_reason("heavy_job_busy"))
+            return
+        _run_judge_reconcile_body()
+
+
+def _run_judge_reconcile_body() -> None:
     """Judge bookkeeping body. Never raises: a failure is logged, not a failed pick."""
     # Logs its own timing: it runs after the tick, so it must not write into the tick's stage trace.
     global _JUDGE_SWEEP_STARTED_AT, _JUDGE_SWEEP_STARTED_ISO
@@ -531,21 +570,35 @@ def _record_skipped_sweep(reason: str) -> None:
         skipped = {
             "reconcile_skipped": reason,
             "finished_at": _now_iso(),
-            "last_real_sweep": dict(_JUDGE_RECONCILE_LAST_REAL),
+            "last_real_sweep": _last_real_sweep_outcome(),
         }
         _JUDGE_RECONCILE_LAST.clear()
         _JUDGE_RECONCILE_LAST.update(skipped)
-    try:
-        _write_scheduler_state({"last_judge_sweep": skipped}, trigger="judge_sweep")
-    except Exception as exc:
-        logger.warning("judge sweep skip not published: %s", exc)
+        try:
+            _write_scheduler_state({"last_judge_sweep": dict(skipped)}, trigger="judge_sweep")
+        except Exception as exc:
+            logger.warning("judge sweep skip not published: %s", exc)
     # The holder may have released before the flag was visible. Re-check, so the skip is not lost.
     if not _JUDGE_RECONCILE_LOCK.locked():
         _catch_up_skipped_sweep()
 
 
+def _last_real_sweep_outcome() -> Dict[str, Any]:
+    """The last completed sweep. After a restart the in-memory copy is empty, so read the saved one."""
+    if _JUDGE_RECONCILE_LAST_REAL:
+        return dict(_JUDGE_RECONCILE_LAST_REAL)
+    saved = ((load_pick_scheduler_state_file() or {}).get("last_judge_sweep")) or {}
+    if isinstance(saved, dict) and "reconcile_ok" in saved:
+        return dict(saved)
+    return dict(saved.get("last_real_sweep") or {}) if isinstance(saved, dict) else {}
+
+
 def _publish_judge_sweep_outcome(outcome: Dict[str, Any], started: float) -> None:
-    """Record the sweep outcome for later ticks and health state. Never raises."""
+    """Record the sweep outcome for later ticks and health state. Never raises.
+
+    The state write happens under _JUDGE_RECONCILE_LAST_LOCK, so a stuck alert that
+    is already writing finishes before this outcome, and cannot overwrite it.
+    """
     try:
         outcome["finished_at"] = _now_iso()
         with _JUDGE_RECONCILE_LAST_LOCK:
@@ -553,7 +606,7 @@ def _publish_judge_sweep_outcome(outcome: Dict[str, Any], started: float) -> Non
             _JUDGE_RECONCILE_LAST.update(outcome)
             _JUDGE_RECONCILE_LAST_REAL.clear()
             _JUDGE_RECONCILE_LAST_REAL.update(outcome)
-        _write_scheduler_state({"last_judge_sweep": dict(outcome)}, trigger="judge_sweep")
+            _write_scheduler_state({"last_judge_sweep": dict(outcome)}, trigger="judge_sweep")
     except Exception as exc:
         logger.warning("judge sweep status not published: %s", exc)
     logger.info(

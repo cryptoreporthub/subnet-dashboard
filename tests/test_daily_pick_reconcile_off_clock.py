@@ -8,9 +8,10 @@ from internal.council import pick_scheduler
 
 
 @pytest.fixture(autouse=True)
-def _isolate_sweep_state():
+def _isolate_sweep_state(monkeypatch):
     """Each test starts and ends with no sweep running and no shared catch-up pending."""
     _reset_sweep_state()
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_GATE_RETRY_SECONDS", 0.01)
     yield
     _reset_sweep_state()
 
@@ -92,7 +93,7 @@ def test_sweep_runs_on_its_own_thread_after_the_pick_finished(monkeypatch):
     assert result["ok"] is True
     assert _wait_until(lambda: sweeps)
     assert sweeps == [("judge-reconcile", True)]
-    assert _wait_until(lambda: pick_scheduler._JUDGE_RECONCILE_LAST)
+    assert _wait_until(lambda: "reconcile_ok" in pick_scheduler._JUDGE_RECONCILE_LAST)
     # The tick result carries no sweep fields: the sweep publishes its own status.
     assert not any(k.startswith("judge_sweep") or k.startswith("reconcile") for k in result)
     assert pick_scheduler._JUDGE_RECONCILE_LAST["reconcile_ok"] is True
@@ -313,3 +314,51 @@ def test_a_failed_stuck_timer_does_not_leak_the_sweep_lock(monkeypatch):
     assert _wait_until(lambda: ran)
     assert _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked())
     assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_ok") is True
+
+
+def test_sweep_waits_for_the_heavy_job_gate_and_holds_it_while_running(monkeypatch):
+    import internal.learning.prediction_loop as prediction_loop
+    from internal.heavy_job_gate import heavy_job_slot, reset_for_tests
+
+    reset_for_tests()
+    started = threading.Event()
+    release = threading.Event()
+
+    def blocked_reconcile(**_kw):
+        started.set()
+        release.wait(5)
+
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", blocked_reconcile, raising=False)
+    with heavy_job_slot("other_heavy_job") as got:
+        assert got is True
+        pick_scheduler._start_judge_reconcile_off_clock()
+        time.sleep(0.1)
+        assert not started.is_set(), "sweep must not run beside a held heavy job"
+        assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_skipped", "").startswith("waiting for heavy job")
+    assert _wait_until(started.is_set), "sweep should run once the gate is free"
+    with heavy_job_slot("score_snapshot_probe") as probe:
+        assert probe is False, "a heavy job must be refused while the sweep holds the gate"
+    release.set()
+    assert _wait_until(lambda: "reconcile_ok" in pick_scheduler._JUDGE_RECONCILE_LAST)
+    reset_for_tests()
+
+
+def test_a_skip_after_restart_keeps_the_saved_real_outcome(tmp_path, monkeypatch):
+    import json
+
+    state_path = str(tmp_path / "scheduler_state.json")
+    monkeypatch.setattr(pick_scheduler, "PICK_SCHEDULER_STATE_PATH", state_path)
+    with open(state_path, "w", encoding="utf-8") as handle:
+        json.dump({"last_judge_sweep": {"reconcile_ok": True, "finished_at": "earlier"}}, handle)
+
+    assert pick_scheduler._JUDGE_RECONCILE_LAST_REAL == {}  # simulates a fresh process
+    pick_scheduler._JUDGE_RECONCILE_LOCK.acquire()
+    try:
+        pick_scheduler._record_skipped_sweep("another judge sweep still running")
+    finally:
+        pick_scheduler._JUDGE_RECONCILE_LOCK.release()
+
+    with open(state_path, encoding="utf-8") as handle:
+        saved = json.load(handle)["last_judge_sweep"]
+    assert saved["reconcile_skipped"] == "another judge sweep still running"
+    assert saved["last_real_sweep"]["reconcile_ok"] is True
