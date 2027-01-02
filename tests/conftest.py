@@ -98,6 +98,40 @@ def drain_simivision_refresh():
 
 
 @pytest.fixture
+def daily_pick_sweep(monkeypatch):
+    """Make the judge sweep that follows a daily pick something a test can wait for.
+
+    The sweep takes the heavy-job slot on its own thread once the pick future is done, so a test
+    that needs the slot (or ticks again) right after ``future.result()`` races it. Returns a
+    callable that blocks until the sweep has run and the gate is free again.
+    """
+    import threading
+
+    from internal import heavy_job_gate
+    from internal.council import pick_scheduler
+
+    swept = threading.Event()
+    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda _r: swept.set())
+    # The real prewarm does I/O before the stubbed pick starts, inside the tick's timeout.
+    monkeypatch.setattr(pick_scheduler, "_prewarm_tmc_before_daily_snapshot", lambda: None)
+
+    def _wait() -> None:
+        # Longer than JUDGE_SWEEP_GATE_RETRY_SECONDS, in case the sweep was deferred once.
+        assert swept.wait(timeout=45.0), "judge sweep never ran"
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline and (
+            heavy_job_gate.current_holder() is not None
+            or pick_scheduler._JUDGE_RECONCILE_LOCK.locked()
+        ):
+            time.sleep(0.01)
+        assert heavy_job_gate.current_holder() is None, "judge sweep still holds the heavy-job slot"
+        assert not pick_scheduler._JUDGE_RECONCILE_LOCK.locked(), "judge sweep still running"
+        swept.clear()
+
+    return _wait
+
+
+@pytest.fixture
 def _private_simivision_cache(drain_simivision_refresh):
     """Give a test its own SimiVision cache so stubs never leak into other modules.
 

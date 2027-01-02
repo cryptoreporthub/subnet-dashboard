@@ -385,7 +385,7 @@ def test_daily_pick_skips_when_abandoned_work_running(monkeypatch, isolated_path
 
 
 def test_daily_pick_timeout_registers_abandoned_work_and_blocks_other_heavy_jobs(
-    monkeypatch, isolated_paths
+    monkeypatch, isolated_paths, daily_pick_sweep
 ):
     """Timed-out DailyPickScheduler worker must register abandoned work so other heavy jobs skip until it finishes."""
     started = threading.Event()
@@ -437,6 +437,8 @@ def test_daily_pick_timeout_registers_abandoned_work_and_blocks_other_heavy_jobs
 
     # Once the abandoned daily-pick worker finishes, the gate unblocks immediately.
     assert heavy_job_gate.has_active_abandoned_work() is False
+    # The finished worker hands the slot to the judge sweep; other jobs run after it.
+    daily_pick_sweep()
     with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
         assert acquired is True
 
