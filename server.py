@@ -2799,8 +2799,13 @@ def _market_mood_proxy(subnets: List[Dict[str, Any]]) -> float:
     return sum(changes) / len(changes) if changes else 0.0
 
 
-def _market_context_with_weights(subnets: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Market context for Council scoring — includes learned expert weights."""
+def _market_context_with_weights(
+    subnets: List[Dict[str, Any]], *, read_only: bool = False
+) -> Dict[str, Any]:
+    """Market context for Council scoring — includes learned expert weights.
+
+    ``read_only``: weights are read without repairing or saving the soul map.
+    """
     tao_chg = _market_mood_proxy(subnets)
     gainers = 0
     losers = 0
@@ -2820,9 +2825,15 @@ def _market_context_with_weights(subnets: List[Dict[str, Any]]) -> Dict[str, Any
         "gainers": gainers,
         "losers": losers,
     }
+    if read_only:
+        from internal.council.weights import effective_weights_readonly
+
+        weights = effective_weights_readonly(market_data)
+    else:
+        weights = effective_weights(market_data)
     return {
         "tao_change_24h": tao_chg,
-        "weights": effective_weights(market_data),
+        "weights": weights,
     }
 
 def _subnet_for_pick(subnets: List[Dict[str, Any]], pick: Dict[str, Any]) -> Dict[str, Any]:

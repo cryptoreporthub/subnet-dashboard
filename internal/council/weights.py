@@ -944,6 +944,16 @@ def effective_weights(
     return apply_regime_adjustment(base, regime)
 
 
+def effective_weights_readonly(market_data: Optional[Dict[str, Any]] = None) -> Dict[str, float]:
+    """effective_weights for read-only callers. It never repairs or saves the soul map.
+
+    With a legacy contrarian key and learning unfrozen, load_weights() replays and
+    saves; this reads the raw snapshot, so the values can differ from the picks' view.
+    """
+    base = load_weights_readonly()
+    return apply_regime_adjustment(base, detect_regime(market_data))
+
+
 def _now_iso() -> str:
     from datetime import datetime, timezone
 

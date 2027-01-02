@@ -1,7 +1,7 @@
 """Daily per-judge scorecard over the clean price record.
 
-Reads the judges' own scoring functions and changes nothing they use: no
-weight, portfolio or ledger write. Calls are frozen with the day's snapshot
+Reads the judges' own scoring functions and writes no learned weights and no
+portfolio. The weights it reads never repair or save the soul map. Calls are frozen with the day's snapshot
 and graded with it by ``internal.council.daily_record``.
 """
 
@@ -31,7 +31,6 @@ def judge_calls(subnets: List[Dict[str, Any]]) -> List[daily_record.JudgeCall]:
     and audit come from all of ``subnets``, and only priced ones get a call.
     Raises when the market context is unavailable, so no call is frozen on none.
     """
-    from internal.council.daily_pick import _weights_for_context
     from internal.council.pick_scheduler import _market_context
     from internal.council.red_team import audit_daily_pick
     from internal.council.scoring_context import enrich_scoring_market_context
@@ -44,10 +43,12 @@ def judge_calls(subnets: List[Dict[str, Any]]) -> List[daily_record.JudgeCall]:
     from internal.judges.tracker import evaluate_prediction
     from internal.learning.pick_horizon import day_horizon_hours
 
-    ctx = _market_context(subnets)
+    # Read-only: the context carries the weights, and nothing here may repair or save them.
+    ctx = _market_context(subnets, read_only=True)
     if not ctx:
         raise RuntimeError("market context unavailable")
-    ctx.setdefault("weights", _weights_for_context(ctx))
+    if "weights" not in ctx:
+        raise RuntimeError("market context has no weights")
     ctx = enrich_scoring_market_context(ctx)
     expert_weights = load_weights_readonly()
     hours = day_horizon_hours()

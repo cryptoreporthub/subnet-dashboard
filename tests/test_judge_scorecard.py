@@ -107,11 +107,13 @@ def test_scorecard_capture_never_writes_the_learned_weights(db, tmp_path, monkey
     # A legacy contrarian key with learning unfrozen makes load_weights() repair and save
     # the soul map. Scorecard capture must only read it.
     import json
-    from internal.council import weights as council_weights
 
-    soul = tmp_path / "soul_map.json"
+    # Hermetic: the default relative path resolves inside tmp_path, so any write to the
+    # default soul map lands here and is caught.
+    monkeypatch.chdir(tmp_path)
+    soul = tmp_path / "data" / "soul_map.json"
+    soul.parent.mkdir()
     soul.write_text(json.dumps({"expert_weights": {"contrarian": 0.2, "dark_horse": 0.1, "oracle": 0.7}}))
-    monkeypatch.setattr(council_weights, "SOUL_MAP_PATH", str(soul))
     monkeypatch.setenv("LEARNING_FREEZE", "off")
     before = soul.read_bytes()
     scorecard.judge_calls(universe(1, 2, 3))
@@ -172,7 +174,7 @@ def test_judges_see_the_universe_the_day_freezes(db, monkeypatch):
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     monkeypatch.setattr(rec, "live_universe", lambda: rows)
     monkeypatch.setattr("internal.council.pick_scheduler._market_context",
-                        lambda subnets: seen.append(len(subnets)) or {"tao_change_24h": 0.0})
+                        lambda subnets, **_kw: seen.append(len(subnets)) or {"tao_change_24h": 0.0, "weights": {}})
     assert rec.run_once(now=DAY1)["saved"] is True
     frozen = rec.rows("SELECT subnet_count, priced_count FROM days")[0]
     assert frozen == {"subnet_count": 10, "priced_count": 9}
