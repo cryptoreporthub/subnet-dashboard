@@ -480,26 +480,60 @@ def _flag_if_still_stuck(started: float) -> None:
 def _run_judge_reconcile_once() -> None:
     """Run one sweep under the shared heavy-job slot, or defer it.
 
-    Called with _JUDGE_RECONCILE_LOCK held, and releases it.
+    Called with _JUDGE_RECONCILE_LOCK held. The sweep runs on a worker thread,
+    which owns the lock from the moment it starts and releases it when it ends.
+    If it is still running after JUDGE_SWEEP_STUCK_SECONDS, this thread gives up
+    the slot and registers the worker as abandoned with a lease of the same
+    length, so a hung sweep cannot refuse heavy jobs for good.
     """
-    from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
+    from internal.heavy_job_gate import heavy_job_slot, last_reject_reason, register_abandoned_work
 
     global _JUDGE_SWEEP_DEFERRED
     deferred: Optional[str] = None
+    worker: Optional[threading.Thread] = None
+    handed_off = False  # True once the worker owns the sweep lock
     try:
         with heavy_job_slot("judge_sweep") as acquired:
             if acquired:
                 _JUDGE_SWEEP_DEFERRED = None
-                _sweep_judges()
+                worker = threading.Thread(
+                    target=_run_judge_reconcile_body, daemon=False, name="judge-reconcile"
+                )
+                worker.start()
+                handed_off = True
+                worker.join(timeout=JUDGE_SWEEP_STUCK_SECONDS)
+                if worker.is_alive():
+                    logger.warning(
+                        "judge sweep still running after %.0fs; releasing the heavy-job slot",
+                        JUDGE_SWEEP_STUCK_SECONDS,
+                    )
+                    register_abandoned_work(
+                        "judge_sweep",
+                        is_alive=worker.is_alive,
+                        lease_seconds=float(JUDGE_SWEEP_STUCK_SECONDS),
+                    )
             else:
                 deferred = last_reject_reason()
+    except Exception as exc:
+        logger.warning("judge sweep could not run under the heavy-job slot: %s", exc)
     finally:
-        # Always released, even if publishing raised above.
-        _JUDGE_RECONCILE_LOCK.release()
+        if not handed_off:
+            # No worker started, so this thread still holds the sweep lock.
+            _JUDGE_RECONCILE_LOCK.release()
     if deferred:
         _defer_judge_sweep(deferred)
-    else:
+    elif handed_off:
+        # Wait outside the slot, so the catch-up sweep is not refused by this one.
+        worker.join()
         _catch_up_skipped_sweep()
+
+
+def _run_judge_reconcile_body() -> None:
+    try:
+        _sweep_judges()
+    finally:
+        # Released even if publishing raised.
+        _JUDGE_RECONCILE_LOCK.release()
 
 
 def _defer_judge_sweep(reason: str) -> None:
@@ -620,9 +654,9 @@ def _start_judge_reconcile_off_clock() -> None:
     """Run judge bookkeeping in a background thread, one copy at a time.
 
     Never blocks. While a sweep is running another is only recorded, and runs
-    after it. The thread holds the shared heavy-job slot while it sweeps, so no
-    pick or other gated job starts beside it; if the slot is already taken it
-    retries later (see _defer_judge_sweep).
+    after it. The sweep holds the shared heavy-job slot, so no pick or other
+    gated job starts beside it until it passes JUDGE_SWEEP_STUCK_SECONDS; if the
+    slot is already taken it retries later (see _defer_judge_sweep).
     """
     if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
         logger.info("judge reconcile skipped: another sweep is still running")
@@ -634,7 +668,7 @@ def _start_judge_reconcile_off_clock() -> None:
         threading.Thread(
             target=_run_judge_reconcile_once,
             daemon=False,
-            name="judge-reconcile",
+            name="judge-reconcile-slot",
         ).start()
     except Exception as exc:
         _JUDGE_RECONCILE_LOCK.release()

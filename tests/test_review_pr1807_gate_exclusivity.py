@@ -159,3 +159,40 @@ def test_a_stuck_pick_reports_the_sweep_it_is_holding_back(monkeypatch, events, 
     finally:
         release.set()
     assert _wait_until(lambda: "swept" in events)
+
+
+def test_a_hung_sweep_does_not_block_a_gated_job_forever(monkeypatch, events):
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_STUCK_SECONDS", 0.3)
+    entered, release = _blocking_sweep(monkeypatch, events)
+    results = []
+
+    def hour_pick_runs():
+        results.append(pick_scheduler.HourPickScheduler()._tick(reschedule=False))
+        return "saved" in events
+
+    try:
+        pick_scheduler._start_judge_reconcile_off_clock()
+        assert entered.wait(10)
+        assert _wait_until(hour_pick_runs, timeout=5), results[-1]
+        assert "swept" not in events, "the sweep was still hung when the pick ran"
+        assert not _idle(), "the hung sweep keeps the sweep lock, so sweeps never overlap"
+    finally:
+        release.set()
+    assert _wait_until(_idle)
+
+
+def test_a_sweep_whose_worker_cannot_start_releases_the_lock_and_the_slot(monkeypatch, events):
+    real_start = threading.Thread.start
+    calls = []
+
+    def start(thread):
+        if thread.name == "judge-reconcile":
+            calls.append(thread)
+            raise RuntimeError("can't start new thread")
+        real_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    pick_scheduler._start_judge_reconcile_off_clock()
+    assert _wait_until(lambda: calls and _idle(), timeout=5)
+    assert _wait_until(lambda: heavy_job_gate.current_holder() is None)
+    assert events == []
