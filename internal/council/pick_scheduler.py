@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import threading
 import time
@@ -427,10 +428,13 @@ _JUDGE_SWEEP_STARTED_AT: Optional[float] = None
 _JUDGE_SWEEP_STARTED_ISO: Optional[str] = None
 def _stuck_seconds_from_env() -> float:
     try:
-        return float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
+        seconds = float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
     except ValueError:
-        logger.warning("JUDGE_SWEEP_STUCK_SECONDS is not a number; using 600")
+        seconds = 0.0
+    if not (math.isfinite(seconds) and seconds > 0):
+        logger.warning("JUDGE_SWEEP_STUCK_SECONDS is not a positive number; using 600")
         return 600.0
+    return min(seconds, 3600.0)
 
 
 JUDGE_SWEEP_STUCK_SECONDS = _stuck_seconds_from_env()
@@ -486,13 +490,13 @@ def _run_judge_reconcile_once() -> None:
     the slot and heavy jobs may run beside the hung sweep. No abandoned-work
     lease follows, so that limit is the longest a sweep refuses them.
     """
-    from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
-
     global _JUDGE_SWEEP_DEFERRED
     deferred: Optional[str] = None
     worker: Optional[threading.Thread] = None
     handed_off = False  # True once the worker owns the sweep lock
     try:
+        from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
+
         with heavy_job_slot("judge_sweep") as acquired:
             if acquired:
                 _JUDGE_SWEEP_DEFERRED = None
