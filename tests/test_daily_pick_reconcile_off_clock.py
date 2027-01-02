@@ -186,3 +186,26 @@ def test_a_sweep_skipped_while_busy_is_recorded_and_caught_up(monkeypatch):
     monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", lambda **_kw: sweeps.append("caught-up"))
     release.set()
     assert _wait_until(lambda: "caught-up" in sweeps)
+
+
+def test_a_skip_keeps_the_last_real_outcome_and_flags_a_stuck_sweep(monkeypatch):
+    import internal.learning.prediction_loop as prediction_loop
+
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_STUCK_SECONDS", 0.0)
+    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
+    pick_scheduler._JUDGE_RECONCILE_LAST.update({"reconcile_ok": True, "finished_at": "earlier"})
+    release = threading.Event()
+    started = threading.Event()
+
+    def _hung(**_kw):
+        started.set()
+        release.wait(20)
+
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", _hung)
+    pick_scheduler._start_judge_reconcile_off_clock()
+    assert _wait_until(lambda: started.is_set())
+    pick_scheduler._start_judge_reconcile_off_clock()
+    record = pick_scheduler._JUDGE_RECONCILE_LAST
+    assert "may be stuck" in record["reconcile_skipped"]
+    assert record["last_real_sweep"] == {"reconcile_ok": True, "finished_at": "earlier"}
+    release.set()

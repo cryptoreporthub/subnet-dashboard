@@ -396,19 +396,14 @@ def _shadow_ledger_parity(
 
 def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
     """Best-effort reconcile; a lock timeout must not drop the pick."""
-    try:
-        from internal.learning.prediction_loop import reconcile_judge_positions
+    from internal.judges.portfolios import PortfolioLockTimeout
+    from internal.learning.prediction_loop import reconcile_judge_positions
 
+    try:
         reconcile_judge_positions()
         result["reconcile_ok"] = True
     except Exception as exc:
-        try:
-            from internal.judges.portfolios import PortfolioLockTimeout
-
-            timed_out = isinstance(exc, PortfolioLockTimeout)
-        except ImportError:
-            timed_out = False
-        kind = "timed out" if timed_out else "failed"
+        kind = "timed out" if isinstance(exc, PortfolioLockTimeout) else "failed"
         logger.warning("judge position reconcile %s: %s", kind, exc)
         result["reconcile_ok"] = False
         result["reconcile_error"] = str(exc)
@@ -421,6 +416,9 @@ _JUDGE_RECONCILE_LAST: Dict[str, Any] = {}
 _JUDGE_RECONCILE_LAST_LOCK = threading.Lock()
 # Set when a sweep was skipped because the lock was busy. The holder runs one more sweep after release.
 _JUDGE_SWEEP_PENDING = threading.Event()
+# When the current sweep started (monotonic), for the "may be stuck" report.
+_JUDGE_SWEEP_STARTED_AT: Optional[float] = None
+JUDGE_SWEEP_STUCK_SECONDS = float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
 
 
 @contextlib.contextmanager
@@ -441,7 +439,9 @@ def _timed_step(name: str) -> Iterator[None]:
 def _run_judge_reconcile_once() -> None:
     """Judge bookkeeping body. Never raises: a failure is logged, not a failed pick."""
     # Logs its own timing: it runs after the tick, so it must not write into the tick's stage trace.
+    global _JUDGE_SWEEP_STARTED_AT
     started = time.monotonic()
+    _JUDGE_SWEEP_STARTED_AT = started
     outcome: Dict[str, Any] = {}
     try:
         _reconcile_judge_positions_for_tick(outcome)
@@ -453,6 +453,7 @@ def _run_judge_reconcile_once() -> None:
             _publish_judge_sweep_outcome(outcome, started)
         finally:
             # Always released, even if publishing raised above.
+            _JUDGE_SWEEP_STARTED_AT = None
             _JUDGE_RECONCILE_LOCK.release()
         _catch_up_skipped_sweep()
 
@@ -465,16 +466,30 @@ def _catch_up_skipped_sweep() -> None:
 
 
 def _record_skipped_sweep(reason: str) -> None:
-    """Make a skipped sweep visible, and mark it to run once the lock is free."""
+    """Make a skipped sweep visible and mark it to run once the lock is free.
+
+    Keeps the last real sweep outcome alongside the skip. Flags a sweep that has
+    run past JUDGE_SWEEP_STUCK_SECONDS as possibly stuck, since a stuck sweep
+    holds the lock and blocks every later sweep.
+    """
     _JUDGE_SWEEP_PENDING.set()
-    skipped = {"reconcile_skipped": reason, "finished_at": _now_iso()}
+    started_at = _JUDGE_SWEEP_STARTED_AT
+    running_for = (time.monotonic() - started_at) if started_at is not None else 0.0
+    if running_for > JUDGE_SWEEP_STUCK_SECONDS:
+        reason = f"{reason}; running {running_for:.0f}s, may be stuck"
+        logger.warning("judge sweep has run %.0fs and may be stuck", running_for)
     with _JUDGE_RECONCILE_LAST_LOCK:
+        last_real = {k: v for k, v in _JUDGE_RECONCILE_LAST.items() if k != "reconcile_skipped"}
+        skipped = {"reconcile_skipped": reason, "finished_at": _now_iso(), "last_real_sweep": last_real}
         _JUDGE_RECONCILE_LAST.clear()
         _JUDGE_RECONCILE_LAST.update(skipped)
     try:
         _write_scheduler_state({"last_judge_sweep": skipped}, trigger="judge_sweep")
     except Exception as exc:
         logger.warning("judge sweep skip not published: %s", exc)
+    # The holder may have released before the flag was visible. Re-check, so the skip is not lost.
+    if not _JUDGE_RECONCILE_LOCK.locked():
+        _catch_up_skipped_sweep()
 
 
 def _publish_judge_sweep_outcome(outcome: Dict[str, Any], started: float) -> None:
@@ -500,9 +515,12 @@ def _reconcile_inline_single_flight(result: Dict[str, Any]) -> None:
         logger.info("hour judge reconcile skipped: daily sweep still running")
         _JUDGE_SWEEP_PENDING.set()
         return
+    global _JUDGE_SWEEP_STARTED_AT
+    _JUDGE_SWEEP_STARTED_AT = time.monotonic()
     try:
         _reconcile_judge_positions_for_tick(result)
     finally:
+        _JUDGE_SWEEP_STARTED_AT = None
         _JUDGE_RECONCILE_LOCK.release()
     _catch_up_skipped_sweep()
 
