@@ -466,6 +466,16 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
                 _JUDGE_PASS_STATE.update(status="skipped_heavy_slot", at=_now_iso(), priced=None, failed=None)
             return False
         subnets = _listed(live_universe())
+    pick_status, pick_netuid = pick
+    if pick_status == "picked" and pick_netuid not in {
+        int(s["netuid"]) for s in subnets if s.get("netuid") is not None
+    }:
+        # One tick's universe can be partial or momentarily filtered. Until the last ticks, the
+        # pick waits; after them, a pick still outside it cannot be graded, so seal without it.
+        if now.time() < PICK_WAIT_UNTIL:
+            return False
+        logger.warning("daily record: pick %s is not in today's universe, sealing as unknown", pick_netuid)
+        pick_status, pick_netuid = "unknown", None
     # Judged outside the slot, so a hung judge cannot refuse the pick or other heavy jobs.
     # Scoring is wasted work on a snapshot that save_day will refuse.
     if _clean(subnets):
@@ -475,14 +485,6 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
         with _JUDGE_PASS_LOCK:
             _JUDGE_PASS_STATE.update(status="not_run", at=_now_iso(), priced=None, failed=None)
     state = judge_pass_state()
-    pick_status, pick_netuid = pick
-    if pick_status == "picked" and pick_netuid not in {
-        int(s["netuid"]) for s in subnets if s.get("netuid") is not None
-    }:
-        # A pick outside today's universe cannot be graded. Seal the day without it, rather
-        # than refuse every tick and leave it unsealed.
-        logger.warning("daily record: pick %s is not in today's universe, sealing as unknown", pick_netuid)
-        pick_status, pick_netuid = "unknown", None
     return save_day(
         subnets, now=now, pick_status=pick_status, pick_netuid=pick_netuid, judge_calls=calls,
         judge_status=state["status"], judge_priced=state["priced"], judge_failed=state["failed"],
@@ -501,7 +503,7 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
     ):
         pick = _todays_pick(day)
         # An unknown pick waits (no judge pass either) until the last tick of the window.
-        if pick[0] != "unknown" or now.time() >= PICK_WAIT_UNTIL:
+        if pick[0] not in ("unknown", "no_pick") or now.time() >= PICK_WAIT_UNTIL:
             judged = True
             saved = _capture(now, pick, path)
     result: Dict[str, Any] = {"saved": saved, "graded": grade_due(now=now, path=path)}

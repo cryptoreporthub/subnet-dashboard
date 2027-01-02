@@ -496,7 +496,7 @@ def test_a_partial_judge_pass_is_recorded_on_the_day_by_run_once(db, monkeypatch
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("no_pick", None))
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     monkeypatch.setattr(rec, "_clean", lambda _subnets: True)
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["judge_pass"] == "partial"
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["judge_pass"] == "partial"
     assert rec.rows("SELECT judge_pass_status FROM days") == [{"judge_pass_status": "partial"}]
 
 
@@ -675,7 +675,7 @@ def test_a_skipped_pass_saves_no_counts_from_the_pass_before_it(db, monkeypatch)
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("no_pick", None))
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     monkeypatch.setattr(rec, "_clean", lambda _subnets: True)
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["judge_pass"] == "skipped_previous_running"
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["judge_pass"] == "skipped_previous_running"
     assert rec.rows("SELECT judge_pass_status, judge_priced, judge_failed FROM days") == [
         {"judge_pass_status": "skipped_previous_running", "judge_priced": None, "judge_failed": None}]
 

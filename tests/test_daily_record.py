@@ -391,3 +391,20 @@ def test_a_bool_netuid_is_named_as_a_bool_not_a_repeat(db):
     with pytest.raises(ValueError, match="boolean"):
         rec.save_day([{**subnet(1, 1.0), "netuid": True}, subnet(1, 2.0)], now=DAY1, pick_status="no_pick")
     assert rec.rows("SELECT * FROM subnets") == []
+
+
+def test_a_pick_missing_from_one_ticks_universe_waits_for_the_last_ticks(db, monkeypatch):
+    universes = iter([universe(1.0), universe(1.0, 2.0)])
+    monkeypatch.setattr(rec, "live_universe", lambda: next(universes))
+    monkeypatch.setattr(rec, "_todays_pick", lambda day: ("picked", 2))
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=15))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": 2, "pick_status": "picked"}]
+
+
+def test_a_no_pick_waits_for_the_last_ticks_before_it_seals(db, monkeypatch):
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    todays_row(monkeypatch, {"action": "HOLD", "pick": None, "hold_kind": "model"})
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=15))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": None, "pick_status": "no_pick"}]
