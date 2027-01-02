@@ -1,5 +1,6 @@
 """Clean daily price record: frozen snapshot, append-only rows, one grade per key."""
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -63,8 +64,6 @@ def test_no_writer_can_change_a_saved_row(db):
     rec.save_day(universe(1.0), now=DAY1, pick_status="no_pick")
     rec.save_day(universe(1.1), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
-    import sqlite3
-
     conn = sqlite3.connect(db)
     for table, column in (("days", "price_source"), ("subnets", "name"), ("grades", "status")):
         before = conn.execute(f"SELECT * FROM {table}").fetchall()
@@ -180,10 +179,10 @@ def test_run_once_reads_the_universe_only_inside_the_window(db, monkeypatch):
                                  status=status["value"],
                                  degraded=status["value"] != "ok"),
     )
-    assert rec.run_once(now=DAY1)["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is False
     status["value"] = "ok"
     assert rec.run_once(now=DAY1.replace(hour=12))["saved"] is False
-    assert rec.run_once(now=DAY1)["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
 
 
 def test_capture_waits_for_the_days_pick_then_saves_without_it(db, monkeypatch):
@@ -224,12 +223,12 @@ def test_a_transient_ledger_read_failure_does_not_seal_the_day(db, monkeypatch):
     assert reads, "the test must reach the ledger read, or it proves nothing"
     assert sealed_pick() == []
     todays_row(monkeypatch, PICKED)
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is True
     assert sealed_pick() == [{"pick_netuid": 7, "pick_status": "picked"}]
 
 
 def test_a_no_pick_waits_for_the_last_ticks_before_it_seals(db, monkeypatch):
-    # A model HOLD can be regenerated into a pick the same day, so no_pick waits like unknown.
+    # A model HOLD can be regenerated into a pick the same day, so no_pick waits like every status.
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
     todays_row(monkeypatch, {"action": "HOLD", "pick": None, "hold_kind": "model"})
     assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
@@ -241,9 +240,10 @@ def test_a_pick_missing_from_one_ticks_universe_waits_for_the_last_ticks(db, mon
     universes = iter([universe(1.0), universe(1.0, 2.0)])
     monkeypatch.setattr(rec, "live_universe", lambda: next(universes))
     monkeypatch.setattr(rec, "_todays_pick", lambda day: ("picked", 2))
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
     assert sealed_pick() == [{"pick_netuid": 2, "pick_status": "picked"}]
+
 
 def test_prices_from_different_feeds_are_not_graded(db):
     end = universe(1.5, 1.1)
@@ -394,3 +394,17 @@ def test_an_empty_universe_saves_nothing_and_says_so(db, monkeypatch, caplog):
     assert rec.run_once(now=when)["saved"] is False
     assert rec.rows("SELECT * FROM days") == []
     assert "not in today's universe" not in caplog.text
+
+
+def test_a_picked_day_waits_for_the_wait_time_because_the_pick_can_still_change(db, monkeypatch):
+    monkeypatch.setattr(rec, "live_universe", lambda: [subnet(7, 1.0), subnet(2, 2.0)])
+    todays_row(monkeypatch, PICKED)
+    assert rec.run_once(now=DAY1)["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": 7, "pick_status": "picked"}]
+
+
+def test_a_boolean_price_is_not_a_price():
+    assert rec._price({"price": True, "source": "chain"}) is None
+    assert rec._price({"price": 2.5, "source": "chain"}) == 2.5

@@ -27,10 +27,14 @@ GRADER_VERSION = "price-v1"
 # Captures happen only in this UTC window, so consecutive days sit about 24h apart.
 CAPTURE_FROM = time(0, 30)
 CAPTURE_UNTIL = time(3, 0)
-# A day is sealed once, so the capture waits for the day's pick decision. An unknown or no_pick
-# day seals at the first tick at or after this time. From here to CAPTURE_UNTIL is 30 minutes,
-# so two ticks fall in it, and one skipped or failed tick still leaves another.
+# A day is sealed once, so the capture waits for the pick decision. Every status seals at the first
+# tick at or after this time, since a pick can still be retracted or replaced until then. From here
+# to CAPTURE_UNTIL is 30 minutes, so two ticks fall in it, and one skipped or failed tick still leaves another.
 PICK_WAIT_UNTIL = time(2, 30)
+# A pick missing from the universe seals as unknown only at the final tick of the window. The first
+# tick at or after it falls in the last 15 minutes before CAPTURE_UNTIL, so a partial snapshot on an
+# earlier tick can recover.
+PICK_FINAL_TICK = time(2, 45)
 MIN_PRICED_SHARE = 0.9
 PICK_STATUSES = ("picked", "no_pick", "unknown")
 TICK_SECONDS = 900
@@ -106,6 +110,9 @@ def _price(row: Dict[str, Any]) -> Optional[float]:
     if row.get("stale") or row.get("live") is False:
         return None
     if str(row.get("source") or "").lower() in ("registry", "none"):
+        return None
+    if isinstance(row.get("price"), bool):
+        # bool is an int subclass: float(True) would record a price of 1.0.
         return None
     try:
         price = float(row.get("price") or 0)
@@ -270,7 +277,8 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
         pick_status, pick_netuid = _todays_pick(day)
-        if pick_status not in ("unknown", "no_pick") or now.time() >= PICK_WAIT_UNTIL:
+        # Every status waits: a pick can still be retracted or replaced until the wait ends.
+        if now.time() >= PICK_WAIT_UNTIL:
             subnets = live_universe()
             if not subnets:
                 logger.warning("daily record: the universe is empty or degraded, nothing saved this tick")
@@ -280,7 +288,7 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
             }:
                 # One tick's universe can be partial. A pick missing from it waits until the last
                 # ticks; after them it cannot be graded, so the day seals without it.
-                if now.time() < PICK_WAIT_UNTIL:
+                if now.time() < PICK_FINAL_TICK:
                     return {"saved": False, "graded": grade_due(now=now, path=path)}
                 logger.warning("daily record: pick %s is not in today's universe, sealing as unknown", pick_netuid)
                 pick_status, pick_netuid = "unknown", None
