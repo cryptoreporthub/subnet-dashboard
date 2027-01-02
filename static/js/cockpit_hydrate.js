@@ -5856,7 +5856,8 @@
     var correct = Number(tb.correct) || 0;
     var wrong = Number(tb.wrong) || 0;
     var winRate = '—';
-    if (tb.ready && tb.accuracy != null) winRate = (Math.round(Number(tb.accuracy) * 1000) / 10).toFixed(1) + '%';
+    if (tb.accuracy_under_review) winRate = 'Under review';
+    else if (tb.ready && tb.accuracy != null) winRate = (Math.round(Number(tb.accuracy) * 1000) / 10).toFixed(1) + '%';
     else if (graded > 0 && correct + wrong > 0) {
       winRate = (Math.round((correct / (correct + wrong)) * 1000) / 10).toFixed(1) + '%';
     }

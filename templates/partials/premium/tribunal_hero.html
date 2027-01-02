@@ -196,12 +196,12 @@
     <div class="tribunal-hero__cell tribunal-hero__cell--primary">
       <span class="tribunal-hero__cell-label">AVG ACC</span>
       <span class="tribunal-hero__cell-value" data-metric="avg-acc"{% if inst.avg_acc_arrow %} data-arrow="{{ inst.avg_acc_arrow }}"{% endif %}>{{ inst.avg_acc if inst.avg_acc is defined else '—' }}</span>
-      <span class="tribunal-hero__cell-meter" aria-hidden="true"><i style="width:{{ inst.avg_acc_pct if inst.avg_acc_pct is defined else 0 }}%"></i></span>
+      <span class="tribunal-hero__cell-meter" aria-hidden="true"><i style="width:{{ inst.avg_acc_pct or 0 }}%"></i></span>
     </div>
     <div class="tribunal-hero__cell tribunal-hero__cell--primary">
       <span class="tribunal-hero__cell-label">WIN RATE</span>
       <span class="tribunal-hero__cell-value" data-metric="win-rate"{% if inst.win_rate_arrow %} data-arrow="{{ inst.win_rate_arrow }}"{% endif %}>{{ inst.win_rate if inst.win_rate is defined else '—' }}</span>
-      <span class="tribunal-hero__cell-meter" aria-hidden="true"><i style="width:{{ inst.win_rate_pct if inst.win_rate_pct is defined else 0 }}%"></i></span>
+      <span class="tribunal-hero__cell-meter" aria-hidden="true"><i style="width:{{ inst.win_rate_pct or 0 }}%"></i></span>
     </div>
     <div class="tribunal-hero__instrument-main">
       <div class="tribunal-hero__cell"><span class="tribunal-hero__cell-label">SIGNAL</span><span class="tribunal-hero__cell-value" data-metric="signal"{% if inst.signal_arrow %} data-arrow="{{ inst.signal_arrow }}"{% endif %}>{{ inst.signal if inst.signal is defined else '—' }}</span></div>

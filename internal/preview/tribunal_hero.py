@@ -642,10 +642,10 @@ def _accuracy_ledger_panel(stats: Dict[str, Any]) -> Dict[str, Any]:
     graded = int(tb.get("graded") or 0)
     correct = int(tb.get("correct") or 0)
     wrong = int(tb.get("wrong") or 0)
-    win_rate = None
     under_review = bool(tb.get("accuracy_under_review"))
+    win_rate = None
     if under_review:
-        pass
+        win_rate = None
     elif tb.get("ready") and tb.get("accuracy") is not None:
         win_rate = round(float(tb["accuracy"]) * 100, 1)
     elif graded > 0 and correct + wrong > 0:
