@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import sqlite3
 import time
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -262,10 +263,22 @@ def _is_real_row(row: Dict[str, Any]) -> bool:
 
 
 _LEDGER_PASSTHROUGH = object()
+_LEDGER_UNREADABLE = object()
+# What a strict read reports as unreadable: a locked, busy or corrupt ledger (DatabaseError covers
+# corruption), an OS error, or a ledger blob with a huge number (OverflowError).
+_LEDGER_FAULTS = (sqlite3.DatabaseError, OSError, OverflowError)
+# A subclass of DatabaseError, so it is a fault's class too: re-raised first as a bug in our own SQL use.
+_LEDGER_BUGS = (sqlite3.ProgrammingError,)
 
 
 def read_ledger_for_serve(
-    op: Callable[[Any], Any], default: Any, warning: str, *, log: logging.Logger = logger
+    op: Callable[[Any], Any],
+    default: Any,
+    warning: str,
+    *,
+    log: logging.Logger = logger,
+    faults: Tuple[type, ...] = (Exception,),
+    bugs: Tuple[type, ...] = (),
 ) -> Any:
     from internal.council_ledger.paths import council_db_path, council_ledger_enabled
 
@@ -275,7 +288,9 @@ def read_ledger_for_serve(
         from internal.council_ledger.store import CouncilLedgerReader
 
         return op(CouncilLedgerReader(council_db_path(), timeout_s=_LEDGER_SERVE_WAIT_S))
-    except Exception as exc:
+    except faults as exc:
+        if isinstance(exc, bugs):
+            raise
         log.warning(warning, type(exc).__name__, exc)
         return default
 
@@ -286,7 +301,13 @@ def _unpersisted_hold(pick_date: str, reason: str, hold_kind: str, *, pending: b
     )
 
 
-def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Optional[Dict[str, Any]]:
+class LedgerUnreadable(RuntimeError):
+    """The enabled council ledger could not be read, so no served pick is trustworthy."""
+
+
+def resolve_today_pick_row(
+    row: Optional[Dict[str, Any]], pick_date: str, *, strict_ledger: bool = False
+) -> Optional[Dict[str, Any]]:
     """Resolve ``pick_date``'s served row: council ledger wins over ``daily_picks.json``."""
     def _read(reader: Any) -> Any:
         snapshot = reader.get_day_snapshot(pick_date)
@@ -304,8 +325,19 @@ def resolve_today_pick_row(row: Optional[Dict[str, Any]], pick_date: str) -> Opt
         return view, view is not None and view["is_servable"] and _row_is_servable(view)
 
     result = read_ledger_for_serve(
-        _read, _LEDGER_PASSTHROUGH, "ledger pick read failed (%s), serving daily_picks.json: %s"
+        _read,
+        _LEDGER_UNREADABLE,
+        "ledger pick read failed (%s), serving daily_picks.json: %s",
+        # A strict caller writes permanent records, so a bug must reach it as itself.
+        faults=_LEDGER_FAULTS if strict_ledger else (Exception,),
+        bugs=_LEDGER_BUGS if strict_ledger else (),
     )
+    if result is _LEDGER_UNREADABLE:
+        from internal.council_ledger.paths import council_ledger_enabled
+
+        if strict_ledger and council_ledger_enabled():
+            raise LedgerUnreadable(f"ledger unreadable for {pick_date}; refusing the daily_picks mirror")
+        return row
     if result is _LEDGER_PASSTHROUGH:
         return row
     view, servable = result
@@ -326,20 +358,32 @@ def _find_today(records: Any, target_date: Optional[str] = None) -> Optional[Dic
     return next((r for r in reversed(records) if isinstance(r, dict) and r.get("date") == today), None)
 
 
+def _bool_netuid(entry: Any) -> bool:
+    # bool is an int subclass, so int(True) would quietly become netuid 1.
+    return isinstance(entry, dict) and any(isinstance(entry.get(k), bool) for k in ("netuid", "id"))
+
+
 def _served_pick_netuid(pick: Dict[str, Any]) -> Optional[int]:
+    if _bool_netuid(pick) or _bool_netuid(pick.get("subnet")):
+        return None
     n = subnet_netuid(pick)
     if n is None:
         nested = pick.get("subnet") if isinstance(pick.get("subnet"), dict) else {}
         n = subnet_netuid(nested)
-    if n is None:
-        raw = pick.get("netuid")
-        if raw is None and isinstance(pick.get("subnet"), dict):
-            raw = pick["subnet"].get("netuid")
-        try:
-            n = int(raw) if raw is not None else None
-        except (TypeError, ValueError):
-            n = None
     return n
+
+
+def pick_for_day(
+    day: str, *, strict_ledger: bool = False
+) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
+    """``day``'s row as served, and the netuid it picked (None when it picked none).
+
+    ``strict_ledger``: raise LedgerUnreadable instead of serving the mirror when the
+    enabled ledger cannot be read.
+    """
+    row = resolve_today_pick_row(_find_today(_load(), day), day, strict_ledger=strict_ledger)
+    pick = row.get("pick") if isinstance(row, dict) else None
+    return row, _served_pick_netuid(pick) if isinstance(pick, dict) else None
 
 
 def _disk_agrees_with_held_decision(served: Dict[str, Any], decision: Any) -> bool:

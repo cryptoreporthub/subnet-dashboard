@@ -17,11 +17,12 @@ def subnet_netuid(sn: Dict[str, Any]) -> Optional[int]:
     raw = sn.get("netuid")
     if raw is None:
         raw = sn.get("id")
-    if raw is None or raw == "":
+    if raw is None or raw == "" or isinstance(raw, bool):
         return None
     try:
         return int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: a non-finite float such as Infinity, which int() cannot convert.
         return None
 
 

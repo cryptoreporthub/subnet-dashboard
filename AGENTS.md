@@ -134,7 +134,14 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   by a human / Ditto Code if a region/count mismatch ever arises.
 - **Custom domain + CDN:** see `DEPLOY.md` (O4). Env-gated optional flags:
   `CALIBRATION_AUTO_RETRAIN` (N3 post-resolver hook),
-  `CONVICTION_ALERTS_ENABLED` (O1 `/api/conviction-alerts/*`).
+  `CONVICTION_ALERTS_ENABLED` (O1 `/api/conviction-alerts/*`),
+  `DAILY_RECORD_ENABLED` (append-only daily price record, `data/daily_record.db`, off by default; needs `PICK_SCHEDULER_ENABLED` on, since the pick comes from the scheduler).
+  Every day waits for the pick decision until 02:30 UTC (two ticks before the 03:00 close), whatever its
+  status, since a pick can be retracted or replaced until then. At or after that it seals the day, with
+  `pick_status` `unknown` when there is no decision, `no_pick` for a finished decision
+  to pick nothing, or `picked`. A ledger fault, or a picked netuid missing from the universe, waits until
+  the first tick at or after 02:45 UTC, then seals as `unknown`. If no tick lands between 02:30 and 03:00 (scheduler down), or between 02:45 and 03:00 for those two cases, the day
+  is never sealed and stays missing. A sealed row is never filled in later.
 
 ### Background jobs and optional integrations
 - Background schedulers (`internal/job_scheduler.py`,
