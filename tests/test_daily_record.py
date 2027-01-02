@@ -292,3 +292,12 @@ def test_job_starts_only_when_switched_on(monkeypatch):
     monkeypatch.setenv("DAILY_RECORD_ENABLED", "on")
     pick_scheduler._start_daily_record()
     assert started == ["daily-record"]
+
+
+def test_a_bool_netuid_is_refused_before_any_write(db):
+    with pytest.raises(ValueError):
+        rec.save_day(universe(1.0), now=DAY1, pick_status="picked", pick_netuid=True)
+    with pytest.raises(ValueError):
+        rec.save_day([{**subnet(1, 1.0), "netuid": True}], now=DAY1, pick_status="no_pick")
+    assert rec.rows("SELECT * FROM subnets") == []
+    assert rec.rows("SELECT * FROM days") == []
