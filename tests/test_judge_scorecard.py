@@ -89,6 +89,20 @@ def test_a_call_captured_under_an_older_version_is_not_counted_after_a_bump(db, 
     assert scorecard.report()["judges"]["oracle"]["windows"]["all"]["calls"] == 0
 
 
+def test_a_fully_graded_pair_from_an_older_version_is_not_counted_after_a_bump(db, monkeypatch):
+    # Call and grade both at v1, then the version moves on. Their join matches each
+    # other, so only the filter against the current version keeps them out.
+    monkeypatch.setattr(rec, "JUDGE_GRADER_VERSION", "judge-v1")
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
+    assert rec.grade_due(now=DAY2) == 1
+    assert scorecard.report()["judges"]["oracle"]["windows"]["all"]["calls"] == 1
+    monkeypatch.setattr(rec, "JUDGE_GRADER_VERSION", "judge-v2")
+    report = scorecard.report()
+    assert report["judges"]["oracle"]["windows"]["all"]["calls"] == 0
+    assert report["days_graded"] == 0
+
+
 def test_capture_asks_the_real_judges_and_writes_no_portfolio(db, tmp_path, monkeypatch):
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     book = tmp_path / "judge_portfolios.json"
