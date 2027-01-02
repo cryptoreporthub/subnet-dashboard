@@ -6,9 +6,9 @@ Kept out of weights.py: that module's source is part of the score-snapshot seed 
 
 from typing import Any, Dict, Optional
 
+from internal.council import weights as _weights
 from internal.council.weights import (
     DEFAULT_WEIGHTS,
-    SOUL_MAP_PATH,
     _council_weight_snapshot,
     _load_raw,
     apply_regime_adjustment,
@@ -23,7 +23,8 @@ def load_weights_readonly(path: Optional[str] = None) -> Dict[str, float]:
     For read-only callers such as the judge scorecard. load_weights() also replays and
     writes a legacy contrarian key, which a read-only caller must never do.
     """
-    path = path or SOUL_MAP_PATH
+    # Read the module attribute at call time, so a patched path is honoured.
+    path = path or _weights.SOUL_MAP_PATH
     raw_weights = _council_weight_snapshot(_load_raw(path, copy_blob=False))
     if isinstance(raw_weights, dict):
         return normalize_council_weights(raw_weights)

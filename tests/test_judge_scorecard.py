@@ -678,3 +678,15 @@ def test_a_skipped_pass_saves_no_counts_from_the_pass_before_it(db, monkeypatch)
     assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["judge_pass"] == "skipped_previous_running"
     assert rec.rows("SELECT judge_pass_status, judge_priced, judge_failed FROM days") == [
         {"judge_pass_status": "skipped_previous_running", "judge_priced": None, "judge_failed": None}]
+
+
+def test_the_read_only_weights_follow_a_patched_soul_map_path(tmp_path, monkeypatch):
+    import json
+
+    from internal.council import weights
+    from internal.council import weights_readonly
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"expert_weights": {"quant": 2.0, "hype": 1.0, "dark_horse": 1.0, "technical": 1.0}}))
+    monkeypatch.setattr(weights, "SOUL_MAP_PATH", str(soul))
+    assert weights_readonly.load_weights_readonly()["quant"] == 2.0
