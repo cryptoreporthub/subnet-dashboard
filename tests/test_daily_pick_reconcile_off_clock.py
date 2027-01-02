@@ -371,3 +371,27 @@ def test_a_skip_after_restart_keeps_the_saved_real_outcome(tmp_path, monkeypatch
         saved = json.load(handle)["last_judge_sweep"]
     assert saved["reconcile_skipped"] == "another judge sweep still running"
     assert saved["last_real_sweep"]["reconcile_ok"] is True
+
+
+def test_a_gate_deferral_after_restart_keeps_the_saved_real_outcome(tmp_path, monkeypatch):
+    import json
+
+    from internal.heavy_job_gate import heavy_job_slot, reset_for_tests
+
+    state_path = str(tmp_path / "scheduler_state.json")
+    monkeypatch.setattr(pick_scheduler, "PICK_SCHEDULER_STATE_PATH", state_path)
+    with open(state_path, "w", encoding="utf-8") as handle:
+        json.dump({"last_judge_sweep": {"reconcile_ok": True, "finished_at": "earlier"}}, handle)
+
+    reset_for_tests()
+    assert pick_scheduler._JUDGE_RECONCILE_LAST_REAL == {}  # simulates a fresh process
+    with heavy_job_slot("other_heavy_job") as got:
+        assert got is True
+        pick_scheduler._start_judge_reconcile_off_clock()
+        assert _wait_until(lambda: "reconcile_skipped" in pick_scheduler._JUDGE_RECONCILE_LAST)
+
+    with open(state_path, encoding="utf-8") as handle:
+        saved = json.load(handle)["last_judge_sweep"]
+    assert saved["reconcile_skipped"].startswith("waiting for heavy job")
+    assert saved["last_real_sweep"]["reconcile_ok"] is True
+    reset_for_tests()

@@ -465,7 +465,8 @@ def _flag_if_still_stuck(started: float) -> None:
         logger.warning("judge sweep has run past %.0fs and may be stuck", JUDGE_SWEEP_STUCK_SECONDS)
         try:
             _write_scheduler_state(
-                {"last_judge_sweep": {"reconcile_stuck": True, "started_at": _JUDGE_SWEEP_STARTED_ISO}},
+                {"last_judge_sweep": {"reconcile_stuck": True, "started_at": _JUDGE_SWEEP_STARTED_ISO,
+                                      "last_real_sweep": _last_real_sweep_outcome()}},
                 trigger="judge_sweep",
             )
         except Exception as exc:
@@ -488,7 +489,7 @@ def _defer_sweep_for_heavy_gate(reason: str) -> None:
     with _JUDGE_RECONCILE_LAST_LOCK:
         _JUDGE_SWEEP_STARTED_AT = None
         skipped = {"reconcile_skipped": f"waiting for heavy job: {reason}", "finished_at": _now_iso(),
-                   "last_real_sweep": dict(_JUDGE_RECONCILE_LAST_REAL)}
+                   "last_real_sweep": _last_real_sweep_outcome()}
         _JUDGE_RECONCILE_LAST.clear()
         _JUDGE_RECONCILE_LAST.update(skipped)
         try:
@@ -498,6 +499,8 @@ def _defer_sweep_for_heavy_gate(reason: str) -> None:
     _JUDGE_SWEEP_PENDING.clear()
     _JUDGE_RECONCILE_LOCK.release()
     global _JUDGE_GATE_RETRY
+    if _JUDGE_GATE_RETRY is not None:
+        _JUDGE_GATE_RETRY.cancel()
     retry = threading.Timer(JUDGE_SWEEP_GATE_RETRY_SECONDS, _start_judge_reconcile_off_clock)
     retry.daemon = True
     _JUDGE_GATE_RETRY = retry
@@ -508,11 +511,17 @@ def _run_judge_reconcile_once() -> None:
     """Take the shared heavy-job slot, then run the sweep. Defers if the slot is busy."""
     from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
 
-    with heavy_job_slot("judge_sweep") as acquired:
-        if not acquired:
-            _defer_sweep_for_heavy_gate(last_reject_reason("heavy_job_busy"))
-            return
-        _run_judge_reconcile_body()
+    try:
+        with heavy_job_slot("judge_sweep") as acquired:
+            if not acquired:
+                _defer_sweep_for_heavy_gate(last_reject_reason("heavy_job_busy"))
+                return
+            _run_judge_reconcile_body()
+    except Exception as exc:
+        # Gate failure before the body ran: release the sweep lock so later sweeps are not blocked.
+        logger.warning("judge sweep could not take the heavy-job slot: %s", exc)
+        if _JUDGE_RECONCILE_LOCK.locked():
+            _JUDGE_RECONCILE_LOCK.release()
 
 
 def _run_judge_reconcile_body() -> None:
