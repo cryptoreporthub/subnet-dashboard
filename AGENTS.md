@@ -137,6 +137,8 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   `CONVICTION_ALERTS_ENABLED` (O1 `/api/conviction-alerts/*`),
   `DAILY_RECORD_ENABLED` (append-only daily price record and judge scorecard, `data/daily_record.db`,
   off by default; independent of `PICK_SCHEDULER_ENABLED`; read at `GET /api/judge-scorecard`).
+  The capture waits `JUDGE_CALLS_STUCK_SECONDS` (default 600, at most 3600) for the judges, then saves
+  the day with prices only.
   The capture waits for the day's pick decision until 02:30 UTC. At or after that it seals the day
   anyway, with `pick_status` `unknown` when there is no decision or it cannot be read (`no_pick` is a
   finished decision to pick nothing). A sealed row is never filled in later.

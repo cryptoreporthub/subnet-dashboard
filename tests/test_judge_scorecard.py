@@ -226,6 +226,18 @@ def test_the_route_builds_the_report_once_per_ttl(monkeypatch):
     assert built == [1]
 
 
+@pytest.mark.parametrize("raw, seconds", [
+    (None, 600.0), ("45", 45.0), ("99999", 3600.0), ("inf", 3600.0),
+    ("soon", 600.0), ("nan", 600.0), ("0", 600.0), ("-5", 600.0),
+])
+def test_judge_time_limit_comes_from_env_and_is_capped(monkeypatch, raw, seconds):
+    if raw is None:
+        monkeypatch.delenv("JUDGE_CALLS_STUCK_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("JUDGE_CALLS_STUCK_SECONDS", raw)
+    assert rec._judge_calls_seconds_from_env() == seconds
+
+
 def test_a_hung_judge_pass_frees_the_slot_and_keeps_the_price_day(db, monkeypatch, caplog):
     heavy_job_gate.reset_for_tests()
     hung, release = threading.Event(), threading.Event()

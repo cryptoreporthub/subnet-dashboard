@@ -34,8 +34,20 @@ CAPTURE_UNTIL = time(3, 0)
 PICK_WAIT_UNTIL = time(2, 30)
 MIN_PRICED_SHARE = 0.9
 TICK_SECONDS = 900
+
+def _judge_calls_seconds_from_env() -> float:
+    try:
+        seconds = float(os.environ.get("JUDGE_CALLS_STUCK_SECONDS", "600"))
+    except ValueError:
+        seconds = 0.0
+    if not seconds > 0:  # also catches nan
+        logger.warning("JUDGE_CALLS_STUCK_SECONDS is not a positive number; using 600")
+        return 600.0
+    return min(seconds, 3600.0)
+
+
 # How long a capture waits for the judges before it saves prices only.
-JUDGE_CALLS_STUCK_SECONDS = 120.0
+JUDGE_CALLS_STUCK_SECONDS = _judge_calls_seconds_from_env()
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS days (
