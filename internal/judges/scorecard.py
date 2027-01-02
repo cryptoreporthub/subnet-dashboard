@@ -133,12 +133,15 @@ def _calendar(start: str, end: str) -> List[str]:
     return [(first + timedelta(days=i)).isoformat() for i in range((last - first).days + 1)]
 
 
-def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[str, Any]:
+def report(
+    *, path: Optional[str] = None, today: Optional[date] = None, now: Optional[datetime] = None
+) -> Dict[str, Any]:
     """Counts and rolling results per judge. Empty until a day has been graded.
 
     Windows end on ``today`` (UTC), so a stalled capture shows as an empty window.
     """
-    today = today or datetime.now(timezone.utc).date()
+    now = now.astimezone(timezone.utc) if now else datetime.now(timezone.utc)
+    today = today or now.date()
     path = path or daily_record.db_path()
     last_pass = daily_record.judge_pass_state()
     if not os.path.exists(path):
@@ -172,6 +175,19 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
         else []
     )
     first_saved = min((d["day"] for d in day_rows), default=None)
+    # Days that actually have frozen calls. Taken from judge_calls, so a day captured before
+    # the status column still counts when its calls exist.
+    call_days = {
+        r["day"] for r in daily_record.rows(
+            "SELECT DISTINCT day FROM judge_calls WHERE day <= ?", (today.isoformat(),), path=path
+        )
+    } if os.path.exists(path) else set()
+    captured_today = any(d["day"] == today.isoformat() for d in day_rows)
+    # Today is closed once its capture window has passed, so a day that was never captured
+    # shows as missing right away. Before that, today is not yet missing: the calendar ends
+    # yesterday. A day later than the clock is never closed.
+    closed = today < now.date() or (today == now.date() and now.time() >= daily_record.CAPTURE_UNTIL)
+    end = today if (captured_today or closed) else today - timedelta(days=1)
     graded_days = sorted({r["day"] for r in graded if r["status"] == "graded"})
     judges = {}
     for judge in JUDGES:
@@ -190,16 +206,15 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
             partial = [d for d in in_window if d["judge_pass_status"] == "partial"]
             # Every calendar day in the window that has no judge calls, including days never
             # captured. Missing days make the window incomplete, so its hit rate is withheld.
-            calendar = _calendar(start, today.isoformat()) if start else []
-            with_call_days = {d["day"] for d in with_calls}
-            missing = [day for day in calendar if day not in with_call_days]
+            calendar = _calendar(start, end.isoformat()) if start and start <= end.isoformat() else []
+            missing = [day for day in calendar if day not in call_days]
             stats = _stats([r for r in inside if r["status"] == "graded"])
             if missing:
                 stats["hit_rate"] = None
                 stats["hit_rate_withheld"] = "missing days"
             windows[name] = {
                 "start_day": start,
-                "end_day": today.isoformat(),
+                "end_day": end.isoformat(),
                 **stats,
                 "calls_ungraded": sum(r["status"] == "skipped" for r in inside),
                 "coverage": {

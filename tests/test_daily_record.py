@@ -187,7 +187,7 @@ def test_run_once_reads_the_universe_only_inside_the_window(db, monkeypatch):
 
 
 def test_capture_at_the_anchor_seals_an_unknown_pick_as_unknown(db, monkeypatch):
-    # The anchor (02:45 UTC) is after the pick wait (02:30), so an undecided day seals as unknown.
+    # The anchor (02:45 UTC) is the first capture tick, so an undecided day seals as unknown.
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
     todays_row(monkeypatch, None)
     assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
@@ -208,9 +208,9 @@ def test_a_non_finite_price_is_not_a_clean_price(db):
     assert rec.rows("SELECT * FROM subnets") == []
 
 
-def test_a_transient_ledger_read_failure_does_not_seal_the_day(db, monkeypatch):
+def test_a_transient_ledger_read_failure_seals_unknown_never_no_pick(db, monkeypatch):
     # Production path: the ledger read fails inside read_ledger_for_serve, which falls back
-    # to daily_picks.json. The day must stay unsealed, not be sealed as no_pick.
+    # to daily_picks.json. The day seals as unknown, never as no_pick.
     reads = []
 
     def ledger_busy(*_a, **_k):

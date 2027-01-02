@@ -192,15 +192,16 @@ def test_judges_see_the_universe_the_day_freezes(db, monkeypatch):
         {"n": frozen["priced_count"]}]
 
 
-def test_windows_end_today_not_on_the_last_graded_day(db):
+def test_windows_end_yesterday_until_todays_capture_window_closes(db):
     rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
     rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
-    windows = scorecard.report(today=date(2027, 1, 20))["judges"]["oracle"]["windows"]
+    windows = scorecard.report(today=date(2027, 1, 20), now=datetime(2027, 1, 20, 1, 0, tzinfo=timezone.utc))["judges"]["oracle"]["windows"]
+    # Today (2027-01-20) has no row yet, so the windows end yesterday, not today.
     assert {n: (w["start_day"], w["end_day"], w["calls"]) for n, w in windows.items()} == {
-        "7d": ("2027-01-14", "2027-01-20", 0),
-        "30d": ("2026-12-22", "2027-01-20", 1),
-        "all": ("2027-01-02", "2027-01-20", 1),
+        "7d": ("2027-01-14", "2027-01-19", 0),
+        "30d": ("2026-12-22", "2027-01-19", 1),
+        "all": ("2027-01-02", "2027-01-19", 1),
     }
 
 
@@ -608,3 +609,17 @@ def test_the_capture_anchor_is_0245_utc_and_each_row_records_its_offset(db, monk
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("no_pick", None))
     rec.save_day(universe(1, 1), now=DAY1.replace(hour=2, minute=47), pick_status="no_pick")
     assert rec.rows("SELECT anchor_offset_seconds FROM days") == [{"anchor_offset_seconds": 120}]
+
+
+def test_a_day_never_captured_is_missing_once_its_capture_window_has_closed(db):
+    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)],
+                 judge_status="ok", judge_priced=2, judge_failed=0)
+    closed_at = datetime(2027, 1, 3, 4, 30, tzinfo=timezone.utc)
+    window = scorecard.report(today=date(2027, 1, 3), now=closed_at)["judges"]["oracle"]["windows"]["all"]
+    assert window["end_day"] == "2027-01-03"
+    assert window["missing_days"] == ["2027-01-03"]
+    assert window["hit_rate"] is None
+    open_at = datetime(2027, 1, 3, 3, 0, tzinfo=timezone.utc)
+    window = scorecard.report(today=date(2027, 1, 3), now=open_at)["judges"]["oracle"]["windows"]["all"]
+    assert window["end_day"] == "2027-01-02"
+    assert window["missing_days"] == []

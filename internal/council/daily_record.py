@@ -30,10 +30,9 @@ JUDGE_GRADER_VERSION = "judge-v1"
 # The day is captured at this fixed UTC anchor (19:45 Mountain, MST, no DST). Each row
 # records its offset from it, so capture times stay comparable across days.
 CAPTURE_ANCHOR = time(2, 45)
-CAPTURE_UNTIL = time(3, 0)
-# A day is sealed once, so the capture waits for the day's pick decision. From this
-# time it seals without one, which still leaves one more tick before the window ends.
-PICK_WAIT_UNTIL = time(2, 30)
+# The window runs from the anchor to here, so a tick skipped for a busy heavy slot is retried
+# (the scheduler ticks every TICK_SECONDS). A day is sealed once, with whatever pick is known.
+CAPTURE_UNTIL = time(4, 0)
 MIN_PRICED_SHARE = 0.9
 PICK_STATUSES = ("picked", "no_pick", "unknown")
 TICK_SECONDS = 900
@@ -472,9 +471,8 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
         pick = _todays_pick(day)
-        if pick[0] != "unknown" or now.time() >= PICK_WAIT_UNTIL:
-            judged = True
-            saved = _capture(now, pick, path)
+        judged = True
+        saved = _capture(now, pick, path)
     result: Dict[str, Any] = {"saved": saved, "graded": grade_due(now=now, path=path)}
     if judged:
         # Reported on the tick, so a skipped pass (or a timed-out one) is visible there too.
