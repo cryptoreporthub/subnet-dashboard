@@ -24,6 +24,8 @@ GRADER_VERSION = "price-v1"
 # Captures happen only in this UTC window, so consecutive days sit about 24h apart.
 CAPTURE_FROM = time(0, 30)
 CAPTURE_UNTIL = time(3, 0)
+# A day is sealed once, so the capture waits this long for the day's pick.
+PICK_WAIT_UNTIL = time(2, 0)
 MIN_PRICED_SHARE = 0.9
 TICK_SECONDS = 900
 
@@ -223,5 +225,10 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
     if CAPTURE_FROM <= now.time() < CAPTURE_UNTIL and not rows(
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
-        saved = save_day(live_universe(), now=now, pick_netuid=_todays_pick_netuid(day), path=path)
+        from internal.council.pick_scheduler import _today_pick_ready
+
+        if now.time() >= PICK_WAIT_UNTIL or _today_pick_ready():
+            saved = save_day(
+                live_universe(), now=now, pick_netuid=_todays_pick_netuid(day), path=path
+            )
     return {"saved": saved, "graded": grade_due(now=now, path=path)}
