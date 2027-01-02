@@ -705,6 +705,7 @@ def _start_judge_reconcile_off_clock() -> None:
                 {"last_judge_sweep": {
                     "reconcile_skipped": f"could not start sweep: {exc}",
                     "finished_at": _now_iso(),
+                    "last_real_sweep": _last_real_sweep_outcome(),
                 }},
                 trigger="judge_sweep",
             )
