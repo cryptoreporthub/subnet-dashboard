@@ -42,7 +42,13 @@ def _sched_with_pick(monkeypatch, pick_body):
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None: None)
+    published = []
+    monkeypatch.setattr(
+        pick_scheduler,
+        "_write_scheduler_state",
+        lambda extra=None, *, trigger="daily_pick_tick": published.append((extra, trigger)),
+    )
+    monkeypatch.setattr(pick_scheduler, "_published_states", published, raising=False)
     monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
     monkeypatch.setattr(pick_scheduler, "DAILY_PICK_TICK_TIMEOUT_SECONDS", 5)
 
@@ -136,3 +142,47 @@ def test_hour_reconcile_skips_while_a_daily_sweep_holds_the_lock(monkeypatch):
         pick_scheduler._JUDGE_RECONCILE_LOCK.release()
     assert calls == []
     assert result["reconcile_skipped"] == "daily judge sweep still running"
+
+
+def test_a_finished_sweep_publishes_its_outcome_to_health_state(monkeypatch):
+    def _quick(state):
+        state["finished"] = True
+        return {"action": "HOLD", "date": "2027-01-02", "pick": None}
+
+    sched, sweeps, _state = _sched_with_pick(monkeypatch, _quick)
+    sched._tick(reschedule=False)
+    assert _wait_until(lambda: sweeps)
+    assert _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked())
+    published = pick_scheduler._published_states
+    assert any(
+        extra and "last_judge_sweep" in extra and extra["last_judge_sweep"].get("reconcile_ok") is True
+        and trigger == "judge_sweep"
+        for extra, trigger in published
+    )
+
+
+def test_a_sweep_skipped_while_busy_is_recorded_and_caught_up(monkeypatch):
+    import internal.learning.prediction_loop as prediction_loop
+
+    def _quick(state):
+        state["finished"] = True
+        return {"action": "HOLD", "date": "2027-01-02", "pick": None}
+
+    sched, sweeps, _state = _sched_with_pick(monkeypatch, _quick)
+    release = threading.Event()
+
+    def _slow(**_kw):
+        sweeps.append("slow")
+        release.wait(20)
+
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", _slow)
+    pick_scheduler._start_judge_reconcile_off_clock()
+    assert _wait_until(lambda: "slow" in sweeps)
+    pick_scheduler._start_judge_reconcile_off_clock()  # skipped while the first is busy
+    assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_skipped")
+    assert pick_scheduler._JUDGE_SWEEP_PENDING.is_set()
+
+    # Later sweeps record normally; the pending catch-up runs once the lock frees.
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", lambda **_kw: sweeps.append("caught-up"))
+    release.set()
+    assert _wait_until(lambda: "caught-up" in sweeps)

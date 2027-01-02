@@ -419,6 +419,8 @@ _JUDGE_RECONCILE_LOCK = threading.Lock()
 # under "judge_sweep_previous", since a sweep finishes after the tick that started it.
 _JUDGE_RECONCILE_LAST: Dict[str, Any] = {}
 _JUDGE_RECONCILE_LAST_LOCK = threading.Lock()
+# Set when a sweep was skipped because the lock was busy. The holder runs one more sweep after release.
+_JUDGE_SWEEP_PENDING = threading.Event()
 
 
 @contextlib.contextmanager
@@ -452,6 +454,27 @@ def _run_judge_reconcile_once() -> None:
         finally:
             # Always released, even if publishing raised above.
             _JUDGE_RECONCILE_LOCK.release()
+        _catch_up_skipped_sweep()
+
+
+def _catch_up_skipped_sweep() -> None:
+    """If a sweep was skipped while the lock was busy, run it now that the lock is free."""
+    if _JUDGE_SWEEP_PENDING.is_set():
+        _JUDGE_SWEEP_PENDING.clear()
+        _start_judge_reconcile_off_clock()
+
+
+def _record_skipped_sweep(reason: str) -> None:
+    """Make a skipped sweep visible, and mark it to run once the lock is free."""
+    _JUDGE_SWEEP_PENDING.set()
+    skipped = {"reconcile_skipped": reason, "ran_at": _now_iso()}
+    with _JUDGE_RECONCILE_LAST_LOCK:
+        _JUDGE_RECONCILE_LAST.clear()
+        _JUDGE_RECONCILE_LAST.update(skipped)
+    try:
+        _write_scheduler_state({"last_judge_sweep": skipped}, trigger="judge_sweep")
+    except Exception as exc:
+        logger.warning("judge sweep skip not published: %s", exc)
 
 
 def _publish_judge_sweep_outcome(outcome: Dict[str, Any], started: float) -> None:
@@ -475,11 +498,13 @@ def _reconcile_inline_single_flight(result: Dict[str, Any]) -> None:
     if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
         result["reconcile_skipped"] = "daily judge sweep still running"
         logger.info("hour judge reconcile skipped: daily sweep still running")
+        _JUDGE_SWEEP_PENDING.set()
         return
     try:
         _reconcile_judge_positions_for_tick(result)
     finally:
         _JUDGE_RECONCILE_LOCK.release()
+    _catch_up_skipped_sweep()
 
 
 def _start_judge_reconcile_off_clock() -> None:
@@ -494,6 +519,7 @@ def _start_judge_reconcile_off_clock() -> None:
     """
     if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
         logger.info("judge reconcile skipped: another sweep is still running")
+        _record_skipped_sweep("another judge sweep still running")
         return
     try:
         # Non-daemon: interpreter exit waits for an in-flight sweep, as it did when
