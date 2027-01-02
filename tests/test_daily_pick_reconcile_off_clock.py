@@ -442,3 +442,19 @@ def test_a_sweep_that_starts_by_another_route_cancels_the_pending_gate_retry(mon
     assert pending.finished.is_set()
     assert pick_scheduler._JUDGE_GATE_RETRY is None
     assert ran == [1]
+
+
+def test_a_retry_that_cannot_start_keeps_the_sweep_pending_and_frees_the_lock(monkeypatch):
+    """If the gate-retry thread cannot start, the lock is free and the sweep is still owed."""
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_GATE_RETRY_SECONDS", 30.0)
+
+    def _cannot_start(self):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(pick_scheduler.threading.Timer, "start", _cannot_start)
+    pick_scheduler._JUDGE_RECONCILE_LOCK.acquire()
+
+    pick_scheduler._defer_sweep_for_heavy_gate("daily_pick")
+
+    assert not pick_scheduler._JUDGE_RECONCILE_LOCK.locked()
+    assert pick_scheduler._JUDGE_SWEEP_PENDING.is_set()

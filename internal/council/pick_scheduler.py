@@ -509,7 +509,12 @@ def _defer_sweep_for_heavy_gate(reason: str) -> None:
         # Always released, even if the swap above raised, so later sweeps are never blocked.
         _JUDGE_RECONCILE_LOCK.release()
     # A timer for a sweep that was cancelled meanwhile never fires, so starting it is safe.
-    retry.start()
+    # If the thread cannot start, keep the sweep pending so the next sweep trigger still runs it.
+    try:
+        retry.start()
+    except Exception as exc:
+        logger.warning("judge sweep retry not started: %s", exc)
+        _JUDGE_SWEEP_PENDING.set()
 
 
 def _run_judge_reconcile_once() -> None:
