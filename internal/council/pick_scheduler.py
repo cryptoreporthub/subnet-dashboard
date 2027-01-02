@@ -515,6 +515,7 @@ def _run_judge_reconcile_once() -> None:
             else:
                 deferred = last_reject_reason()
     except Exception as exc:
+        _JUDGE_SWEEP_DEFERRED = None  # this sweep is dropped, not waiting
         logger.warning("judge sweep could not run under the heavy-job slot: %s", exc)
     finally:
         if not handed_off:
@@ -548,6 +549,7 @@ def _defer_judge_sweep(reason: str) -> None:
             JUDGE_SWEEP_RETRY_JOB_ID, _catch_up_skipped_sweep, JUDGE_SWEEP_RETRY_SECONDS
         )
     except Exception as exc:
+        _JUDGE_SWEEP_DEFERRED = None  # nothing will retry it; the next trigger sweeps
         logger.warning("judge sweep retry not scheduled: %s", exc)
 
 
@@ -654,10 +656,12 @@ def _start_judge_reconcile_off_clock() -> None:
     """Run judge bookkeeping in a background thread, one copy at a time.
 
     Never blocks. While a sweep is running another is only recorded, and runs
-    after it. The sweep holds the shared heavy-job slot, so no pick or other
-    gated job starts beside it until it passes JUDGE_SWEEP_STUCK_SECONDS; if the
-    slot is already taken it retries later (see _defer_judge_sweep).
+    after it. The sweep holds the shared heavy-job slot for up to
+    JUDGE_SWEEP_STUCK_SECONDS, then an abandoned-work lease of the same length,
+    so a hung sweep refuses picks and other gated jobs for up to twice that. If
+    the slot is already taken it retries later (see _defer_judge_sweep).
     """
+    global _JUDGE_SWEEP_DEFERRED
     if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
         logger.info("judge reconcile skipped: another sweep is still running")
         _record_skipped_sweep("another judge sweep still running")
@@ -672,6 +676,7 @@ def _start_judge_reconcile_off_clock() -> None:
         ).start()
     except Exception as exc:
         _JUDGE_RECONCILE_LOCK.release()
+        _JUDGE_SWEEP_DEFERRED = None
         logger.warning("judge reconcile could not start: %s", exc)
         # Record it, without a catch-up: a start failure would just fail again.
         try:

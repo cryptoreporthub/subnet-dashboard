@@ -196,3 +196,32 @@ def test_a_sweep_whose_worker_cannot_start_releases_the_lock_and_the_slot(monkey
     assert _wait_until(lambda: calls and _idle(), timeout=5)
     assert _wait_until(lambda: heavy_job_gate.current_holder() is None)
     assert events == []
+
+
+def _refuse(*_a, **_kw):
+    raise RuntimeError("refused")
+
+
+def test_a_deferred_sweep_whose_retry_cannot_be_scheduled_is_no_longer_reported(monkeypatch, events):
+    monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", _refuse)
+    with heavy_job_slot("prediction_resolver") as acquired:
+        assert acquired
+        pick_scheduler._start_judge_reconcile_off_clock()
+        assert _wait_until(lambda: _idle() and pick_scheduler._JUDGE_SWEEP_PENDING.is_set())
+        time.sleep(0.2)
+        skipped = pick_scheduler.HourPickScheduler()._tick(reschedule=False)
+    assert "judge_sweep_deferred" not in skipped
+
+
+def test_a_deferred_sweep_dropped_because_it_cannot_start_is_no_longer_reported(monkeypatch, events):
+    monkeypatch.setattr(pick_scheduler, "_JUDGE_SWEEP_DEFERRED", "heavy_job_busy")
+    real_start = threading.Thread.start
+
+    def start(thread):
+        if thread.name == "judge-reconcile-slot":
+            raise RuntimeError("can't start new thread")
+        real_start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", start)
+    pick_scheduler._start_judge_reconcile_off_clock()
+    assert pick_scheduler._JUDGE_SWEEP_DEFERRED is None
