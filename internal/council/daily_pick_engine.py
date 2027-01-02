@@ -370,14 +370,6 @@ def _served_pick_netuid(pick: Dict[str, Any]) -> Optional[int]:
     if n is None:
         nested = pick.get("subnet") if isinstance(pick.get("subnet"), dict) else {}
         n = subnet_netuid(nested)
-    if n is None:
-        raw = pick.get("netuid")
-        if raw is None and isinstance(pick.get("subnet"), dict):
-            raw = pick["subnet"].get("netuid")
-        try:
-            n = int(raw) if raw is not None and not isinstance(raw, bool) else None
-        except (TypeError, ValueError):
-            n = None
     return n
 
 
