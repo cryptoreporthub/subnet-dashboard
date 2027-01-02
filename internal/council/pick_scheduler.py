@@ -15,7 +15,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 from internal.council import stage_trace
 from internal.council.publish_gate import is_live_feed
@@ -396,10 +396,10 @@ def _shadow_ledger_parity(
 
 def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
     """Best-effort reconcile; a lock timeout must not drop the pick."""
-    from internal.judges.portfolios import PortfolioLockTimeout
-    from internal.learning.prediction_loop import reconcile_judge_positions
-
     try:
+        from internal.judges.portfolios import PortfolioLockTimeout
+        from internal.learning.prediction_loop import reconcile_judge_positions
+
         reconcile_judge_positions()
         result["reconcile_ok"] = True
     except Exception as exc:
@@ -407,6 +407,61 @@ def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
         logger.warning("judge position reconcile %s: %s", kind, exc)
         result["reconcile_ok"] = False
         result["reconcile_error"] = str(exc)
+
+
+_JUDGE_RECONCILE_LOCK = threading.Lock()
+
+
+@contextlib.contextmanager
+def _timed_step(name: str) -> Iterator[None]:
+    """Stage-trace entry plus one log line, so a slow daily pick names its slow step."""
+    started = time.monotonic()
+    with stage_trace.stage(name):
+        try:
+            yield
+        finally:
+            logger.info(
+                "daily_pick.step name=%s elapsed_ms=%.0f",
+                name,
+                (time.monotonic() - started) * 1000,
+            )
+
+
+def _run_judge_reconcile_once() -> None:
+    """Judge bookkeeping body. Never raises: a failure is logged, not a failed pick."""
+    # Logs its own timing: it runs after the tick, so it must not write into the tick's stage trace.
+    started = time.monotonic()
+    try:
+        _reconcile_judge_positions_for_tick({})
+    except Exception as exc:
+        logger.warning("judge reconcile crashed: %s", exc)
+    finally:
+        logger.info(
+            "daily_pick.step name=judge_reconcile elapsed_ms=%.0f",
+            (time.monotonic() - started) * 1000,
+        )
+        _JUDGE_RECONCILE_LOCK.release()
+
+
+def _start_judge_reconcile_off_clock() -> None:
+    """Run judge bookkeeping in a background thread, one copy at a time.
+
+    Started after the daily pick's timed work, never inside it, so the pick's
+    90s limit does not cover the portfolio sweep. A run still going when the
+    next tick fires is skipped, not stacked.
+    """
+    if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
+        logger.info("judge reconcile skipped: previous run still in progress")
+        return
+    try:
+        threading.Thread(
+            target=_run_judge_reconcile_once,
+            daemon=True,
+            name="judge-reconcile",
+        ).start()
+    except Exception as exc:
+        _JUDGE_RECONCILE_LOCK.release()
+        logger.warning("judge reconcile could not start: %s", exc)
 
 
 class DailyPickScheduler:
@@ -554,6 +609,7 @@ class DailyPickScheduler:
 
         timeout = max(5, min(DAILY_PICK_TICK_TIMEOUT_SECONDS, 600))
         work_output: Optional[Dict[str, Any]] = None
+        tick_started = time.monotonic()
         with self._work_lock:
             self._work_generation += 1
             tick_gen = self._work_generation
@@ -569,7 +625,7 @@ class DailyPickScheduler:
             except ImportError:
                 pass
             with scope:
-                with stage_trace.stage("tmc_prewarm"):
+                with _timed_step("tmc_prewarm"):
                     with _rss_bookend("daily_pick_scheduler:tmc_prewarm"):
                         _prewarm_tmc_before_daily_snapshot()
                 with self._work_lock:
@@ -577,11 +633,12 @@ class DailyPickScheduler:
                 if cancelled:
                     return {"payload": None, "meta": {}}
                 work_meta: Dict[str, Any] = {}
-                _reconcile_judge_positions_for_tick(work_meta)
-                with _rss_bookend("daily_pick_scheduler:load_subnets"):
-                    subnets, feed_source = _load_subnets_with_source()
-                with _rss_bookend("daily_pick_scheduler:market_context"):
-                    ctx = _market_context(subnets)
+                with _timed_step("load_subnets"):
+                    with _rss_bookend("daily_pick_scheduler:load_subnets"):
+                        subnets, feed_source = _load_subnets_with_source()
+                with _timed_step("market_context"):
+                    with _rss_bookend("daily_pick_scheduler:market_context"):
+                        ctx = _market_context(subnets)
                 ledger_on = False
                 try:
                     from internal.council_ledger.paths import council_ledger_enabled
@@ -603,23 +660,24 @@ class DailyPickScheduler:
                             }
                     except Exception:
                         pass
-                if ledger_on:
-                    from internal.council_ledger.tick import run_daily_ledger_tick
+                with _timed_step("pick"):
+                    if ledger_on:
+                        from internal.council_ledger.tick import run_daily_ledger_tick
 
-                    pick_payload = run_daily_ledger_tick(
-                        list(subnets or []),
-                        ctx,
-                        feed_source=feed_source,
-                        is_cancelled=lambda: self._work_generation != tick_gen,
-                    )
-                else:
-                    pick_payload = get_or_create_today_pick(
-                        subnets,
-                        ctx,
-                        False,
-                        is_cancelled=lambda: self._work_generation != tick_gen,
-                        feed_source=feed_source,
-                    )
+                        pick_payload = run_daily_ledger_tick(
+                            list(subnets or []),
+                            ctx,
+                            feed_source=feed_source,
+                            is_cancelled=lambda: self._work_generation != tick_gen,
+                        )
+                    else:
+                        pick_payload = get_or_create_today_pick(
+                            subnets,
+                            ctx,
+                            False,
+                            is_cancelled=lambda: self._work_generation != tick_gen,
+                            feed_source=feed_source,
+                        )
                 return {
                     "payload": pick_payload,
                     "meta": work_meta,
@@ -657,7 +715,14 @@ class DailyPickScheduler:
             logger.warning("daily pick scheduler tick failed: %s", exc)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+            # Off the pick's clock, on success or timeout alike.
+            _start_judge_reconcile_off_clock()
         result["stages"] = trace.report()
+        logger.info(
+            "daily_pick.tick elapsed_ms=%.0f timed_out=%s",
+            (time.monotonic() - tick_started) * 1000,
+            "timed out" in str(result.get("error") or ""),
+        )
         return {
             "return_now": None,
             "result": result,
