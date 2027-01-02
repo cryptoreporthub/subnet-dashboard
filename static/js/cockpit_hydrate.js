@@ -1175,10 +1175,10 @@
         councilMeta.classList.remove('desk-empty');
       }
     } else {
-      councilVal.textContent = '—';
+      councilVal.textContent = tb.accuracy_under_review ? 'Under review' : '—';
       if (councilMeta) {
-        councilMeta.textContent =
-          tb.message || (graded > 0 ? 'Building trust gate' : 'Building graded history');
+        councilMeta.textContent = tb.accuracy_under_review && tb.headline ? tb.headline
+          : tb.message || (graded > 0 ? 'Building trust gate' : 'Building graded history');
         councilMeta.classList.add('desk-empty');
       }
     }
