@@ -651,6 +651,17 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
     cached = _cached_payload_response(norm, query)
     if cached is not None:
         return cached
+    if norm == "/api/judge-scorecard":
+        # Cached payloads are served above. With none, say unavailable rather than
+        # show empty windows that look like a stalled capture.
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "unavailable",
+                "reason": "worker_proxy_degraded",
+                "judges": {},
+            },
+        )
     if norm == "/api/learning/health":
         return JSONResponse(
             status_code=200,

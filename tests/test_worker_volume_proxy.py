@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import asyncio
 import logging
 import os
@@ -2242,3 +2244,14 @@ def test_proxied_get_two_identities_separate_worker_rate_limit_buckets(monkeypat
         rl._limiter = web_prev
     finally:
         rl._limiter = prev
+
+
+def test_a_degraded_scorecard_proxy_says_unavailable_not_empty(monkeypatch):
+    monkeypatch.setenv("RUN_MODE", "web")
+    monkeypatch.setenv("WORKER_SPLIT_V2", "on")
+    from internal.worker_proxy import _proxy_degraded_response
+
+    response = _proxy_degraded_response("/api/judge-scorecard")
+    body = json.loads(response.body)
+    assert body["status"] == "unavailable"
+    assert body["judges"] == {}
