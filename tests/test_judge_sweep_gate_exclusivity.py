@@ -1,6 +1,7 @@
 """The off-clock judge sweep shares the one heavy-job slot and never costs a pick."""
 
 import logging
+import sys
 import threading
 import time
 
@@ -270,3 +271,26 @@ def test_a_hung_sweep_refuses_gated_jobs_for_one_stuck_window_at_most(monkeypatc
     finally:
         release.set()
     assert _wait_until(_idle)
+
+
+def test_a_failing_gate_import_still_frees_the_sweep_lock(monkeypatch, events):
+    monkeypatch.setitem(sys.modules, "internal.heavy_job_gate", None)
+    assert pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)
+    try:
+        pick_scheduler._run_judge_reconcile_once()
+        assert _idle()
+    finally:
+        if not _idle():
+            pick_scheduler._JUDGE_RECONCILE_LOCK.release()
+
+
+@pytest.mark.parametrize("raw, seconds", [
+    (None, 600.0), ("45", 45.0), ("99999", 3600.0), ("1e300", 3600.0),
+    ("inf", 600.0), ("-inf", 600.0), ("nan", 600.0), ("0", 600.0), ("-5", 600.0), ("soon", 600.0),
+])
+def test_sweep_time_limit_comes_from_env_and_is_capped(monkeypatch, raw, seconds):
+    if raw is None:
+        monkeypatch.delenv("JUDGE_SWEEP_STUCK_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("JUDGE_SWEEP_STUCK_SECONDS", raw)
+    assert pick_scheduler._stuck_seconds_from_env() == seconds
