@@ -8,10 +8,11 @@ from internal.council import pick_scheduler
 
 
 @pytest.fixture(autouse=True)
-def _isolate_sweep_state(monkeypatch):
+def _isolate_sweep_state(monkeypatch, tmp_path):
     """Each test starts and ends with no sweep running and no shared catch-up pending."""
     _reset_sweep_state()
     monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_GATE_RETRY_SECONDS", 0.01)
+    monkeypatch.setattr(pick_scheduler, "PICK_SCHEDULER_STATE_PATH", str(tmp_path / "pick_scheduler_state.json"))
     yield
     _reset_sweep_state()
 
@@ -489,3 +490,9 @@ def test_a_failing_retry_arm_still_frees_the_lock_and_keeps_the_sweep_owed(monke
     assert not pick_scheduler._JUDGE_RECONCILE_LOCK.locked()
     assert pick_scheduler._JUDGE_SWEEP_PENDING.is_set()
     pick_scheduler._JUDGE_GATE_RETRY = None
+
+
+def test_a_huge_stuck_limit_from_env_is_capped(monkeypatch):
+    """A very large finite limit would pin heavy jobs for days, so it is capped."""
+    monkeypatch.setenv("JUDGE_SWEEP_STUCK_SECONDS", "1e9")
+    assert pick_scheduler._stuck_seconds_from_env() == 3600.0
