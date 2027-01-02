@@ -51,8 +51,8 @@ def universe(*prices, **extra):
 def test_first_snapshot_of_a_day_is_frozen_with_version_and_source(db):
     first = universe(1.0, 2.0)
     first[1]["price_source"] = "blockmachine"
-    assert rec.save_day(first, now=DAY1, pick_netuid=2) is True
-    assert rec.save_day(universe(9.0, 9.0, 9.0), now=DAY1, pick_netuid=1) is False
+    assert rec.save_day(first, now=DAY1, pick_status="picked", pick_netuid=2) is True
+    assert rec.save_day(universe(9.0, 9.0, 9.0), now=DAY1, pick_status="picked", pick_netuid=1) is False
 
     assert rec.rows("SELECT netuid, price, price_source, grader_version FROM subnets ORDER BY netuid") == [
         {"netuid": 1, "price": 1.0, "price_source": "taomarketcap", "grader_version": rec.GRADER_VERSION},
@@ -64,8 +64,8 @@ def test_first_snapshot_of_a_day_is_frozen_with_version_and_source(db):
 
 
 def test_no_writer_can_change_a_saved_row(db):
-    rec.save_day(universe(1.0), now=DAY1)
-    rec.save_day(universe(1.1), now=DAY2)
+    rec.save_day(universe(1.0), now=DAY1, pick_status="no_pick")
+    rec.save_day(universe(1.1), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     import sqlite3
 
@@ -85,9 +85,9 @@ def test_no_writer_can_change_a_saved_row(db):
 
 
 def test_grade_is_written_once_against_the_median(db):
-    rec.save_day(universe(1.0, 2.0, 4.0), now=DAY1)
+    rec.save_day(universe(1.0, 2.0, 4.0), now=DAY1, pick_status="no_pick")
     assert rec.grade_due(now=DAY1) == 0
-    rec.save_day(universe(1.1, 2.0, 3.6), now=DAY2)
+    rec.save_day(universe(1.1, 2.0, 3.6), now=DAY2, pick_status="no_pick")
     assert rec.grade_due(now=DAY2) == 1
     first = rec.rows("SELECT * FROM grades ORDER BY netuid")
     assert [(g["move_pct"], g["median_pct"], g["excess_pct"]) for g in first] == [
@@ -95,7 +95,7 @@ def test_grade_is_written_once_against_the_median(db):
     assert {g["grader_version"] for g in first} == {rec.GRADER_VERSION}
     assert {g["start_source"] for g in first} == {"taomarketcap"}
 
-    rec.save_day(universe(5.0, 5.0, 5.0), now=DAY3)
+    rec.save_day(universe(5.0, 5.0, 5.0), now=DAY3, pick_status="no_pick")
     assert rec.grade_due(now=DAY3) == 1
     assert rec.rows("SELECT * FROM grades WHERE day = '2027-01-02' ORDER BY netuid") == first
 
@@ -108,7 +108,7 @@ def test_unpriced_delisted_reregistered_and_unit_mismatch_carry_no_move(db):
     end[1]["registered_at"] = 200
     end[2]["price"] = 500.0
     del end[3]
-    assert rec.save_day(start, now=DAY1) and rec.save_day(end, now=DAY2)
+    assert rec.save_day(start, now=DAY1, pick_status="no_pick") and rec.save_day(end, now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     got = {g["netuid"]: (g["status"], g["move_pct"]) for g in rec.rows("SELECT * FROM grades")}
     assert [got[n] for n in (1, 2, 3, 4, 5)] == [
@@ -117,8 +117,8 @@ def test_unpriced_delisted_reregistered_and_unit_mismatch_carry_no_move(db):
 
 
 def test_a_missed_day_stays_ungraded(db):
-    rec.save_day(universe(1.0), now=DAY1)
-    rec.save_day(universe(2.0), now=DAY3)
+    rec.save_day(universe(1.0), now=DAY1, pick_status="no_pick")
+    rec.save_day(universe(2.0), now=DAY3, pick_status="no_pick")
     assert rec.grade_due(now=DAY3) == 0
     assert rec.rows("SELECT * FROM grades") == []
 
@@ -130,17 +130,19 @@ def test_a_missed_day_stays_ungraded(db):
     [subnet(1, 1.0), subnet(2, None)],
 ])
 def test_unclean_prices_save_nothing_and_start_no_exam(db, rows):
-    assert rec.save_day(rows, now=DAY1) is False
+    assert rec.save_day(rows, now=DAY1, pick_status="no_pick") is False
     assert rec.first_clean_day() is None
     assert rec.rows("SELECT * FROM subnets") == []
 
 
-def test_the_judges_exam_checks_at_day_14():
-    assert rec.JUDGE_EXAM_DAYS == 14
+def test_a_day_cannot_be_sealed_without_saying_what_the_pick_was(db):
+    with pytest.raises(TypeError, match="pick_status"):
+        rec.save_day(universe(1.0), now=DAY1)
+    assert rec.first_clean_day() is None
 
 
 def test_exam_start_is_the_first_clean_day(db):
-    rec.save_day(universe(1.0), now=DAY2)
+    rec.save_day(universe(1.0), now=DAY2, pick_status="no_pick")
     assert rec.first_clean_day() == "2027-01-03"
 
 
@@ -193,8 +195,8 @@ def test_only_a_finished_decision_to_pick_nothing_seals_early(db, monkeypatch, r
 def test_prices_from_different_feeds_are_not_graded(db):
     end = universe(1.5, 1.1)
     end[0]["price_source"] = "blockmachine"
-    rec.save_day(universe(1.0, 1.0), now=DAY1)
-    rec.save_day(end, now=DAY2)
+    rec.save_day(universe(1.0, 1.0), now=DAY1, pick_status="no_pick")
+    rec.save_day(end, now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     got = rec.rows("SELECT status, move_pct, median_pct FROM grades ORDER BY netuid")
     assert got == [{"status": "source_mismatch", "move_pct": None, "median_pct": 10.0},
@@ -205,8 +207,8 @@ def test_prices_from_different_feeds_are_not_graded(db):
 def test_a_missing_registration_time_is_not_graded(db, missing_side):
     days = [universe(1.0), universe(1.1)]
     del days[missing_side][0]["registered_at"]
-    rec.save_day(days[0], now=DAY1)
-    rec.save_day(days[1], now=DAY2)
+    rec.save_day(days[0], now=DAY1, pick_status="no_pick")
+    rec.save_day(days[1], now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     assert rec.rows("SELECT status, move_pct FROM grades") == [
         {"status": "unknown_registration", "move_pct": None}]
@@ -218,7 +220,7 @@ def test_a_missing_registration_time_is_not_graded(db, missing_side):
 ])
 def test_only_utc_times_are_accepted(db, now):
     with pytest.raises(ValueError, match="UTC"):
-        rec.save_day(universe(1.0), now=now)
+        rec.save_day(universe(1.0), now=now, pick_status="no_pick")
     with pytest.raises(ValueError, match="UTC"):
         rec.run_once(now=now)
     assert rec.first_clean_day() is None
