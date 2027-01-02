@@ -40,7 +40,7 @@ def judge_calls(subnets: List[Dict[str, Any]]) -> List[daily_record.JudgeCall]:
         score_subnet_for_day,
         unpack_score_learning_fields,
     )
-    from internal.council.weights import load_weights
+    from internal.council.weights import load_weights_readonly
     from internal.judges.tracker import evaluate_prediction
     from internal.learning.pick_horizon import day_horizon_hours
 
@@ -49,7 +49,7 @@ def judge_calls(subnets: List[Dict[str, Any]]) -> List[daily_record.JudgeCall]:
         raise RuntimeError("market context unavailable")
     ctx.setdefault("weights", _weights_for_context(ctx))
     ctx = enrich_scoring_market_context(ctx)
-    expert_weights = load_weights()
+    expert_weights = load_weights_readonly()
     hours = day_horizon_hours()
     calls: List[daily_record.JudgeCall] = []
     failed = 0

@@ -583,6 +583,19 @@ def load_weights(path: Optional[str] = None) -> Dict[str, float]:
     return dict(DEFAULT_WEIGHTS)
 
 
+def load_weights_readonly(path: Optional[str] = None) -> Dict[str, float]:
+    """Read learned weights without repairing or saving the soul map.
+
+    For read-only callers such as the judge scorecard. load_weights() also replays and
+    writes a legacy contrarian key, which a read-only caller must never do.
+    """
+    path = path or SOUL_MAP_PATH
+    raw_weights = _council_weight_snapshot(_load_raw(path, copy_blob=False))
+    if isinstance(raw_weights, dict):
+        return normalize_council_weights(raw_weights)
+    return dict(DEFAULT_WEIGHTS)
+
+
 def load_weights_for_ui(path: Optional[str] = None) -> Dict[str, Any]:
     """split_v2 web — read council weights from worker volume when local data is absent.
 

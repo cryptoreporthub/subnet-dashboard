@@ -103,6 +103,21 @@ def test_a_fully_graded_pair_from_an_older_version_is_not_counted_after_a_bump(d
     assert report["days_graded"] == 0
 
 
+def test_scorecard_capture_never_writes_the_learned_weights(db, tmp_path, monkeypatch):
+    # A legacy contrarian key with learning unfrozen makes load_weights() repair and save
+    # the soul map. Scorecard capture must only read it.
+    import json
+    from internal.council import weights as council_weights
+
+    soul = tmp_path / "soul_map.json"
+    soul.write_text(json.dumps({"expert_weights": {"contrarian": 0.2, "dark_horse": 0.1, "oracle": 0.7}}))
+    monkeypatch.setattr(council_weights, "SOUL_MAP_PATH", str(soul))
+    monkeypatch.setenv("LEARNING_FREEZE", "off")
+    before = soul.read_bytes()
+    scorecard.judge_calls(universe(1, 2, 3))
+    assert soul.read_bytes() == before
+
+
 def test_capture_asks_the_real_judges_and_writes_no_portfolio(db, tmp_path, monkeypatch):
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     book = tmp_path / "judge_portfolios.json"
