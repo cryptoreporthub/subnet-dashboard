@@ -141,6 +141,14 @@ def test_a_day_cannot_be_sealed_without_saying_what_the_pick_was(db):
     assert rec.first_clean_day() is None
 
 
+@pytest.mark.parametrize("bad", ["", " ", "bogus", "Picked", "NO_PICK", "Unknown", 123, None, ["picked"]])
+def test_only_the_three_pick_states_can_seal_a_day(db, bad):
+    with pytest.raises(ValueError, match="pick_status"):
+        rec.save_day(universe(1.0), now=DAY1, pick_status=bad)
+    assert sealed_pick() == []
+    assert rec.rows("SELECT * FROM subnets") == []
+
+
 def test_exam_start_is_the_first_clean_day(db):
     rec.save_day(universe(1.0), now=DAY2, pick_status="no_pick")
     assert rec.first_clean_day() == "2027-01-03"

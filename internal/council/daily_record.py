@@ -33,6 +33,7 @@ CAPTURE_UNTIL = time(3, 0)
 # time it seals without one, which still leaves one more tick before the window ends.
 PICK_WAIT_UNTIL = time(2, 30)
 MIN_PRICED_SHARE = 0.9
+PICK_STATUSES = ("picked", "no_pick", "unknown")
 TICK_SECONDS = 900
 
 def _judge_calls_seconds_from_env() -> float:
@@ -207,6 +208,8 @@ def save_day(
     path: Optional[str] = None,
 ) -> bool:
     """Freeze ``now``'s day. False when the rows are not clean or the day already exists."""
+    if pick_status not in PICK_STATUSES:
+        raise ValueError(f"pick_status must be one of {PICK_STATUSES}, got {pick_status!r}")
     _require_utc(now)
     listed = _listed(subnets)
     priced = [(r, current_price(r)) for r in listed]
