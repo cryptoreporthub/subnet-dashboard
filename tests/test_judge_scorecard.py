@@ -138,7 +138,7 @@ def test_capture_asks_the_real_judges_and_writes_no_portfolio(db, tmp_path, monk
         lambda: UniverseSnapshot(netuids=(1, 2), rows=tuple(universe(1.0, 2.0)), resolved_at=None,
                                  status="ok", degraded=False),
     )
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
     calls = rec.rows("SELECT * FROM judge_calls ORDER BY netuid, judge")
     assert [(c["netuid"], c["judge"]) for c in calls] == [
         (n, j) for n in (1, 2) for j in ("echo", "oracle", "pulse")]
@@ -153,7 +153,7 @@ def test_failed_judge_calls_still_save_the_price_day(db, monkeypatch):
 
     monkeypatch.setattr(scorecard, "judge_calls", boom)
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
     assert rec.rows("SELECT * FROM judge_calls") == []
 
 
@@ -170,7 +170,7 @@ def test_an_unavailable_market_context_freezes_prices_but_no_calls(db, monkeypat
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     monkeypatch.setattr("internal.council.pick_scheduler._market_context", lambda _rows: {})
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
     assert rec.rows("SELECT * FROM judge_calls") == []
     assert "judge calls failed" in caplog.text
 
@@ -184,7 +184,7 @@ def test_judges_see_the_universe_the_day_freezes(db, monkeypatch):
     monkeypatch.setattr(rec, "live_universe", lambda: rows)
     monkeypatch.setattr("internal.council.pick_scheduler._market_context",
                         lambda subnets, **_kw: seen.append(len(subnets)) or {"tao_change_24h": 0.0, "weights": {}})
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
     frozen = rec.rows("SELECT subnet_count, priced_count FROM days")[0]
     assert frozen == {"subnet_count": 10, "priced_count": 9}
     assert seen == [frozen["subnet_count"]]
@@ -281,7 +281,7 @@ def capture_with_verdicts(monkeypatch, verdicts_for):
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     monkeypatch.setattr("internal.judges.tracker.evaluate_prediction",
                         lambda _p, **kw: verdicts_for(kw["subnet"]["netuid"]))
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
     return [(c["netuid"], c["judge"]) for c in
             rec.rows("SELECT netuid, judge FROM judge_calls ORDER BY netuid, judge")]
 
@@ -375,7 +375,7 @@ def test_a_hung_judge_pass_frees_the_slot_and_keeps_the_price_day(db, monkeypatc
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     result = {}
-    capture = threading.Thread(target=lambda: result.update(rec.run_once(now=DAY1.replace(hour=2, minute=45))), daemon=True)
+    capture = threading.Thread(target=lambda: result.update(rec.run_once(now=DAY1.replace(hour=3, minute=30))), daemon=True)
     capture.start()
     try:
         assert hung.wait(5)
@@ -468,7 +468,7 @@ def test_a_tick_that_could_not_take_the_heavy_slot_reports_its_own_outcome(db, m
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     rec._JUDGE_PASS_STATE.update(status="ok")
-    result = rec.run_once(now=DAY1.replace(hour=2, minute=45))
+    result = rec.run_once(now=DAY1.replace(hour=3, minute=30))
     assert result["saved"] is False
     assert result["judge_pass"] == "skipped_heavy_slot"
 

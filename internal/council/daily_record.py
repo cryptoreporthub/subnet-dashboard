@@ -33,10 +33,14 @@ CAPTURE_ANCHOR = time(2, 45)
 # The window runs from the anchor to here, so a tick skipped for a busy heavy slot is retried
 # (the scheduler ticks every TICK_SECONDS). A day is sealed once, with whatever pick is known.
 CAPTURE_UNTIL = time(4, 0)
-# An unknown or no_pick day waits (no judge pass either) until this time, so a transient read
-# error is retried first. From here to CAPTURE_UNTIL is 30 minutes, and ticks are TICK_SECONDS (15 min)
+# Every day waits (no judge pass either) until this time: a pick can be retracted or replaced
+# until then, and a transient read error is retried first. From here to CAPTURE_UNTIL is 30 minutes, and ticks are TICK_SECONDS (15 min)
 # apart, so at least two ticks fall in it: one a busy heavy slot refuses still leaves another.
 PICK_WAIT_UNTIL = time(3, 30)
+# A pick missing from the universe seals as unknown only at the final tick of the window. The first
+# tick at or after it falls in the last 15 minutes before CAPTURE_UNTIL, so a partial snapshot on an
+# earlier tick can recover.
+PICK_FINAL_TICK = time(3, 45)
 MIN_PRICED_SHARE = 0.9
 PICK_STATUSES = ("picked", "no_pick", "unknown")
 TICK_SECONDS = 900
@@ -167,6 +171,9 @@ def current_price(row: Dict[str, Any]) -> Optional[float]:
     if row.get("stale") or row.get("live") is False:
         return None
     if str(row.get("source") or "").lower() in ("registry", "none"):
+        return None
+    if isinstance(row.get("price"), bool):
+        # bool is an int subclass: float(True) would record a price of 1.0.
         return None
     try:
         price = float(row.get("price") or 0)
@@ -482,9 +489,9 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
     if pick_status == "picked" and pick_netuid not in {
         int(s["netuid"]) for s in subnets if s.get("netuid") is not None
     }:
-        # One tick's universe can be partial or momentarily filtered. Until PICK_WAIT_UNTIL, the
+        # One tick's universe can be partial or momentarily filtered. Until PICK_FINAL_TICK, the
         # pick waits; after them, a pick still outside it cannot be graded, so seal without it.
-        if now.time() < PICK_WAIT_UNTIL:
+        if now.time() < PICK_FINAL_TICK:
             return False, False
         logger.warning("daily record: pick %s is not in today's universe, sealing as unknown", pick_netuid)
         pick_status, pick_netuid = "unknown", None
@@ -514,8 +521,8 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
         pick = _todays_pick(day)
-        # An unknown or no_pick day waits (no judge pass either) until PICK_WAIT_UNTIL.
-        if pick[0] not in ("unknown", "no_pick") or now.time() >= PICK_WAIT_UNTIL:
+        # Every status waits (no judge pass either): a pick can be retracted or replaced until then.
+        if now.time() >= PICK_WAIT_UNTIL:
             saved, judged = _capture(now, pick, path)
     result: Dict[str, Any] = {"saved": saved, "graded": grade_due(now=now, path=path)}
     if judged:

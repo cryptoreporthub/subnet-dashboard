@@ -180,19 +180,19 @@ def test_run_once_reads_the_universe_only_inside_the_window(db, monkeypatch):
                                  status=status["value"],
                                  degraded=status["value"] != "ok"),
     )
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is False
     status["value"] = "ok"
     assert rec.run_once(now=DAY1.replace(hour=12))["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=45))["saved"] is True
 
 
-def test_capture_at_the_anchor_seals_an_unknown_pick_as_unknown(db, monkeypatch):
-    # The anchor (02:45 UTC) is the first capture tick, so an undecided day seals as unknown.
+def test_an_undecided_day_waits_past_the_anchor_then_seals_as_unknown(db, monkeypatch):
+    # The anchor (02:45 UTC) is the first capture tick. An undecided day waits until PICK_WAIT_UNTIL.
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
     todays_row(monkeypatch, None)
     assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
     assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=3, minute=45))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
     assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
 
 
@@ -398,7 +398,8 @@ def test_a_pick_missing_from_one_ticks_universe_waits_for_the_last_ticks(db, mon
     monkeypatch.setattr(rec, "live_universe", lambda: next(universes))
     monkeypatch.setattr(rec, "_todays_pick", lambda day: ("picked", 2))
     assert rec.run_once(now=DAY1.replace(hour=3, minute=15))["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=45))["saved"] is True
     assert sealed_pick() == [{"pick_netuid": 2, "pick_status": "picked"}]
 
 
@@ -454,3 +455,15 @@ def test_a_tick_that_defers_the_pick_reports_no_judge_pass(db, monkeypatch):
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     todays_row(monkeypatch, PICKED)
     assert "judge_pass" not in rec.run_once(now=DAY1.replace(hour=3, minute=15))
+
+
+def test_a_picked_day_waits_for_the_wait_time_because_the_pick_can_still_change(db, monkeypatch):
+    monkeypatch.setattr(rec, "live_universe", lambda: [subnet(7, 1.0), subnet(2, 2.0)])
+    todays_row(monkeypatch, PICKED)
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=15))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=3, minute=30))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": 7, "pick_status": "picked"}]
+
+
+def test_a_boolean_price_is_not_a_price():
+    assert rec.current_price({"price": True, "source": "chain"}) is None

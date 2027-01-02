@@ -139,10 +139,13 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   off by default; needs `PICK_SCHEDULER_ENABLED` on, since the pick comes from the scheduler; read at `GET /api/judge-scorecard`).
   The capture waits `JUDGE_CALLS_STUCK_SECONDS` (default 600, at most 3600) for the judges, then saves
   the day with prices only.
-  The capture waits for the day's pick decision. An `unknown` pick (no decision yet, or it cannot be
-  read) is retried on each tick until the first tick at or after 03:30 UTC (a 30-minute span, so two ticks), then the day seals with
-  `pick_status` `unknown`. A `no_pick` waits the same way: a model HOLD can be regenerated into a pick the same day (stale-boot path), so it seals only at the first tick at or after 03:30 UTC. A picked netuid missing from one tick's universe also waits until then. A sealed row
-  is never filled in later. The record starts only while the pick scheduler is on. The judges weigh
+  Every day waits for the pick decision until the first tick at or after 03:30 UTC (a 30-minute span, so
+  two ticks), whatever its status, since a pick can be retracted or replaced until then. Then it seals with
+  `pick_status` `unknown` (no decision, or it cannot be read), `no_pick` (a finished decision to pick
+  nothing), or `picked`. A picked netuid missing from the universe waits until the first tick at or after
+  03:45 UTC (the last tick before the 04:00 close), then seals as `unknown`. If no tick lands between 03:30
+  and 04:00 (scheduler down), the day is never sealed and stays missing. A sealed row is never filled in later.
+  The record starts only while the pick scheduler is on. The judges weigh
   experts with the pick's effective weights, regime-adjusted like the pick's (an earlier head used the
   unadjusted ones). A legacy contrarian key can still make them differ: the pick path repairs it, the
   read-only scorecard never does.
