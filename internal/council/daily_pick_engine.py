@@ -267,7 +267,7 @@ _LEDGER_UNREADABLE = object()
 # What a strict read reports as unreadable: a locked, busy or corrupt ledger (DatabaseError covers
 # corruption), an OS error, or a ledger blob with a huge number (OverflowError).
 _LEDGER_FAULTS = (sqlite3.DatabaseError, OSError, OverflowError)
-# Inside _LEDGER_FAULTS's parent class, but a bug in our own SQL use, not a ledger fault.
+# A subclass of DatabaseError, so it is a fault's class too: re-raised first as a bug in our own SQL use.
 _LEDGER_BUGS = (sqlite3.ProgrammingError,)
 
 
