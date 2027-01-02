@@ -1116,8 +1116,8 @@
           kind: 'warming',
           title: underReview ? 'Accuracy under review' : 'Track record building',
           body: body,
-          progressN: graded > 0 ? graded : null,
-          progressMax: graded > 0 ? minG : null,
+          progressN: graded > 0 && !underReview ? graded : null,
+          progressMax: graded > 0 && !underReview ? minG : null,
           classExtra: 'proof-band__quiet',
           id: 'proof-band-quiet',
         });

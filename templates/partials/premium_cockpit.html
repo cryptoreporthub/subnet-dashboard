@@ -101,8 +101,8 @@
       kind='warming',
       title='Accuracy under review' if tb.accuracy_under_review else 'Track record building',
       body=tb.headline if tb.accuracy_under_review and tb.headline else (tb.message if tb.message else 'Graded history appears after calls resolve.'),
-      progress_n=cal_n|int if cal_n|int > 0 else none,
-      progress_max=tb_min|int if cal_n|int > 0 else none,
+      progress_n=cal_n|int if cal_n|int > 0 and not tb.accuracy_under_review else none,
+      progress_max=tb_min|int if cal_n|int > 0 and not tb.accuracy_under_review else none,
       class_extra='proof-band__quiet',
       id='proof-band-quiet',
       element='div'
