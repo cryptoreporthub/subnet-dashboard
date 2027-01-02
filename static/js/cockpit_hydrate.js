@@ -1107,13 +1107,14 @@
         pctEl.classList.remove('proof-band__pct--ice');
       }
       if (metaEl) metaEl.hidden = true;
-      var body =
-        (tb && tb.message) ? tb.message : 'Graded history appears after calls resolve.';
+      var underReview = !!(tb && tb.accuracy_under_review);
+      var body = underReview && tb.headline ? tb.headline
+        : (tb && tb.message) ? tb.message : 'Graded history appears after calls resolve.';
       if (typeof window.buildDeskEmptyState === 'function') {
         var wrap = document.createElement('div');
         wrap.innerHTML = window.buildDeskEmptyState({
           kind: 'warming',
-          title: 'Track record building',
+          title: underReview ? 'Accuracy under review' : 'Track record building',
           body: body,
           progressN: graded > 0 ? graded : null,
           progressMax: graded > 0 ? minG : null,
@@ -1132,11 +1133,11 @@
         hero.appendChild(quietEl);
         quietEl.hidden = false;
         quietEl.textContent =
-          graded > 0 ? 'Building trust gate — ' + graded + '/' + minG + ' graded' : body;
+          !underReview && graded > 0 ? 'Building trust gate — ' + graded + '/' + minG + ' graded' : body;
       } else {
         quietEl.hidden = false;
         quietEl.textContent =
-          graded > 0 ? 'Building trust gate — ' + graded + '/' + minG + ' graded' : body;
+          !underReview && graded > 0 ? 'Building trust gate — ' + graded + '/' + minG + ' graded' : body;
       }
     }
   }
