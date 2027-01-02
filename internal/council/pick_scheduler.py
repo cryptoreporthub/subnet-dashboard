@@ -19,7 +19,11 @@ from typing import Any, Dict, Optional, Tuple
 
 from internal.council import stage_trace
 from internal.council.publish_gate import is_live_feed
-from internal.job_scheduler import cancel_job, schedule_in_seconds
+from internal.job_scheduler import (
+    cancel_job,
+    schedule_in_seconds,
+    schedule_interval_seconds,
+)
 from internal.liveness import LivenessTracker, get_tracker
 
 logger = logging.getLogger(__name__)
@@ -29,6 +33,7 @@ HOUR_PICK_TRACKER_NAME = "hour_pick"
 DAILY_PICK_TRACKER_NAME = "daily_pick"
 
 DAILY_JOB_ID = "daily-pick-scheduler"
+DAILY_RECORD_JOB_ID = "daily-record"
 HOUR_JOB_ID = "hour-pick-scheduler"
 
 HOUR_PICK_REFRESH_MINUTES = int(os.environ.get("HOUR_PICK_REFRESH_MINUTES", "180"))
@@ -1037,6 +1042,25 @@ class HourPickScheduler:
         return result
 
 
+def _daily_record_tick() -> None:
+    from internal.council import daily_record
+
+    logger.info("daily record: %s", daily_record.run_once())
+
+
+def _start_daily_record() -> None:
+    """Off unless DAILY_RECORD_ENABLED=on. Its own job, so it never spends a pick's timeout."""
+    from internal.council import daily_record
+
+    if daily_record.enabled():
+        schedule_interval_seconds(
+            DAILY_RECORD_JOB_ID,
+            _daily_record_tick,
+            daily_record.TICK_SECONDS,
+            start_delay_seconds=120,
+        )
+
+
 def start_pick_schedulers(immediate: bool = False) -> Dict[str, Any]:
     if not _enabled():
         return {"started": False, "reason": "disabled"}
@@ -1047,6 +1071,7 @@ def start_pick_schedulers(immediate: bool = False) -> Dict[str, Any]:
         if _hour is None:
             _hour = HourPickScheduler()
         daily, hour = _daily, _hour
+    _start_daily_record()
     return {
         "started": True,
         "daily": daily.start(immediate=immediate),
@@ -1060,6 +1085,7 @@ def stop_pick_schedulers() -> Dict[str, Any]:
         daily, hour = _daily, _hour
         _daily = None
         _hour = None
+    cancel_job(DAILY_RECORD_JOB_ID)
     out: Dict[str, Any] = {}
     if daily is not None:
         out["daily"] = daily.stop()

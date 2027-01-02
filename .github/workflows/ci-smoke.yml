@@ -139,6 +139,7 @@ jobs:
             tests/test_build_cost.py \
             tests/test_build_receipt.py \
             tests/test_pick_scheduler.py \
+            tests/test_daily_record.py \
             tests/test_subnet_universe.py \
             tests/test_subnet_universe_chain_wiring.py \
             tests/test_1797_stale_rows_stay_out.py \

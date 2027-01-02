@@ -134,7 +134,8 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   by a human / Ditto Code if a region/count mismatch ever arises.
 - **Custom domain + CDN:** see `DEPLOY.md` (O4). Env-gated optional flags:
   `CALIBRATION_AUTO_RETRAIN` (N3 post-resolver hook),
-  `CONVICTION_ALERTS_ENABLED` (O1 `/api/conviction-alerts/*`).
+  `CONVICTION_ALERTS_ENABLED` (O1 `/api/conviction-alerts/*`),
+  `DAILY_RECORD_ENABLED` (append-only daily price record, `data/daily_record.db`, off by default).
 
 ### Background jobs and optional integrations
 - Background schedulers (`internal/job_scheduler.py`,

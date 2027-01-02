@@ -1,0 +1,227 @@
+"""Clean daily price record: one frozen snapshot per UTC day, graded once a day later.
+
+The first capture of a day wins and a grade is never rewritten. SQLite triggers
+enforce both for every writer, ``INSERT OR REPLACE`` included. A ``days`` row
+seals its day, so it is written after that day's other rows.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import sqlite3
+import statistics
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any, Dict, Iterator, List, Optional
+
+from fetchers._sqlite import db_conn, ensure_schema, write_conn
+from internal.council.grading import compute_actual_pct, is_price_unit_mismatch
+
+logger = logging.getLogger(__name__)
+
+# Bump when the capture or grade rule changes. Old rows keep the version that made them.
+GRADER_VERSION = "price-v1"
+# Captures happen only in this UTC window, so consecutive days sit about 24h apart.
+CAPTURE_FROM = time(0, 30)
+CAPTURE_UNTIL = time(3, 0)
+MIN_PRICED_SHARE = 0.9
+TICK_SECONDS = 900
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS days (
+    day TEXT PRIMARY KEY, captured_at TEXT NOT NULL, grader_version TEXT NOT NULL,
+    price_source TEXT NOT NULL, subnet_count INTEGER NOT NULL, priced_count INTEGER NOT NULL,
+    pick_netuid INTEGER
+);
+CREATE TABLE IF NOT EXISTS subnets (
+    day TEXT NOT NULL, netuid INTEGER NOT NULL, name TEXT, price REAL, price_source TEXT,
+    registered_at INTEGER, grader_version TEXT NOT NULL, PRIMARY KEY (day, netuid)
+);
+CREATE TABLE IF NOT EXISTS grades (
+    day TEXT NOT NULL, netuid INTEGER NOT NULL, status TEXT NOT NULL,
+    start_price REAL, end_price REAL, move_pct REAL, median_pct REAL, excess_pct REAL,
+    start_source TEXT, end_source TEXT, grader_version TEXT NOT NULL, graded_at TEXT NOT NULL,
+    PRIMARY KEY (day, netuid)
+);
+"""
+# table -> (key match for an existing row, whether the days row seals the day against new rows)
+_APPEND_ONLY = {
+    "days": ("day = NEW.day", False),
+    "subnets": ("day = NEW.day AND netuid = NEW.netuid", True),
+    "grades": ("day = NEW.day AND netuid = NEW.netuid", False),
+}
+
+
+def db_path() -> str:
+    return os.environ.get("DAILY_RECORD_DB_PATH") or os.path.join(
+        os.environ.get("DATA_DIR", "data"), "daily_record.db"
+    )
+
+
+def enabled() -> bool:
+    return os.environ.get("DAILY_RECORD_ENABLED", "off").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _apply_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(_SCHEMA)
+    for table, (key, sealed) in _APPEND_ONLY.items():
+        exists = f"EXISTS (SELECT 1 FROM {table} WHERE {key})"
+        if sealed:
+            exists += " OR EXISTS (SELECT 1 FROM days WHERE day = NEW.day)"
+        conn.executescript(
+            f"CREATE TRIGGER IF NOT EXISTS {table}_keep_first BEFORE INSERT ON {table} "
+            f"WHEN {exists} BEGIN SELECT RAISE(IGNORE); END;"
+        )
+        for verb in ("UPDATE", "DELETE"):
+            conn.executescript(
+                f"CREATE TRIGGER IF NOT EXISTS {table}_no_{verb.lower()} BEFORE {verb} ON {table} "
+                f"BEGIN SELECT RAISE(ABORT, '{table} is append-only'); END;"
+            )
+
+
+def _ready(path: Optional[str]) -> str:
+    path = path or db_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    ensure_schema(path, _apply_schema)
+    return path
+
+
+def rows(sql: str, args: tuple = (), *, path: Optional[str] = None) -> List[Dict[str, Any]]:
+    with db_conn(_ready(path)) as conn:
+        cursor = conn.execute(sql, args)
+        names = [c[0] for c in cursor.description]
+        return [dict(zip(names, values)) for values in cursor.fetchall()]
+
+
+def _price(row: Dict[str, Any]) -> Optional[float]:
+    """The row's price when it is current, else None."""
+    if row.get("stale") or row.get("live") is False:
+        return None
+    if str(row.get("source") or "").lower() in ("registry", "none"):
+        return None
+    try:
+        price = float(row.get("price") or 0)
+    except (TypeError, ValueError):
+        return None
+    return price if price > 0 else None
+
+
+def live_universe() -> List[Dict[str, Any]]:
+    """Every tradable subnet of a healthy universe snapshot, unpriced ones included."""
+    from internal.subnet_universe import get_snapshot
+    from internal.subnets.tradable import tradable_subnets
+
+    snap = get_snapshot()
+    if snap.status != "ok" or snap.degraded:
+        return []
+    return tradable_subnets([dict(r) for r in snap.rows])
+
+
+def _todays_pick_netuid(day: str) -> Optional[int]:
+    try:
+        from internal.council.daily_pick_engine import (
+            _find_today,
+            _load,
+            _served_pick_netuid,
+            resolve_today_pick_row,
+        )
+
+        row = resolve_today_pick_row(_find_today(_load(), day), day)
+        pick = row.get("pick") if isinstance(row, dict) else None
+        return _served_pick_netuid(pick) if isinstance(pick, dict) else None
+    except Exception as exc:
+        logger.warning("daily record: today's pick unreadable: %s", exc)
+        return None
+
+
+def save_day(
+    subnets: List[Dict[str, Any]],
+    *,
+    now: datetime,
+    pick_netuid: Optional[int] = None,
+    path: Optional[str] = None,
+) -> bool:
+    """Freeze ``now``'s day. False when the rows are not clean or the day already exists."""
+    priced = [(r, _price(r)) for r in subnets if r.get("netuid") is not None]
+    priced_count = sum(1 for _, price in priced if price is not None)
+    if not priced or priced_count < MIN_PRICED_SHARE * len(priced):
+        logger.warning("daily record: %d of %d subnets priced, not clean", priced_count, len(priced))
+        return False
+    day = now.date().isoformat()
+    records = []
+    for row, price in priced:
+        source = None if price is None else str(row.get("price_source") or row.get("source") or "unknown")
+        records.append(
+            (day, int(row["netuid"]), row.get("name"), price, source, row.get("registered_at"), GRADER_VERSION)
+        )
+    day_source = ",".join(sorted({r[4] for r in records if r[4]}))
+    with write_conn(_ready(path)) as conn:
+        conn.executemany("INSERT INTO subnets VALUES (?,?,?,?,?,?,?)", records)
+        sealed = conn.execute(
+            "INSERT INTO days VALUES (?,?,?,?,?,?,?)",
+            (day, now.isoformat(), GRADER_VERSION, day_source, len(records), priced_count, pick_netuid),
+        )
+        return sealed.rowcount == 1
+
+
+def _grade(start: Dict[str, Any], end: Optional[Dict[str, Any]]) -> tuple:
+    """(status, move_pct) for one subnet. Only "ok" carries a move."""
+    if end is None:
+        return "delisted", None
+    if start["registered_at"] and end["registered_at"] and start["registered_at"] != end["registered_at"]:
+        return "reregistered", None
+    if start["price"] is None or end["price"] is None:
+        return "unpriced", None
+    if is_price_unit_mismatch(start["price"], end["price"]):
+        return "unit_mismatch", None
+    return "ok", compute_actual_pct(start["price"], end["price"])
+
+
+def _ungraded_pairs(path: Optional[str]) -> Iterator[tuple]:
+    saved = {r["day"] for r in rows("SELECT day FROM days", path=path)}
+    graded = {r["day"] for r in rows("SELECT DISTINCT day FROM grades", path=path)}
+    for day in sorted(saved - graded):
+        next_day = (date.fromisoformat(day) + timedelta(days=1)).isoformat()
+        if next_day in saved:
+            yield day, next_day
+
+
+def grade_due(*, now: datetime, path: Optional[str] = None) -> int:
+    """Grade each saved day whose next day is saved. A gap leaves a day ungraded."""
+    graded = 0
+    for day, next_day in list(_ungraded_pairs(path)):
+        sql = "SELECT * FROM subnets WHERE day = ?"
+        starts = rows(sql, (day,), path=path)
+        ends = {r["netuid"]: r for r in rows(sql, (next_day,), path=path)}
+        results = [(s, ends.get(s["netuid"]), *_grade(s, ends.get(s["netuid"]))) for s in starts]
+        moves = [move for *_, move in results if move is not None]
+        median = round(statistics.median(moves), 4) if moves else None
+        records = [
+            (
+                day, start["netuid"], status, start["price"], end["price"] if end else None,
+                move, median, None if move is None else round(move - median, 4),
+                start["price_source"], end["price_source"] if end else None,
+                GRADER_VERSION, now.isoformat(),
+            )
+            for start, end, status, move in results
+        ]
+        with write_conn(_ready(path)) as conn:
+            conn.executemany("INSERT INTO grades VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", records)
+        graded += 1
+    return graded
+
+
+def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
+    """The judges' 60-day exam may not start before this day. None: nothing saved yet."""
+    return rows("SELECT MIN(day) AS day FROM days", path=path)[0]["day"]
+
+
+def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> Dict[str, Any]:
+    now = now or datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    saved = False
+    if CAPTURE_FROM <= now.time() < CAPTURE_UNTIL and not rows(
+        "SELECT 1 FROM days WHERE day = ?", (day,), path=path
+    ):
+        saved = save_day(live_universe(), now=now, pick_netuid=_todays_pick_netuid(day), path=path)
+    return {"saved": saved, "graded": grade_due(now=now, path=path)}
