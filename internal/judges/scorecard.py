@@ -140,7 +140,7 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
             "FROM judge_grades j "
             "JOIN judge_calls c ON c.day = j.day AND c.netuid = j.netuid AND c.judge = j.judge "
             "JOIN grades g ON g.day = j.day AND g.netuid = j.netuid "
-            "WHERE j.grader_version = ? AND j.day <= ?",
+            "WHERE j.grader_version = ? AND c.grader_version = j.grader_version AND j.day <= ?",
             (daily_record.JUDGE_GRADER_VERSION, today.isoformat()),
             path=path,
         )
