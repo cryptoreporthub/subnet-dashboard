@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -12,6 +13,15 @@ import pytest
 
 import internal.council.pick_scheduler as pick_scheduler
 from tests.liveness_conformance import assert_liveness_compliant
+
+
+REAL_SWEEP = pick_scheduler._start_judge_reconcile_off_clock
+
+
+@pytest.fixture(autouse=True)
+def _no_judge_sweep(monkeypatch):
+    """These tests are about pick timing. A real sweep holds the heavy-job slot."""
+    monkeypatch.setattr(pick_scheduler, "_start_judge_reconcile_off_clock", lambda: None)
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +39,7 @@ def legacy_daily_pick_path(monkeypatch):
 def test_pick_scheduler_disabled(monkeypatch):
     monkeypatch.setenv("PICK_SCHEDULER_ENABLED", "off")
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     out = pick_scheduler.start_pick_schedulers()
     assert out["started"] is False
     assert out["reason"] == "disabled"
@@ -36,6 +47,7 @@ def test_pick_scheduler_disabled(monkeypatch):
 
 def test_daily_run_once_calls_get_or_create(monkeypatch):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     called = {}
 
     def _fake_get(subnets, market_context=None, force=False, is_cancelled=None, feed_source=None):
@@ -78,6 +90,7 @@ def _arm_hour_sched(sched):
 
 def test_hour_run_once_records_prediction(monkeypatch):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     recorded = {}
 
     monkeypatch.setattr(
@@ -113,6 +126,7 @@ def test_hour_pick_scheduler_liveness_conformance():
 def test_hour_state_reads_persisted_tracker_after_worker_stops(monkeypatch):
     """Web-orphan fix: hour slot truth survives worker process boundary."""
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     monkeypatch.setattr(
         "internal.council.hourly_pick.select_hourly_pick",
         lambda subnets, ctx, **_kw: {"subnet": {"netuid": 3}, "final_confidence": 0.4},
@@ -124,6 +138,7 @@ def test_hour_state_reads_persisted_tracker_after_worker_stops(monkeypatch):
     sched = pick_scheduler.HourPickScheduler(refresh_minutes=180)
     sched.run_once()
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
 
     # Simulate a fresh web process with no in-memory tracker registration.
     monkeypatch.setattr(pick_scheduler, "get_tracker", lambda _name: None)
@@ -140,6 +155,7 @@ def test_hour_state_reads_persisted_tracker_after_worker_stops(monkeypatch):
 
 def test_daily_state_reads_persisted_tracker_after_worker_stops(monkeypatch):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     monkeypatch.setattr(
         "internal.council.daily_pick_engine.get_or_create_today_pick",
         lambda subnets, market_context=None, force=False, is_cancelled=None, feed_source=None: {
@@ -158,6 +174,7 @@ def test_daily_state_reads_persisted_tracker_after_worker_stops(monkeypatch):
     sched.run_once()
     assert benchmark_calls == []  # the hour pick owns the A/B benchmark
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
 
     monkeypatch.setattr(pick_scheduler, "get_tracker", lambda _name: None)
 
@@ -174,6 +191,7 @@ def test_start_stop_idempotent(monkeypatch):
     monkeypatch.setenv("PICK_SCHEDULER_ENABLED", "on")
     monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", MagicMock())
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     first = pick_scheduler.start_pick_schedulers(immediate=False)
     second = pick_scheduler.start_pick_schedulers(immediate=False)
     assert first["started"] is True
@@ -185,6 +203,7 @@ def test_start_stop_idempotent(monkeypatch):
 def test_daily_tick_retries_when_today_missing(monkeypatch):
     """Failed/missing today must not wait until tomorrow's UTC slot."""
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     scheduled = []
     holds = []
 
@@ -227,6 +246,7 @@ def test_daily_tick_retries_when_today_missing(monkeypatch):
 
 def test_daily_tick_uses_slot_when_today_ready(monkeypatch):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     scheduled = []
 
     monkeypatch.setattr(
@@ -259,6 +279,7 @@ def test_daily_tick_uses_slot_when_today_ready(monkeypatch):
 
 def test_daily_tick_timeout_writes_scheduler_hold(monkeypatch):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     holds = []
 
     def _hang(*_a, **_k):
@@ -301,6 +322,7 @@ def test_daily_tick_timeout_then_immediate_retry_starts_new_worker(monkeypatch, 
     monkeypatch.setattr("internal.process_memory.read_rss_kb", lambda pid=None: 1000)
     monkeypatch.setattr("internal.run_mode.get_run_mode", lambda: "worker")
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     calls = {"n": 0}
     second_started = threading.Event()
 
@@ -355,6 +377,7 @@ def test_daily_tick_timeout_then_immediate_retry_starts_new_worker(monkeypatch, 
 def test_daily_tick_timeout_schedules_retry_not_slot_when_disk_ready(monkeypatch):
     """Timeout must retry in 15m even if a zombie wrote a finished HOLD to disk."""
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     scheduled = []
 
     def _hang(*_a, **_k):
@@ -425,6 +448,7 @@ def test_attach_council_prediction_uses_timezone_utc():
 
 def test_daily_start_schedules_when_persisted_lifecycle_started(monkeypatch):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     scheduled = []
     monkeypatch.setattr(
         pick_scheduler,
@@ -444,6 +468,7 @@ def test_daily_start_schedules_when_persisted_lifecycle_started(monkeypatch):
 
 def test_hour_start_schedules_when_persisted_lifecycle_started(monkeypatch):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     scheduled = []
     monkeypatch.setattr(
         pick_scheduler,
@@ -463,6 +488,7 @@ def test_hour_start_schedules_when_persisted_lifecycle_started(monkeypatch):
 
 def test_daily_run_once_rearms_when_singleton(monkeypatch):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     scheduled = []
     monkeypatch.setattr(
         "internal.council.daily_pick_engine.get_or_create_today_pick",
@@ -492,6 +518,7 @@ def test_daily_run_once_rearms_when_singleton(monkeypatch):
 
 def test_hour_run_once_rearms_when_singleton(monkeypatch):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     scheduled = []
     monkeypatch.setattr(
         "internal.council.hourly_pick.select_hourly_pick",
@@ -517,6 +544,7 @@ def test_hour_run_once_rearms_when_singleton(monkeypatch):
 
 def test_daily_run_once_does_not_schedule_when_not_singleton(monkeypatch):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     scheduled = []
     monkeypatch.setattr(
         "internal.council.daily_pick_engine.get_or_create_today_pick",
@@ -544,6 +572,7 @@ def test_daily_run_once_does_not_schedule_when_not_singleton(monkeypatch):
 
 def _hour_tick_fixture(monkeypatch, record):
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     scheduled = []
     monkeypatch.setattr(
         "internal.council.hourly_pick.select_hourly_pick",
@@ -828,11 +857,17 @@ def test_hour_pick_prior_row_still_reconciles_judge_positions(monkeypatch, tmp_p
     records = []
     sched, _ = _hour_tick_fixture(monkeypatch, lambda *_a: records.append(1) or "recorded")
     monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", _reconcile)
+    monkeypatch.setattr(pick_scheduler, "_start_judge_reconcile_off_clock", REAL_SWEEP)
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
     result = sched._tick()
     assert records == []
+    assert result["ok"] is True
+    # The sweep runs off the pick's clock, on its own thread.
+    deadline = time.monotonic() + 10
+    while not (reconcile_calls and not pick_scheduler._JUDGE_RECONCILE_LOCK.locked()):
+        assert time.monotonic() < deadline, "judge sweep did not run"
+        time.sleep(0.02)
     assert reconcile_calls == [1]
-    assert result["ok"] is True and result.get("reconcile_ok") is True
 
 
 def test_hour_tick_fails_instead_of_picking_when_the_ledger_is_unreadable(monkeypatch):

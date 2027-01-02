@@ -500,11 +500,13 @@ def test_hour_tick_records_pick_when_reconcile_times_out(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
     monkeypatch.setattr(hourly_pick, "select_hourly_pick", lambda *_a, **_kw: {"action": "long", "subnet": {"netuid": 7, "price": 12}})
     monkeypatch.setattr(pick_scheduler, "_record_hour_pick", lambda *_a, **_kw: "applied")
+    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
     result = pick_scheduler.HourPickScheduler(refresh_minutes=15).run_once()
     assert result["ok"] is True
-    assert result.get("reconcile_ok") is False
-    assert "reconcile_error" in result
     assert result.get("pick_record_outcome") == "applied"
+    _wait_for_sweep_outcome(pick_scheduler)
+    assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_ok") is False
+    assert "reconcile_error" in pick_scheduler._JUDGE_RECONCILE_LAST
 
 
 def test_daily_tick_still_picks_when_reconcile_times_out(monkeypatch):
@@ -682,11 +684,13 @@ def test_hour_tick_continues_when_reconcile_raises_non_timeout(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a: None)
     monkeypatch.setattr(hourly_pick, "select_hourly_pick", lambda *_a, **_kw: {"action": "long", "subnet": {"netuid": 7, "price": 12}})
     monkeypatch.setattr(pick_scheduler, "_record_hour_pick", lambda *_a, **_kw: "applied")
+    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
     result = pick_scheduler.HourPickScheduler(refresh_minutes=15).run_once()
     assert result["ok"] is True
-    assert result.get("reconcile_ok") is False
-    assert "invalid judge portfolio" in str(result.get("reconcile_error") or "")
     assert result.get("pick_record_outcome") == "applied"
+    _wait_for_sweep_outcome(pick_scheduler)
+    assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_ok") is False
+    assert "invalid judge portfolio" in str(pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_error") or "")
 
 
 def test_daily_tick_does_not_hold_when_reconcile_raises_non_timeout(monkeypatch):

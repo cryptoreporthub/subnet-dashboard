@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import math
 import os
 import threading
 import time
@@ -427,13 +428,28 @@ _JUDGE_SWEEP_STARTED_AT: Optional[float] = None
 _JUDGE_SWEEP_STARTED_ISO: Optional[str] = None
 def _stuck_seconds_from_env() -> float:
     try:
-        return float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
+        seconds = float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
     except ValueError:
-        logger.warning("JUDGE_SWEEP_STUCK_SECONDS is not a number; using 600")
+        seconds = 0.0
+    if not (math.isfinite(seconds) and seconds > 0):
+        logger.warning("JUDGE_SWEEP_STUCK_SECONDS is not a positive number; using 600")
         return 600.0
+    return min(seconds, 3600.0)
 
 
 JUDGE_SWEEP_STUCK_SECONDS = _stuck_seconds_from_env()
+# How soon a sweep that found the heavy-job slot taken tries again.
+JUDGE_SWEEP_RETRY_SECONDS = 30.0
+JUDGE_SWEEP_RETRY_JOB_ID = "judge-sweep-retry"
+# A sweep that keeps failing under the slot is retried this many times, then given up and logged.
+JUDGE_SWEEP_MAX_FAILED_RETRIES = 5
+_JUDGE_SWEEP_FAILED_RETRIES = 0
+# Set while the schedulers are stopping, so no retry is armed after shutdown has begun.
+_STOPPING = threading.Event()
+# Orders the stop fence against sweep admission: a sweep is admitted before the fence or refused after it.
+_LIFECYCLE = threading.Lock()
+# Why the sweep is waiting for the heavy-job slot, or None.
+_JUDGE_SWEEP_DEFERRED: Optional[str] = None
 
 
 @contextlib.contextmanager
@@ -473,6 +489,105 @@ def _flag_if_still_stuck(started: float) -> None:
 
 
 def _run_judge_reconcile_once() -> None:
+    """Run one sweep under the shared heavy-job slot, or defer it.
+
+    Called with _JUDGE_RECONCILE_LOCK held. The sweep runs on a worker thread,
+    which owns the lock from the moment it starts and releases it when it ends.
+    If it is still running after JUDGE_SWEEP_STUCK_SECONDS, this thread gives up
+    the slot and heavy jobs may run beside the hung sweep. No abandoned-work
+    lease follows, so that limit is the longest a sweep refuses them.
+    """
+    global _JUDGE_SWEEP_FAILED_RETRIES
+    global _JUDGE_SWEEP_DEFERRED
+    deferred: Optional[str] = None
+    worker: Optional[threading.Thread] = None
+    handed_off = False  # True once the worker owns the sweep lock
+    try:
+        from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
+
+        with heavy_job_slot("judge_sweep") as acquired:
+            if acquired:
+                _JUDGE_SWEEP_DEFERRED = None
+                worker = threading.Thread(
+                    target=_run_judge_reconcile_body, daemon=False, name="judge-reconcile"
+                )
+                worker.start()
+                handed_off = True
+                _JUDGE_SWEEP_FAILED_RETRIES = 0
+                worker.join(timeout=JUDGE_SWEEP_STUCK_SECONDS)
+                if worker.is_alive():
+                    logger.warning(
+                        "judge sweep still running after %.0fs; releasing the heavy-job slot",
+                        JUDGE_SWEEP_STUCK_SECONDS,
+                    )
+            else:
+                deferred = last_reject_reason()
+    except Exception as exc:
+        if not handed_off:
+            _JUDGE_SWEEP_FAILED_RETRIES += 1
+        logger.warning("judge sweep could not run under the heavy-job slot: %s", exc)
+        if _JUDGE_SWEEP_FAILED_RETRIES <= JUDGE_SWEEP_MAX_FAILED_RETRIES:
+            # Still owed. The finally block records it and schedules the retry.
+            deferred = f"could not run: {exc}"
+        else:
+            logger.error("judge sweep gave up after %d failed retries: %s", JUDGE_SWEEP_MAX_FAILED_RETRIES, exc)
+            _publish_skipped_sweep(f"gave up after {JUDGE_SWEEP_MAX_FAILED_RETRIES} failed retries: {exc}")
+            # Drop the owed sweep and start a fresh budget for the next trigger.
+            _JUDGE_SWEEP_DEFERRED = None
+            _JUDGE_SWEEP_PENDING.clear()
+            _JUDGE_SWEEP_FAILED_RETRIES = 0
+    finally:
+        if not handed_off:
+            # No worker started, so this thread still holds the sweep lock. Record
+            # the deferral first, so a later sweep cannot finish and be overwritten.
+            try:
+                if deferred:
+                    _defer_judge_sweep(deferred)
+            finally:
+                _JUDGE_RECONCILE_LOCK.release()
+    if handed_off:
+        # Wait outside the slot, so the catch-up sweep is not refused by this one.
+        worker.join()
+        _catch_up_skipped_sweep()
+
+
+def _run_judge_reconcile_body() -> None:
+    try:
+        _sweep_judges()
+    finally:
+        # Released even if publishing raised.
+        _JUDGE_RECONCILE_LOCK.release()
+
+
+def _defer_judge_sweep(reason: str) -> None:
+    """Another heavy job holds the slot: try again later instead of running beside it."""
+    global _JUDGE_SWEEP_DEFERRED
+    if _STOPPING.is_set():
+        _JUDGE_SWEEP_DEFERRED = None
+        _JUDGE_SWEEP_PENDING.clear()
+        return
+    _JUDGE_SWEEP_DEFERRED = reason
+    _JUDGE_SWEEP_PENDING.set()
+    logger.warning("judge sweep deferred: %s; retrying in %.0fs", reason, JUDGE_SWEEP_RETRY_SECONDS)
+    _publish_skipped_sweep(f"deferred: {reason}")
+    try:
+        schedule_in_seconds(
+            JUDGE_SWEEP_RETRY_JOB_ID, _catch_up_skipped_sweep, JUDGE_SWEEP_RETRY_SECONDS
+        )
+        if _STOPPING.is_set():
+            # stop() fenced after the check above: arm first, then re-check, so a
+            # retry armed across the stop is cancelled, and its owed state is dropped.
+            cancel_job(JUDGE_SWEEP_RETRY_JOB_ID)
+            _JUDGE_SWEEP_DEFERRED = None
+            _JUDGE_SWEEP_PENDING.clear()
+    except Exception as exc:
+        # Nothing will retry it, so it is no longer owed. The next trigger sweeps.
+        _JUDGE_SWEEP_DEFERRED = None
+        _JUDGE_SWEEP_PENDING.clear()
+        logger.warning("judge sweep retry not scheduled: %s", exc)
+
+
+def _sweep_judges() -> None:
     """Judge bookkeeping body. Never raises: a failure is logged, not a failed pick."""
     # Logs its own timing: it runs after the tick, so it must not write into the tick's stage trace.
     global _JUDGE_SWEEP_STARTED_AT, _JUDGE_SWEEP_STARTED_ISO
@@ -499,12 +614,7 @@ def _run_judge_reconcile_once() -> None:
             stuck_timer.cancel()
         with _JUDGE_RECONCILE_LAST_LOCK:
             _JUDGE_SWEEP_STARTED_AT = None
-        try:
-            _publish_judge_sweep_outcome(outcome, started)
-        finally:
-            # Always released, even if publishing raised above.
-            _JUDGE_RECONCILE_LOCK.release()
-        _catch_up_skipped_sweep()
+        _publish_judge_sweep_outcome(outcome, started)
 
 
 def _catch_up_skipped_sweep() -> None:
@@ -527,6 +637,13 @@ def _record_skipped_sweep(reason: str) -> None:
     if running_for > JUDGE_SWEEP_STUCK_SECONDS:
         reason = f"{reason}; running {running_for:.0f}s, may be stuck"
         logger.warning("judge sweep has run %.0fs and may be stuck", running_for)
+    _publish_skipped_sweep(reason)
+    # The holder may have released before the flag was visible. Re-check, so the skip is not lost.
+    if not _JUDGE_RECONCILE_LOCK.locked():
+        _catch_up_skipped_sweep()
+
+
+def _publish_skipped_sweep(reason: str) -> None:
     with _JUDGE_RECONCILE_LAST_LOCK:
         skipped = {
             "reconcile_skipped": reason,
@@ -539,9 +656,6 @@ def _record_skipped_sweep(reason: str) -> None:
         _write_scheduler_state({"last_judge_sweep": skipped}, trigger="judge_sweep")
     except Exception as exc:
         logger.warning("judge sweep skip not published: %s", exc)
-    # The holder may have released before the flag was visible. Re-check, so the skip is not lost.
-    if not _JUDGE_RECONCILE_LOCK.locked():
-        _catch_up_skipped_sweep()
 
 
 def _publish_judge_sweep_outcome(outcome: Dict[str, Any], started: float) -> None:
@@ -562,34 +676,31 @@ def _publish_judge_sweep_outcome(outcome: Dict[str, Any], started: float) -> Non
     )
 
 
-def _reconcile_inline_single_flight(result: Dict[str, Any]) -> None:
-    """Hour path: run the sweep inline, but never alongside a daily sweep."""
-    if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
-        result["reconcile_skipped"] = "daily judge sweep still running"
-        logger.info("hour judge reconcile skipped: daily sweep still running")
-        _JUDGE_SWEEP_PENDING.set()
-        return
-    global _JUDGE_SWEEP_STARTED_AT
-    _JUDGE_SWEEP_STARTED_AT = time.monotonic()
-    try:
-        _reconcile_judge_positions_for_tick(result)
-    finally:
-        _JUDGE_SWEEP_STARTED_AT = None
-        _JUDGE_RECONCILE_LOCK.release()
-    _catch_up_skipped_sweep()
+def _sweep_after_pick(fut: Any) -> None:
+    """Start the judge sweep once the pick thread has finished, off the pick's clock.
+
+    Call after leaving the pick's heavy_job_slot, or the sweep is refused it. On
+    a timeout the abandoned pick may still run, and the sweep waits for it: a
+    pick that never finishes starts no sweep.
+    """
+    fut.add_done_callback(lambda _f: _start_judge_reconcile_off_clock())
 
 
 def _start_judge_reconcile_off_clock() -> None:
     """Run judge bookkeeping in a background thread, one copy at a time.
 
-    Called only once the pick thread that started it has finished (see
-    _daily_tick_exec), so it never overlaps that pick and never runs inside the
-    90s limit. A run still going when the next tick fires is skipped, not
-    stacked. Later picks (next tick, hour scheduler) are not gated on the sweep,
-    so they can briefly contend with it for portfolio locks. A pick that loses
-    that race skips its judge-position writes, as it already does on a lock timeout.
+    Never blocks. While a sweep is running another is only recorded, and runs
+    after it. The sweep holds the shared heavy-job slot for at most
+    JUDGE_SWEEP_STUCK_SECONDS, so a hung sweep refuses picks and other gated
+    jobs no longer than that. If
+    the slot is already taken it retries later (see _defer_judge_sweep).
     """
-    if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
+    global _JUDGE_SWEEP_DEFERRED
+    with _LIFECYCLE:
+        if _STOPPING.is_set():
+            return
+        admitted = _JUDGE_RECONCILE_LOCK.acquire(blocking=False)
+    if not admitted:
         logger.info("judge reconcile skipped: another sweep is still running")
         _record_skipped_sweep("another judge sweep still running")
         return
@@ -599,9 +710,10 @@ def _start_judge_reconcile_off_clock() -> None:
         threading.Thread(
             target=_run_judge_reconcile_once,
             daemon=False,
-            name="judge-reconcile",
+            name="judge-reconcile-slot",
         ).start()
     except Exception as exc:
+        _JUDGE_SWEEP_DEFERRED = None
         _JUDGE_RECONCILE_LOCK.release()
         logger.warning("judge reconcile could not start: %s", exc)
         # Record it, without a catch-up: a start failure would just fail again.
@@ -729,6 +841,7 @@ class DailyPickScheduler:
             exec_state = self._daily_tick_exec(reschedule)
             if exec_state.get("return_now") is not None:
                 return exec_state["return_now"]
+        _sweep_after_pick(exec_state["pick_future"])
         return self._daily_tick_after_slot(exec_state, reschedule)
 
     def _drain_only_tick(self) -> Dict[str, Any]:
@@ -870,11 +983,6 @@ class DailyPickScheduler:
             logger.warning("daily pick scheduler tick failed: %s", exc)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
-            # Off the pick's clock, and only after the pick thread has finished.
-            # On a timeout the abandoned pick may still run; the sweep waits for it.
-            # The sweep publishes its own outcome to scheduler state (last_judge_sweep),
-            # so this tick's result does not carry any sweep fields.
-            fut.add_done_callback(lambda _f: _start_judge_reconcile_off_clock())
         result["stages"] = trace.report()
         logger.info(
             "daily_pick.tick elapsed_ms=%.0f timed_out=%s",
@@ -886,6 +994,7 @@ class DailyPickScheduler:
             "result": result,
             "work_output": work_output,
             "reschedule": reschedule,
+            "pick_future": fut,
         }
 
     def _daily_tick_after_slot(self, exec_state: Dict[str, Any], reschedule: bool) -> Dict[str, Any]:
@@ -988,6 +1097,12 @@ class DailyPickScheduler:
         return result
 
 
+def _report_held_back_sweep(result: Dict[str, Any]) -> None:
+    reason = "waiting for an hour pick that has not finished"
+    result["judge_sweep_deferred"] = reason
+    logger.warning("judge sweep deferred: %s", reason)
+
+
 class HourPickScheduler:
     def __init__(self, refresh_minutes: int = HOUR_PICK_REFRESH_MINUTES) -> None:
         self.refresh_minutes = max(15, min(int(refresh_minutes), 24 * 60))
@@ -1057,6 +1172,7 @@ class HourPickScheduler:
                 delay = min(120, self.refresh_minutes * 60)
                 schedule_in_seconds(HOUR_JOB_ID, self._tick, delay)
                 result["next_delay_seconds"] = delay
+        _report_held_back_sweep(result)
         return result
 
     def _tick(self, reschedule: bool = True) -> Dict[str, Any]:
@@ -1077,6 +1193,8 @@ class HourPickScheduler:
                     "error": None,
                 }
                 self.liveness.record_skip(skip_reason)
+                if _JUDGE_SWEEP_DEFERRED:
+                    result["judge_sweep_deferred"] = _JUDGE_SWEEP_DEFERRED
                 if reschedule:
                     with _lock:
                         still_scheduled = _hour is self
@@ -1088,6 +1206,11 @@ class HourPickScheduler:
             exec_state = self._hour_tick_exec(reschedule)
             if exec_state.get("return_now") is not None:
                 return exec_state["return_now"]
+        fut = exec_state.get("pick_future")  # absent when a late save was only reported
+        if fut is not None:
+            if not fut.done():
+                _report_held_back_sweep(exec_state["result"])
+            _sweep_after_pick(fut)
         return self._hour_tick_after_slot(exec_state, reschedule)
 
     def _hour_tick_exec(self, reschedule: bool) -> Dict[str, Any]:
@@ -1118,17 +1241,13 @@ class HourPickScheduler:
                 work_out: Dict[str, Any] = {}
                 prior = _hour_pick_already_stored()
                 if prior is not None:
-                    work_out = _repair_stored_hour_pick(prior)
-                    _reconcile_inline_single_flight(work_out)
-                    return work_out
+                    return _repair_stored_hour_pick(prior)
                 with stage_trace.stage("feed_load"):
                     subnets, feed_source = _load_subnets_with_source()
                 with stage_trace.stage("market_context"):
                     ctx = enrich_scoring_market_context(_market_context(subnets))
                 with stage_trace.stage("select_pick"):
                     pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
-                with stage_trace.stage("reconcile_judges"):
-                    _reconcile_inline_single_flight(work_out)
                 with self._work_lock:
                     cancelled = self._work_generation != tick_gen
                 if cancelled:
@@ -1204,6 +1323,7 @@ class HourPickScheduler:
             "result": result,
             "work_out": work_out,
             "reschedule": reschedule,
+            "pick_future": fut,
         }
 
     def _hour_tick_after_slot(self, exec_state: Dict[str, Any], reschedule: bool) -> Dict[str, Any]:
@@ -1211,7 +1331,7 @@ class HourPickScheduler:
         work_out = exec_state["work_out"]
         try:
             if isinstance(work_out, dict):
-                for k in ("ab_benchmark", "pick_record_outcome", "reconcile_ok", "reconcile_error", "reconcile_skipped"):
+                for k in ("ab_benchmark", "pick_record_outcome"):
                     if k in work_out:
                         result[k] = work_out[k]
                 pick_outcome = work_out.get("pick_record_outcome")
@@ -1263,6 +1383,7 @@ class HourPickScheduler:
 def start_pick_schedulers(immediate: bool = False) -> Dict[str, Any]:
     if not _enabled():
         return {"started": False, "reason": "disabled"}
+    _STOPPING.clear()
     global _daily, _hour
     with _lock:
         if _daily is None:
@@ -1278,11 +1399,18 @@ def start_pick_schedulers(immediate: bool = False) -> Dict[str, Any]:
 
 
 def stop_pick_schedulers() -> Dict[str, Any]:
-    global _daily, _hour
+    global _daily, _hour, _JUDGE_SWEEP_FAILED_RETRIES
     with _lock:
         daily, hour = _daily, _hour
         _daily = None
         _hour = None
+    # Fence first, then cancel: a retry already running sees _STOPPING and arms nothing.
+    with _LIFECYCLE:
+        _STOPPING.set()
+        # The budget belongs to one run of the schedulers. An owed sweep stays owed across
+        # the stop, so the next run catches it up.
+        _JUDGE_SWEEP_FAILED_RETRIES = 0
+    cancel_job(JUDGE_SWEEP_RETRY_JOB_ID)
     out: Dict[str, Any] = {}
     if daily is not None:
         out["daily"] = daily.stop()

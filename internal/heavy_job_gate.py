@@ -6,6 +6,7 @@ Covered heavy jobs serialized by ``heavy_job_slot``:
 - ``score_snapshot`` (registers abandoned write future on write_timeout)
 - ``daily_pick`` (registers abandoned pick future on timeout)
 - ``hour_pick`` (registers abandoned pick future on timeout)
+- ``judge_sweep`` (defers and retries when refused; gives up the slot past its limit, with no abandoned-work lease)
 
 Out of scope for Fix 1 (not gated here): ``pump_desk_snapshot`` and
 ``live_subnets_sync`` retain their own per-scheduler guards.

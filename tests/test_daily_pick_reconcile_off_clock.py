@@ -42,6 +42,7 @@ def _sched_with_pick(monkeypatch, pick_body):
     import internal.learning.prediction_loop as prediction_loop
 
     pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._STOPPING.clear()  # tests reset with stop, then run as a restart would
     _reset_sweep_state()
     state = {"finished": False}
 
@@ -160,21 +161,6 @@ def test_pick_returns_without_waiting_for_a_slow_sweep(monkeypatch):
     assert _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked())
 
 
-def test_hour_reconcile_skips_while_a_daily_sweep_holds_the_lock(monkeypatch):
-    _reset_sweep_state()
-    calls = []
-    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda r: calls.append(1))
-    assert pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)
-    try:
-        result = {}
-        pick_scheduler._reconcile_inline_single_flight(result)
-    finally:
-        pick_scheduler._JUDGE_RECONCILE_LOCK.release()
-    assert calls == []
-    assert result["reconcile_skipped"] == "daily judge sweep still running"
-    pick_scheduler._JUDGE_SWEEP_PENDING.clear()
-
-
 def test_a_finished_sweep_publishes_its_outcome_to_health_state(monkeypatch):
     def _quick(state):
         state["finished"] = True
@@ -281,19 +267,6 @@ def test_repeated_skips_keep_the_same_real_outcome_without_nesting(monkeypatch):
     assert record["last_real_sweep"] == {"reconcile_ok": True, "finished_at": "real-1"}
     assert "last_real_sweep" not in record["last_real_sweep"]
     release.set()
-
-
-def test_hour_tick_reports_a_skipped_daily_sweep(monkeypatch):
-    calls = []
-    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda r: calls.append(1))
-    assert pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)
-    try:
-        result = {}
-        pick_scheduler._reconcile_inline_single_flight(result)
-    finally:
-        pick_scheduler._JUDGE_RECONCILE_LOCK.release()
-    assert result["reconcile_skipped"] == "daily judge sweep still running"
-    pick_scheduler._JUDGE_SWEEP_PENDING.clear()
 
 
 def test_a_failed_stuck_timer_does_not_leak_the_sweep_lock(monkeypatch):

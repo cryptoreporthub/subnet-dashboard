@@ -22,6 +22,12 @@ def _clean_heavy_job_gate():
     heavy_job_gate.reset_for_tests()
 
 
+@pytest.fixture(autouse=True)
+def _no_judge_sweep(monkeypatch):
+    """These tests are about pick leases. A real sweep takes the slot right after a pick."""
+    monkeypatch.setattr(pick_scheduler, "_start_judge_reconcile_off_clock", lambda: None)
+
+
 @pytest.fixture
 def isolated_paths(tmp_path, monkeypatch, liveness_real_soul_map):
     soul = tmp_path / "soul_map.json"

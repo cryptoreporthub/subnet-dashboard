@@ -35,6 +35,8 @@ def test_hung_daily_pick_refuses_second_submit(monkeypatch):
         lambda reason: {"action": "HOLD", "date": "2026-09-23"},
     )
 
+    # The sweep holds the heavy-job slot, which would refuse the recovery tick below.
+    monkeypatch.setattr(pick_scheduler, "_start_judge_reconcile_off_clock", lambda: None)
     sched = pick_scheduler.DailyPickScheduler()
     box = {}
 

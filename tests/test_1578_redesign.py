@@ -984,6 +984,9 @@ def test_idless_hourly_duplicate_and_corrupt_history_are_not_green(tmp_path, mon
     )
     monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", lambda **_kw: 0, raising=False)
 
+    # The sweep holds the heavy-job slot, which would refuse the second tick below.
+    monkeypatch.setattr(pick_scheduler, "_start_judge_reconcile_off_clock", lambda: None)
+
     first = pick_scheduler.HourPickScheduler(refresh_minutes=15).run_once()
     assert first.get("ok") is False
     assert first.get("pick_record_outcome") in {"indeterminate", "failed"}
