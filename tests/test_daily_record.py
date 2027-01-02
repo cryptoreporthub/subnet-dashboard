@@ -411,7 +411,7 @@ def test_a_ledger_fault_at_the_final_tick_seals_the_day_as_unknown(db, monkeypat
     assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
 
 
-@pytest.mark.parametrize("bug", [KeyError("decision"), TypeError("bad call")], ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize("bug", [KeyError("decision"), TypeError("bad call"), sqlite3.ProgrammingError("bad binding")], ids=lambda e: type(e).__name__)
 def test_a_bug_inside_the_ledger_read_raises_instead_of_sealing_the_day(db, monkeypatch, bug):
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     ledger_read_raising(monkeypatch, bug)

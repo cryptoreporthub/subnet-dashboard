@@ -265,7 +265,7 @@ def _is_real_row(row: Dict[str, Any]) -> bool:
 _LEDGER_PASSTHROUGH = object()
 _LEDGER_UNREADABLE = object()
 # What a strict read reports as unreadable. OverflowError: a ledger blob with a huge number.
-_LEDGER_FAULTS = (sqlite3.Error, OSError, OverflowError)
+_LEDGER_FAULTS = (sqlite3.OperationalError, OSError, OverflowError)
 
 
 def read_ledger_for_serve(
