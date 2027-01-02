@@ -21,7 +21,8 @@ def subnet_netuid(sn: Dict[str, Any]) -> Optional[int]:
         return None
     try:
         return int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        # OverflowError: a non-finite float such as Infinity, which int() cannot convert.
         return None
 
 
