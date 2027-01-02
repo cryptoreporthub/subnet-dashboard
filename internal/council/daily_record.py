@@ -12,15 +12,16 @@ import os
 import sqlite3
 import statistics
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from fetchers._sqlite import db_conn, ensure_schema, write_conn
-from internal.council.grading import compute_actual_pct, is_price_unit_mismatch
+from internal.council.grading import compute_actual_pct, direction_correct, is_price_unit_mismatch
 
 logger = logging.getLogger(__name__)
 
 # Bump when the capture or grade rule changes. Old rows keep the version that made them.
 GRADER_VERSION = "price-v1"
+JUDGE_GRADER_VERSION = "judge-v1"
 # Captures happen only in this UTC window, so consecutive days sit about 24h apart.
 CAPTURE_FROM = time(0, 30)
 CAPTURE_UNTIL = time(3, 0)
@@ -43,12 +44,23 @@ CREATE TABLE IF NOT EXISTS grades (
     start_source TEXT, end_source TEXT, grader_version TEXT NOT NULL, graded_at TEXT NOT NULL,
     PRIMARY KEY (day, netuid)
 );
+CREATE TABLE IF NOT EXISTS judge_calls (
+    day TEXT NOT NULL, netuid INTEGER NOT NULL, judge TEXT NOT NULL, score REAL NOT NULL,
+    threshold REAL NOT NULL, passed INTEGER NOT NULL, direction TEXT NOT NULL,
+    grader_version TEXT NOT NULL, PRIMARY KEY (day, netuid, judge)
+);
+CREATE TABLE IF NOT EXISTS judge_grades (
+    day TEXT NOT NULL, netuid INTEGER NOT NULL, judge TEXT NOT NULL, hit INTEGER NOT NULL,
+    grader_version TEXT NOT NULL, graded_at TEXT NOT NULL, PRIMARY KEY (day, netuid, judge)
+);
 """
 # table -> (key match for an existing row, whether the days row seals the day against new rows)
 _APPEND_ONLY = {
     "days": ("day = NEW.day", False),
     "subnets": ("day = NEW.day AND netuid = NEW.netuid", True),
     "grades": ("day = NEW.day AND netuid = NEW.netuid", False),
+    "judge_calls": ("day = NEW.day AND netuid = NEW.netuid AND judge = NEW.judge", True),
+    "judge_grades": ("day = NEW.day AND netuid = NEW.netuid AND judge = NEW.judge", False),
 }
 
 
@@ -139,6 +151,7 @@ def save_day(
     *,
     now: datetime,
     pick_netuid: Optional[int] = None,
+    judge_calls: Iterable[tuple] = (),
     path: Optional[str] = None,
 ) -> bool:
     """Freeze ``now``'s day. False when the rows are not clean or the day already exists."""
@@ -157,6 +170,10 @@ def save_day(
     day_source = ",".join(sorted({r[4] for r in records if r[4]}))
     with write_conn(_ready(path)) as conn:
         conn.executemany("INSERT INTO subnets VALUES (?,?,?,?,?,?,?)", records)
+        conn.executemany(
+            "INSERT INTO judge_calls VALUES (?,?,?,?,?,?,?,?)",
+            [(day, *call, JUDGE_GRADER_VERSION) for call in judge_calls],
+        )
         sealed = conn.execute(
             "INSERT INTO days VALUES (?,?,?,?,?,?,?)",
             (day, now.isoformat(), GRADER_VERSION, day_source, len(records), priced_count, pick_netuid),
@@ -205,8 +222,19 @@ def grade_due(*, now: datetime, path: Optional[str] = None) -> int:
             )
             for start, end, status, move in results
         ]
+        moved = {r[1]: r[5] for r in records if r[5] is not None}
+        verdicts = [
+            (
+                day, call["netuid"], call["judge"],
+                int(direction_correct(call, moved[call["netuid"]]) == bool(call["passed"])),
+                JUDGE_GRADER_VERSION, now.isoformat(),
+            )
+            for call in rows("SELECT * FROM judge_calls WHERE day = ?", (day,), path=path)
+            if call["netuid"] in moved
+        ]
         with write_conn(_ready(path)) as conn:
             conn.executemany("INSERT INTO grades VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", records)
+            conn.executemany("INSERT INTO judge_grades VALUES (?,?,?,?,?,?)", verdicts)
         graded += 1
     return graded
 
@@ -216,6 +244,26 @@ def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
     return rows("SELECT MIN(day) AS day FROM days", path=path)[0]["day"]
 
 
+def _capture(now: datetime, day: str, path: Optional[str]) -> bool:
+    """Save today with the judges' calls. Waits its turn behind other heavy jobs."""
+    from internal.heavy_job_gate import heavy_job_slot
+    from internal.judges.scorecard import judge_calls
+
+    with heavy_job_slot("daily_record") as acquired:
+        if not acquired:
+            return False
+        subnets = live_universe()
+        try:
+            calls = judge_calls([r for r in subnets if _price(r) is not None])
+        except Exception:
+            # The price day is the record that cannot be recovered later; keep it.
+            logger.exception("daily record: judge calls failed, saving prices only")
+            calls = []
+        return save_day(
+            subnets, now=now, pick_netuid=_todays_pick_netuid(day), judge_calls=calls, path=path
+        )
+
+
 def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> Dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     day = now.date().isoformat()
@@ -223,5 +271,5 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
     if CAPTURE_FROM <= now.time() < CAPTURE_UNTIL and not rows(
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
-        saved = save_day(live_universe(), now=now, pick_netuid=_todays_pick_netuid(day), path=path)
+        saved = _capture(now, day, path)
     return {"saved": saved, "graded": grade_due(now=now, path=path)}

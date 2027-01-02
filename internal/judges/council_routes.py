@@ -507,6 +507,14 @@ async def api_portfolios():
         return {"status": "stub", "portfolios": {}, "error": str(exc)}
 
 
+@council_router.get("/api/judge-scorecard")
+def api_judge_scorecard():
+    """Per-judge daily scorecard over the clean price record. Read-only."""
+    from internal.judges.scorecard import report
+
+    return report()
+
+
 @council_router.get("/api/postmortems")
 async def api_postmortems(judge: Optional[str] = None):
     """Return all postmortems, optionally filtered by judge name."""

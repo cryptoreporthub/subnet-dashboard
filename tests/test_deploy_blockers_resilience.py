@@ -932,7 +932,7 @@ def test_council_routes_register_when_trail_events_unimportable():
         "assert server._COUNCIL_ROUTES is True; "
         "from internal.judges.council_routes import council_router; "
         "paths = [getattr(r, 'path', '') for r in council_router.routes]; "
-        "assert len(paths) == 11"
+        "assert len(paths) == 12"
     )
     env = {**os.environ, "PYTHONPATH": str(root), "DISABLE_BACKGROUND_SCANS": "1"}
     proc = subprocess.run(
