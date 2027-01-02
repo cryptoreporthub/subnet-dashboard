@@ -54,7 +54,8 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS days (
     day TEXT PRIMARY KEY, captured_at TEXT NOT NULL, grader_version TEXT NOT NULL,
     price_source TEXT NOT NULL, subnet_count INTEGER NOT NULL, priced_count INTEGER NOT NULL,
-    pick_netuid INTEGER, pick_status TEXT NOT NULL
+    pick_netuid INTEGER, pick_status TEXT NOT NULL,
+    judge_pass_status TEXT NOT NULL DEFAULT 'not_run', judge_priced INTEGER, judge_failed INTEGER
 );
 CREATE TABLE IF NOT EXISTS subnets (
     day TEXT NOT NULL, netuid INTEGER NOT NULL, name TEXT, price REAL, price_source TEXT,
@@ -108,8 +109,21 @@ def enabled() -> bool:
     return os.environ.get("DAILY_RECORD_ENABLED", "off").strip().lower() in ("1", "true", "yes", "on")
 
 
+# Columns added after a record could already exist. CREATE TABLE IF NOT EXISTS does not add
+# them, so each is added here when missing.
+_DAYS_ADDED_COLUMNS = (
+    ("judge_pass_status", "TEXT NOT NULL DEFAULT 'not_run'"),
+    ("judge_priced", "INTEGER"),
+    ("judge_failed", "INTEGER"),
+)
+
+
 def _apply_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(_SCHEMA)
+    present = {row[1] for row in conn.execute("PRAGMA table_info(days)")}
+    for name, decl in _DAYS_ADDED_COLUMNS:
+        if name not in present:
+            conn.execute(f"ALTER TABLE days ADD COLUMN {name} {decl}")
     for table, (key, sealed) in _APPEND_ONLY.items():
         exists = f"EXISTS (SELECT 1 FROM {table} WHERE {key})"
         if sealed:
@@ -208,9 +222,14 @@ def save_day(
     pick_status: str,
     pick_netuid: Optional[int] = None,
     judge_calls: Iterable[JudgeCall] = (),
+    judge_status: str = "not_run",
+    judge_priced: Optional[int] = None,
+    judge_failed: Optional[int] = None,
     path: Optional[str] = None,
 ) -> bool:
     """Freeze ``now``'s day. False when the rows are not clean or the day already exists."""
+    if judge_status not in JUDGE_PASS_STATUSES:
+        raise ValueError(f"judge_status must be one of {JUDGE_PASS_STATUSES}, got {judge_status!r}")
     if pick_status not in PICK_STATUSES:
         raise ValueError(f"pick_status must be one of {PICK_STATUSES}, got {pick_status!r}")
     if (pick_status == "picked") != (pick_netuid is not None):
@@ -246,10 +265,12 @@ def save_day(
             finite,
         )
         sealed = conn.execute(
-            "INSERT INTO days VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO days (day, captured_at, grader_version, price_source, subnet_count,"
+            " priced_count, pick_netuid, pick_status, judge_pass_status, judge_priced, judge_failed)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (
                 day, now.isoformat(), GRADER_VERSION, day_source, len(records), priced_count,
-                pick_netuid, pick_status,
+                pick_netuid, pick_status, judge_status, judge_priced, judge_failed,
             ),
         )
         return sealed.rowcount == 1
@@ -324,6 +345,11 @@ def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
     return rows("SELECT MIN(day) AS day FROM days", path=path)[0]["day"]
 
 
+# Outcome of the day's judge pass, stored on the day row in the same transaction.
+# "partial": the pass ran but some subnets had no call. Its calls are not recovered once sealed.
+JUDGE_PASS_STATUSES = (
+    "ok", "partial", "error", "timeout", "skipped_previous_running", "not_run",
+)
 _JUDGE_PASS_LOCK = threading.Lock()
 _JUDGE_PASS_THREAD: Optional[threading.Thread] = None
 # In-process only: the last judge pass's outcome. Not stored in the DB (schema change deferred).
@@ -370,8 +396,9 @@ def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
             _JUDGE_PASS_STATE.update(status="timeout", at=_now_iso(), priced=None, failed=None)
         else:
             calls, errored = finished
+            failed = stats.get("failed") or 0
             _JUDGE_PASS_STATE.update(
-                status="error" if errored else "ok",
+                status="error" if errored else ("partial" if failed else "ok"),
                 at=_now_iso(),
                 priced=stats.get("priced"),
                 failed=stats.get("failed"),
@@ -407,8 +434,11 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
         calls = []
         with _JUDGE_PASS_LOCK:
             _JUDGE_PASS_STATE.update(status="not_run", at=_now_iso())
+    state = judge_pass_state()
     return save_day(
-        subnets, now=now, pick_status=pick[0], pick_netuid=pick[1], judge_calls=calls, path=path
+        subnets, now=now, pick_status=pick[0], pick_netuid=pick[1], judge_calls=calls,
+        judge_status=state["status"], judge_priced=state["priced"], judge_failed=state["failed"],
+        path=path,
     )
 
 

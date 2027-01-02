@@ -470,3 +470,60 @@ def test_a_tick_that_could_not_take_the_heavy_slot_reports_its_own_outcome(db, m
     result = rec.run_once(now=DAY1)
     assert result["saved"] is False
     assert result["judge_pass"] == "skipped_heavy_slot"
+
+
+def test_save_day_records_the_judge_pass_outcome_with_the_day(db):
+    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "pulse", True)],
+                 judge_status="partial", judge_priced=2, judge_failed=1)
+    assert rec.rows("SELECT judge_pass_status, judge_priced, judge_failed FROM days") == [
+        {"judge_pass_status": "partial", "judge_priced": 2, "judge_failed": 1}
+    ]
+
+
+def test_save_day_refuses_an_unknown_judge_status(db):
+    with pytest.raises(ValueError):
+        rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_status="maybe")
+
+
+def test_a_partial_judge_pass_is_recorded_on_the_day_by_run_once(db, monkeypatch):
+    def partly_failed(subnets, *, stats=None, **_kw):
+        if stats is not None:
+            stats.update(priced=2, failed=1)
+        return [call(1, "oracle", True)]
+
+    monkeypatch.setattr(scorecard, "judge_calls", partly_failed)
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("no_pick", None))
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    monkeypatch.setattr(rec, "_clean", lambda _subnets: True)
+    assert rec.run_once(now=DAY1.replace(hour=1))["judge_pass"] == "partial"
+    assert rec.rows("SELECT judge_pass_status FROM days") == [{"judge_pass_status": "partial"}]
+
+
+def test_a_window_counts_days_without_calls_and_flags_partial_coverage(db):
+    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_status="skipped_previous_running")
+    rec.save_day(universe(1, 1), now=DAY2, pick_status="no_pick", judge_calls=[call(1, "oracle", True)],
+                 judge_status="partial", judge_priced=2, judge_failed=1)
+    report = scorecard.report(today=date(2027, 1, 3))
+    window = report["judges"]["oracle"]["windows"]["all"]
+    assert window["coverage"] == {
+        "days": 2, "days_with_calls": 1, "days_without_calls": 1, "partial_days": 1,
+    }
+    assert window["partial_coverage"] is True
+
+
+def test_a_record_made_before_the_judge_status_columns_is_upgraded_in_place(tmp_path):
+    # A DB created by the previous build has no judge_pass_status column. Reading or
+    # writing it must upgrade it, not fail.
+    path = str(tmp_path / "old.db")
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            "CREATE TABLE days (day TEXT PRIMARY KEY, captured_at TEXT NOT NULL, "
+            "grader_version TEXT NOT NULL, price_source TEXT NOT NULL, "
+            "subnet_count INTEGER NOT NULL, priced_count INTEGER NOT NULL, "
+            "pick_netuid INTEGER, pick_status TEXT NOT NULL);"
+        )
+    report = scorecard.report(path=path, today=date(2027, 1, 3))
+    assert report.get("status") != "unavailable"
+    assert "oracle" in report["judges"]
+    cols = {r["name"] for r in rec.rows("PRAGMA table_info(days)", path=path)}
+    assert {"judge_pass_status", "judge_priced", "judge_failed"} <= cols

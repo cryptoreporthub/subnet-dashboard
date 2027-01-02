@@ -143,7 +143,7 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
             "status": "unavailable",
             "reason": "no_daily_record_db",
             "grader_version": daily_record.JUDGE_GRADER_VERSION,
-            "last_judge_pass": last_pass,
+            "last_judge_pass": {**last_pass, "scope": "in_process"},
             "judges": {},
         }
     graded: List[Dict[str, Any]] = []
@@ -159,6 +159,13 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
         (daily_record.JUDGE_GRADER_VERSION, today.isoformat()),
         path=path,
     )
+    day_rows = (
+        daily_record.rows(
+            "SELECT day, judge_pass_status FROM days WHERE day <= ?", (today.isoformat(),), path=path
+        )
+        if os.path.exists(path)
+        else []
+    )
     first_row_day = min((r["day"] for r in graded), default=None)
     graded_days = sorted({r["day"] for r in graded if r["status"] == "graded"})
     judges = {}
@@ -172,11 +179,23 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
             else:
                 start = first_row_day
             inside = [r for r in rows if start is None or r["day"] >= start]
+            in_window = [d for d in day_rows if start is None or d["day"] >= start]
+            with_calls = [d for d in in_window if d["judge_pass_status"] in ("ok", "partial")]
+            partial = [d for d in in_window if d["judge_pass_status"] == "partial"]
             windows[name] = {
                 "start_day": start,
                 "end_day": today.isoformat(),
                 **_stats([r for r in inside if r["status"] == "graded"]),
                 "calls_ungraded": sum(r["status"] == "skipped" for r in inside),
+                # Days with no calls (a skipped, timed-out or errored pass) are counted, not
+                # hidden. A partial day still counts, so its hit rate is flagged below.
+                "coverage": {
+                    "days": len(in_window),
+                    "days_with_calls": len(with_calls),
+                    "days_without_calls": len(in_window) - len(with_calls),
+                    "partial_days": len(partial),
+                },
+                "partial_coverage": bool(partial),
             }
         judges[judge] = {"windows": windows, "daily": _by_day(scored)}
     return {
@@ -186,6 +205,6 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
         "days_graded": len(graded_days),
         "last_graded_day": graded_days[-1] if graded_days else None,
         "bad_day_excess_pct": BAD_DAY_EXCESS_PCT,
-        "last_judge_pass": last_pass,
+        "last_judge_pass": {**last_pass, "scope": "in_process"},
         "judges": judges,
     }
