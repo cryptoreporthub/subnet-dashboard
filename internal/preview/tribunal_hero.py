@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import Request
 
+from internal.learning.trust_stats import UNDER_REVIEW_DISPLAY
+
 _VALID_STATES = frozenset({"sealed", "gated", "forming", "cold"})
 _JUDGE_KEYS = ("oracle", "echo", "pulse")
 # ponytail: single cutoff — warm orange ≥70%, icy blue below (Ditto temperature spec)
@@ -641,7 +643,10 @@ def _accuracy_ledger_panel(stats: Dict[str, Any]) -> Dict[str, Any]:
     correct = int(tb.get("correct") or 0)
     wrong = int(tb.get("wrong") or 0)
     win_rate = None
-    if tb.get("ready") and tb.get("accuracy") is not None:
+    under_review = bool(tb.get("accuracy_under_review"))
+    if under_review:
+        pass
+    elif tb.get("ready") and tb.get("accuracy") is not None:
         win_rate = round(float(tb["accuracy"]) * 100, 1)
     elif graded > 0 and correct + wrong > 0:
         win_rate = round(correct / (correct + wrong) * 100, 1)
@@ -653,7 +658,7 @@ def _accuracy_ledger_panel(stats: Dict[str, Any]) -> Dict[str, Any]:
         "graded": graded,
         "correct": correct,
         "wrong": wrong,
-        "win_rate": f"{win_rate:.1f}%" if win_rate is not None else "—",
+        "win_rate": UNDER_REVIEW_DISPLAY if under_review else (f"{win_rate:.1f}%" if win_rate is not None else "—"),
         "sub": tb.get("headline") or tb.get("message") or "Building sample",
         "ready": bool(tb.get("ready")),
         "last5": last5,
@@ -664,6 +669,8 @@ def _acc_display(tb: Dict[str, Any]) -> tuple[str, float]:
     """Honest accuracy — never paint 0% when nothing has been graded."""
     if not isinstance(tb, dict):
         return "—", 0.0
+    if tb.get("accuracy_under_review"):
+        return UNDER_REVIEW_DISPLAY, 0.0
     if tb.get("ready") and tb.get("accuracy") is not None:
         try:
             pct = round(float(tb["accuracy"]) * 100, 1)

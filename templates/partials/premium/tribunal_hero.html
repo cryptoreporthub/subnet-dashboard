@@ -364,9 +364,12 @@
     var correct = Number(tb.correct != null ? tb.correct : stats.correct) || 0;
     var wrong = Number(tb.wrong != null ? tb.wrong : stats.wrong) || 0;
     var acc = null;
-    if (tb.ready && tb.accuracy != null && !isNaN(Number(tb.accuracy))) acc = Number(tb.accuracy) * 100;
+    if (tb.accuracy_under_review) {
+      setM('avg-acc', 'Under review', 'down');
+      setM('win-rate', 'Under review', 'down');
+    } else if (tb.ready && tb.accuracy != null && !isNaN(Number(tb.accuracy))) acc = Number(tb.accuracy) * 100;
     else if (graded > 0 && correct + wrong > 0) acc = (correct / (correct + wrong)) * 100;
-    if (acc != null) {
+    if (acc != null && !tb.accuracy_under_review) {
       var accTxt = Math.abs(acc - Math.round(acc)) < 0.05 ? Math.round(acc) + '%' : (Math.round(acc * 10) / 10) + '%';
       setM('avg-acc', accTxt, acc >= 50 ? 'up' : 'down');
       setM('win-rate', accTxt, acc >= 50 ? 'up' : 'down');

@@ -10,6 +10,15 @@ from typing import Any, Dict, Optional
 
 MIN_GRADED_SAMPLE = 30
 MAX_EXPIRED_RATE = 0.10
+# Public headline accuracy is marked unreliable until the graded record is
+# recomputed. The record mixes USD and TAO prices and has rows priced days late.
+# Display-only: ready/accuracy stay as computed so gates and learning are unchanged.
+HEADLINE_ACCURACY_UNDER_REVIEW = True
+HEADLINE_UNDER_REVIEW_TEXT = (
+    "Accuracy under review: the graded record mixes USD and TAO prices "
+    "and includes rows priced days late"
+)
+UNDER_REVIEW_DISPLAY = "Under review"
 _SKIP = frozenset({"duplicate", "expired", "ungradeable"})
 
 
@@ -75,6 +84,8 @@ def build_trust_banner(
         pct = round((accuracy or 0) * 100)
         message = None
         headline = f"Last {graded} graded: {pct}% directionally right"
+        if HEADLINE_ACCURACY_UNDER_REVIEW:
+            headline = HEADLINE_UNDER_REVIEW_TEXT
 
     if watchdog_warn:
         gate_reason = (watchdog or {}).get("reason") or "resolver_watchdog"
@@ -133,6 +144,7 @@ def build_trust_banner(
 
     return {
         "ready": integrity_ok and not watchdog_warn,
+        "accuracy_under_review": HEADLINE_ACCURACY_UNDER_REVIEW,
         "headline": headline,
         "message": message,
         "graded": graded,

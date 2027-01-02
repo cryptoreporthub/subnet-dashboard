@@ -53,8 +53,10 @@ def test_trust_banner_ready_when_gates_pass():
         watchdog={"warning": False},
     )
     assert banner["ready"] is True
+    assert banner["accuracy_under_review"] is True
     assert banner["headline"] is not None
-    assert "58" in banner["headline"]
+    assert "under review" in banner["headline"]
+    assert "58" not in banner["headline"]
 
 
 def test_trust_banner_exposes_missing_price_retirements_separately():
