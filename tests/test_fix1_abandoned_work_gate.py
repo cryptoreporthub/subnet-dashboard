@@ -472,6 +472,12 @@ def test_hour_pick_skips_when_abandoned_work_running_and_holds_gate(
     assert started.is_set() is False
 
     # 2) Holds heavy_job_slot while running so concurrent heavy jobs skip with heavy_job_busy.
+    # Earlier tests can leave a judge sweep or abandoned pick still finishing; let it end first.
+    deadline = time.monotonic() + 20.0
+    while time.monotonic() < deadline and (
+        heavy_job_gate.current_holder() is not None or heavy_job_gate.has_active_abandoned_work()
+    ):
+        time.sleep(0.02)
     heavy_job_gate.reset_for_tests()
     box: Dict[str, Any] = {}
 
@@ -482,6 +488,7 @@ def test_hour_pick_skips_when_abandoned_work_running_and_holds_gate(
     t.start()
     try:
         assert started.wait(timeout=2.0)
+        assert heavy_job_gate.current_holder() == "hour_pick"
         with heavy_job_gate.heavy_job_slot("prediction_resolver") as acquired:
             assert acquired is False
             assert heavy_job_gate.last_reject_reason() == "heavy_job_busy"
