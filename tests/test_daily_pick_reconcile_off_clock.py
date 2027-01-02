@@ -512,3 +512,21 @@ def test_the_sweep_is_not_refused_by_the_daily_pick_that_just_finished(monkeypat
     # The retry delay is 30s, so a sweep that waited for it would miss this 5s window.
     assert _wait_until(lambda: sweeps, timeout=5), "the sweep must start right after the pick, not after a retry"
     assert "reconcile_skipped" not in pick_scheduler._JUDGE_RECONCILE_LAST
+
+
+def test_overlapping_ticks_do_not_share_the_post_slot_flag():
+    """A tick on another thread must not clear a flag that this thread's pick still needs."""
+    flag = pick_scheduler._SWEEP_AFTER_DAILY_SLOT
+    flag.pending = True
+    done = threading.Event()
+
+    def _other_tick():
+        flag.pending = False  # another thread's tick resets its own flag only
+        done.set()
+
+    t = threading.Thread(target=_other_tick)
+    t.start()
+    assert done.wait(5)
+    t.join(5)
+    assert flag.pending is True
+    flag.pending = False

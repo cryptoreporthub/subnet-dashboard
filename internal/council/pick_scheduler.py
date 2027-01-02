@@ -424,7 +424,8 @@ _JUDGE_RECONCILE_LAST_LOCK = threading.Lock()
 # Set when a sweep was skipped because the lock was busy. The holder runs one more sweep after release.
 _JUDGE_SWEEP_PENDING = threading.Event()
 # Set by a daily pick whose future is already done; _tick starts the sweep once the slot is free.
-_SWEEP_AFTER_DAILY_SLOT = threading.Event()
+# Per calling thread, so overlapping ticks cannot clear or consume each other's flag.
+_SWEEP_AFTER_DAILY_SLOT = threading.local()
 # When the current sweep started (monotonic), for the "may be stuck" report.
 _JUDGE_SWEEP_STARTED_AT: Optional[float] = None
 _JUDGE_SWEEP_STARTED_ISO: Optional[str] = None
@@ -833,13 +834,13 @@ class DailyPickScheduler:
 
     def _tick(self, reschedule: bool = True) -> Dict[str, Any]:
         # A flag left over from an earlier tick must not start a sweep during this one.
-        _SWEEP_AFTER_DAILY_SLOT.clear()
+        _SWEEP_AFTER_DAILY_SLOT.pending = False
         try:
             return self._tick_body(reschedule)
         finally:
             # The daily_pick slot is released once _tick_body returns, so the sweep starts now.
-            if _SWEEP_AFTER_DAILY_SLOT.is_set():
-                _SWEEP_AFTER_DAILY_SLOT.clear()
+            if getattr(_SWEEP_AFTER_DAILY_SLOT, "pending", False):
+                _SWEEP_AFTER_DAILY_SLOT.pending = False
                 _start_judge_reconcile_off_clock()
 
     def _tick_body(self, reschedule: bool = True) -> Dict[str, Any]:
@@ -1020,7 +1021,7 @@ class DailyPickScheduler:
             # so this tick's result does not carry any sweep fields.
             if fut.done():
                 # Still inside the daily_pick slot here, so _tick starts the sweep after the slot is released.
-                _SWEEP_AFTER_DAILY_SLOT.set()
+                _SWEEP_AFTER_DAILY_SLOT.pending = True
             else:
                 fut.add_done_callback(lambda _f: _start_judge_reconcile_off_clock())
         result["stages"] = trace.report()
