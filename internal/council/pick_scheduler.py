@@ -410,6 +410,8 @@ def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
 
 
 _JUDGE_RECONCILE_LOCK = threading.Lock()
+# Outcome of the most recent completed sweep; copied into each daily tick result.
+_JUDGE_RECONCILE_LAST: Dict[str, Any] = {}
 
 
 @contextlib.contextmanager
@@ -431,11 +433,15 @@ def _run_judge_reconcile_once() -> None:
     """Judge bookkeeping body. Never raises: a failure is logged, not a failed pick."""
     # Logs its own timing: it runs after the tick, so it must not write into the tick's stage trace.
     started = time.monotonic()
+    outcome: Dict[str, Any] = {}
     try:
-        _reconcile_judge_positions_for_tick({})
+        _reconcile_judge_positions_for_tick(outcome)
     except Exception as exc:
         logger.warning("judge reconcile crashed: %s", exc)
+        outcome = {"reconcile_ok": False, "reconcile_error": str(exc)}
     finally:
+        _JUDGE_RECONCILE_LAST.clear()
+        _JUDGE_RECONCILE_LAST.update(outcome)
         logger.info(
             "daily_pick.step name=judge_reconcile elapsed_ms=%.0f",
             (time.monotonic() - started) * 1000,
@@ -446,9 +452,9 @@ def _run_judge_reconcile_once() -> None:
 def _start_judge_reconcile_off_clock() -> None:
     """Run judge bookkeeping in a background thread, one copy at a time.
 
-    Started after the daily pick's timed work, never inside it, so the pick's
-    90s limit does not cover the portfolio sweep. A run still going when the
-    next tick fires is skipped, not stacked.
+    Called only once the daily pick's thread has finished (see _daily_tick_exec),
+    so the sweep never overlaps a pick, and never inside the pick's 90s limit.
+    A run still going when the next tick fires is skipped, not stacked.
     """
     if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
         logger.info("judge reconcile skipped: previous run still in progress")
@@ -715,8 +721,10 @@ class DailyPickScheduler:
             logger.warning("daily pick scheduler tick failed: %s", exc)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
-            # Off the pick's clock, on success or timeout alike.
-            _start_judge_reconcile_off_clock()
+            # Off the pick's clock, and only after the pick thread has finished.
+            # On a timeout the abandoned pick may still run; the sweep waits for it.
+            fut.add_done_callback(lambda _f: _start_judge_reconcile_off_clock())
+        result.update(_JUDGE_RECONCILE_LAST)
         result["stages"] = trace.report()
         logger.info(
             "daily_pick.tick elapsed_ms=%.0f timed_out=%s",

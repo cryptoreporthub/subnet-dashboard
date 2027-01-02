@@ -1,54 +1,91 @@
-"""Judge bookkeeping runs off the daily pick's clock, one copy at a time, and never fails the pick."""
+"""Judge sweep runs after the daily pick thread finishes, never inside its limit, and never stacks."""
 import threading
+import time
 
 from internal.council import pick_scheduler
 
 
-def test_reconcile_failure_is_logged_and_never_raises(monkeypatch):
-    def _boom(_result):
-        raise RuntimeError("portfolio book unreadable")
-
-    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", _boom)
-    assert pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)
-    pick_scheduler._run_judge_reconcile_once()  # must not raise
-    assert pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)  # lock released
-    pick_scheduler._JUDGE_RECONCILE_LOCK.release()
+def _wait_until(pred, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
 
 
-def test_second_reconcile_is_skipped_while_first_is_running(monkeypatch):
-    started = threading.Event()
+def _sched_with_pick(monkeypatch, pick_body):
+    """Run the real DailyPickScheduler tick; only the pick, loads and sweep are stubbed.
+
+    pick_body(state) is the pick. It sets state["finished"] = True when it is done.
+    Returns (scheduler, sweeps), where sweeps records (thread name, pick finished?) per sweep run.
+    """
+    import internal.council.daily_pick_engine as engine
+    import internal.learning.prediction_loop as prediction_loop
+
+    pick_scheduler.stop_pick_schedulers()
+    state = {"finished": False}
+
+    def _pick(subnets, market_context=None, force=False, is_cancelled=None, feed_source=None):
+        return pick_body(state)
+
+    monkeypatch.setattr("internal.process_memory.read_rss_kb", lambda pid=None: 1000)
+    monkeypatch.setattr("internal.run_mode.get_run_mode", lambda: "worker")
+    monkeypatch.setattr("internal.council_ledger.paths.council_ledger_enabled", lambda: False)
+    monkeypatch.setattr(engine, "get_or_create_today_pick", _pick)
+    monkeypatch.setattr(
+        engine,
+        "write_scheduler_hold",
+        lambda reason: {"action": "HOLD", "date": "2027-01-02", "scheduler_hold": True},
+    )
+    monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
+    monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
+    monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None: None)
+    monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
+    monkeypatch.setattr(pick_scheduler, "DAILY_PICK_TICK_TIMEOUT_SECONDS", 5)
+
+    sweeps = []
+
+    def _sweep(**_kw):
+        sweeps.append((threading.current_thread().name, state["finished"]))
+
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", _sweep)
+    sched = pick_scheduler.DailyPickScheduler()
+    with pick_scheduler._lock:
+        pick_scheduler._daily = sched
+    return sched, sweeps, state
+
+
+def test_sweep_runs_on_its_own_thread_after_the_pick_finished(monkeypatch):
+    def _quick(state):
+        state["finished"] = True
+        return {"action": "HOLD", "date": "2027-01-02", "pick": None}
+
+    sched, sweeps, _state = _sched_with_pick(monkeypatch, _quick)
+    result = sched._tick(reschedule=False)
+    assert result["ok"] is True
+    assert _wait_until(lambda: sweeps)
+    assert sweeps == [("judge-reconcile", True)]
+
+
+def test_sweep_waits_for_a_timed_out_pick_and_reports_its_outcome(monkeypatch):
     release = threading.Event()
-    calls = []
 
-    def _slow(_result):
-        calls.append(1)
-        started.set()
-        release.wait(5)
+    def _blocked(state):
+        release.wait(20)
+        state["finished"] = True
+        return {"action": "HOLD", "date": "2027-01-02", "pick": None}
 
-    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", _slow)
-    pick_scheduler._start_judge_reconcile_off_clock()
-    assert started.wait(5)
-    pick_scheduler._start_judge_reconcile_off_clock()  # must be skipped, not stacked
+    sched, sweeps, state = _sched_with_pick(monkeypatch, _blocked)
+    result = sched._tick(reschedule=False)
+    assert "timed out" in str(result.get("error") or "")
+    time.sleep(0.3)
+    assert sweeps == [], "sweep must not start while the abandoned pick is still running"
+
     release.set()
-    for _ in range(100):
-        if pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False):
-            pick_scheduler._JUDGE_RECONCILE_LOCK.release()
-            break
-        threading.Event().wait(0.05)
-    assert calls == [1]
-
-
-def test_reconcile_is_not_called_inside_the_pick_work(monkeypatch):
-    """The sweep must not run on the pick's thread: the 90s clock must not cover it."""
-    seen_threads = []
-
-    def _record(_result):
-        seen_threads.append(threading.current_thread().name)
-
-    monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", _record)
-    pick_scheduler._start_judge_reconcile_off_clock()
-    for _ in range(100):
-        if seen_threads:
-            break
-        threading.Event().wait(0.05)
-    assert seen_threads and seen_threads[0] == "judge-reconcile"
+    assert _wait_until(lambda: sweeps)
+    assert sweeps == [("judge-reconcile", True)]
+    assert _wait_until(lambda: pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)
+                       and not pick_scheduler._JUDGE_RECONCILE_LOCK.release())
+    assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_ok") is True
