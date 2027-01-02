@@ -80,7 +80,7 @@ def test_sweep_runs_on_its_own_thread_after_the_pick_finished(monkeypatch):
     # The next tick reports the previous sweep, clearly labelled, with its own timestamp.
     second = sched._tick(reschedule=False)
     assert second["judge_sweep_previous"]["reconcile_ok"] is True
-    assert second["judge_sweep_previous"]["ran_at"]
+    assert second["judge_sweep_previous"]["finished_at"]
     assert "reconcile_ok" not in second
 
 

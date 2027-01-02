@@ -467,7 +467,7 @@ def _catch_up_skipped_sweep() -> None:
 def _record_skipped_sweep(reason: str) -> None:
     """Make a skipped sweep visible, and mark it to run once the lock is free."""
     _JUDGE_SWEEP_PENDING.set()
-    skipped = {"reconcile_skipped": reason, "ran_at": _now_iso()}
+    skipped = {"reconcile_skipped": reason, "finished_at": _now_iso()}
     with _JUDGE_RECONCILE_LAST_LOCK:
         _JUDGE_RECONCILE_LAST.clear()
         _JUDGE_RECONCILE_LAST.update(skipped)
@@ -480,7 +480,7 @@ def _record_skipped_sweep(reason: str) -> None:
 def _publish_judge_sweep_outcome(outcome: Dict[str, Any], started: float) -> None:
     """Record the sweep outcome for later ticks and health state. Never raises."""
     try:
-        outcome["ran_at"] = _now_iso()
+        outcome["finished_at"] = _now_iso()
         with _JUDGE_RECONCILE_LAST_LOCK:
             _JUDGE_RECONCILE_LAST.clear()
             _JUDGE_RECONCILE_LAST.update(outcome)
