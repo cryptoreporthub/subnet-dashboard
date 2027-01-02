@@ -490,6 +490,7 @@ def should_proxy_path(path: str) -> bool:
         "/api/ops/ledger-health",
         "/api/data-freshness",
         "/api/dev-radar",
+        "/api/judge-scorecard",
     ):
         return True
     if path.startswith("/api/message-intel"):
@@ -650,6 +651,17 @@ def _proxy_degraded_response(path: str, query: str = "") -> Optional[JSONRespons
     cached = _cached_payload_response(norm, query)
     if cached is not None:
         return cached
+    if norm == "/api/judge-scorecard":
+        # Cached payloads are served above. With none, say unavailable rather than
+        # show empty windows that look like a stalled capture.
+        return JSONResponse(
+            status_code=200,
+            content={
+                "status": "unavailable",
+                "reason": "worker_proxy_degraded",
+                "judges": {},
+            },
+        )
     if norm == "/api/learning/health":
         return JSONResponse(
             status_code=200,
@@ -898,6 +910,15 @@ async def _fetch_worker_http(
                         _drop_payload_cache_key(norm_path, query)
             except Exception:
                 pass
+            if norm_path == "/api/judge-scorecard" and small_body and not isinstance(data, dict):
+                # The scorecard is a JSON object. Anything else is a bad worker answer, not a success.
+                last_exc = httpx.HTTPStatusError(
+                    "scorecard body is not a JSON object",
+                    request=resp.request,
+                    response=resp,
+                )
+                _record_probe_error(last_exc)
+                continue
             if 200 <= resp.status_code < 300:
                 _record_good_base(base)
                 _mark_proxy_success()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import subprocess
@@ -129,6 +130,31 @@ def test_learning_stats_proxy_middleware(monkeypatch):
         r = client.get("/api/learning/stats")
     assert r.status_code == 200
     assert r.json()["data"]["graded"] == 12
+
+
+def test_judge_scorecard_is_served_from_the_worker_on_split_web(monkeypatch):
+    # The daily record lives on the worker's volume. A web process with no
+    # volume must proxy the scorecard to the worker, not answer from its own
+    # empty DATA_DIR.
+    monkeypatch.setenv("RUN_MODE", "web")
+    monkeypatch.setenv("WORKER_SPLIT_V2", "on")
+    monkeypatch.setenv("DATA_DIR", "/nonexistent")
+    from internal.worker_proxy import should_proxy_path
+
+    assert should_proxy_path("/api/judge-scorecard") is True
+
+    from starlette.responses import JSONResponse
+
+    async def _fake_proxy(_request):
+        return JSONResponse({"status": "success", "data": {"days_saved": 7}})
+
+    with patch("internal.worker_proxy.proxy_get_to_worker", _fake_proxy):
+        from server import app
+
+        client = TestClient(app)
+        r = client.get("/api/judge-scorecard")
+    assert r.status_code == 200
+    assert r.json()["data"]["days_saved"] == 7
 
 
 def test_listener_status_proxies_to_worker(monkeypatch):
@@ -2217,3 +2243,31 @@ def test_proxied_get_two_identities_separate_worker_rate_limit_buckets(monkeypat
         rl._limiter = web_prev
     finally:
         rl._limiter = prev
+
+
+def test_a_degraded_scorecard_proxy_says_unavailable_not_empty(monkeypatch):
+    monkeypatch.setenv("RUN_MODE", "web")
+    monkeypatch.setenv("WORKER_SPLIT_V2", "on")
+    from internal.worker_proxy import _proxy_degraded_response
+
+    response = _proxy_degraded_response("/api/judge-scorecard")
+    body = json.loads(response.body)
+    assert body["status"] == "unavailable"
+    assert body["judges"] == {}
+
+
+def test_a_scorecard_200_that_is_not_json_is_a_failed_worker_call(monkeypatch):
+    import asyncio
+
+    import httpx
+
+    import internal.worker_proxy as wp
+
+    async def _html_200(target, **_kwargs):
+        return httpx.Response(200, content=b"<html>not json</html>", request=httpx.Request("GET", target))
+
+    monkeypatch.setattr(wp, "worker_internal_bases", lambda: ["http://worker.test"])
+    monkeypatch.setattr(wp, "_httpx_get", _html_200)
+    monkeypatch.setattr(wp, "_LAST_GOOD_BASE", None)
+    with pytest.raises(Exception):
+        asyncio.run(wp._fetch_worker_http("/api/judge-scorecard"))

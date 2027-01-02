@@ -180,18 +180,18 @@ def test_run_once_reads_the_universe_only_inside_the_window(db, monkeypatch):
                                  status=status["value"],
                                  degraded=status["value"] != "ok"),
     )
-    assert rec.run_once(now=DAY1)["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is False
     status["value"] = "ok"
     assert rec.run_once(now=DAY1.replace(hour=12))["saved"] is False
-    assert rec.run_once(now=DAY1)["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
 
 
-def test_capture_waits_for_the_days_pick_then_saves_without_it(db, monkeypatch):
+def test_capture_at_the_anchor_seals_an_unknown_pick_as_unknown(db, monkeypatch):
+    # The anchor (02:45 UTC) is the first capture tick, so an undecided day seals as unknown.
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
     todays_row(monkeypatch, None)
-    assert rec.run_once(now=DAY1)["saved"] is False
     assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
     assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
 
 
@@ -208,9 +208,9 @@ def test_a_non_finite_price_is_not_a_clean_price(db):
     assert rec.rows("SELECT * FROM subnets") == []
 
 
-def test_a_transient_ledger_read_failure_does_not_seal_the_day(db, monkeypatch):
+def test_a_transient_ledger_read_failure_seals_unknown_never_no_pick(db, monkeypatch):
     # Production path: the ledger read fails inside read_ledger_for_serve, which falls back
-    # to daily_picks.json. The day must stay unsealed, not be sealed as no_pick.
+    # to daily_picks.json. The day seals as unknown, never as no_pick.
     reads = []
 
     def ledger_busy(*_a, **_k):
@@ -220,25 +220,22 @@ def test_a_transient_ledger_read_failure_does_not_seal_the_day(db, monkeypatch):
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
     monkeypatch.setattr("internal.council_ledger.paths.council_ledger_enabled", lambda: True)
     monkeypatch.setattr("internal.council_ledger.store.CouncilLedgerReader", ledger_busy)
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=0))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
     assert reads, "the test must reach the ledger read, or it proves nothing"
-    assert sealed_pick() == []
-    todays_row(monkeypatch, PICKED)
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is True
-    assert sealed_pick() == [{"pick_netuid": 7, "pick_status": "picked"}]
+    # A read failure seals as unknown, never as a stale mirror pick or a finished no_pick.
+    assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
 
 
-@pytest.mark.parametrize("row,sealed", [
-    ({"action": "HOLD", "pick": None, "hold_kind": "model"}, True),
-    ({"action": "HOLD", "pick": None, "hold_kind": "data"}, False),
-    ({"action": "HOLD", "pick": None, "scheduler_hold": True}, False),
+@pytest.mark.parametrize("row,status", [
+    ({"action": "HOLD", "pick": None, "hold_kind": "model"}, "no_pick"),
+    ({"action": "HOLD", "pick": None, "hold_kind": "data"}, "unknown"),
+    ({"action": "HOLD", "pick": None, "scheduler_hold": True}, "unknown"),
 ])
-def test_only_a_finished_decision_to_pick_nothing_seals_early(db, monkeypatch, row, sealed):
+def test_at_the_anchor_only_a_finished_decision_to_pick_nothing_is_no_pick(db, monkeypatch, row, status):
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
     todays_row(monkeypatch, row)
-    assert rec.run_once(now=DAY1)["saved"] is sealed
-    if sealed:
-        assert sealed_pick() == [{"pick_netuid": None, "pick_status": "no_pick"}]
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": None, "pick_status": status}]
 
 
 def test_prices_from_different_feeds_are_not_graded(db):

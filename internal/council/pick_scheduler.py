@@ -237,11 +237,11 @@ def _load_subnets_with_source() -> Tuple[Any, Optional[str]]:
         return [], None
 
 
-def _market_context(subnets: Any) -> Dict[str, Any]:
+def _market_context(subnets: Any, *, read_only: bool = False) -> Dict[str, Any]:
     try:
         from server import _market_context_with_weights
 
-        return _market_context_with_weights(subnets or [])
+        return _market_context_with_weights(subnets or [], read_only=read_only)
     except Exception:
         return {}
 

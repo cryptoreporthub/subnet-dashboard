@@ -101,6 +101,7 @@ CONTRACT = [
     ("GET", "/api/judges/oracle/postmortems", None),
     ("GET", "/api/paper-portfolio", None),
     ("GET", "/api/portfolios", None),
+    ("GET", "/api/judge-scorecard", None),
     ("GET", "/api/postmortems", None),
     ("GET", "/api/postmortems/oracle", None),
     ("GET", "/api/council", None),
