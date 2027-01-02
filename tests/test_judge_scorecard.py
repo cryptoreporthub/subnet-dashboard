@@ -81,6 +81,14 @@ def test_report_counts_only_the_current_grader_version(db, monkeypatch):
     assert scorecard.report()["judges"]["oracle"]["windows"]["all"]["calls"] == 0
 
 
+def test_a_call_captured_under_an_older_version_is_not_counted_after_a_bump(db, monkeypatch):
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
+    monkeypatch.setattr(rec, "JUDGE_GRADER_VERSION", "judge-v2")
+    rec.grade_due(now=DAY2)
+    assert scorecard.report()["judges"]["oracle"]["windows"]["all"]["calls"] == 0
+
+
 def test_capture_asks_the_real_judges_and_writes_no_portfolio(db, tmp_path, monkeypatch):
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     book = tmp_path / "judge_portfolios.json"
