@@ -8,6 +8,8 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import Request
 
+from internal.learning.trust_stats import UNDER_REVIEW_DISPLAY
+
 _VALID_STATES = frozenset({"sealed", "gated", "forming", "cold"})
 _JUDGE_KEYS = ("oracle", "echo", "pulse")
 # ponytail: single cutoff — warm orange ≥70%, icy blue below (Ditto temperature spec)
@@ -640,8 +642,11 @@ def _accuracy_ledger_panel(stats: Dict[str, Any]) -> Dict[str, Any]:
     graded = int(tb.get("graded") or 0)
     correct = int(tb.get("correct") or 0)
     wrong = int(tb.get("wrong") or 0)
+    under_review = bool(tb.get("accuracy_under_review"))
     win_rate = None
-    if tb.get("ready") and tb.get("accuracy") is not None:
+    if under_review:
+        win_rate = None
+    elif tb.get("ready") and tb.get("accuracy") is not None:
         win_rate = round(float(tb["accuracy"]) * 100, 1)
     elif graded > 0 and correct + wrong > 0:
         win_rate = round(correct / (correct + wrong) * 100, 1)
@@ -653,17 +658,19 @@ def _accuracy_ledger_panel(stats: Dict[str, Any]) -> Dict[str, Any]:
         "graded": graded,
         "correct": correct,
         "wrong": wrong,
-        "win_rate": f"{win_rate:.1f}%" if win_rate is not None else "—",
+        "win_rate": UNDER_REVIEW_DISPLAY if under_review else (f"{win_rate:.1f}%" if win_rate is not None else "—"),
         "sub": tb.get("headline") or tb.get("message") or "Building sample",
         "ready": bool(tb.get("ready")),
         "last5": last5,
     }
 
 
-def _acc_display(tb: Dict[str, Any]) -> tuple[str, float]:
+def _acc_display(tb: Dict[str, Any]) -> tuple[str, Optional[float]]:
     """Honest accuracy — never paint 0% when nothing has been graded."""
     if not isinstance(tb, dict):
         return "—", 0.0
+    if tb.get("accuracy_under_review"):
+        return UNDER_REVIEW_DISPLAY, None
     if tb.get("ready") and tb.get("accuracy") is not None:
         try:
             pct = round(float(tb["accuracy"]) * 100, 1)
@@ -793,7 +800,7 @@ def _instrument_panel(
         var_pct = 0.0
 
     acc_arrow = ""
-    if acc_txt != "—":
+    if acc_txt != "—" and acc_pct is not None:
         acc_arrow = "up" if acc_pct >= 50 else "down"
 
     return {

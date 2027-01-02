@@ -15,7 +15,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Iterator, Optional, Tuple
 
 from internal.council import stage_trace
 from internal.council.publish_gate import is_live_feed
@@ -182,7 +182,12 @@ def _write_scheduler_state(
         from internal.file_utils import file_lock, safe_write_json
 
         with file_lock(path):
-            payload = get_pick_scheduler_state()
+            # Keep keys other writers stored (e.g. last_tick) unless this write replaces them.
+            prior = load_pick_scheduler_state_file() or {}
+            payload = {
+                **{k: v for k, v in prior.items() if k not in ("enabled", "daily", "hour", "written_at")},
+                **get_pick_scheduler_state(),
+            }
             if extra:
                 payload = {**payload, **extra}
             payload["written_at"] = _now_iso()
@@ -414,6 +419,209 @@ def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
         result["reconcile_error"] = str(exc)
 
 
+_JUDGE_RECONCILE_LOCK = threading.Lock()
+# Outcome of the most recent completed sweep (also published as last_judge_sweep).
+_JUDGE_RECONCILE_LAST: Dict[str, Any] = {}
+# The most recent REAL sweep outcome. Skips never write here, so a skip can show it.
+_JUDGE_RECONCILE_LAST_REAL: Dict[str, Any] = {}
+_JUDGE_RECONCILE_LAST_LOCK = threading.Lock()
+# Set when a sweep was skipped because the lock was busy. The holder runs one more sweep after release.
+_JUDGE_SWEEP_PENDING = threading.Event()
+# When the current sweep started (monotonic), for the "may be stuck" report.
+_JUDGE_SWEEP_STARTED_AT: Optional[float] = None
+_JUDGE_SWEEP_STARTED_ISO: Optional[str] = None
+def _stuck_seconds_from_env() -> float:
+    try:
+        return float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
+    except ValueError:
+        logger.warning("JUDGE_SWEEP_STUCK_SECONDS is not a number; using 600")
+        return 600.0
+
+
+JUDGE_SWEEP_STUCK_SECONDS = _stuck_seconds_from_env()
+
+
+@contextlib.contextmanager
+def _timed_step(name: str) -> Iterator[None]:
+    """Stage-trace entry plus one log line, so a slow daily pick names its slow step."""
+    started = time.monotonic()
+    with stage_trace.stage(name):
+        try:
+            yield
+        finally:
+            logger.info(
+                "daily_pick.step name=%s elapsed_ms=%.0f",
+                name,
+                (time.monotonic() - started) * 1000,
+            )
+
+
+def _flag_if_still_stuck(started: float) -> None:
+    """Runs once the sweep has passed JUDGE_SWEEP_STUCK_SECONDS. Publishes the alert now,
+    rather than waiting for the next skip to report it.
+
+    The check and the write both hold _JUDGE_RECONCILE_LAST_LOCK, and the finishing
+    sweep clears _JUDGE_SWEEP_STARTED_AT under the same lock, so an alert can't be
+    written after a sweep has finished and overwrite its outcome.
+    """
+    with _JUDGE_RECONCILE_LAST_LOCK:
+        if _JUDGE_SWEEP_STARTED_AT != started or not _JUDGE_RECONCILE_LOCK.locked():
+            return
+        logger.warning("judge sweep has run past %.0fs and may be stuck", JUDGE_SWEEP_STUCK_SECONDS)
+        try:
+            _write_scheduler_state(
+                {"last_judge_sweep": {"reconcile_stuck": True, "started_at": _JUDGE_SWEEP_STARTED_ISO}},
+                trigger="judge_sweep",
+            )
+        except Exception as exc:
+            logger.warning("judge sweep stuck alert not published: %s", exc)
+
+
+def _run_judge_reconcile_once() -> None:
+    """Judge bookkeeping body. Never raises: a failure is logged, not a failed pick."""
+    # Logs its own timing: it runs after the tick, so it must not write into the tick's stage trace.
+    global _JUDGE_SWEEP_STARTED_AT, _JUDGE_SWEEP_STARTED_ISO
+    started = time.monotonic()
+    with _JUDGE_RECONCILE_LAST_LOCK:
+        _JUDGE_SWEEP_STARTED_AT = started
+        _JUDGE_SWEEP_STARTED_ISO = _now_iso()
+    stuck_timer = None
+    outcome: Dict[str, Any] = {}
+    try:
+        try:
+            stuck_timer = threading.Timer(JUDGE_SWEEP_STUCK_SECONDS, _flag_if_still_stuck, args=(started,))
+            stuck_timer.daemon = True
+            stuck_timer.start()
+        except Exception as exc:
+            # A missing alert must not leak the lock or stop the sweep.
+            logger.warning("judge sweep stuck timer not started: %s", exc)
+        _reconcile_judge_positions_for_tick(outcome)
+    except Exception as exc:
+        logger.warning("judge reconcile crashed: %s", exc)
+        outcome = {"reconcile_ok": False, "reconcile_error": str(exc)}
+    finally:
+        if stuck_timer is not None:
+            stuck_timer.cancel()
+        with _JUDGE_RECONCILE_LAST_LOCK:
+            _JUDGE_SWEEP_STARTED_AT = None
+        try:
+            _publish_judge_sweep_outcome(outcome, started)
+        finally:
+            # Always released, even if publishing raised above.
+            _JUDGE_RECONCILE_LOCK.release()
+        _catch_up_skipped_sweep()
+
+
+def _catch_up_skipped_sweep() -> None:
+    """If a sweep was skipped while the lock was busy, run it now that the lock is free."""
+    if _JUDGE_SWEEP_PENDING.is_set():
+        _JUDGE_SWEEP_PENDING.clear()
+        _start_judge_reconcile_off_clock()
+
+
+def _record_skipped_sweep(reason: str) -> None:
+    """Make a skipped sweep visible and mark it to run once the lock is free.
+
+    Keeps the last real sweep outcome alongside the skip. Flags a sweep that has
+    run past JUDGE_SWEEP_STUCK_SECONDS as possibly stuck, since a stuck sweep
+    holds the lock and blocks every later sweep.
+    """
+    _JUDGE_SWEEP_PENDING.set()
+    started_at = _JUDGE_SWEEP_STARTED_AT
+    running_for = (time.monotonic() - started_at) if started_at is not None else 0.0
+    if running_for > JUDGE_SWEEP_STUCK_SECONDS:
+        reason = f"{reason}; running {running_for:.0f}s, may be stuck"
+        logger.warning("judge sweep has run %.0fs and may be stuck", running_for)
+    with _JUDGE_RECONCILE_LAST_LOCK:
+        skipped = {
+            "reconcile_skipped": reason,
+            "finished_at": _now_iso(),
+            "last_real_sweep": dict(_JUDGE_RECONCILE_LAST_REAL),
+        }
+        _JUDGE_RECONCILE_LAST.clear()
+        _JUDGE_RECONCILE_LAST.update(skipped)
+    try:
+        _write_scheduler_state({"last_judge_sweep": skipped}, trigger="judge_sweep")
+    except Exception as exc:
+        logger.warning("judge sweep skip not published: %s", exc)
+    # The holder may have released before the flag was visible. Re-check, so the skip is not lost.
+    if not _JUDGE_RECONCILE_LOCK.locked():
+        _catch_up_skipped_sweep()
+
+
+def _publish_judge_sweep_outcome(outcome: Dict[str, Any], started: float) -> None:
+    """Record the sweep outcome for later ticks and health state. Never raises."""
+    try:
+        outcome["finished_at"] = _now_iso()
+        with _JUDGE_RECONCILE_LAST_LOCK:
+            _JUDGE_RECONCILE_LAST.clear()
+            _JUDGE_RECONCILE_LAST.update(outcome)
+            _JUDGE_RECONCILE_LAST_REAL.clear()
+            _JUDGE_RECONCILE_LAST_REAL.update(outcome)
+        _write_scheduler_state({"last_judge_sweep": dict(outcome)}, trigger="judge_sweep")
+    except Exception as exc:
+        logger.warning("judge sweep status not published: %s", exc)
+    logger.info(
+        "daily_pick.step name=judge_reconcile elapsed_ms=%.0f",
+        (time.monotonic() - started) * 1000,
+    )
+
+
+def _reconcile_inline_single_flight(result: Dict[str, Any]) -> None:
+    """Hour path: run the sweep inline, but never alongside a daily sweep."""
+    if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
+        result["reconcile_skipped"] = "daily judge sweep still running"
+        logger.info("hour judge reconcile skipped: daily sweep still running")
+        _JUDGE_SWEEP_PENDING.set()
+        return
+    global _JUDGE_SWEEP_STARTED_AT
+    _JUDGE_SWEEP_STARTED_AT = time.monotonic()
+    try:
+        _reconcile_judge_positions_for_tick(result)
+    finally:
+        _JUDGE_SWEEP_STARTED_AT = None
+        _JUDGE_RECONCILE_LOCK.release()
+    _catch_up_skipped_sweep()
+
+
+def _start_judge_reconcile_off_clock() -> None:
+    """Run judge bookkeeping in a background thread, one copy at a time.
+
+    Called only once the pick thread that started it has finished (see
+    _daily_tick_exec), so it never overlaps that pick and never runs inside the
+    90s limit. A run still going when the next tick fires is skipped, not
+    stacked. Later picks (next tick, hour scheduler) are not gated on the sweep,
+    so they can briefly contend with it for portfolio locks. A pick that loses
+    that race skips its judge-position writes, as it already does on a lock timeout.
+    """
+    if not _JUDGE_RECONCILE_LOCK.acquire(blocking=False):
+        logger.info("judge reconcile skipped: another sweep is still running")
+        _record_skipped_sweep("another judge sweep still running")
+        return
+    try:
+        # Non-daemon: interpreter exit waits for an in-flight sweep, as it did when
+        # the sweep ran on the pick's worker pool, so a portfolio write is not cut off.
+        threading.Thread(
+            target=_run_judge_reconcile_once,
+            daemon=False,
+            name="judge-reconcile",
+        ).start()
+    except Exception as exc:
+        _JUDGE_RECONCILE_LOCK.release()
+        logger.warning("judge reconcile could not start: %s", exc)
+        # Record it, without a catch-up: a start failure would just fail again.
+        try:
+            _write_scheduler_state(
+                {"last_judge_sweep": {
+                    "reconcile_skipped": f"could not start sweep: {exc}",
+                    "finished_at": _now_iso(),
+                }},
+                trigger="judge_sweep",
+            )
+        except Exception as state_exc:
+            logger.warning("judge sweep start failure not published: %s", state_exc)
+
+
 class DailyPickScheduler:
     def __init__(self) -> None:
         self._last_result: Dict[str, Any] = {}
@@ -559,6 +767,8 @@ class DailyPickScheduler:
 
         timeout = max(5, min(DAILY_PICK_TICK_TIMEOUT_SECONDS, 600))
         work_output: Optional[Dict[str, Any]] = None
+        tick_started = time.monotonic()
+        timed_out = False
         with self._work_lock:
             self._work_generation += 1
             tick_gen = self._work_generation
@@ -574,7 +784,7 @@ class DailyPickScheduler:
             except ImportError:
                 pass
             with scope:
-                with stage_trace.stage("tmc_prewarm"):
+                with _timed_step("tmc_prewarm"):
                     with _rss_bookend("daily_pick_scheduler:tmc_prewarm"):
                         _prewarm_tmc_before_daily_snapshot()
                 with self._work_lock:
@@ -582,11 +792,12 @@ class DailyPickScheduler:
                 if cancelled:
                     return {"payload": None, "meta": {}}
                 work_meta: Dict[str, Any] = {}
-                _reconcile_judge_positions_for_tick(work_meta)
-                with _rss_bookend("daily_pick_scheduler:load_subnets"):
-                    subnets, feed_source = _load_subnets_with_source()
-                with _rss_bookend("daily_pick_scheduler:market_context"):
-                    ctx = _market_context(subnets)
+                with _timed_step("load_subnets"):
+                    with _rss_bookend("daily_pick_scheduler:load_subnets"):
+                        subnets, feed_source = _load_subnets_with_source()
+                with _timed_step("market_context"):
+                    with _rss_bookend("daily_pick_scheduler:market_context"):
+                        ctx = _market_context(subnets)
                 ledger_on = False
                 try:
                     from internal.council_ledger.paths import council_ledger_enabled
@@ -608,23 +819,24 @@ class DailyPickScheduler:
                             }
                     except Exception:
                         pass
-                if ledger_on:
-                    from internal.council_ledger.tick import run_daily_ledger_tick
+                with _timed_step("pick"):
+                    if ledger_on:
+                        from internal.council_ledger.tick import run_daily_ledger_tick
 
-                    pick_payload = run_daily_ledger_tick(
-                        list(subnets or []),
-                        ctx,
-                        feed_source=feed_source,
-                        is_cancelled=lambda: self._work_generation != tick_gen,
-                    )
-                else:
-                    pick_payload = get_or_create_today_pick(
-                        subnets,
-                        ctx,
-                        False,
-                        is_cancelled=lambda: self._work_generation != tick_gen,
-                        feed_source=feed_source,
-                    )
+                        pick_payload = run_daily_ledger_tick(
+                            list(subnets or []),
+                            ctx,
+                            feed_source=feed_source,
+                            is_cancelled=lambda: self._work_generation != tick_gen,
+                        )
+                    else:
+                        pick_payload = get_or_create_today_pick(
+                            subnets,
+                            ctx,
+                            False,
+                            is_cancelled=lambda: self._work_generation != tick_gen,
+                            feed_source=feed_source,
+                        )
                 return {
                     "payload": pick_payload,
                     "meta": work_meta,
@@ -645,6 +857,7 @@ class DailyPickScheduler:
         try:
             work_output = fut.result(timeout=timeout)
         except FuturesTimeoutError:
+            timed_out = True
             with self._work_lock:
                 self._work_generation += 1
             from internal.heavy_job_gate import register_abandoned_work
@@ -662,7 +875,17 @@ class DailyPickScheduler:
             logger.warning("daily pick scheduler tick failed: %s", exc)
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
+            # Off the pick's clock, and only after the pick thread has finished.
+            # On a timeout the abandoned pick may still run; the sweep waits for it.
+            # The sweep publishes its own outcome to scheduler state (last_judge_sweep),
+            # so this tick's result does not carry any sweep fields.
+            fut.add_done_callback(lambda _f: _start_judge_reconcile_off_clock())
         result["stages"] = trace.report()
+        logger.info(
+            "daily_pick.tick elapsed_ms=%.0f timed_out=%s",
+            (time.monotonic() - tick_started) * 1000,
+            timed_out,
+        )
         return {
             "return_now": None,
             "result": result,
@@ -901,7 +1124,7 @@ class HourPickScheduler:
                 prior = _hour_pick_already_stored()
                 if prior is not None:
                     work_out = _repair_stored_hour_pick(prior)
-                    _reconcile_judge_positions_for_tick(work_out)
+                    _reconcile_inline_single_flight(work_out)
                     return work_out
                 with stage_trace.stage("feed_load"):
                     subnets, feed_source = _load_subnets_with_source()
@@ -910,7 +1133,7 @@ class HourPickScheduler:
                 with stage_trace.stage("select_pick"):
                     pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
                 with stage_trace.stage("reconcile_judges"):
-                    _reconcile_judge_positions_for_tick(work_out)
+                    _reconcile_inline_single_flight(work_out)
                 with self._work_lock:
                     cancelled = self._work_generation != tick_gen
                 if cancelled:
@@ -993,7 +1216,7 @@ class HourPickScheduler:
         work_out = exec_state["work_out"]
         try:
             if isinstance(work_out, dict):
-                for k in ("ab_benchmark", "pick_record_outcome", "reconcile_ok", "reconcile_error"):
+                for k in ("ab_benchmark", "pick_record_outcome", "reconcile_ok", "reconcile_error", "reconcile_skipped"):
                     if k in work_out:
                         result[k] = work_out[k]
                 pick_outcome = work_out.get("pick_record_outcome")

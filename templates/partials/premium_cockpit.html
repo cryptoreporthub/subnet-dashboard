@@ -22,9 +22,9 @@
 {% set tb = lm.trust_banner if lm.trust_banner is mapping else (trust_banner if trust_banner is mapping else {}) %}
 {% set cal_n = tb.graded|default(0) %}
 {% set tb_ready = tb.ready|default(false) %}
-{% if tb_ready and tb.accuracy is not none and cal_n|int > 0 %}
+{% if tb_ready and not tb.accuracy_under_review and tb.accuracy is not none and cal_n|int > 0 %}
   {% set cal_acc = (tb.accuracy|float * 100)|round(1) %}
-{% elif tb_ready and cal_n|int > 0 and tb.correct is defined and tb.correct is not none %}
+{% elif tb_ready and not tb.accuracy_under_review and cal_n|int > 0 and tb.correct is defined and tb.correct is not none %}
   {% set cal_acc = ((tb.correct|float / cal_n|float) * 100)|round(1) %}
 {% else %}
   {% set cal_acc = none %}
@@ -99,10 +99,10 @@
     <p class="proof-band__meta" id="proof-band-meta" hidden></p>
     {{ desk_empty(
       kind='warming',
-      title='Track record building',
-      body=tb.message if tb.message else 'Graded history appears after calls resolve.',
-      progress_n=cal_n|int if cal_n|int > 0 else none,
-      progress_max=tb_min|int if cal_n|int > 0 else none,
+      title='Accuracy under review' if tb.accuracy_under_review else 'Track record building',
+      body=tb.headline if tb.accuracy_under_review and tb.headline else (tb.message if tb.message else 'Graded history appears after calls resolve.'),
+      progress_n=cal_n|int if cal_n|int > 0 and not tb.accuracy_under_review else none,
+      progress_max=tb_min|int if cal_n|int > 0 and not tb.accuracy_under_review else none,
       class_extra='proof-band__quiet',
       id='proof-band-quiet',
       element='div'
@@ -120,8 +120,8 @@
     <article class="proof-band__subpanel proof-band__subpanel--council">
       <span class="proof-band__subpanel-bar proof-band__subpanel-bar--green" aria-hidden="true"></span>
       <h3 class="proof-band__subpanel-label">Council accuracy</h3>
-      <p class="proof-band__subpanel-val" id="proof-sub-council-val">{% if tb_ready and cal_acc is not none %}{{ cal_acc }}%{% else %}{{ cal_n }}/{{ tb_min }}{% endif %}</p>
-      <p class="proof-band__subpanel-meta{% if tb_ready %}{% else %} desk-empty{% endif %}" id="proof-sub-council-meta">{% if tb_ready %}{{ cal_n }} graded picks{% else %}{{ cal_n }}/{{ tb_min }} graded · {{ tb.gate_reason|default('sample gate')|replace('_', ' ') }}{% endif %}</p>
+      <p class="proof-band__subpanel-val" id="proof-sub-council-val">{% if tb.accuracy_under_review %}Under review{% elif tb_ready and cal_acc is not none %}{{ cal_acc }}%{% else %}{{ cal_n }}/{{ tb_min }}{% endif %}</p>
+      <p class="proof-band__subpanel-meta{% if tb_ready %}{% else %} desk-empty{% endif %}" id="proof-sub-council-meta">{% if tb.accuracy_under_review %}{{ tb.headline }}{% elif tb_ready %}{{ cal_n }} graded picks{% else %}{{ cal_n }}/{{ tb_min }} graded · {{ tb.gate_reason|default('sample gate')|replace('_', ' ') }}{% endif %}</p>
     </article>
     <article class="proof-band__subpanel proof-band__subpanel--telegram">
       <span class="proof-band__subpanel-bar proof-band__subpanel-bar--blue" aria-hidden="true"></span>
