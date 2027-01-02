@@ -342,6 +342,13 @@ def _served_pick_netuid(pick: Dict[str, Any]) -> Optional[int]:
     return n
 
 
+def pick_for_day(day: str) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
+    """``day``'s row as served, and the netuid it picked (None when it picked none)."""
+    row = resolve_today_pick_row(_find_today(_load(), day), day)
+    pick = row.get("pick") if isinstance(row, dict) else None
+    return row, _served_pick_netuid(pick) if isinstance(pick, dict) else None
+
+
 def _disk_agrees_with_held_decision(served: Dict[str, Any], decision: Any) -> bool:
     kind = getattr(decision, "kind", None)
     action = str(served.get("action") or "").upper()

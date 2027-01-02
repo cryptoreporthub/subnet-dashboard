@@ -32,8 +32,6 @@ CAPTURE_UNTIL = time(3, 0)
 PICK_WAIT_UNTIL = time(2, 30)
 MIN_PRICED_SHARE = 0.9
 TICK_SECONDS = 900
-# The judges' exam checks them at this day, counted from first_clean_day(). Not built yet.
-JUDGE_EXAM_DAYS = 14
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS days (
@@ -149,20 +147,13 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
     (no decision yet, or it could not be read).
     """
     try:
-        from internal.council.daily_pick_engine import (
-            _find_today,
-            _load,
-            _served_pick_netuid,
-            resolve_today_pick_row,
-        )
+        from internal.council.daily_pick_engine import pick_for_day
 
-        row = resolve_today_pick_row(_find_today(_load(), day), day)
+        row, netuid = pick_for_day(day)
         if not isinstance(row, dict) or row.get("scheduler_hold") or row.get("hold_kind") == "data":
             return "unknown", None
-        pick = row.get("pick")
-        if not isinstance(pick, dict):
+        if not isinstance(row.get("pick"), dict):
             return "no_pick", None
-        netuid = _served_pick_netuid(pick)
         return ("unknown", None) if netuid is None else ("picked", netuid)
     except Exception as exc:
         logger.warning("daily record: today's pick unreadable: %s", exc)
@@ -183,14 +174,13 @@ def save_day(
     subnets: List[Dict[str, Any]],
     *,
     now: datetime,
+    pick_status: str,
     pick_netuid: Optional[int] = None,
-    pick_status: Optional[str] = None,
     judge_calls: Iterable[tuple] = (),
     path: Optional[str] = None,
 ) -> bool:
     """Freeze ``now``'s day. False when the rows are not clean or the day already exists."""
     _require_utc(now)
-    pick_status = pick_status or ("unknown" if pick_netuid is None else "picked")
     listed = _listed(subnets)
     priced = [(r, current_price(r)) for r in listed]
     priced_count = sum(1 for _, price in priced if price is not None)
@@ -286,7 +276,7 @@ def grade_due(*, now: datetime, path: Optional[str] = None) -> int:
 
 
 def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
-    """The judges' exam (JUDGE_EXAM_DAYS) may not start before this day. None: nothing saved yet."""
+    """The judges' exam, not built yet, may not start before this day. None: nothing saved yet."""
     return rows("SELECT MIN(day) AS day FROM days", path=path)[0]["day"]
 
 

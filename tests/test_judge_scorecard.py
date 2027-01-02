@@ -36,8 +36,8 @@ def call(netuid, judge, passed, direction="up"):
 def test_hits_and_passed_versus_flagged(db):
     calls = [call(1, "pulse", True), call(2, "pulse", True), call(3, "pulse", False),
              call(4, "pulse", False), call(5, "pulse", True, "down")]
-    rec.save_day(universe(1, 1, 1, 1, 1), now=DAY1, judge_calls=calls)
-    rec.save_day(universe(1.1, 0.9, 1.1, 0.8, 1.0), now=DAY2)
+    rec.save_day(universe(1, 1, 1, 1, 1), now=DAY1, pick_status="no_pick", judge_calls=calls)
+    rec.save_day(universe(1.1, 0.9, 1.1, 0.8, 1.0), now=DAY2, pick_status="no_pick")
     assert rec.grade_due(now=DAY2) == 1
 
     report = scorecard.report()
@@ -53,10 +53,10 @@ def test_hits_and_passed_versus_flagged(db):
 
 
 def test_calls_and_grades_are_frozen(db):
-    rec.save_day(universe(1), now=DAY1, judge_calls=[call(1, "oracle", True)])
-    rec.save_day(universe(1), now=DAY1, judge_calls=[call(1, "oracle", False), call(1, "echo", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", False), call(1, "echo", True)])
     assert rec.rows("SELECT judge, passed FROM judge_calls") == [{"judge": "oracle", "passed": 1}]
-    rec.save_day(universe(2), now=DAY2)
+    rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     conn = sqlite3.connect(db)
     before = conn.execute("SELECT * FROM judge_grades").fetchall()
@@ -70,8 +70,8 @@ def test_calls_and_grades_are_frozen(db):
 
 
 def test_report_counts_only_the_current_grader_version(db, monkeypatch):
-    rec.save_day(universe(1), now=DAY1, judge_calls=[call(1, "oracle", True)])
-    rec.save_day(universe(2), now=DAY2)
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     monkeypatch.setattr(rec, "JUDGE_GRADER_VERSION", "judge-v2")
     assert scorecard.report()["judges"]["oracle"]["windows"]["all"]["calls"] == 0
@@ -141,8 +141,8 @@ def test_judges_see_the_universe_the_day_freezes(db, monkeypatch):
 
 
 def test_windows_end_today_not_on_the_last_graded_day(db):
-    rec.save_day(universe(1), now=DAY1, judge_calls=[call(1, "oracle", True)])
-    rec.save_day(universe(2), now=DAY2)
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     windows = scorecard.report(today=date(2027, 1, 20))["judges"]["oracle"]["windows"]
     assert {n: (w["start_day"], w["end_day"], w["calls"]) for n, w in windows.items()} == {
@@ -153,9 +153,9 @@ def test_windows_end_today_not_on_the_last_graded_day(db):
 
 
 def test_a_call_with_no_move_is_recorded_as_skipped_and_counted(db):
-    rec.save_day(universe(1, 1), now=DAY1,
+    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick",
                  judge_calls=[call(1, "oracle", True), call(2, "oracle", True)])
-    rec.save_day(universe(1.1), now=DAY2)
+    rec.save_day(universe(1.1), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     assert rec.rows("SELECT netuid, status, hit FROM judge_grades ORDER BY netuid") == [
         {"netuid": 1, "status": "graded", "hit": 1},
