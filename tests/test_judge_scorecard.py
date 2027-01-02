@@ -49,7 +49,7 @@ def call(netuid, judge, passed, direction="up"):
 def test_hits_and_passed_versus_flagged(db):
     calls = [call(1, "pulse", True), call(2, "pulse", True), call(3, "pulse", False),
              call(4, "pulse", False), call(5, "pulse", True, "down")]
-    rec.save_day(universe(1, 1, 1, 1, 1), now=DAY1, pick_status="no_pick", judge_calls=calls)
+    rec.save_day(universe(1, 1, 1, 1, 1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=calls)
     rec.save_day(universe(1.1, 0.9, 1.1, 0.8, 1.0), now=DAY2, pick_status="no_pick")
     assert rec.grade_due(now=DAY2) == 1
 
@@ -66,8 +66,8 @@ def test_hits_and_passed_versus_flagged(db):
 
 
 def test_calls_and_grades_are_frozen(db):
-    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
-    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", False), call(1, "echo", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=[call(1, "oracle", False), call(1, "echo", True)])
     assert rec.rows("SELECT judge, passed FROM judge_calls") == [{"judge": "oracle", "passed": 1}]
     rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
@@ -83,7 +83,7 @@ def test_calls_and_grades_are_frozen(db):
 
 
 def test_report_counts_only_the_current_grader_version(db, monkeypatch):
-    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=[call(1, "oracle", True)])
     rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     monkeypatch.setattr(rec, "JUDGE_GRADER_VERSION", "judge-v2")
@@ -91,7 +91,7 @@ def test_report_counts_only_the_current_grader_version(db, monkeypatch):
 
 
 def test_a_call_captured_under_an_older_version_is_not_counted_after_a_bump(db, monkeypatch):
-    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=[call(1, "oracle", True)])
     rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     monkeypatch.setattr(rec, "JUDGE_GRADER_VERSION", "judge-v2")
     rec.grade_due(now=DAY2)
@@ -102,7 +102,7 @@ def test_a_fully_graded_pair_from_an_older_version_is_not_counted_after_a_bump(d
     # Call and grade both at v1, then the version moves on. Their join matches each
     # other, so only the filter against the current version keeps them out.
     monkeypatch.setattr(rec, "JUDGE_GRADER_VERSION", "judge-v1")
-    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=[call(1, "oracle", True)])
     rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     assert rec.grade_due(now=DAY2) == 1
     assert scorecard.report()["judges"]["oracle"]["windows"]["all"]["calls"] == 1
@@ -193,7 +193,7 @@ def test_judges_see_the_universe_the_day_freezes(db, monkeypatch):
 
 
 def test_windows_end_yesterday_until_todays_capture_window_closes(db):
-    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=[call(1, "oracle", True)])
     rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     windows = scorecard.report(today=date(2027, 1, 20), now=datetime(2027, 1, 20, 1, 0, tzinfo=timezone.utc))["judges"]["oracle"]["windows"]
@@ -207,7 +207,7 @@ def test_windows_end_yesterday_until_todays_capture_window_closes(db):
 
 def test_a_call_with_no_move_is_recorded_as_skipped_and_counted(db):
     rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick",
-                 judge_calls=[call(1, "oracle", True), call(2, "oracle", True)])
+                 judge_status="ok", judge_calls=[call(1, "oracle", True), call(2, "oracle", True)])
     rec.save_day(universe(1.1), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     assert rec.rows("SELECT netuid, status, hit FROM judge_grades ORDER BY netuid") == [
@@ -221,7 +221,7 @@ def test_a_call_with_no_move_is_recorded_as_skipped_and_counted(db):
 
 
 def test_windows_stop_at_today(db):
-    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=[call(1, "oracle", True)])
     rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     report = scorecard.report(today=date(2027, 1, 1))
@@ -231,7 +231,7 @@ def test_windows_stop_at_today(db):
 
 
 def test_a_day_of_only_skipped_calls_is_not_a_graded_day(db):
-    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_calls=[call(2, "oracle", True)])
+    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=[call(2, "oracle", True)])
     rec.save_day(universe(1.1), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     report = scorecard.report()
@@ -240,7 +240,7 @@ def test_a_day_of_only_skipped_calls_is_not_a_graded_day(db):
 
 
 def test_a_rerun_after_a_third_day_leaves_judge_grades_unchanged(db):
-    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=[call(1, "oracle", True)])
     rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     before = rec.rows("SELECT * FROM judge_grades")
@@ -257,7 +257,7 @@ def test_the_route_returns_the_report_of_the_record(db, monkeypatch):
 
     from internal.judges import council_routes
 
-    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(1), now=DAY1, pick_status="no_pick", judge_status="ok", judge_calls=[call(1, "oracle", True)])
     rec.save_day(universe(2), now=DAY2, pick_status="no_pick")
     rec.grade_due(now=DAY2)
     monkeypatch.setattr(council_routes, "_SCORECARD_CACHE", {"at": 0.0, "payload": None})

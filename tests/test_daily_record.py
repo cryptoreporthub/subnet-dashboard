@@ -168,7 +168,14 @@ def test_only_the_three_pick_states_can_seal_a_day(db, bad):
 
 
 def test_exam_start_is_the_first_clean_day(db):
-    rec.save_day(universe(1.0), now=DAY2, pick_status="no_pick")
+    rec.save_day(universe(1.0), now=DAY2, pick_status="no_pick", judge_status="ok", judge_priced=1, judge_failed=0)
+    assert rec.first_clean_day() == "2027-01-03"
+
+
+def test_a_day_without_a_clean_judge_pass_does_not_start_the_exam(db):
+    rec.save_day(universe(1.0), now=DAY1, pick_status="unknown", judge_status="not_run")
+    assert rec.first_clean_day() is None
+    rec.save_day(universe(1.0), now=DAY2, pick_status="no_pick", judge_status="ok", judge_priced=1, judge_failed=0)
     assert rec.first_clean_day() == "2027-01-03"
 
 

@@ -378,8 +378,12 @@ def grade_due(*, now: datetime, path: Optional[str] = None) -> int:
 
 
 def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
-    """The judges' exam, not built yet, may not start before this day. None: nothing saved yet."""
-    return rows("SELECT MIN(day) AS day FROM days", path=path)[0]["day"]
+    """The earliest day whose judge pass ran clean (status "ok"): the scorecard's first day with
+    every judge's call. A day sealed without that pass (not_run, error, timeout, partial) is not
+    clean, so it never starts the exam. None: no clean day yet."""
+    return rows(
+        "SELECT MIN(day) AS day FROM days WHERE judge_pass_status = 'ok'", path=path
+    )[0]["day"]
 
 
 # Outcome of the day's judge pass, stored on the day row in the same transaction.
