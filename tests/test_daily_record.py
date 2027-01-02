@@ -304,3 +304,11 @@ def test_a_bool_netuid_is_refused_before_any_write(db):
         rec.save_day([{**subnet(1, 1.0), "netuid": True}], now=DAY1, pick_status="no_pick")
     assert rec.rows("SELECT * FROM subnets") == []
     assert rec.rows("SELECT * FROM days") == []
+
+
+def test_a_json_boolean_pick_from_the_mirror_is_not_a_netuid(monkeypatch):
+    from internal.council import daily_pick_engine
+
+    assert daily_pick_engine._served_pick_netuid({"netuid": True}) is None
+    assert daily_pick_engine._served_pick_netuid({"subnet": {"netuid": False}}) is None
+    assert daily_pick_engine._served_pick_netuid({"netuid": 7}) == 7
