@@ -16,6 +16,17 @@ MAX_EXPIRED_RATE = 0.10
 HEADLINE_ACCURACY_UNDER_REVIEW = True
 HEADLINE_UNDER_REVIEW_TEXT = "Accuracy under review while the graded record is checked"
 UNDER_REVIEW_DISPLAY = "Under review"
+
+
+def public_accuracy(value: Any, banner: Optional[Dict[str, Any]]) -> Any:
+    """Return the accuracy for API output, or None while the figure is under review.
+
+    Internal gates and learning still use the raw value. Only public payloads pass
+    their accuracy fields through here.
+    """
+    if isinstance(banner, dict) and banner.get("accuracy_under_review"):
+        return None
+    return value
 _SKIP = frozenset({"duplicate", "expired", "ungradeable"})
 
 
@@ -200,3 +211,12 @@ def build_trust_banner(
         "ledger_published_hit_rate_30d": ledger_published_hit_rate_30d,
         "ledger_note": ledger_note,
     }
+
+
+def public_banner(banner: Any) -> Any:
+    """Copy of the trust banner for API output: raw accuracy removed while under review."""
+    if not isinstance(banner, dict) or not banner.get("accuracy_under_review"):
+        return banner
+    out = dict(banner)
+    out["accuracy"] = None
+    return out
