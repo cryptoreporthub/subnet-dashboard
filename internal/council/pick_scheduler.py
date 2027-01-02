@@ -486,10 +486,12 @@ def _defer_sweep_for_heavy_gate(reason: str) -> None:
     """
     global _JUDGE_SWEEP_STARTED_AT, _JUDGE_GATE_RETRY
     logger.info("judge sweep deferred: %s", reason)
+    # Read the saved outcome (may touch disk) before taking the lock, so the lock covers in-memory work only.
+    last_real = _last_real_sweep_outcome()
     with _JUDGE_RECONCILE_LAST_LOCK:
         _JUDGE_SWEEP_STARTED_AT = None
         skipped = {"reconcile_skipped": f"waiting for heavy job: {reason}", "finished_at": _now_iso(),
-                   "last_real_sweep": _last_real_sweep_outcome()}
+                   "last_real_sweep": last_real}
         _JUDGE_RECONCILE_LAST.clear()
         _JUDGE_RECONCILE_LAST.update(skipped)
         try:
