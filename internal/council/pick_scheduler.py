@@ -473,6 +473,8 @@ def _flag_if_still_stuck(started: float) -> None:
 
 
 JUDGE_SWEEP_GATE_RETRY_SECONDS = 30.0
+# The pending gate retry, kept so tests can cancel it between cases.
+_JUDGE_GATE_RETRY: Optional[threading.Timer] = None
 
 
 def _defer_sweep_for_heavy_gate(reason: str) -> None:
@@ -495,8 +497,10 @@ def _defer_sweep_for_heavy_gate(reason: str) -> None:
             logger.warning("judge sweep deferral not published: %s", exc)
     _JUDGE_SWEEP_PENDING.clear()
     _JUDGE_RECONCILE_LOCK.release()
+    global _JUDGE_GATE_RETRY
     retry = threading.Timer(JUDGE_SWEEP_GATE_RETRY_SECONDS, _start_judge_reconcile_off_clock)
     retry.daemon = True
+    _JUDGE_GATE_RETRY = retry
     retry.start()
 
 

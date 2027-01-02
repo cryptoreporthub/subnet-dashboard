@@ -205,7 +205,7 @@ def test_daily_tick_retries_when_today_missing(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None, **_kw: None)
     monkeypatch.setattr(
         pick_scheduler,
         "schedule_in_seconds",
@@ -240,7 +240,7 @@ def test_daily_tick_uses_slot_when_today_ready(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None, **_kw: None)
     monkeypatch.setattr(
         pick_scheduler, "_seconds_until_daily_slot", lambda: 12_345.0
     )
@@ -281,7 +281,7 @@ def test_daily_tick_timeout_writes_scheduler_hold(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None, **_kw: None)
     monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
     pick_scheduler.DAILY_PICK_TICK_TIMEOUT_SECONDS = 5
 
@@ -329,7 +329,7 @@ def test_daily_tick_timeout_then_immediate_retry_starts_new_worker(monkeypatch, 
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None, **_kw: None)
     monkeypatch.setattr(pick_scheduler, "schedule_in_seconds", lambda *_a, **_k: None)
     pick_scheduler.DAILY_PICK_TICK_TIMEOUT_SECONDS = 5
 
@@ -345,6 +345,14 @@ def test_daily_tick_timeout_then_immediate_retry_starts_new_worker(monkeypatch, 
     assert "name=daily_pick_scheduler phase=end" not in caplog.text
     sched._inflight_future.result(timeout=15)
     assert "name=daily_pick_scheduler phase=end" in caplog.text
+    # The judge sweep runs after the pick and holds the heavy-job gate while it runs.
+    # Wait for it to release the gate, so the next pick is not refused by the sweep.
+    import time
+    from internal.heavy_job_gate import current_holder
+
+    end = time.monotonic() + 15
+    while time.monotonic() < end and (pick_scheduler._JUDGE_RECONCILE_LOCK.locked() or current_holder() is not None):
+        time.sleep(0.02)
 
     third = sched._tick(reschedule=False)
     assert calls["n"] >= 2
@@ -377,7 +385,7 @@ def test_daily_tick_timeout_schedules_retry_not_slot_when_disk_ready(monkeypatch
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None, **_kw: None)
     monkeypatch.setattr(
         pick_scheduler,
         "schedule_in_seconds",
@@ -475,7 +483,7 @@ def test_daily_run_once_rearms_when_singleton(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None, **_kw: None)
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
     monkeypatch.setattr(
         pick_scheduler,
@@ -529,7 +537,7 @@ def test_daily_run_once_does_not_schedule_when_not_singleton(monkeypatch):
     monkeypatch.setattr(pick_scheduler, "_load_subnets_with_source", lambda: ([{"netuid": 1}], "taomarketcap"))
     monkeypatch.setattr(pick_scheduler, "_market_context", lambda _s: {})
     monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
-    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None: None)
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None, **_kw: None)
     monkeypatch.setattr(pick_scheduler, "_record_ab_benchmark", lambda *_a, **_k: None)
     monkeypatch.setattr(
         pick_scheduler,

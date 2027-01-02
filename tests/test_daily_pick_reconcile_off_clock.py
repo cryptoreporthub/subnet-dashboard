@@ -27,6 +27,15 @@ def _wait_until(pred, timeout=10.0):
 
 def _reset_sweep_state():
     """Let any earlier test's sweep finish, and clear the shared catch-up flag."""
+    retry = pick_scheduler._JUDGE_GATE_RETRY
+    if retry is not None:
+        retry.cancel()
+        pick_scheduler._JUDGE_GATE_RETRY = None
+    _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked())
+    # An earlier test's abandoned pick can finish late and start a sweep; wait for it too.
+    from internal.heavy_job_gate import has_active_abandoned_work
+
+    _wait_until(lambda: not has_active_abandoned_work() and not pick_scheduler._JUDGE_RECONCILE_LOCK.locked(), timeout=20)
     _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked())
     pick_scheduler._JUDGE_SWEEP_PENDING.clear()
     pick_scheduler._JUDGE_RECONCILE_LAST.clear()

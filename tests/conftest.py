@@ -417,3 +417,18 @@ def expired_tmc_cache(tmp_path, monkeypatch):
     with db_conn(tmc.DB_PATH) as conn:
         conn.execute("UPDATE subnets_cache SET last_updated = '2026-01-01T00:00:00'")
         conn.commit()
+
+
+@pytest.fixture(autouse=True)
+def _cancel_judge_gate_retry():
+    """A sweep deferred by the heavy-job gate leaves a retry timer. Cancel it after each test,
+    so it cannot start a sweep inside a later test."""
+    yield
+    try:
+        from internal.council import pick_scheduler
+    except Exception:
+        return
+    retry = getattr(pick_scheduler, "_JUDGE_GATE_RETRY", None)
+    if retry is not None:
+        retry.cancel()
+        pick_scheduler._JUDGE_GATE_RETRY = None
