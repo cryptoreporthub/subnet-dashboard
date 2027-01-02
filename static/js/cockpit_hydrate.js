@@ -1081,7 +1081,7 @@
 
     if (section) section.setAttribute('data-brain-state', ready ? 'live' : 'building');
 
-    if (ready && accPct != null && graded > 0) {
+    if (ready && accPct != null && graded > 0 && !(tb && tb.accuracy_under_review)) {
       if (!pctEl) {
         pctEl = document.createElement('div');
         pctEl.className = 'proof-band__pct';
