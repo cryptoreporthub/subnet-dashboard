@@ -110,7 +110,7 @@ def test_unpriced_delisted_reregistered_and_unit_mismatch_carry_no_move(db):
     got = {g["netuid"]: (g["status"], g["move_pct"]) for g in rec.rows("SELECT * FROM grades")}
     assert [got[n] for n in (1, 2, 3, 4, 5)] == [
         ("unpriced", None), ("reregistered", None), ("unit_mismatch", None),
-        ("delisted", None), ("ok", 0.0)]
+        ("missing_at_end", None), ("ok", 0.0)]
 
 
 def test_a_missed_day_stays_ungraded(db):
