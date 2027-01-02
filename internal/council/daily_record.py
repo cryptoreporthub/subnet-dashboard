@@ -28,8 +28,8 @@ GRADER_VERSION = "price-v1"
 CAPTURE_FROM = time(0, 30)
 CAPTURE_UNTIL = time(3, 0)
 # A day is sealed once, so the capture waits for the day's pick decision. An unknown or no_pick
-# day waits until this time: from here to CAPTURE_UNTIL is 30 minutes, so two ticks fall in it
-# and one skipped or failed tick still leaves another.
+# day seals at the first tick at or after this time. From here to CAPTURE_UNTIL is 30 minutes,
+# so two ticks fall in it, and one skipped or failed tick still leaves another.
 PICK_WAIT_UNTIL = time(2, 30)
 MIN_PRICED_SHARE = 0.9
 PICK_STATUSES = ("picked", "no_pick", "unknown")
@@ -166,6 +166,8 @@ def save_day(
         raise ValueError(f"pick_status must be one of {PICK_STATUSES}, got {pick_status!r}")
     if (pick_status == "picked") != (pick_netuid is not None):
         raise ValueError("pick_netuid must be set exactly when pick_status is picked")
+    # bool is an int subclass, so True would otherwise be stored as netuid 1. Refused first, so
+    # a bool is named as a bool, not reported as a repeat of netuid 1.
     if any(isinstance(r.get("netuid"), bool) for r in subnets):
         raise ValueError("subnet netuids must not be booleans")
     netuids = [int(r["netuid"]) for r in subnets if r.get("netuid") is not None]
@@ -173,9 +175,6 @@ def save_day(
         raise ValueError("subnets must not repeat a netuid")
     if pick_netuid is not None and (isinstance(pick_netuid, bool) or not isinstance(pick_netuid, int) or pick_netuid <= 0):
         raise ValueError(f"pick_netuid must be a positive int, got {pick_netuid!r}")
-    # bool is an int subclass, so True would otherwise be stored as netuid 1.
-    if any(isinstance(r.get("netuid"), bool) for r in subnets):
-        raise ValueError("subnet netuid must not be a bool")
     _require_utc(now)
     priced = [(r, _price(r)) for r in subnets if r.get("netuid") is not None]
     priced_count = sum(1 for _, price in priced if price is not None)
