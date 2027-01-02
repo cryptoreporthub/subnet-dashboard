@@ -128,6 +128,11 @@ def _by_day(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     ]
 
 
+def _calendar(start: str, end: str) -> List[str]:
+    first, last = date.fromisoformat(start), date.fromisoformat(end)
+    return [(first + timedelta(days=i)).isoformat() for i in range((last - first).days + 1)]
+
+
 def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[str, Any]:
     """Counts and rolling results per judge. Empty until a day has been graded.
 
@@ -166,7 +171,7 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
         if os.path.exists(path)
         else []
     )
-    first_row_day = min((r["day"] for r in graded), default=None)
+    first_saved = min((d["day"] for d in day_rows), default=None)
     graded_days = sorted({r["day"] for r in graded if r["status"] == "graded"})
     judges = {}
     for judge in JUDGES:
@@ -177,24 +182,40 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
             if length:
                 start = (today - timedelta(days=length - 1)).isoformat()
             else:
-                start = first_row_day
+                start = first_saved
             inside = [r for r in rows if start is None or r["day"] >= start]
             in_window = [d for d in day_rows if start is None or d["day"] >= start]
+            status_of = {d["day"]: d["judge_pass_status"] for d in in_window}
             with_calls = [d for d in in_window if d["judge_pass_status"] in ("ok", "partial")]
             partial = [d for d in in_window if d["judge_pass_status"] == "partial"]
+            # Every calendar day in the window that has no judge calls, including days never
+            # captured. Missing days make the window incomplete, so its hit rate is withheld.
+            calendar = _calendar(start, today.isoformat()) if start else []
+            with_call_days = {d["day"] for d in with_calls}
+            missing = [day for day in calendar if day not in with_call_days]
+            stats = _stats([r for r in inside if r["status"] == "graded"])
+            if missing:
+                stats["hit_rate"] = None
+                stats["hit_rate_withheld"] = "missing days"
             windows[name] = {
                 "start_day": start,
                 "end_day": today.isoformat(),
-                **_stats([r for r in inside if r["status"] == "graded"]),
+                **stats,
                 "calls_ungraded": sum(r["status"] == "skipped" for r in inside),
-                # Days with no calls (a skipped, timed-out or errored pass) are counted, not
-                # hidden. A partial day still counts, so its hit rate is flagged below.
                 "coverage": {
-                    "days": len(in_window),
+                    "days": len(calendar),
                     "days_with_calls": len(with_calls),
-                    "days_without_calls": len(in_window) - len(with_calls),
+                    "days_without_calls": sum(
+                        1 for d in in_window
+                        if d["judge_pass_status"] is not None
+                        and d["judge_pass_status"] not in ("ok", "partial")
+                    ),
+                    "unrecorded": sum(1 for d in in_window if d["judge_pass_status"] is None),
+                    "never_captured": sum(1 for day in calendar if day not in status_of),
                     "partial_days": len(partial),
                 },
+                "missing_days": missing,
+                "complete": not missing,
                 "partial_coverage": bool(partial),
             }
         judges[judge] = {"windows": windows, "daily": _by_day(scored)}

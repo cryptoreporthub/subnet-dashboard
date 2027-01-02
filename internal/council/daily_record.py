@@ -27,7 +27,9 @@ logger = logging.getLogger(__name__)
 GRADER_VERSION = "price-v1"
 JUDGE_GRADER_VERSION = "judge-v1"
 # Captures happen only in this UTC window, so consecutive days sit about 24h apart.
-CAPTURE_FROM = time(0, 30)
+# The day is captured at this fixed UTC anchor (19:45 Mountain, MST, no DST). Each row
+# records its offset from it, so capture times stay comparable across days.
+CAPTURE_ANCHOR = time(2, 45)
 CAPTURE_UNTIL = time(3, 0)
 # A day is sealed once, so the capture waits for the day's pick decision. From this
 # time it seals without one, which still leaves one more tick before the window ends.
@@ -55,7 +57,8 @@ CREATE TABLE IF NOT EXISTS days (
     day TEXT PRIMARY KEY, captured_at TEXT NOT NULL, grader_version TEXT NOT NULL,
     price_source TEXT NOT NULL, subnet_count INTEGER NOT NULL, priced_count INTEGER NOT NULL,
     pick_netuid INTEGER, pick_status TEXT NOT NULL,
-    judge_pass_status TEXT NOT NULL DEFAULT 'not_run', judge_priced INTEGER, judge_failed INTEGER
+    judge_pass_status TEXT NOT NULL DEFAULT 'not_run', judge_priced INTEGER, judge_failed INTEGER,
+    anchor_offset_seconds INTEGER
 );
 CREATE TABLE IF NOT EXISTS subnets (
     day TEXT NOT NULL, netuid INTEGER NOT NULL, name TEXT, price REAL, price_source TEXT,
@@ -111,10 +114,13 @@ def enabled() -> bool:
 
 # Columns added after a record could already exist. CREATE TABLE IF NOT EXISTS does not add
 # them, so each is added here when missing.
+# An upgraded row gets no default: a day captured before the column existed has an unknown
+# judge status (NULL), not a known "not_run".
 _DAYS_ADDED_COLUMNS = (
-    ("judge_pass_status", "TEXT NOT NULL DEFAULT 'not_run'"),
+    ("judge_pass_status", "TEXT"),
     ("judge_priced", "INTEGER"),
     ("judge_failed", "INTEGER"),
+    ("anchor_offset_seconds", "INTEGER"),
 )
 
 
@@ -266,11 +272,12 @@ def save_day(
         )
         sealed = conn.execute(
             "INSERT INTO days (day, captured_at, grader_version, price_source, subnet_count,"
-            " priced_count, pick_netuid, pick_status, judge_pass_status, judge_priced, judge_failed)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            " priced_count, pick_netuid, pick_status, judge_pass_status, judge_priced, judge_failed,"
+            " anchor_offset_seconds) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 day, now.isoformat(), GRADER_VERSION, day_source, len(records), priced_count,
                 pick_netuid, pick_status, judge_status, judge_priced, judge_failed,
+                int((now - _anchor_at(now)).total_seconds()),
             ),
         )
         return sealed.rowcount == 1
@@ -353,7 +360,9 @@ JUDGE_PASS_STATUSES = (
 _JUDGE_PASS_LOCK = threading.Lock()
 _JUDGE_PASS_THREAD: Optional[threading.Thread] = None
 # In-process only: the last judge pass's outcome. Not stored in the DB (schema change deferred).
-_JUDGE_PASS_STATE: Dict[str, Any] = {"status": "none", "at": None, "priced": None, "failed": None}
+_JUDGE_PASS_STATE: Dict[str, Any] = {
+    "status": "none", "at": None, "priced": None, "failed": None, "consecutive_skipped": 0,
+}
 
 
 def judge_pass_state() -> Dict[str, Any]:
@@ -381,12 +390,17 @@ def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
     with _JUDGE_PASS_LOCK:
         previous = _JUDGE_PASS_THREAD
         if previous is not None and previous.is_alive():
-            _JUDGE_PASS_STATE.update(status="skipped_previous_running", at=_now_iso())
+            _JUDGE_PASS_STATE.update(
+                status="skipped_previous_running",
+                at=_now_iso(),
+                consecutive_skipped=_JUDGE_PASS_STATE["consecutive_skipped"] + 1,
+            )
             logger.warning("daily record: previous judge pass still running, skipping this one")
             return []
         # A thread cannot be killed: a hung pass lives on, and its result is dropped.
         worker = threading.Thread(target=_score, daemon=True, name="daily-record-judges")
         _JUDGE_PASS_THREAD = worker
+        _JUDGE_PASS_STATE["consecutive_skipped"] = 0
         worker.start()
     worker.join(JUDGE_CALLS_STUCK_SECONDS)
     # Read the outcome once, so the decision and the returned calls cannot disagree.
@@ -397,8 +411,10 @@ def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
         else:
             calls, errored = finished
             failed = stats.get("failed") or 0
+            # Every subnet failing leaves no calls at all: that is an error, not a partial day.
+            status = "error" if errored or (failed and not calls) else ("partial" if failed else "ok")
             _JUDGE_PASS_STATE.update(
-                status="error" if errored else ("partial" if failed else "ok"),
+                status=status,
                 at=_now_iso(),
                 priced=stats.get("priced"),
                 failed=stats.get("failed"),
@@ -410,6 +426,10 @@ def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
         )
         return []
     return finished[0]
+
+
+def _anchor_at(now: datetime) -> datetime:
+    return datetime.combine(now.date(), CAPTURE_ANCHOR, tzinfo=timezone.utc)
 
 
 def _now_iso() -> str:
@@ -448,7 +468,7 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
     day = now.date().isoformat()
     saved = False
     judged = False
-    if CAPTURE_FROM <= now.time() < CAPTURE_UNTIL and not rows(
+    if CAPTURE_ANCHOR <= now.time() < CAPTURE_UNTIL and not rows(
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
         pick = _todays_pick(day)

@@ -138,7 +138,7 @@ def test_capture_asks_the_real_judges_and_writes_no_portfolio(db, tmp_path, monk
         lambda: UniverseSnapshot(netuids=(1, 2), rows=tuple(universe(1.0, 2.0)), resolved_at=None,
                                  status="ok", degraded=False),
     )
-    assert rec.run_once(now=DAY1)["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
     calls = rec.rows("SELECT * FROM judge_calls ORDER BY netuid, judge")
     assert [(c["netuid"], c["judge"]) for c in calls] == [
         (n, j) for n in (1, 2) for j in ("echo", "oracle", "pulse")]
@@ -153,7 +153,7 @@ def test_failed_judge_calls_still_save_the_price_day(db, monkeypatch):
 
     monkeypatch.setattr(scorecard, "judge_calls", boom)
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
-    assert rec.run_once(now=DAY1)["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
     assert rec.rows("SELECT * FROM judge_calls") == []
 
 
@@ -170,7 +170,7 @@ def test_an_unavailable_market_context_freezes_prices_but_no_calls(db, monkeypat
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     monkeypatch.setattr("internal.council.pick_scheduler._market_context", lambda _rows: {})
-    assert rec.run_once(now=DAY1)["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
     assert rec.rows("SELECT * FROM judge_calls") == []
     assert "judge calls failed" in caplog.text
 
@@ -184,7 +184,7 @@ def test_judges_see_the_universe_the_day_freezes(db, monkeypatch):
     monkeypatch.setattr(rec, "live_universe", lambda: rows)
     monkeypatch.setattr("internal.council.pick_scheduler._market_context",
                         lambda subnets, **_kw: seen.append(len(subnets)) or {"tao_change_24h": 0.0, "weights": {}})
-    assert rec.run_once(now=DAY1)["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
     frozen = rec.rows("SELECT subnet_count, priced_count FROM days")[0]
     assert frozen == {"subnet_count": 10, "priced_count": 9}
     assert seen == [frozen["subnet_count"]]
@@ -280,7 +280,7 @@ def capture_with_verdicts(monkeypatch, verdicts_for):
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     monkeypatch.setattr("internal.judges.tracker.evaluate_prediction",
                         lambda _p, **kw: verdicts_for(kw["subnet"]["netuid"]))
-    assert rec.run_once(now=DAY1)["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
     return [(c["netuid"], c["judge"]) for c in
             rec.rows("SELECT netuid, judge FROM judge_calls ORDER BY netuid, judge")]
 
@@ -348,7 +348,7 @@ def test_a_judge_pass_that_misses_the_bound_saves_no_calls(db, monkeypatch):
     import threading as _threading
     release = _threading.Event()
 
-    def late_judges(subnets):
+    def late_judges(subnets, **_kw):
         release.wait(2)
         return [call(1, "oracle", True)]
 
@@ -374,7 +374,7 @@ def test_a_hung_judge_pass_frees_the_slot_and_keeps_the_price_day(db, monkeypatc
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     result = {}
-    capture = threading.Thread(target=lambda: result.update(rec.run_once(now=DAY1)), daemon=True)
+    capture = threading.Thread(target=lambda: result.update(rec.run_once(now=DAY1.replace(hour=2, minute=45))), daemon=True)
     capture.start()
     try:
         assert hung.wait(5)
@@ -467,7 +467,7 @@ def test_a_tick_that_could_not_take_the_heavy_slot_reports_its_own_outcome(db, m
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     rec._JUDGE_PASS_STATE.update(status="ok")
-    result = rec.run_once(now=DAY1)
+    result = rec.run_once(now=DAY1.replace(hour=2, minute=45))
     assert result["saved"] is False
     assert result["judge_pass"] == "skipped_heavy_slot"
 
@@ -495,7 +495,7 @@ def test_a_partial_judge_pass_is_recorded_on_the_day_by_run_once(db, monkeypatch
     monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("no_pick", None))
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     monkeypatch.setattr(rec, "_clean", lambda _subnets: True)
-    assert rec.run_once(now=DAY1.replace(hour=1))["judge_pass"] == "partial"
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["judge_pass"] == "partial"
     assert rec.rows("SELECT judge_pass_status FROM days") == [{"judge_pass_status": "partial"}]
 
 
@@ -507,6 +507,7 @@ def test_a_window_counts_days_without_calls_and_flags_partial_coverage(db):
     window = report["judges"]["oracle"]["windows"]["all"]
     assert window["coverage"] == {
         "days": 2, "days_with_calls": 1, "days_without_calls": 1, "partial_days": 1,
+        "unrecorded": 0, "never_captured": 0,
     }
     assert window["partial_coverage"] is True
 
@@ -527,3 +528,83 @@ def test_a_record_made_before_the_judge_status_columns_is_upgraded_in_place(tmp_
     assert "oracle" in report["judges"]
     cols = {r["name"] for r in rec.rows("PRAGMA table_info(days)", path=path)}
     assert {"judge_pass_status", "judge_priced", "judge_failed"} <= cols
+
+
+def test_the_all_window_starts_at_the_first_saved_day_not_the_first_graded_one(db):
+    # Day 1 is saved with no calls and is not graded yet; day 2 has calls. The all window
+    # must still cover day 1, or its missing judge calls stay hidden.
+    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_status="skipped_previous_running")
+    rec.save_day(universe(1, 1), now=DAY2, pick_status="no_pick", judge_calls=[call(1, "oracle", True)],
+                 judge_status="ok", judge_priced=2, judge_failed=0)
+    window = scorecard.report(today=date(2027, 1, 3))["judges"]["oracle"]["windows"]["all"]
+    assert window["start_day"] == "2027-01-02"
+    assert window["coverage"]["days_without_calls"] == 1
+
+
+def test_a_window_with_missing_days_lists_them_and_withholds_its_hit_rate(db):
+    # DAY1 has calls; DAY2 was never captured (no row), and DAY3 was captured with no calls.
+    rec.save_day(universe(1, 1), now=DAY1, pick_status="no_pick", judge_calls=[call(1, "oracle", True)],
+                 judge_status="ok", judge_priced=2, judge_failed=0)
+    rec.save_day(universe(1, 1), now=DAY3, pick_status="no_pick", judge_status="timeout")
+    window = scorecard.report(today=date(2027, 1, 4))["judges"]["oracle"]["windows"]["all"]
+    assert window["missing_days"] == ["2027-01-03", "2027-01-04"]
+    assert window["complete"] is False
+    assert window["hit_rate"] is None
+    assert window["hit_rate_withheld"] == "missing days"
+
+
+def test_a_day_captured_before_the_status_column_is_unrecorded_not_without_calls(tmp_path):
+    path = str(tmp_path / "old.db")
+    with sqlite3.connect(path) as conn:
+        conn.executescript(
+            "CREATE TABLE days (day TEXT PRIMARY KEY, captured_at TEXT NOT NULL, "
+            "grader_version TEXT NOT NULL, price_source TEXT NOT NULL, "
+            "subnet_count INTEGER NOT NULL, priced_count INTEGER NOT NULL, "
+            "pick_netuid INTEGER, pick_status TEXT NOT NULL);"
+            "INSERT INTO days VALUES ('2027-01-02', '2027-01-02T01:00:00+00:00', 'g', 'taomarketcap', 2, 2, NULL, 'no_pick');"
+        )
+    window = scorecard.report(path=path, today=date(2027, 1, 2))["judges"]["oracle"]["windows"]["all"]
+    assert window["coverage"]["unrecorded"] == 1
+    assert window["coverage"]["days_without_calls"] == 0
+
+
+def test_a_pass_where_every_subnet_fails_is_an_error_not_partial(db, monkeypatch):
+    def all_fail(subnets, *, stats=None, **_kw):
+        if stats is not None:
+            stats.update(priced=2, failed=2)
+        return []
+
+    monkeypatch.setattr(scorecard, "judge_calls", all_fail)
+    monkeypatch.setattr(rec, "JUDGE_CALLS_STUCK_SECONDS", 5)
+    assert rec._judge_calls_bounded(universe(1, 2)) == []
+    assert rec.judge_pass_state()["status"] == "error"
+
+
+def test_consecutive_skipped_passes_are_counted_and_reset_by_a_pass_that_runs(db, monkeypatch):
+    release = threading.Event()
+
+    def hung(subnets, **_kw):
+        release.wait(10)
+        return [call(1, "oracle", True)]
+
+    monkeypatch.setattr(scorecard, "judge_calls", hung)
+    monkeypatch.setattr(rec, "JUDGE_CALLS_STUCK_SECONDS", 0.05)
+    try:
+        rec._judge_calls_bounded(universe(1))
+        rec._judge_calls_bounded(universe(1))
+        rec._judge_calls_bounded(universe(1))
+        assert rec.judge_pass_state()["consecutive_skipped"] == 2
+    finally:
+        release.set()
+    time.sleep(0.05)
+    monkeypatch.setattr(scorecard, "judge_calls", lambda subnets, **_kw: [])
+    rec._judge_calls_bounded(universe(1))
+    assert rec.judge_pass_state()["consecutive_skipped"] == 0
+
+
+def test_the_capture_anchor_is_0245_utc_and_each_row_records_its_offset(db, monkeypatch):
+    # 19:45 Mountain (MST, UTC-7, no DST) is 02:45 UTC.
+    assert rec.CAPTURE_ANCHOR.hour == 2 and rec.CAPTURE_ANCHOR.minute == 45
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("no_pick", None))
+    rec.save_day(universe(1, 1), now=DAY1.replace(hour=2, minute=47), pick_status="no_pick")
+    assert rec.rows("SELECT anchor_offset_seconds FROM days") == [{"anchor_offset_seconds": 120}]
