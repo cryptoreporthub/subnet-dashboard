@@ -128,6 +128,7 @@ jobs:
             tests/test_committed_seed.py \
             tests/test_scorer_identity.py \
             tests/test_scheduler_removal.py \
+            tests/test_pick_reconcile_off_the_clock.py \
             tests/test_activity_receipts.py \
             tests/test_cockpit_picks_state.py \
             tests/test_cockpit_sections_issue_1663.py \

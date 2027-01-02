@@ -395,7 +395,10 @@ def _shadow_ledger_parity(
 
 
 def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
-    """Best-effort reconcile; a lock timeout must not drop the pick."""
+    """Best-effort reconcile of the judges' paper positions, after the pick's tick.
+
+    Its cost grows with portfolio history, so it never runs on the pick's timeout.
+    """
     from internal.judges.portfolios import PortfolioLockTimeout
     from internal.learning.prediction_loop import reconcile_judge_positions
 
@@ -577,7 +580,6 @@ class DailyPickScheduler:
                 if cancelled:
                     return {"payload": None, "meta": {}}
                 work_meta: Dict[str, Any] = {}
-                _reconcile_judge_positions_for_tick(work_meta)
                 with _rss_bookend("daily_pick_scheduler:load_subnets"):
                     subnets, feed_source = _load_subnets_with_source()
                 with _rss_bookend("daily_pick_scheduler:market_context"):
@@ -761,6 +763,7 @@ class DailyPickScheduler:
             schedule_in_seconds(DAILY_JOB_ID, self._tick, delay)
             result["next_delay_seconds"] = delay
             result["today_ready"] = today_ready
+        _reconcile_judge_positions_for_tick(result)
         _write_scheduler_state({"last_tick": result})
         return result
 
@@ -895,17 +898,13 @@ class HourPickScheduler:
                 work_out: Dict[str, Any] = {}
                 prior = _hour_pick_already_stored()
                 if prior is not None:
-                    work_out = _repair_stored_hour_pick(prior)
-                    _reconcile_judge_positions_for_tick(work_out)
-                    return work_out
+                    return _repair_stored_hour_pick(prior)
                 with stage_trace.stage("feed_load"):
                     subnets, feed_source = _load_subnets_with_source()
                 with stage_trace.stage("market_context"):
                     ctx = enrich_scoring_market_context(_market_context(subnets))
                 with stage_trace.stage("select_pick"):
                     pick = select_hourly_pick(subnets, ctx, feed_source=feed_source)
-                with stage_trace.stage("reconcile_judges"):
-                    _reconcile_judge_positions_for_tick(work_out)
                 with self._work_lock:
                     cancelled = self._work_generation != tick_gen
                 if cancelled:
@@ -988,7 +987,7 @@ class HourPickScheduler:
         work_out = exec_state["work_out"]
         try:
             if isinstance(work_out, dict):
-                for k in ("ab_benchmark", "pick_record_outcome", "reconcile_ok", "reconcile_error"):
+                for k in ("ab_benchmark", "pick_record_outcome"):
                     if k in work_out:
                         result[k] = work_out[k]
                 pick_outcome = work_out.get("pick_record_outcome")
@@ -1034,6 +1033,7 @@ class HourPickScheduler:
             )
             schedule_in_seconds(HOUR_JOB_ID, self._tick, delay)
             result["next_delay_seconds"] = delay
+        _reconcile_judge_positions_for_tick(result)
         return result
 
 
