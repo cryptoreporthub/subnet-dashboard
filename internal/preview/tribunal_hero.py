@@ -665,12 +665,12 @@ def _accuracy_ledger_panel(stats: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _acc_display(tb: Dict[str, Any]) -> tuple[str, float]:
+def _acc_display(tb: Dict[str, Any]) -> tuple[str, Optional[float]]:
     """Honest accuracy — never paint 0% when nothing has been graded."""
     if not isinstance(tb, dict):
         return "—", 0.0
     if tb.get("accuracy_under_review"):
-        return UNDER_REVIEW_DISPLAY, 0.0
+        return UNDER_REVIEW_DISPLAY, None
     if tb.get("ready") and tb.get("accuracy") is not None:
         try:
             pct = round(float(tb["accuracy"]) * 100, 1)
@@ -800,7 +800,7 @@ def _instrument_panel(
         var_pct = 0.0
 
     acc_arrow = ""
-    if acc_txt != "—":
+    if acc_txt != "—" and acc_pct is not None:
         acc_arrow = "up" if acc_pct >= 50 else "down"
 
     return {
