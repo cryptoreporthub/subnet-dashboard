@@ -496,3 +496,19 @@ def test_a_huge_stuck_limit_from_env_is_capped(monkeypatch):
     """A very large finite limit would pin heavy jobs for days, so it is capped."""
     monkeypatch.setenv("JUDGE_SWEEP_STUCK_SECONDS", "1e9")
     assert pick_scheduler._stuck_seconds_from_env() == 3600.0
+
+
+def test_the_sweep_is_not_refused_by_the_daily_pick_that_just_finished(monkeypatch):
+    """With the real gate and the real retry delay, a finished pick must not make its own sweep wait."""
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_GATE_RETRY_SECONDS", 30.0)
+
+    def _quick(state):
+        state["finished"] = True
+        return {"action": "HOLD", "date": "2027-01-02", "pick": None}
+
+    sched, sweeps, _state = _sched_with_pick(monkeypatch, _quick)
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_GATE_RETRY_SECONDS", 30.0)
+    sched._tick(reschedule=False)
+    # The retry delay is 30s, so a sweep that waited for it would miss this 5s window.
+    assert _wait_until(lambda: sweeps, timeout=5), "the sweep must start right after the pick, not after a retry"
+    assert "reconcile_skipped" not in pick_scheduler._JUDGE_RECONCILE_LAST
