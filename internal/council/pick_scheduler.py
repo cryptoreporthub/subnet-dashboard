@@ -484,7 +484,7 @@ def _defer_sweep_for_heavy_gate(reason: str) -> None:
     Releases the sweep lock and retries in a short timer. It does not catch up at once,
     because the gate would refuse again straight away.
     """
-    global _JUDGE_SWEEP_STARTED_AT
+    global _JUDGE_SWEEP_STARTED_AT, _JUDGE_GATE_RETRY
     logger.info("judge sweep deferred: %s", reason)
     with _JUDGE_RECONCILE_LAST_LOCK:
         _JUDGE_SWEEP_STARTED_AT = None
@@ -497,31 +497,57 @@ def _defer_sweep_for_heavy_gate(reason: str) -> None:
         except Exception as exc:
             logger.warning("judge sweep deferral not published: %s", exc)
     _JUDGE_SWEEP_PENDING.clear()
-    _JUDGE_RECONCILE_LOCK.release()
-    global _JUDGE_GATE_RETRY
-    if _JUDGE_GATE_RETRY is not None:
-        _JUDGE_GATE_RETRY.cancel()
     retry = threading.Timer(JUDGE_SWEEP_GATE_RETRY_SECONDS, _start_judge_reconcile_off_clock)
     retry.daemon = True
-    _JUDGE_GATE_RETRY = retry
+    # Swap the pending retry under the lock, and set it before the sweep lock is released.
+    with _JUDGE_RECONCILE_LAST_LOCK:
+        if _JUDGE_GATE_RETRY is not None:
+            _JUDGE_GATE_RETRY.cancel()
+        _JUDGE_GATE_RETRY = retry
+    _JUDGE_RECONCILE_LOCK.release()
+    # A timer for a sweep that was cancelled meanwhile never fires, so starting it is safe.
     retry.start()
 
 
 def _run_judge_reconcile_once() -> None:
-    """Take the shared heavy-job slot, then run the sweep. Defers if the slot is busy."""
-    from internal.heavy_job_gate import heavy_job_slot, last_reject_reason
+    """Hold the shared heavy-job slot while the sweep runs, but only for a bounded time.
 
+    The body runs on a worker thread. If it is still running after JUDGE_SWEEP_STUCK_SECONDS,
+    this thread gives up the slot and registers the worker as abandoned, with a lease, so a
+    hung sweep cannot refuse every heavy job. The body still holds the sweep lock until it
+    ends, so a later sweep still cannot overlap it.
+    """
+    from internal.heavy_job_gate import heavy_job_slot, last_reject_reason, register_abandoned_work
+
+    deferred_reason: Optional[str] = None
+    handed_off = False  # True once the body thread owns the sweep lock
     try:
         with heavy_job_slot("judge_sweep") as acquired:
             if not acquired:
-                _defer_sweep_for_heavy_gate(last_reject_reason("heavy_job_busy"))
-                return
-            _run_judge_reconcile_body()
+                deferred_reason = last_reject_reason("heavy_job_busy")
+            else:
+                worker = threading.Thread(target=_run_judge_reconcile_body, daemon=False, name="judge-reconcile")
+                worker.start()
+                handed_off = True
+                worker.join(timeout=JUDGE_SWEEP_STUCK_SECONDS)
+                if worker.is_alive():
+                    logger.warning(
+                        "judge sweep still running after %.0fs; releasing the heavy-job slot",
+                        JUDGE_SWEEP_STUCK_SECONDS,
+                    )
+                    register_abandoned_work(
+                        "judge_sweep",
+                        is_alive=worker.is_alive,
+                        lease_seconds=float(JUDGE_SWEEP_STUCK_SECONDS),
+                    )
     except Exception as exc:
-        # Gate failure before the body ran: release the sweep lock so later sweeps are not blocked.
-        logger.warning("judge sweep could not take the heavy-job slot: %s", exc)
-        if _JUDGE_RECONCILE_LOCK.locked():
+        logger.warning("judge sweep could not run under the heavy-job slot: %s", exc)
+        if not handed_off:
+            # The body never started, so this thread still holds the sweep lock.
             _JUDGE_RECONCILE_LOCK.release()
+        return
+    if deferred_reason is not None:
+        _defer_sweep_for_heavy_gate(deferred_reason)
 
 
 def _run_judge_reconcile_body() -> None:

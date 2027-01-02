@@ -395,3 +395,30 @@ def test_a_gate_deferral_after_restart_keeps_the_saved_real_outcome(tmp_path, mo
     assert saved["reconcile_skipped"].startswith("waiting for heavy job")
     assert saved["last_real_sweep"]["reconcile_ok"] is True
     reset_for_tests()
+
+
+def test_a_hung_sweep_releases_the_heavy_job_slot_after_its_limit(monkeypatch):
+    import internal.learning.prediction_loop as prediction_loop
+    from internal.heavy_job_gate import heavy_job_slot, reset_for_tests
+
+    reset_for_tests()
+    monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_STUCK_SECONDS", 0.2)
+    release = threading.Event()
+
+    def hung_reconcile(**_kw):
+        release.wait(10)
+
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", hung_reconcile, raising=False)
+    pick_scheduler._start_judge_reconcile_off_clock()
+
+    def probe_admitted():
+        with heavy_job_slot("score_snapshot_probe") as got:
+            return got
+
+    try:
+        assert _wait_until(probe_admitted, timeout=5), "a hung sweep must not hold the heavy-job slot forever"
+        assert pick_scheduler._JUDGE_RECONCILE_LOCK.locked(), "the hung body still owns the sweep lock"
+    finally:
+        release.set()
+    assert _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked(), timeout=5)
+    reset_for_tests()
