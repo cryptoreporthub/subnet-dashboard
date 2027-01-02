@@ -190,13 +190,17 @@ def test_a_non_finite_price_is_not_a_clean_price(db):
 def test_a_transient_ledger_read_failure_does_not_seal_the_day(db, monkeypatch):
     # Production path: the ledger read fails inside read_ledger_for_serve, which falls back
     # to daily_picks.json. The day must stay unsealed, not be sealed as no_pick.
+    reads = []
+
     def ledger_busy(*_a, **_k):
+        reads.append(True)
         raise OSError("ledger busy")
 
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
     monkeypatch.setattr("internal.council_ledger.paths.council_ledger_enabled", lambda: True)
     monkeypatch.setattr("internal.council_ledger.store.CouncilLedgerReader", ledger_busy)
     assert rec.run_once(now=DAY1.replace(hour=2, minute=0))["saved"] is False
+    assert reads, "the test must reach the ledger read, or it proves nothing"
     assert sealed_pick() == []
     todays_row(monkeypatch, PICKED)
     assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is True
