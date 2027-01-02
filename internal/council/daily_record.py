@@ -1,8 +1,10 @@
 """Clean daily price record: one frozen snapshot per UTC day, graded once a day later.
 
 The first capture of a day wins and a grade is never rewritten. SQLite triggers
-enforce both for every writer, ``INSERT OR REPLACE`` included. A ``days`` row
-seals its day, so it is written after that day's other rows.
+block SQL writes that would break either, ``INSERT OR REPLACE`` included. They
+are a guard for the app, not tamper proofing: anyone with the file can DROP
+TRIGGER. A ``days`` row seals its day, so it is written after that day's other
+rows. Every ``now`` is timezone-aware UTC.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ import os
 import sqlite3
 import statistics
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Dict, Iterable, Iterator, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple
 
 from fetchers._sqlite import db_conn, ensure_schema, write_conn
 from internal.council.grading import compute_actual_pct, direction_correct, is_price_unit_mismatch
@@ -25,8 +27,9 @@ JUDGE_GRADER_VERSION = "judge-v1"
 # Captures happen only in this UTC window, so consecutive days sit about 24h apart.
 CAPTURE_FROM = time(0, 30)
 CAPTURE_UNTIL = time(3, 0)
-# A day is sealed once, so the capture waits this long for the day's pick.
-PICK_WAIT_UNTIL = time(2, 0)
+# A day is sealed once, so the capture waits for the day's pick decision. From this
+# time it seals without one, which still leaves one more tick before the window ends.
+PICK_WAIT_UNTIL = time(2, 30)
 MIN_PRICED_SHARE = 0.9
 TICK_SECONDS = 900
 
@@ -34,7 +37,7 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS days (
     day TEXT PRIMARY KEY, captured_at TEXT NOT NULL, grader_version TEXT NOT NULL,
     price_source TEXT NOT NULL, subnet_count INTEGER NOT NULL, priced_count INTEGER NOT NULL,
-    pick_netuid INTEGER
+    pick_netuid INTEGER, pick_status TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS subnets (
     day TEXT NOT NULL, netuid INTEGER NOT NULL, name TEXT, price REAL, price_source TEXT,
@@ -131,7 +134,17 @@ def live_universe() -> List[Dict[str, Any]]:
     return tradable_subnets([dict(r) for r in snap.rows])
 
 
-def _todays_pick_netuid(day: str) -> Optional[int]:
+def _require_utc(now: datetime) -> None:
+    if now.utcoffset() != timedelta(0):
+        raise ValueError("now must be timezone-aware UTC")
+
+
+def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
+    """``(pick_status, netuid)``.
+
+    ``picked``, ``no_pick`` (a finished decision to pick nothing), or ``unknown``
+    (no decision yet, or it could not be read).
+    """
     try:
         from internal.council.daily_pick_engine import (
             _find_today,
@@ -141,11 +154,16 @@ def _todays_pick_netuid(day: str) -> Optional[int]:
         )
 
         row = resolve_today_pick_row(_find_today(_load(), day), day)
-        pick = row.get("pick") if isinstance(row, dict) else None
-        return _served_pick_netuid(pick) if isinstance(pick, dict) else None
+        if not isinstance(row, dict) or row.get("scheduler_hold") or row.get("hold_kind") == "data":
+            return "unknown", None
+        pick = row.get("pick")
+        if not isinstance(pick, dict):
+            return "no_pick", None
+        netuid = _served_pick_netuid(pick)
+        return ("unknown", None) if netuid is None else ("picked", netuid)
     except Exception as exc:
         logger.warning("daily record: today's pick unreadable: %s", exc)
-        return None
+        return "unknown", None
 
 
 def _clean(priced: int, listed: int) -> bool:
@@ -157,10 +175,13 @@ def save_day(
     *,
     now: datetime,
     pick_netuid: Optional[int] = None,
+    pick_status: Optional[str] = None,
     judge_calls: Iterable[tuple] = (),
     path: Optional[str] = None,
 ) -> bool:
     """Freeze ``now``'s day. False when the rows are not clean or the day already exists."""
+    _require_utc(now)
+    pick_status = pick_status or ("unknown" if pick_netuid is None else "picked")
     priced = [(r, _price(r)) for r in subnets if r.get("netuid") is not None]
     priced_count = sum(1 for _, price in priced if price is not None)
     if not _clean(priced_count, len(priced)):
@@ -181,8 +202,11 @@ def save_day(
             [(day, *call, JUDGE_GRADER_VERSION) for call in judge_calls],
         )
         sealed = conn.execute(
-            "INSERT INTO days VALUES (?,?,?,?,?,?,?)",
-            (day, now.isoformat(), GRADER_VERSION, day_source, len(records), priced_count, pick_netuid),
+            "INSERT INTO days VALUES (?,?,?,?,?,?,?,?)",
+            (
+                day, now.isoformat(), GRADER_VERSION, day_source, len(records), priced_count,
+                pick_netuid, pick_status,
+            ),
         )
         return sealed.rowcount == 1
 
@@ -191,10 +215,14 @@ def _grade(start: Dict[str, Any], end: Optional[Dict[str, Any]]) -> tuple:
     """(status, move_pct) for one subnet. Only "ok" carries a move."""
     if end is None:
         return "delisted", None
-    if start["registered_at"] and end["registered_at"] and start["registered_at"] != end["registered_at"]:
+    if start["registered_at"] is None or end["registered_at"] is None:
+        return "unknown_registration", None
+    if start["registered_at"] != end["registered_at"]:
         return "reregistered", None
     if start["price"] is None or end["price"] is None:
         return "unpriced", None
+    if start["price_source"] != end["price_source"]:
+        return "source_mismatch", None
     if is_price_unit_mismatch(start["price"], end["price"]):
         return "unit_mismatch", None
     return "ok", compute_actual_pct(start["price"], end["price"])
@@ -250,7 +278,7 @@ def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
     return rows("SELECT MIN(day) AS day FROM days", path=path)[0]["day"]
 
 
-def _capture(now: datetime, day: str, path: Optional[str]) -> bool:
+def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]) -> bool:
     """Save today with the judges' calls. Skips this tick while another heavy job runs."""
     from internal.heavy_job_gate import heavy_job_slot
     from internal.judges.scorecard import judge_calls
@@ -268,19 +296,19 @@ def _capture(now: datetime, day: str, path: Optional[str]) -> bool:
             logger.exception("daily record: judge calls failed, saving prices only")
             calls = []
         return save_day(
-            subnets, now=now, pick_netuid=_todays_pick_netuid(day), judge_calls=calls, path=path
+            subnets, now=now, pick_status=pick[0], pick_netuid=pick[1], judge_calls=calls, path=path
         )
 
 
 def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> Dict[str, Any]:
     now = now or datetime.now(timezone.utc)
+    _require_utc(now)
     day = now.date().isoformat()
     saved = False
     if CAPTURE_FROM <= now.time() < CAPTURE_UNTIL and not rows(
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
-        from internal.council.pick_scheduler import _today_pick_ready
-
-        if now.time() >= PICK_WAIT_UNTIL or _today_pick_ready():
-            saved = _capture(now, day, path)
+        pick = _todays_pick(day)
+        if pick[0] != "unknown" or now.time() >= PICK_WAIT_UNTIL:
+            saved = _capture(now, pick, path)
     return {"saved": saved, "graded": grade_due(now=now, path=path)}

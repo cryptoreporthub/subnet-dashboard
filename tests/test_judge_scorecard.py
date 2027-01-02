@@ -24,7 +24,7 @@ def universe(*prices):
     return [
         {"netuid": n, "name": f"sn{n}", "price": p, "source": "taomarketcap", "emission": 1.0,
          "apy": 20.0, "volume": 1000.0, "market_cap": 10000.0, "price_change_24h": 3.0,
-         "price_change_7d": 5.0}
+         "price_change_7d": 5.0, "registered_at": 100}
         for n, p in enumerate(prices, start=1)
     ]
 
@@ -78,7 +78,7 @@ def test_report_counts_only_the_current_grader_version(db, monkeypatch):
 
 
 def test_capture_asks_the_real_judges_and_writes_no_portfolio(db, tmp_path, monkeypatch):
-    monkeypatch.setattr("internal.council.pick_scheduler._today_pick_ready", lambda: True)
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     book = tmp_path / "judge_portfolios.json"
     monkeypatch.setattr(portfolios, "PORTFOLIOS_PATH", str(book))
     monkeypatch.setattr(
@@ -95,7 +95,7 @@ def test_capture_asks_the_real_judges_and_writes_no_portfolio(db, tmp_path, monk
 
 
 def test_failed_judge_calls_still_save_the_price_day(db, monkeypatch):
-    monkeypatch.setattr("internal.council.pick_scheduler._today_pick_ready", lambda: True)
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
     def boom(_subnets):
         raise RuntimeError("scorer down")
 

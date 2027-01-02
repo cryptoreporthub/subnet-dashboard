@@ -1,9 +1,10 @@
 """Clean daily price record: frozen snapshot, append-only rows, one grade per key."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from internal.council import daily_pick_engine
 from internal.council import daily_record as rec
 from internal.council import pick_scheduler
 from internal.subnet_universe import UniverseSnapshot
@@ -22,7 +23,25 @@ def db(tmp_path, monkeypatch):
 
 def subnet(netuid, price, **extra):
     return {"netuid": netuid, "name": f"sn{netuid}", "price": price,
-            "source": "taomarketcap", **extra}
+            "source": "taomarketcap", "registered_at": 100, **extra}
+
+
+PICKED = {"action": "LONG", "pick": {"netuid": 7}}
+
+
+def todays_row(monkeypatch, row):
+    """The day's pick as the engine would serve it; ``row`` may raise."""
+    monkeypatch.setattr(daily_pick_engine, "_load", lambda *_a: [])
+    monkeypatch.setattr(daily_pick_engine, "resolve_today_pick_row",
+                        lambda *_a: row() if callable(row) else row)
+
+
+def read_fails():
+    raise OSError("ledger busy")
+
+
+def sealed_pick():
+    return rec.rows("SELECT pick_netuid, pick_status FROM days")
 
 
 def universe(*prices, **extra):
@@ -123,7 +142,7 @@ def test_exam_start_is_the_first_clean_day(db):
 
 def test_run_once_reads_the_universe_only_inside_the_window(db, monkeypatch):
     status = {"value": "degraded"}
-    monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: True)
+    todays_row(monkeypatch, PICKED)
     monkeypatch.setattr(
         "internal.subnet_universe.get_snapshot",
         lambda: UniverseSnapshot(netuids=(1, 2), resolved_at=None, rows=tuple(universe(1.0, 2.0)),
@@ -138,9 +157,77 @@ def test_run_once_reads_the_universe_only_inside_the_window(db, monkeypatch):
 
 def test_capture_waits_for_the_days_pick_then_saves_without_it(db, monkeypatch):
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
-    monkeypatch.setattr(pick_scheduler, "_today_pick_ready", lambda: False)
+    todays_row(monkeypatch, None)
     assert rec.run_once(now=DAY1)["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=0))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
+
+
+def test_a_transient_pick_read_failure_does_not_seal_the_day(db, monkeypatch):
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
+    todays_row(monkeypatch, read_fails)
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=0))["saved"] is False
+    todays_row(monkeypatch, PICKED)
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": 7, "pick_status": "picked"}]
+
+
+@pytest.mark.parametrize("row,sealed", [
+    ({"action": "HOLD", "pick": None, "hold_kind": "model"}, True),
+    ({"action": "HOLD", "pick": None, "hold_kind": "data"}, False),
+    ({"action": "HOLD", "pick": None, "scheduler_hold": True}, False),
+])
+def test_only_a_finished_decision_to_pick_nothing_seals_early(db, monkeypatch, row, sealed):
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
+    todays_row(monkeypatch, row)
+    assert rec.run_once(now=DAY1)["saved"] is sealed
+    if sealed:
+        assert sealed_pick() == [{"pick_netuid": None, "pick_status": "no_pick"}]
+
+
+def test_prices_from_different_feeds_are_not_graded(db):
+    end = universe(1.5, 1.1)
+    end[0]["price_source"] = "blockmachine"
+    rec.save_day(universe(1.0, 1.0), now=DAY1)
+    rec.save_day(end, now=DAY2)
+    rec.grade_due(now=DAY2)
+    got = rec.rows("SELECT status, move_pct, median_pct FROM grades ORDER BY netuid")
+    assert got == [{"status": "source_mismatch", "move_pct": None, "median_pct": 10.0},
+                   {"status": "ok", "move_pct": 10.0, "median_pct": 10.0}]
+
+
+@pytest.mark.parametrize("missing_side", [0, 1])
+def test_a_missing_registration_time_is_not_graded(db, missing_side):
+    days = [universe(1.0), universe(1.1)]
+    del days[missing_side][0]["registered_at"]
+    rec.save_day(days[0], now=DAY1)
+    rec.save_day(days[1], now=DAY2)
+    rec.grade_due(now=DAY2)
+    assert rec.rows("SELECT status, move_pct FROM grades") == [
+        {"status": "unknown_registration", "move_pct": None}]
+
+
+@pytest.mark.parametrize("now", [
+    DAY1.replace(tzinfo=None),
+    DAY1.astimezone(timezone(timedelta(hours=2))),
+])
+def test_only_utc_times_are_accepted(db, now):
+    with pytest.raises(ValueError, match="UTC"):
+        rec.save_day(universe(1.0), now=now)
+    with pytest.raises(ValueError, match="UTC"):
+        rec.run_once(now=now)
+    assert rec.first_clean_day() is None
+
+
+def test_job_starts_with_the_pick_scheduler_switched_off(monkeypatch):
+    started = []
+    monkeypatch.setattr(pick_scheduler, "schedule_interval_seconds",
+                        lambda job_id, *a, **k: started.append(job_id))
+    monkeypatch.setenv("PICK_SCHEDULER_ENABLED", "off")
+    monkeypatch.setenv("DAILY_RECORD_ENABLED", "on")
+    assert pick_scheduler.start_pick_schedulers()["reason"] == "disabled"
+    assert started == ["daily-record"]
 
 
 def test_job_starts_only_when_switched_on(monkeypatch):
