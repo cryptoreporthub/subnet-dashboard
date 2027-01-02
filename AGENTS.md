@@ -136,9 +136,10 @@ and a phantom dangling pointer, all three caught only by re-reading at a pinned 
   `CALIBRATION_AUTO_RETRAIN` (N3 post-resolver hook),
   `CONVICTION_ALERTS_ENABLED` (O1 `/api/conviction-alerts/*`),
   `DAILY_RECORD_ENABLED` (append-only daily price record, `data/daily_record.db`, off by default; needs `PICK_SCHEDULER_ENABLED` on, since the pick comes from the scheduler).
-  The capture waits for the day's pick decision until the last tick in the window, 02:45 UTC. At or
-  after that it seals the day anyway, with `pick_status` `unknown` when there is no decision or it
-  cannot be read (`no_pick` is a finished decision to pick nothing). A sealed row is never filled in later.
+  The capture waits for the day's pick decision until 02:30 UTC (two ticks before the 03:00 close).
+  At or after that it seals the day anyway, with `pick_status` `unknown` when there is no decision or it
+  cannot be read. `no_pick` waits the same way, since a model HOLD can be regenerated into a pick the same
+  day. A picked netuid missing from one tick's universe waits too. A sealed row is never filled in later.
 
 ### Background jobs and optional integrations
 - Background schedulers (`internal/job_scheduler.py`,

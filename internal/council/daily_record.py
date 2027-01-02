@@ -27,9 +27,10 @@ GRADER_VERSION = "price-v1"
 # Captures happen only in this UTC window, so consecutive days sit about 24h apart.
 CAPTURE_FROM = time(0, 30)
 CAPTURE_UNTIL = time(3, 0)
-# A day is sealed once, so the capture waits for the day's pick decision. An unknown pick
-# seals only at the last tick inside the window, so a transient read error is retried.
-PICK_WAIT_UNTIL = time(2, 45)
+# A day is sealed once, so the capture waits for the day's pick decision. An unknown or no_pick
+# day waits until this time: from here to CAPTURE_UNTIL is 30 minutes, so two ticks fall in it
+# and one skipped or failed tick still leaves another.
+PICK_WAIT_UNTIL = time(2, 30)
 MIN_PRICED_SHARE = 0.9
 PICK_STATUSES = ("picked", "no_pick", "unknown")
 TICK_SECONDS = 900
@@ -268,13 +269,15 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
         pick_status, pick_netuid = _todays_pick(day)
-        if pick_status != "unknown" or now.time() >= PICK_WAIT_UNTIL:
+        if pick_status not in ("unknown", "no_pick") or now.time() >= PICK_WAIT_UNTIL:
             subnets = live_universe()
             if pick_status == "picked" and pick_netuid not in {
                 int(r["netuid"]) for r in subnets if r.get("netuid") is not None
             }:
-                # A pick outside today's universe cannot be graded. Seal without it, rather
-                # than refuse every tick and leave the day unsealed.
+                # One tick's universe can be partial. A pick missing from it waits until the last
+                # ticks; after them it cannot be graded, so the day seals without it.
+                if now.time() < PICK_WAIT_UNTIL:
+                    return {"saved": False, "graded": grade_due(now=now, path=path)}
                 logger.warning("daily record: pick %s is not in today's universe, sealing as unknown", pick_netuid)
                 pick_status, pick_netuid = "unknown", None
             saved = save_day(subnets, now=now, pick_netuid=pick_netuid, pick_status=pick_status, path=path)

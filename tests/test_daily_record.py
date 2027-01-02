@@ -191,8 +191,7 @@ def test_capture_waits_for_the_days_pick_then_saves_without_it(db, monkeypatch):
     todays_row(monkeypatch, None)
     assert rec.run_once(now=DAY1)["saved"] is False
     assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is True
     assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
 
 
@@ -229,18 +228,22 @@ def test_a_transient_ledger_read_failure_does_not_seal_the_day(db, monkeypatch):
     assert sealed_pick() == [{"pick_netuid": 7, "pick_status": "picked"}]
 
 
-@pytest.mark.parametrize("row,sealed", [
-    ({"action": "HOLD", "pick": None, "hold_kind": "model"}, True),
-    ({"action": "HOLD", "pick": None, "hold_kind": "data"}, False),
-    ({"action": "HOLD", "pick": None, "scheduler_hold": True}, False),
-])
-def test_only_a_finished_decision_to_pick_nothing_seals_early(db, monkeypatch, row, sealed):
+def test_a_no_pick_waits_for_the_last_ticks_before_it_seals(db, monkeypatch):
+    # A model HOLD can be regenerated into a pick the same day, so no_pick waits like unknown.
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
-    todays_row(monkeypatch, row)
-    assert rec.run_once(now=DAY1)["saved"] is sealed
-    if sealed:
-        assert sealed_pick() == [{"pick_netuid": None, "pick_status": "no_pick"}]
+    todays_row(monkeypatch, {"action": "HOLD", "pick": None, "hold_kind": "model"})
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": None, "pick_status": "no_pick"}]
 
+
+def test_a_pick_missing_from_one_ticks_universe_waits_for_the_last_ticks(db, monkeypatch):
+    universes = iter([universe(1.0), universe(1.0, 2.0)])
+    monkeypatch.setattr(rec, "live_universe", lambda: next(universes))
+    monkeypatch.setattr(rec, "_todays_pick", lambda day: ("picked", 2))
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is True
+    assert sealed_pick() == [{"pick_netuid": 2, "pick_status": "picked"}]
 
 def test_prices_from_different_feeds_are_not_graded(db):
     end = universe(1.5, 1.1)
@@ -324,8 +327,7 @@ def test_an_unknown_pick_waits_for_the_last_tick_of_the_window(db, monkeypatch):
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
     todays_row(monkeypatch, None)
     assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is False
-    assert rec.run_once(now=DAY1.replace(hour=2, minute=45))["saved"] is True
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=30))["saved"] is True
     assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
 
 
