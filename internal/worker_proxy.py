@@ -490,6 +490,7 @@ def should_proxy_path(path: str) -> bool:
         "/api/ops/ledger-health",
         "/api/data-freshness",
         "/api/dev-radar",
+        "/api/judge-scorecard",
     ):
         return True
     if path.startswith("/api/message-intel"):
