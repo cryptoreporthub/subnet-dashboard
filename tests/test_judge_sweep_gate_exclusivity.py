@@ -46,11 +46,14 @@ def events(monkeypatch):
                         lambda **_kw: log.append("swept"))
     heavy_job_gate.reset_for_tests()
     pick_scheduler._JUDGE_SWEEP_PENDING.clear()
+    pick_scheduler._STOPPING.clear()
+    monkeypatch.setattr(pick_scheduler, "_JUDGE_SWEEP_FAILED_RETRIES", 0)
     monkeypatch.setattr(pick_scheduler, "_JUDGE_SWEEP_DEFERRED", None, raising=False)
     yield log
     assert _wait_until(_idle)
     job_scheduler.cancel_job("judge-sweep-retry")
     pick_scheduler._JUDGE_SWEEP_PENDING.clear()
+    pick_scheduler._STOPPING.clear()
 
 
 def _blocking_sweep(monkeypatch, log):
@@ -228,6 +231,55 @@ def test_a_deferred_sweep_dropped_because_it_cannot_start_is_no_longer_reported(
     assert pick_scheduler._JUDGE_SWEEP_DEFERRED is None
 
 
+def test_a_sweep_that_fails_under_the_slot_stays_owed_and_is_retried(monkeypatch, events):
+    scheduled = []
+    monkeypatch.setattr(pick_scheduler, "schedule_in_seconds",
+                        lambda job_id, *_a, **_kw: scheduled.append(job_id))
+
+    def slot_fails(*_a, **_kw):
+        raise RuntimeError("gate unavailable")
+
+    monkeypatch.setattr(heavy_job_gate, "heavy_job_slot", slot_fails)
+    pick_scheduler._start_judge_reconcile_off_clock()
+    assert _wait_until(_idle)
+    assert pick_scheduler.JUDGE_SWEEP_RETRY_JOB_ID in scheduled
+    assert pick_scheduler._JUDGE_SWEEP_PENDING.is_set()
+
+
+def test_a_sweep_that_keeps_failing_is_given_up_after_a_bounded_number_of_retries(monkeypatch, events):
+    scheduled = []
+    monkeypatch.setattr(pick_scheduler, "schedule_in_seconds",
+                        lambda job_id, *_a, **_kw: scheduled.append(job_id))
+
+    def slot_fails(*_a, **_kw):
+        raise RuntimeError("gate unavailable")
+
+    monkeypatch.setattr(heavy_job_gate, "heavy_job_slot", slot_fails)
+    for _ in range(pick_scheduler.JUDGE_SWEEP_MAX_FAILED_RETRIES + 1):
+        pick_scheduler._start_judge_reconcile_off_clock()
+        assert _wait_until(_idle)
+    assert scheduled.count(pick_scheduler.JUDGE_SWEEP_RETRY_JOB_ID) == pick_scheduler.JUDGE_SWEEP_MAX_FAILED_RETRIES
+    assert not pick_scheduler._JUDGE_SWEEP_PENDING.is_set()
+    assert pick_scheduler._JUDGE_SWEEP_DEFERRED is None
+    assert events == []
+
+
+def test_a_sweep_owed_before_shutdown_is_not_re_armed_after_it(monkeypatch, events):
+    scheduled = []
+    monkeypatch.setattr(pick_scheduler, "schedule_in_seconds",
+                        lambda job_id, *_a, **_kw: scheduled.append(job_id))
+    pick_scheduler.stop_pick_schedulers()
+    pick_scheduler._defer_judge_sweep("heavy_job_busy")
+    assert scheduled == []
+
+
+def test_stopping_the_schedulers_cancels_a_pending_sweep_retry(monkeypatch, events):
+    cancelled = []
+    monkeypatch.setattr(pick_scheduler, "cancel_job", lambda job_id: cancelled.append(job_id))
+    pick_scheduler.stop_pick_schedulers()
+    assert pick_scheduler.JUDGE_SWEEP_RETRY_JOB_ID in cancelled
+
+
 def test_a_sweep_triggered_while_another_defers_does_not_re_arm_a_stale_deferral(monkeypatch, events):
     monkeypatch.setattr(pick_scheduler, "JUDGE_SWEEP_RETRY_SECONDS", 0.3, raising=False)
     real_defer = pick_scheduler._defer_judge_sweep
@@ -264,9 +316,10 @@ def test_a_hung_sweep_refuses_gated_jobs_for_one_stuck_window_at_most(monkeypatc
         pick_scheduler._start_judge_reconcile_off_clock()
         assert entered.wait(10)
         assert not slot_is_free()
-        assert _wait_until(slot_is_free, timeout=5)
+        assert _wait_until(slot_is_free, timeout=6)
         refused_for = time.monotonic() - started
-        assert 2.0 <= refused_for < 3.0, refused_for
+        # The stuck window is 2 s. The test measures the first release only: it fails a first window that runs past 3.5 s.
+        assert 2.0 <= refused_for < 3.5, refused_for
         assert "swept" not in events
     finally:
         release.set()

@@ -441,6 +441,11 @@ JUDGE_SWEEP_STUCK_SECONDS = _stuck_seconds_from_env()
 # How soon a sweep that found the heavy-job slot taken tries again.
 JUDGE_SWEEP_RETRY_SECONDS = 30.0
 JUDGE_SWEEP_RETRY_JOB_ID = "judge-sweep-retry"
+# A sweep that keeps failing under the slot is retried this many times, then given up and logged.
+JUDGE_SWEEP_MAX_FAILED_RETRIES = 5
+_JUDGE_SWEEP_FAILED_RETRIES = 0
+# Set while the schedulers are stopping, so no retry is armed after shutdown has begun.
+_STOPPING = threading.Event()
 # Why the sweep is waiting for the heavy-job slot, or None.
 _JUDGE_SWEEP_DEFERRED: Optional[str] = None
 
@@ -490,6 +495,7 @@ def _run_judge_reconcile_once() -> None:
     the slot and heavy jobs may run beside the hung sweep. No abandoned-work
     lease follows, so that limit is the longest a sweep refuses them.
     """
+    global _JUDGE_SWEEP_FAILED_RETRIES
     global _JUDGE_SWEEP_DEFERRED
     deferred: Optional[str] = None
     worker: Optional[threading.Thread] = None
@@ -505,6 +511,7 @@ def _run_judge_reconcile_once() -> None:
                 )
                 worker.start()
                 handed_off = True
+                _JUDGE_SWEEP_FAILED_RETRIES = 0
                 worker.join(timeout=JUDGE_SWEEP_STUCK_SECONDS)
                 if worker.is_alive():
                     logger.warning(
@@ -514,8 +521,19 @@ def _run_judge_reconcile_once() -> None:
             else:
                 deferred = last_reject_reason()
     except Exception as exc:
-        _JUDGE_SWEEP_DEFERRED = None  # this sweep is dropped, not waiting
+        if not handed_off:
+            _JUDGE_SWEEP_FAILED_RETRIES += 1
         logger.warning("judge sweep could not run under the heavy-job slot: %s", exc)
+        if _JUDGE_SWEEP_FAILED_RETRIES <= JUDGE_SWEEP_MAX_FAILED_RETRIES:
+            # Still owed. The finally block records it and schedules the retry.
+            deferred = f"could not run: {exc}"
+        else:
+            logger.error("judge sweep gave up after %d failed retries: %s", JUDGE_SWEEP_MAX_FAILED_RETRIES, exc)
+            _publish_skipped_sweep(f"gave up after {JUDGE_SWEEP_MAX_FAILED_RETRIES} failed retries: {exc}")
+            # Drop the owed sweep and start a fresh budget for the next trigger.
+            _JUDGE_SWEEP_DEFERRED = None
+            _JUDGE_SWEEP_PENDING.clear()
+            _JUDGE_SWEEP_FAILED_RETRIES = 0
     finally:
         if not handed_off:
             # No worker started, so this thread still holds the sweep lock. Record
@@ -542,6 +560,10 @@ def _run_judge_reconcile_body() -> None:
 def _defer_judge_sweep(reason: str) -> None:
     """Another heavy job holds the slot: try again later instead of running beside it."""
     global _JUDGE_SWEEP_DEFERRED
+    if _STOPPING.is_set():
+        _JUDGE_SWEEP_DEFERRED = None
+        _JUDGE_SWEEP_PENDING.clear()
+        return
     _JUDGE_SWEEP_DEFERRED = reason
     _JUDGE_SWEEP_PENDING.set()
     logger.warning("judge sweep deferred: %s; retrying in %.0fs", reason, JUDGE_SWEEP_RETRY_SECONDS)
@@ -550,6 +572,12 @@ def _defer_judge_sweep(reason: str) -> None:
         schedule_in_seconds(
             JUDGE_SWEEP_RETRY_JOB_ID, _catch_up_skipped_sweep, JUDGE_SWEEP_RETRY_SECONDS
         )
+        if _STOPPING.is_set():
+            # stop() fenced after the check above: arm first, then re-check, so a
+            # retry armed across the stop is cancelled, and its owed state is dropped.
+            cancel_job(JUDGE_SWEEP_RETRY_JOB_ID)
+            _JUDGE_SWEEP_DEFERRED = None
+            _JUDGE_SWEEP_PENDING.clear()
     except Exception as exc:
         _JUDGE_SWEEP_DEFERRED = None  # nothing will retry it; the next trigger sweeps
         logger.warning("judge sweep retry not scheduled: %s", exc)
@@ -1347,6 +1375,7 @@ class HourPickScheduler:
 def start_pick_schedulers(immediate: bool = False) -> Dict[str, Any]:
     if not _enabled():
         return {"started": False, "reason": "disabled"}
+    _STOPPING.clear()
     global _daily, _hour
     with _lock:
         if _daily is None:
@@ -1367,6 +1396,9 @@ def stop_pick_schedulers() -> Dict[str, Any]:
         daily, hour = _daily, _hour
         _daily = None
         _hour = None
+    # Fence first, then cancel: a retry already running sees _STOPPING and arms nothing.
+    _STOPPING.set()
+    cancel_job(JUDGE_SWEEP_RETRY_JOB_ID)
     out: Dict[str, Any] = {}
     if daily is not None:
         out["daily"] = daily.stop()
