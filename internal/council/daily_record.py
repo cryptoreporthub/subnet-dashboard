@@ -31,6 +31,8 @@ CAPTURE_UNTIL = time(3, 0)
 PICK_WAIT_UNTIL = time(2, 30)
 MIN_PRICED_SHARE = 0.9
 TICK_SECONDS = 900
+# The judges' exam checks them at this day, counted from first_clean_day(). Not built yet.
+JUDGE_EXAM_DAYS = 14
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS days (
@@ -242,7 +244,7 @@ def grade_due(*, now: datetime, path: Optional[str] = None) -> int:
 
 
 def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
-    """The judges' 60-day exam may not start before this day. None: nothing saved yet."""
+    """The judges' exam (JUDGE_EXAM_DAYS) may not start before this day. None: nothing saved yet."""
     return rows("SELECT MIN(day) AS day FROM days", path=path)[0]["day"]
 
 
