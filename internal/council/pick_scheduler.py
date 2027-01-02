@@ -177,7 +177,12 @@ def _write_scheduler_state(
         from internal.file_utils import file_lock, safe_write_json
 
         with file_lock(path):
-            payload = get_pick_scheduler_state()
+            # Keep keys other writers stored (e.g. last_tick) unless this write replaces them.
+            prior = load_pick_scheduler_state_file() or {}
+            payload = {
+                **{k: v for k, v in prior.items() if k not in ("enabled", "daily", "hour", "written_at")},
+                **get_pick_scheduler_state(),
+            }
             if extra:
                 payload = {**payload, **extra}
             payload["written_at"] = _now_iso()
@@ -410,8 +415,7 @@ def _reconcile_judge_positions_for_tick(result: Dict[str, Any]) -> None:
 
 
 _JUDGE_RECONCILE_LOCK = threading.Lock()
-# Outcome of the most recent completed sweep. Reported in later daily tick results
-# under "judge_sweep_previous", since a sweep finishes after the tick that started it.
+# Outcome of the most recent completed sweep (also published as last_judge_sweep).
 _JUDGE_RECONCILE_LAST: Dict[str, Any] = {}
 _JUDGE_RECONCILE_LAST_LOCK = threading.Lock()
 # Set when a sweep was skipped because the lock was busy. The holder runs one more sweep after release.
@@ -808,13 +812,9 @@ class DailyPickScheduler:
             pool.shutdown(wait=False, cancel_futures=True)
             # Off the pick's clock, and only after the pick thread has finished.
             # On a timeout the abandoned pick may still run; the sweep waits for it.
-            # Snapshot the previous sweep before starting this tick's, so this tick
-            # never reports a sweep it started.
-            with _JUDGE_RECONCILE_LAST_LOCK:
-                previous_sweep = dict(_JUDGE_RECONCILE_LAST)
+            # The sweep publishes its own outcome to scheduler state (last_judge_sweep),
+            # so this tick's result does not carry any sweep fields.
             fut.add_done_callback(lambda _f: _start_judge_reconcile_off_clock())
-        if previous_sweep:
-            result["judge_sweep_previous"] = previous_sweep
         result["stages"] = trace.report()
         logger.info(
             "daily_pick.tick elapsed_ms=%.0f timed_out=%s",

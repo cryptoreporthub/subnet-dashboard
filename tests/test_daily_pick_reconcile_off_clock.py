@@ -14,6 +14,13 @@ def _wait_until(pred, timeout=10.0):
     return False
 
 
+def _reset_sweep_state():
+    """Let any earlier test's sweep finish, and clear the shared catch-up flag."""
+    _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked())
+    pick_scheduler._JUDGE_SWEEP_PENDING.clear()
+    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
+
+
 def _sched_with_pick(monkeypatch, pick_body):
     """Run the real DailyPickScheduler tick; only the pick, loads and sweep are stubbed.
 
@@ -24,7 +31,7 @@ def _sched_with_pick(monkeypatch, pick_body):
     import internal.learning.prediction_loop as prediction_loop
 
     pick_scheduler.stop_pick_schedulers()
-    pick_scheduler._JUDGE_RECONCILE_LAST.clear()
+    _reset_sweep_state()
     state = {"finished": False}
 
     def _pick(subnets, market_context=None, force=False, is_cancelled=None, feed_source=None):
@@ -75,13 +82,23 @@ def test_sweep_runs_on_its_own_thread_after_the_pick_finished(monkeypatch):
     assert _wait_until(lambda: sweeps)
     assert sweeps == [("judge-reconcile", True)]
     assert _wait_until(lambda: pick_scheduler._JUDGE_RECONCILE_LAST)
-    # The first tick cannot report an outcome it had not produced yet.
-    assert "judge_sweep_previous" not in result
-    # The next tick reports the previous sweep, clearly labelled, with its own timestamp.
-    second = sched._tick(reschedule=False)
-    assert second["judge_sweep_previous"]["reconcile_ok"] is True
-    assert second["judge_sweep_previous"]["finished_at"]
-    assert "reconcile_ok" not in second
+    # The tick result carries no sweep fields: the sweep publishes its own status.
+    assert not any(k.startswith("judge_sweep") or k.startswith("reconcile") for k in result)
+    assert pick_scheduler._JUDGE_RECONCILE_LAST["reconcile_ok"] is True
+    assert pick_scheduler._JUDGE_RECONCILE_LAST["finished_at"]
+
+
+def test_a_later_sweep_publish_keeps_the_stored_last_tick(monkeypatch, tmp_path):
+    """Regression: a judge sweep status write must not erase the tick's stored last_tick."""
+    import json
+
+    state_path = str(tmp_path / "pick_scheduler_state.json")
+    monkeypatch.setattr(pick_scheduler, "PICK_SCHEDULER_STATE_PATH", state_path)
+    pick_scheduler._write_scheduler_state({"last_tick": {"ok": True, "netuid": 7}})
+    pick_scheduler._publish_judge_sweep_outcome({"reconcile_ok": True}, time.monotonic())
+    stored = json.loads(open(state_path, encoding="utf-8").read())
+    assert stored["last_tick"] == {"ok": True, "netuid": 7}
+    assert stored["last_judge_sweep"]["reconcile_ok"] is True
 
 
 def test_sweep_waits_for_a_timed_out_pick_and_reports_its_outcome(monkeypatch):
@@ -129,9 +146,11 @@ def test_pick_returns_without_waiting_for_a_slow_sweep(monkeypatch):
     assert time.monotonic() - began < 5.0
     assert _wait_until(lambda: started.is_set())
     release.set()
+    assert _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked())
 
 
 def test_hour_reconcile_skips_while_a_daily_sweep_holds_the_lock(monkeypatch):
+    _reset_sweep_state()
     calls = []
     monkeypatch.setattr(pick_scheduler, "_reconcile_judge_positions_for_tick", lambda r: calls.append(1))
     assert pick_scheduler._JUDGE_RECONCILE_LOCK.acquire(blocking=False)
@@ -142,6 +161,7 @@ def test_hour_reconcile_skips_while_a_daily_sweep_holds_the_lock(monkeypatch):
         pick_scheduler._JUDGE_RECONCILE_LOCK.release()
     assert calls == []
     assert result["reconcile_skipped"] == "daily judge sweep still running"
+    pick_scheduler._JUDGE_SWEEP_PENDING.clear()
 
 
 def test_a_finished_sweep_publishes_its_outcome_to_health_state(monkeypatch):
