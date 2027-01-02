@@ -24,7 +24,9 @@ WINDOWS: Tuple[Tuple[str, Optional[int]], ...] = (("7d", 7), ("30d", 30), ("all"
 SERIES_DAYS = 60
 
 
-def judge_calls(subnets: List[Dict[str, Any]]) -> List[daily_record.JudgeCall]:
+def judge_calls(
+    subnets: List[Dict[str, Any]], *, stats: Optional[Dict[str, Any]] = None
+) -> List[daily_record.JudgeCall]:
     """One call per judge for each subnet; a subnet a judge fails on gets none.
 
     Each judge sees what it would see if the subnet were the day's pick: context
@@ -85,6 +87,8 @@ def judge_calls(subnets: List[Dict[str, Any]]) -> List[daily_record.JudgeCall]:
         except Exception:
             failed += 1
             logger.debug("scorecard: no call for netuid=%s", sn.get("netuid"), exc_info=True)
+    if stats is not None:
+        stats.update(priced=len(priced), failed=failed)
     if failed:
         logger.warning("scorecard: no judge call for %d of %d subnets", failed, len(priced))
     return calls
@@ -131,20 +135,30 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
     """
     today = today or datetime.now(timezone.utc).date()
     path = path or daily_record.db_path()
+    last_pass = daily_record.judge_pass_state()
+    if not os.path.exists(path):
+        # No record here (e.g. a web process without the worker's volume): say so,
+        # rather than report empty windows that look like a stalled capture.
+        return {
+            "status": "unavailable",
+            "reason": "no_daily_record_db",
+            "grader_version": daily_record.JUDGE_GRADER_VERSION,
+            "last_judge_pass": last_pass,
+            "judges": {},
+        }
     graded: List[Dict[str, Any]] = []
     first_day, days_saved = None, 0
-    if os.path.exists(path):
-        first_day = daily_record.first_clean_day(path=path)
-        days_saved = daily_record.rows("SELECT COUNT(*) AS n FROM days", path=path)[0]["n"]
-        graded = daily_record.rows(
-            "SELECT j.day, j.judge, j.status, j.hit, c.passed, g.move_pct, g.excess_pct "
-            "FROM judge_grades j "
-            "JOIN judge_calls c ON c.day = j.day AND c.netuid = j.netuid AND c.judge = j.judge "
-            "JOIN grades g ON g.day = j.day AND g.netuid = j.netuid "
-            "WHERE j.grader_version = ? AND c.grader_version = j.grader_version AND j.day <= ?",
-            (daily_record.JUDGE_GRADER_VERSION, today.isoformat()),
-            path=path,
-        )
+    first_day = daily_record.first_clean_day(path=path)
+    days_saved = daily_record.rows("SELECT COUNT(*) AS n FROM days", path=path)[0]["n"]
+    graded = daily_record.rows(
+        "SELECT j.day, j.judge, j.status, j.hit, c.passed, g.move_pct, g.excess_pct "
+        "FROM judge_grades j "
+        "JOIN judge_calls c ON c.day = j.day AND c.netuid = j.netuid AND c.judge = j.judge "
+        "JOIN grades g ON g.day = j.day AND g.netuid = j.netuid "
+        "WHERE j.grader_version = ? AND c.grader_version = j.grader_version AND j.day <= ?",
+        (daily_record.JUDGE_GRADER_VERSION, today.isoformat()),
+        path=path,
+    )
     first_row_day = min((r["day"] for r in graded), default=None)
     graded_days = sorted({r["day"] for r in graded if r["status"] == "graded"})
     judges = {}
@@ -172,5 +186,6 @@ def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[
         "days_graded": len(graded_days),
         "last_graded_day": graded_days[-1] if graded_days else None,
         "bad_day_excess_pct": BAD_DAY_EXCESS_PCT,
+        "last_judge_pass": last_pass,
         "judges": judges,
     }

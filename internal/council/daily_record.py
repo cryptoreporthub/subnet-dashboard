@@ -324,32 +324,66 @@ def first_clean_day(*, path: Optional[str] = None) -> Optional[str]:
     return rows("SELECT MIN(day) AS day FROM days", path=path)[0]["day"]
 
 
+_JUDGE_PASS_LOCK = threading.Lock()
+_JUDGE_PASS_THREAD: Optional[threading.Thread] = None
+# In-process only: the last judge pass's outcome. Not stored in the DB (schema change deferred).
+_JUDGE_PASS_STATE: Dict[str, Any] = {"status": "none", "at": None, "priced": None, "failed": None}
+
+
+def judge_pass_state() -> Dict[str, Any]:
+    with _JUDGE_PASS_LOCK:
+        return dict(_JUDGE_PASS_STATE)
+
+
 def _judge_calls_bounded(subnets: List[Dict[str, Any]]) -> List[JudgeCall]:
-    """The judges' calls, or none when they raise or outlast JUDGE_CALLS_STUCK_SECONDS."""
+    """The judges' calls, or none when they raise, outlast JUDGE_CALLS_STUCK_SECONDS,
+    or a previous pass is still running. The status lands in judge_pass_state()."""
+    global _JUDGE_PASS_THREAD
     from internal.judges.scorecard import judge_calls
 
-    outcome: Dict[str, List[JudgeCall]] = {}
+    outcome: Dict[str, Any] = {}
+    stats: Dict[str, Any] = {}
 
     def _score() -> None:
         try:
-            outcome["calls"] = judge_calls(subnets)
+            outcome["calls"] = judge_calls(subnets, stats=stats)
         except Exception:
             logger.exception("daily record: judge calls failed, saving prices only")
             outcome["calls"] = []
+            outcome["error"] = True
 
-    # A thread cannot be killed: a hung pass lives on, and its result is dropped.
-    worker = threading.Thread(target=_score, daemon=True, name="daily-record-judges")
-    worker.start()
+    with _JUDGE_PASS_LOCK:
+        previous = _JUDGE_PASS_THREAD
+        if previous is not None and previous.is_alive():
+            _JUDGE_PASS_STATE.update(status="skipped_previous_running", at=_now_iso())
+            logger.warning("daily record: previous judge pass still running, skipping this one")
+            return []
+        # A thread cannot be killed: a hung pass lives on, and its result is dropped.
+        worker = threading.Thread(target=_score, daemon=True, name="daily-record-judges")
+        _JUDGE_PASS_THREAD = worker
+        worker.start()
     worker.join(JUDGE_CALLS_STUCK_SECONDS)
     # Read the outcome once, so the decision and the returned calls cannot disagree.
     finished = outcome.get("calls")
     if finished is None:
+        _JUDGE_PASS_STATE.update(status="timeout", at=_now_iso())
         logger.warning(
             "daily record: judge calls gave no result within %.0fs, saving prices only",
             JUDGE_CALLS_STUCK_SECONDS,
         )
         return []
+    with _JUDGE_PASS_LOCK:
+        _JUDGE_PASS_STATE.update(
+            status="error" if outcome.get("error") else "ok",
+            at=_now_iso(),
+            priced=stats.get("priced"),
+            failed=stats.get("failed"),
+        )
     return finished
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]) -> bool:
@@ -362,7 +396,12 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
         subnets = _listed(live_universe())
     # Judged outside the slot, so a hung judge cannot refuse the pick or other heavy jobs.
     # Scoring is wasted work on a snapshot that save_day will refuse.
-    calls = _judge_calls_bounded(subnets) if _clean(subnets) else []
+    if _clean(subnets):
+        calls = _judge_calls_bounded(subnets)
+    else:
+        calls = []
+        with _JUDGE_PASS_LOCK:
+            _JUDGE_PASS_STATE.update(status="not_run", at=_now_iso())
     return save_day(
         subnets, now=now, pick_status=pick[0], pick_netuid=pick[1], judge_calls=calls, path=path
     )
@@ -373,10 +412,16 @@ def run_once(*, now: Optional[datetime] = None, path: Optional[str] = None) -> D
     _require_utc(now)
     day = now.date().isoformat()
     saved = False
+    judged = False
     if CAPTURE_FROM <= now.time() < CAPTURE_UNTIL and not rows(
         "SELECT 1 FROM days WHERE day = ?", (day,), path=path
     ):
         pick = _todays_pick(day)
         if pick[0] != "unknown" or now.time() >= PICK_WAIT_UNTIL:
+            judged = True
             saved = _capture(now, pick, path)
-    return {"saved": saved, "graded": grade_due(now=now, path=path)}
+    result: Dict[str, Any] = {"saved": saved, "graded": grade_due(now=now, path=path)}
+    if judged:
+        # Reported on the tick, so a skipped pass (or a timed-out one) is visible there too.
+        result["judge_pass"] = judge_pass_state()["status"]
+    return result

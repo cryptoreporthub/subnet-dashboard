@@ -148,10 +148,10 @@ def test_failed_judge_calls_still_save_the_price_day(db, monkeypatch):
     assert rec.rows("SELECT * FROM judge_calls") == []
 
 
-def test_report_is_empty_and_creates_nothing_before_the_first_day(db):
+def test_report_is_unavailable_and_creates_nothing_before_the_first_day(db):
     report = scorecard.report()
-    assert (report["first_clean_day"], report["days_graded"]) == (None, 0)
-    assert report["judges"]["oracle"]["windows"]["30d"]["hit_rate"] is None
+    assert report["status"] == "unavailable"
+    assert report["judges"] == {}
     import os
 
     assert not os.path.exists(db)
@@ -355,7 +355,7 @@ def test_a_hung_judge_pass_frees_the_slot_and_keeps_the_price_day(db, monkeypatc
     heavy_job_gate.reset_for_tests()
     hung, release = threading.Event(), threading.Event()
 
-    def hang(_subnets):
+    def hang(_subnets, **_kw):
         hung.set()
         release.wait(30)
         return [call(1, "oracle", True)]
@@ -380,3 +380,66 @@ def test_a_hung_judge_pass_frees_the_slot_and_keeps_the_price_day(db, monkeypatc
     finally:
         release.set()
         capture.join(5)
+
+
+def test_a_pass_is_refused_while_the_previous_pass_is_still_alive(db, monkeypatch):
+    # A hung pass cannot be killed, so a second pass must not stack behind it.
+    release = threading.Event()
+    starts = []
+
+    def hung_judges(subnets, **_kw):
+        starts.append(1)
+        release.wait(10)
+        return [call(1, "oracle", True)]
+
+    monkeypatch.setattr(scorecard, "judge_calls", hung_judges)
+    monkeypatch.setattr(rec, "JUDGE_CALLS_STUCK_SECONDS", 0.05)
+    try:
+        assert rec._judge_calls_bounded(universe(1)) == []
+        assert rec._judge_calls_bounded(universe(1)) == []
+        assert len(starts) == 1
+        assert rec.judge_pass_state()["status"] == "skipped_previous_running"
+    finally:
+        release.set()
+
+
+def test_a_pass_that_finishes_after_the_bound_is_never_returned(db, monkeypatch):
+    # Ordering: the decision is taken once, after the join. A pass that lands after
+    # it is dropped, and it does not rewrite the recorded outcome.
+    gate = threading.Event()
+
+    def late_judges(subnets, **_kw):
+        gate.wait(10)
+        return [call(1, "oracle", True)]
+
+    monkeypatch.setattr(scorecard, "judge_calls", late_judges)
+    monkeypatch.setattr(rec, "JUDGE_CALLS_STUCK_SECONDS", 0.05)
+    assert rec._judge_calls_bounded(universe(1)) == []
+    gate.set()
+    time.sleep(0.1)
+    assert rec.judge_pass_state()["status"] == "timeout"
+
+
+def test_the_pass_reports_how_many_subnets_it_could_not_judge(db, monkeypatch, caplog):
+    from internal.council import state_vector
+
+    original = state_vector.score_subnet_for_day
+
+    def flaky(sn, ctx):
+        if sn["netuid"] == 2:
+            raise RuntimeError("no score")
+        return original(sn, ctx)
+
+    monkeypatch.setattr(state_vector, "score_subnet_for_day", flaky)
+    caplog.set_level("WARNING")
+    stats = {}
+    scorecard.judge_calls(universe(1, 2, 3), stats=stats)
+    assert stats == {"priced": 3, "failed": 1}
+    assert "no judge call for 1 of 3" in caplog.text
+
+
+def test_report_says_unavailable_when_no_record_is_here(tmp_path):
+    report = scorecard.report(path=str(tmp_path / "missing.db"))
+    assert report["status"] == "unavailable"
+    assert report["judges"] == {}
+    assert "last_judge_pass" in report
