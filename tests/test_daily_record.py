@@ -36,10 +36,6 @@ def todays_row(monkeypatch, row):
                         lambda *_a: row() if callable(row) else row)
 
 
-def read_fails():
-    raise OSError("ledger busy")
-
-
 def sealed_pick():
     return rec.rows("SELECT pick_netuid, pick_status FROM days")
 
@@ -178,10 +174,30 @@ def test_capture_waits_for_the_days_pick_then_saves_without_it(db, monkeypatch):
     assert sealed_pick() == [{"pick_netuid": None, "pick_status": "unknown"}]
 
 
-def test_a_transient_pick_read_failure_does_not_seal_the_day(db, monkeypatch):
+def test_a_retracted_pick_does_not_seal_the_day_as_no_pick(db, monkeypatch):
+    # A retraction is not a finished decision to pick nothing. It must wait like an unknown.
     monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
-    todays_row(monkeypatch, read_fails)
+    todays_row(monkeypatch, {"pick": None, "hold_kind": "model", "retracted": True})
+    assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is False
+    assert sealed_pick() == []
+
+
+def test_a_non_finite_price_is_not_a_clean_price(db):
+    assert rec.save_day(universe(float("inf")), now=DAY1, pick_status="no_pick") is False
+    assert rec.rows("SELECT * FROM subnets") == []
+
+
+def test_a_transient_ledger_read_failure_does_not_seal_the_day(db, monkeypatch):
+    # Production path: the ledger read fails inside read_ledger_for_serve, which falls back
+    # to daily_picks.json. The day must stay unsealed, not be sealed as no_pick.
+    def ledger_busy(*_a, **_k):
+        raise OSError("ledger busy")
+
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0))
+    monkeypatch.setattr("internal.council_ledger.paths.council_ledger_enabled", lambda: True)
+    monkeypatch.setattr("internal.council_ledger.store.CouncilLedgerReader", ledger_busy)
     assert rec.run_once(now=DAY1.replace(hour=2, minute=0))["saved"] is False
+    assert sealed_pick() == []
     todays_row(monkeypatch, PICKED)
     assert rec.run_once(now=DAY1.replace(hour=2, minute=15))["saved"] is True
     assert sealed_pick() == [{"pick_netuid": 7, "pick_status": "picked"}]
