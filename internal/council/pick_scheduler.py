@@ -424,6 +424,7 @@ _JUDGE_RECONCILE_LAST_LOCK = threading.Lock()
 _JUDGE_SWEEP_PENDING = threading.Event()
 # When the current sweep started (monotonic), for the "may be stuck" report.
 _JUDGE_SWEEP_STARTED_AT: Optional[float] = None
+_JUDGE_SWEEP_STARTED_ISO: Optional[str] = None
 def _stuck_seconds_from_env() -> float:
     try:
         return float(os.environ.get("JUDGE_SWEEP_STUCK_SECONDS", "600"))
@@ -452,41 +453,56 @@ def _timed_step(name: str) -> Iterator[None]:
 
 def _flag_if_still_stuck(started: float) -> None:
     """Runs once the sweep has passed JUDGE_SWEEP_STUCK_SECONDS. Publishes the alert now,
-    rather than waiting for the next skip to report it."""
-    if _JUDGE_SWEEP_STARTED_AT != started or not _JUDGE_RECONCILE_LOCK.locked():
-        return
-    logger.warning("judge sweep has run past %.0fs and may be stuck", JUDGE_SWEEP_STUCK_SECONDS)
-    try:
-        _write_scheduler_state(
-            {"last_judge_sweep": {"reconcile_stuck": True, "started_at": _now_iso()}},
-            trigger="judge_sweep",
-        )
-    except Exception as exc:
-        logger.warning("judge sweep stuck alert not published: %s", exc)
+    rather than waiting for the next skip to report it.
+
+    The check and the write both hold _JUDGE_RECONCILE_LAST_LOCK, and the finishing
+    sweep clears _JUDGE_SWEEP_STARTED_AT under the same lock, so an alert can't be
+    written after a sweep has finished and overwrite its outcome.
+    """
+    with _JUDGE_RECONCILE_LAST_LOCK:
+        if _JUDGE_SWEEP_STARTED_AT != started or not _JUDGE_RECONCILE_LOCK.locked():
+            return
+        logger.warning("judge sweep has run past %.0fs and may be stuck", JUDGE_SWEEP_STUCK_SECONDS)
+        try:
+            _write_scheduler_state(
+                {"last_judge_sweep": {"reconcile_stuck": True, "started_at": _JUDGE_SWEEP_STARTED_ISO}},
+                trigger="judge_sweep",
+            )
+        except Exception as exc:
+            logger.warning("judge sweep stuck alert not published: %s", exc)
 
 
 def _run_judge_reconcile_once() -> None:
     """Judge bookkeeping body. Never raises: a failure is logged, not a failed pick."""
     # Logs its own timing: it runs after the tick, so it must not write into the tick's stage trace.
-    global _JUDGE_SWEEP_STARTED_AT
+    global _JUDGE_SWEEP_STARTED_AT, _JUDGE_SWEEP_STARTED_ISO
     started = time.monotonic()
-    _JUDGE_SWEEP_STARTED_AT = started
-    stuck_timer = threading.Timer(JUDGE_SWEEP_STUCK_SECONDS, _flag_if_still_stuck, args=(started,))
-    stuck_timer.daemon = True
-    stuck_timer.start()
+    with _JUDGE_RECONCILE_LAST_LOCK:
+        _JUDGE_SWEEP_STARTED_AT = started
+        _JUDGE_SWEEP_STARTED_ISO = _now_iso()
+    stuck_timer = None
     outcome: Dict[str, Any] = {}
     try:
+        try:
+            stuck_timer = threading.Timer(JUDGE_SWEEP_STUCK_SECONDS, _flag_if_still_stuck, args=(started,))
+            stuck_timer.daemon = True
+            stuck_timer.start()
+        except Exception as exc:
+            # A missing alert must not leak the lock or stop the sweep.
+            logger.warning("judge sweep stuck timer not started: %s", exc)
         _reconcile_judge_positions_for_tick(outcome)
     except Exception as exc:
         logger.warning("judge reconcile crashed: %s", exc)
         outcome = {"reconcile_ok": False, "reconcile_error": str(exc)}
     finally:
-        stuck_timer.cancel()
+        if stuck_timer is not None:
+            stuck_timer.cancel()
+        with _JUDGE_RECONCILE_LAST_LOCK:
+            _JUDGE_SWEEP_STARTED_AT = None
         try:
             _publish_judge_sweep_outcome(outcome, started)
         finally:
             # Always released, even if publishing raised above.
-            _JUDGE_SWEEP_STARTED_AT = None
             _JUDGE_RECONCILE_LOCK.release()
         _catch_up_skipped_sweep()
 

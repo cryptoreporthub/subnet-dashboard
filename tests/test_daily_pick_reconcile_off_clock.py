@@ -294,3 +294,22 @@ def test_hour_tick_reports_a_skipped_daily_sweep(monkeypatch):
         pick_scheduler._JUDGE_RECONCILE_LOCK.release()
     assert result["reconcile_skipped"] == "daily judge sweep still running"
     pick_scheduler._JUDGE_SWEEP_PENDING.clear()
+
+
+def test_a_failed_stuck_timer_does_not_leak_the_sweep_lock(monkeypatch):
+    """Regression: if the stuck-alert timer cannot start, the sweep still runs and releases the lock."""
+    import internal.learning.prediction_loop as prediction_loop
+
+    ran = []
+    monkeypatch.setattr(prediction_loop, "reconcile_judge_positions", lambda **_kw: ran.append(1))
+    monkeypatch.setattr(pick_scheduler, "_write_scheduler_state", lambda extra=None, **_kw: None)
+
+    class _NoTimer:
+        def __init__(self, *_a, **_kw):
+            raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(pick_scheduler.threading, "Timer", _NoTimer)
+    pick_scheduler._start_judge_reconcile_off_clock()
+    assert _wait_until(lambda: ran)
+    assert _wait_until(lambda: not pick_scheduler._JUDGE_RECONCILE_LOCK.locked())
+    assert pick_scheduler._JUDGE_RECONCILE_LAST.get("reconcile_ok") is True
