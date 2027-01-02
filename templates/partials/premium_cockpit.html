@@ -22,9 +22,9 @@
 {% set tb = lm.trust_banner if lm.trust_banner is mapping else (trust_banner if trust_banner is mapping else {}) %}
 {% set cal_n = tb.graded|default(0) %}
 {% set tb_ready = tb.ready|default(false) %}
-{% if tb_ready and tb.accuracy is not none and cal_n|int > 0 %}
+{% if tb_ready and not tb.accuracy_under_review and tb.accuracy is not none and cal_n|int > 0 %}
   {% set cal_acc = (tb.accuracy|float * 100)|round(1) %}
-{% elif tb_ready and cal_n|int > 0 and tb.correct is defined and tb.correct is not none %}
+{% elif tb_ready and not tb.accuracy_under_review and cal_n|int > 0 and tb.correct is defined and tb.correct is not none %}
   {% set cal_acc = ((tb.correct|float / cal_n|float) * 100)|round(1) %}
 {% else %}
   {% set cal_acc = none %}

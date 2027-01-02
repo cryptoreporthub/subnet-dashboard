@@ -1167,7 +1167,7 @@
     var graded = tb.graded != null ? Number(tb.graded) : 0;
     var accRaw = tb.accuracy != null ? Number(tb.accuracy) : null;
     var accPct = accRaw != null ? Math.round(accRaw * 100) : null;
-    if (ready && accPct != null && graded > 0) {
+    if (ready && accPct != null && graded > 0 && !tb.accuracy_under_review) {
       councilVal.textContent = accPct + '%';
       if (councilMeta) {
         councilMeta.textContent = graded + ' graded picks';
@@ -3813,7 +3813,7 @@
 
     var tb = stats.trust_banner;
     var hasTrust = tb && typeof tb === 'object';
-    var accRaw = hasTrust && tb.accuracy != null ? tb.accuracy : null;
+    var accRaw = hasTrust && !tb.accuracy_under_review && tb.accuracy != null ? tb.accuracy : null;
     var acc = accRaw != null ? Math.round(Number(accRaw) * 1000) / 10 : null;
     var graded = hasTrust && tb.graded != null ? Number(tb.graded) : 0;
     var correct = hasTrust ? Number(tb.correct || 0) : 0;
