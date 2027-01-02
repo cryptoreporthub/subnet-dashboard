@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from internal.council import daily_record
@@ -27,7 +27,9 @@ SERIES_DAYS = 60
 def judge_calls(subnets: List[Dict[str, Any]]) -> List[tuple]:
     """``(netuid, judge, score, threshold, passed, direction)`` for each subnet.
 
-    Each judge sees what it would see if the subnet were the day's pick.
+    Each judge sees what it would see if the subnet were the day's pick: context
+    and audit come from all of ``subnets``, and only priced ones get a call.
+    Raises when the market context is unavailable, so no call is frozen on none.
     """
     from internal.council.daily_pick import _weights_for_context
     from internal.council.pick_scheduler import _market_context
@@ -43,13 +45,16 @@ def judge_calls(subnets: List[Dict[str, Any]]) -> List[tuple]:
     from internal.learning.pick_horizon import day_horizon_hours
 
     ctx = _market_context(subnets)
+    if not ctx:
+        raise RuntimeError("market context unavailable")
     ctx.setdefault("weights", _weights_for_context(ctx))
     ctx = enrich_scoring_market_context(ctx)
     expert_weights = load_weights()
     hours = day_horizon_hours()
     calls: List[tuple] = []
     failed = 0
-    for sn in subnets:
+    priced = [sn for sn in subnets if daily_record.current_price(sn) is not None]
+    for sn in priced:
         try:
             score = score_subnet_for_day(sn, ctx)
             audit = audit_daily_pick({**sn, "confidence": score["confidence"]}, subnets)
@@ -74,7 +79,7 @@ def judge_calls(subnets: List[Dict[str, Any]]) -> List[tuple]:
             failed += 1
             logger.debug("scorecard: no call for netuid=%s", sn.get("netuid"), exc_info=True)
     if failed:
-        logger.warning("scorecard: no judge call for %d of %d subnets", failed, len(subnets))
+        logger.warning("scorecard: no judge call for %d of %d subnets", failed, len(priced))
     return calls
 
 
@@ -112,8 +117,12 @@ def _by_day(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     ]
 
 
-def report(*, path: Optional[str] = None) -> Dict[str, Any]:
-    """Counts and rolling results per judge. Empty until a day has been graded."""
+def report(*, path: Optional[str] = None, today: Optional[date] = None) -> Dict[str, Any]:
+    """Counts and rolling results per judge. Empty until a day has been graded.
+
+    Windows end on ``today`` (UTC), so a stalled capture shows as an empty window.
+    """
+    today = today or datetime.now(timezone.utc).date()
     path = path or daily_record.db_path()
     graded: List[Dict[str, Any]] = []
     first_day, days_saved = None, 0
@@ -121,7 +130,7 @@ def report(*, path: Optional[str] = None) -> Dict[str, Any]:
         first_day = daily_record.first_clean_day(path=path)
         days_saved = daily_record.rows("SELECT COUNT(*) AS n FROM days", path=path)[0]["n"]
         graded = daily_record.rows(
-            "SELECT j.day, j.judge, j.hit, c.passed, g.move_pct, g.excess_pct "
+            "SELECT j.day, j.judge, j.status, j.hit, c.passed, g.move_pct, g.excess_pct "
             "FROM judge_grades j "
             "JOIN judge_calls c ON c.day = j.day AND c.netuid = j.netuid AND c.judge = j.judge "
             "JOIN grades g ON g.day = j.day AND g.netuid = j.netuid "
@@ -133,13 +142,21 @@ def report(*, path: Optional[str] = None) -> Dict[str, Any]:
     judges = {}
     for judge in JUDGES:
         rows = [r for r in graded if r["judge"] == judge]
+        scored = [r for r in rows if r["status"] == "graded"]
         windows = {}
         for name, length in WINDOWS:
-            since = ""
-            if length and days:
-                since = (date.fromisoformat(days[-1]) - timedelta(days=length - 1)).isoformat()
-            windows[name] = _stats([r for r in rows if r["day"] >= since])
-        judges[judge] = {"windows": windows, "daily": _by_day(rows)}
+            if length:
+                start = (today - timedelta(days=length - 1)).isoformat()
+            else:
+                start = days[0] if days else None
+            inside = [r for r in rows if start is None or r["day"] >= start]
+            windows[name] = {
+                "start_day": start,
+                "end_day": today.isoformat(),
+                **_stats([r for r in inside if r["status"] == "graded"]),
+                "calls_ungraded": sum(r["status"] == "skipped" for r in inside),
+            }
+        judges[judge] = {"windows": windows, "daily": _by_day(scored)}
     return {
         "grader_version": daily_record.JUDGE_GRADER_VERSION,
         "first_clean_day": first_day,

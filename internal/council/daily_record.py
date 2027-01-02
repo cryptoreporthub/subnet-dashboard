@@ -55,7 +55,8 @@ CREATE TABLE IF NOT EXISTS judge_calls (
     grader_version TEXT NOT NULL, PRIMARY KEY (day, netuid, judge)
 );
 CREATE TABLE IF NOT EXISTS judge_grades (
-    day TEXT NOT NULL, netuid INTEGER NOT NULL, judge TEXT NOT NULL, hit INTEGER NOT NULL,
+    day TEXT NOT NULL, netuid INTEGER NOT NULL, judge TEXT NOT NULL,
+    status TEXT NOT NULL, hit INTEGER, -- "skipped" (no move to grade) carries no hit
     grader_version TEXT NOT NULL, graded_at TEXT NOT NULL, PRIMARY KEY (day, netuid, judge)
 );
 """
@@ -110,7 +111,7 @@ def rows(sql: str, args: tuple = (), *, path: Optional[str] = None) -> List[Dict
         return [dict(zip(names, values)) for values in cursor.fetchall()]
 
 
-def _price(row: Dict[str, Any]) -> Optional[float]:
+def current_price(row: Dict[str, Any]) -> Optional[float]:
     """The row's price when it is current, else None."""
     if row.get("stale") or row.get("live") is False:
         return None
@@ -166,8 +167,14 @@ def _todays_pick(day: str) -> Tuple[str, Optional[int]]:
         return "unknown", None
 
 
-def _clean(priced: int, listed: int) -> bool:
-    return listed > 0 and priced >= MIN_PRICED_SHARE * listed
+def _listed(subnets: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The rows a day freezes, and the one set the clean check counts."""
+    return [r for r in subnets if r.get("netuid") is not None]
+
+
+def _clean(listed: List[Dict[str, Any]]) -> bool:
+    priced = sum(1 for r in listed if current_price(r) is not None)
+    return bool(listed) and priced >= MIN_PRICED_SHARE * len(listed)
 
 
 def save_day(
@@ -182,9 +189,10 @@ def save_day(
     """Freeze ``now``'s day. False when the rows are not clean or the day already exists."""
     _require_utc(now)
     pick_status = pick_status or ("unknown" if pick_netuid is None else "picked")
-    priced = [(r, _price(r)) for r in subnets if r.get("netuid") is not None]
+    listed = _listed(subnets)
+    priced = [(r, current_price(r)) for r in listed]
     priced_count = sum(1 for _, price in priced if price is not None)
-    if not _clean(priced_count, len(priced)):
+    if not _clean(listed):
         logger.warning("daily record: %d of %d subnets priced, not clean", priced_count, len(priced))
         return False
     day = now.date().isoformat()
@@ -228,6 +236,12 @@ def _grade(start: Dict[str, Any], end: Optional[Dict[str, Any]]) -> tuple:
     return "ok", compute_actual_pct(start["price"], end["price"])
 
 
+def _judge_grade(call: Dict[str, Any], move: Optional[float]) -> Tuple[str, Optional[int]]:
+    if move is None:
+        return "skipped", None
+    return "graded", int(direction_correct(call, move) == bool(call["passed"]))
+
+
 def _ungraded_pairs(path: Optional[str]) -> Iterator[tuple]:
     saved = {r["day"] for r in rows("SELECT day FROM days", path=path)}
     graded = {r["day"] for r in rows("SELECT DISTINCT day FROM grades", path=path)}
@@ -258,17 +272,13 @@ def grade_due(*, now: datetime, path: Optional[str] = None) -> int:
         ]
         moved = {r[1]: r[5] for r in records if r[5] is not None}
         verdicts = [
-            (
-                day, call["netuid"], call["judge"],
-                int(direction_correct(call, moved[call["netuid"]]) == bool(call["passed"])),
-                JUDGE_GRADER_VERSION, now.isoformat(),
-            )
+            (day, call["netuid"], call["judge"], *_judge_grade(call, moved.get(call["netuid"])),
+             JUDGE_GRADER_VERSION, now.isoformat())
             for call in rows("SELECT * FROM judge_calls WHERE day = ?", (day,), path=path)
-            if call["netuid"] in moved
         ]
         with write_conn(_ready(path)) as conn:
             conn.executemany("INSERT INTO grades VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", records)
-            conn.executemany("INSERT INTO judge_grades VALUES (?,?,?,?,?,?)", verdicts)
+            conn.executemany("INSERT INTO judge_grades VALUES (?,?,?,?,?,?,?)", verdicts)
         graded += 1
     return graded
 
@@ -286,11 +296,10 @@ def _capture(now: datetime, pick: Tuple[str, Optional[int]], path: Optional[str]
     with heavy_job_slot("daily_record") as acquired:
         if not acquired:
             return False
-        subnets = live_universe()
-        priced = [r for r in subnets if _price(r) is not None]
+        subnets = _listed(live_universe())
         try:
             # Scoring is wasted work on a snapshot that save_day will refuse.
-            calls = judge_calls(priced) if _clean(len(priced), len(subnets)) else []
+            calls = judge_calls(subnets) if _clean(subnets) else []
         except Exception:
             # The price day is the record that cannot be recovered later; keep it.
             logger.exception("daily record: judge calls failed, saving prices only")

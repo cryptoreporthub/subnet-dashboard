@@ -1,7 +1,7 @@
 """Per-judge daily scorecard: frozen calls, one grade per call, read-only."""
 
 import sqlite3
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -64,7 +64,7 @@ def test_calls_and_grades_are_frozen(db):
     for table in ("judge_calls", "judge_grades"):
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             conn.execute(f"DELETE FROM {table}")
-    conn.execute("INSERT OR REPLACE INTO judge_grades VALUES ('2027-01-02',1,'oracle',0,'x','x')")
+    conn.execute("INSERT OR REPLACE INTO judge_grades VALUES ('2027-01-02',1,'oracle','x',0,'x','x')")
     assert conn.execute("SELECT * FROM judge_grades").fetchall() == before
     conn.close()
 
@@ -112,3 +112,56 @@ def test_report_is_empty_and_creates_nothing_before_the_first_day(db):
     import os
 
     assert not os.path.exists(db)
+
+
+def test_an_unavailable_market_context_freezes_prices_but_no_calls(db, monkeypatch, caplog):
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
+    monkeypatch.setattr(rec, "live_universe", lambda: universe(1.0, 2.0))
+    monkeypatch.setattr("internal.council.pick_scheduler._market_context", lambda _rows: {})
+    assert rec.run_once(now=DAY1)["saved"] is True
+    assert rec.rows("SELECT * FROM judge_calls") == []
+    assert "judge calls failed" in caplog.text
+
+
+def test_judges_see_the_universe_the_day_freezes(db, monkeypatch):
+    """One unpriced subnet and one row without a netuid, right at the 90% line."""
+    listed = universe(*[1.0] * 9, None)
+    rows = listed + [{"name": "no netuid", "price": None, "source": "taomarketcap"}]
+    seen = []
+    monkeypatch.setattr(rec, "_todays_pick", lambda _day: ("picked", 1))
+    monkeypatch.setattr(rec, "live_universe", lambda: rows)
+    monkeypatch.setattr("internal.council.pick_scheduler._market_context",
+                        lambda subnets: seen.append(len(subnets)) or {"tao_change_24h": 0.0})
+    assert rec.run_once(now=DAY1)["saved"] is True
+    frozen = rec.rows("SELECT subnet_count, priced_count FROM days")[0]
+    assert frozen == {"subnet_count": 10, "priced_count": 9}
+    assert seen == [frozen["subnet_count"]]
+    assert rec.rows("SELECT COUNT(DISTINCT netuid) AS n FROM judge_calls") == [
+        {"n": frozen["priced_count"]}]
+
+
+def test_windows_end_today_not_on_the_last_graded_day(db):
+    rec.save_day(universe(1), now=DAY1, judge_calls=[call(1, "oracle", True)])
+    rec.save_day(universe(2), now=DAY2)
+    rec.grade_due(now=DAY2)
+    windows = scorecard.report(today=date(2027, 1, 20))["judges"]["oracle"]["windows"]
+    assert {n: (w["start_day"], w["end_day"], w["calls"]) for n, w in windows.items()} == {
+        "7d": ("2027-01-14", "2027-01-20", 0),
+        "30d": ("2026-12-22", "2027-01-20", 1),
+        "all": ("2027-01-02", "2027-01-20", 1),
+    }
+
+
+def test_a_call_with_no_move_is_recorded_as_skipped_and_counted(db):
+    rec.save_day(universe(1, 1), now=DAY1,
+                 judge_calls=[call(1, "oracle", True), call(2, "oracle", True)])
+    rec.save_day(universe(1.1), now=DAY2)
+    rec.grade_due(now=DAY2)
+    assert rec.rows("SELECT netuid, status, hit FROM judge_grades ORDER BY netuid") == [
+        {"netuid": 1, "status": "graded", "hit": 1},
+        {"netuid": 2, "status": "skipped", "hit": None},
+    ]
+    oracle = scorecard.report()["judges"]["oracle"]
+    window = oracle["windows"]["all"]
+    assert (window["calls"], window["hits"], window["calls_ungraded"]) == (1, 1, 1)
+    assert oracle["daily"] == [{"day": "2027-01-02", "calls": 1, "hits": 1}]
