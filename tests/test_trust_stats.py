@@ -59,6 +59,13 @@ def test_trust_banner_ready_when_gates_pass():
     assert "58" not in banner["headline"]
 
 
+def test_cold_banner_is_not_marked_under_review():
+    banner = build_trust_banner({"correct": 5, "wrong": 4, "expired": 0, "total": 9})
+    assert banner["ready"] is False
+    assert banner["accuracy_under_review"] is False
+    assert "under review" not in (banner["message"] or "")
+
+
 def test_trust_banner_exposes_missing_price_retirements_separately():
     banner = build_trust_banner(
         {
